@@ -3,13 +3,13 @@
 # ============================================================
 FROM node:26-alpine3.23 AS frontend
 
-RUN corepack enable && corepack prepare pnpm@latest --activate
-
 WORKDIR /src/web/frontend
 
 # Cache frontend dependencies
 COPY web/frontend/package.json web/frontend/pnpm-lock.yaml ./
-RUN CI=true pnpm install --frozen-lockfile
+COPY web/frontend/patches/ ./patches/
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')" && \
+    CI=true pnpm install --frozen-lockfile
 
 # Build frontend
 COPY web/frontend/ ./
