@@ -34,8 +34,8 @@ COPY . .
 # Copy pre-built frontend assets into the backend embed directory
 COPY --from=frontend /src/web/backend/dist web/backend/dist
 
-# Build picoclaw binary (includes go generate)
-RUN make build
+# Build picoclaw and reuse the Go module cache populated above.
+RUN CI=true make build
 
 # Build picoclaw-launcher binary (frontend already built in stage 1)
 # Mirror ldflags from web/Makefile to inject version metadata

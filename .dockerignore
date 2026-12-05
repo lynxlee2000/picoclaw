@@ -4,6 +4,7 @@
 .gitignore
 build/
 .picoclaw/
+docker/data/
 config/config.json
 config/config.json.bak
 .env
