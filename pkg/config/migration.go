@@ -69,7 +69,46 @@ func migrateLegacyAgentDefaultsModel(m map[string]any) {
 	delete(defaults, "model")
 }
 
-// loadConfigV1 loads a version 1 config (current schema)
+// ParseControlConfig validates a current-version config and loads its companion credentials.
+func ParseControlConfig(data []byte, path string) (*Config, error) {
+	return parseControlConfig(data, func(cfg *Config) error {
+		return loadSecurityConfig(cfg, securityPath(path))
+	})
+}
+
+// ParseControlConfigSnapshot parses the same config and credential bytes used to compute a revision.
+func ParseControlConfigSnapshot(data, security []byte) (*Config, error) {
+	return parseControlConfig(data, func(cfg *Config) error {
+		return mergeSecurityConfig(cfg, security, SecurityConfigFile)
+	})
+}
+
+func parseControlConfig(data []byte, loadSecurity func(*Config) error) (*Config, error) {
+	cfg, err := loadConfig(data)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Version != CurrentVersion {
+		return nil, fmt.Errorf("unsupported config version: %d", cfg.Version)
+	}
+	if err := loadSecurity(cfg); err != nil {
+		return nil, err
+	}
+	if err := InitChannelList(cfg.Channels); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateTurnProfile(); err != nil {
+		return nil, err
+	}
+	if err := cfg.ValidateBudgetWarningRatio(); err != nil {
+		return nil, err
+	}
+	if _, err := normalizeGatewayHostInput(cfg.Gateway.Host); err != nil {
+		return nil, err
+	}
+	return cfg, cfg.ValidateModelList()
+}
+
 func loadConfig(data []byte) (*Config, error) {
 	cfg := DefaultConfig()
 	evolutionModeExplicit := configObjectHasField(data, "evolution", "mode")

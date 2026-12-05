@@ -320,8 +320,8 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	if ts.channel == "pico" && ts.opts.AllowInterimPicoPublish && strings.TrimSpace(pc.tc.ID) != "" {
 		toolCallID := pc.tc.ID
 		pc.outputRelay = newToolOutputStreamRelay(func(text string) {
-			if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-				text = al.cfg.FilterSensitiveData(text)
+			if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+				text = al.GetConfig().FilterSensitiveData(text)
 			}
 			al.publishPicoLiveToolResult(context.Background(), ts, toolCallID, text)
 		}, toolOutputStreamInterval)
@@ -393,7 +393,7 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 			return
 		}
 
-		content = al.cfg.FilterSensitiveData(content)
+		content = al.GetConfig().FilterSensitiveData(content)
 		al.publishPicoToolResult(context.Background(), ts, toolCallID, content)
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
@@ -689,7 +689,7 @@ func (b *toolBatch) checkpoint(i int) bool {
 		select {
 		case result, ok := <-ts.pendingResults:
 			if ok && result != nil && result.ForLLM != "" {
-				content := al.cfg.FilterSensitiveData(result.ForLLM)
+				content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 				msg := subTurnResultPromptMessage(content)
 				b.messages = append(b.messages, msg)
 				if !ts.opts.NoHistory {
@@ -744,8 +744,8 @@ func (b *toolBatch) outboundMediaMessage(refs []string) bus.OutboundMediaMessage
 	parts := make([]bus.MediaPart, 0, len(refs))
 	for _, ref := range refs {
 		part := bus.MediaPart{Ref: ref}
-		if al.mediaStore != nil {
-			if _, meta, err := al.mediaStore.ResolveWithMeta(ref); err == nil {
+		if al.getMediaStore() != nil {
+			if _, meta, err := al.getMediaStore().ResolveWithMeta(ref); err == nil {
 				part.Filename = meta.Filename
 				part.ContentType = meta.ContentType
 				part.Type = inferMediaType(meta.Filename, meta.ContentType)
@@ -813,7 +813,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 			} else {
 				b.handledAttachments = append(
 					b.handledAttachments,
-					buildProviderAttachments(al.mediaStore, hookResult.Media)...,
+					buildProviderAttachments(al.getMediaStore(), hookResult.Media)...,
 				)
 			}
 		} else if al.bus != nil {
@@ -832,19 +832,19 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	b.spillForTurnBudgetIfNeeded(hookResult, toolName)
 
 	contentForLLM := hookResult.ContentForLLM()
-	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-		contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+	if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+		contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 	}
 
 	var toolResultMedia []string
 	if len(hookResult.Media) > 0 && !hookResult.ResponseHandled {
 		hookResult.ArtifactTags = appendArtifactTags(
 			hookResult.ArtifactTags,
-			buildArtifactTags(al.mediaStore, hookResult.Media),
+			buildArtifactTags(al.getMediaStore(), hookResult.Media),
 		)
 		contentForLLM = hookResult.ContentForLLM()
-		if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-			contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+		if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+			contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 		}
 		toolResultMedia = append(toolResultMedia, hookResult.Media...)
 	}
@@ -946,7 +946,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 			} else {
 				b.handledAttachments = append(
 					b.handledAttachments,
-					buildProviderAttachments(al.mediaStore, toolResult.Media)...,
+					buildProviderAttachments(al.getMediaStore(), toolResult.Media)...,
 				)
 			}
 		} else if al.bus != nil {
@@ -958,7 +958,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	if len(toolResult.Media) > 0 && !toolResult.ResponseHandled {
 		toolResult.ArtifactTags = appendArtifactTags(
 			toolResult.ArtifactTags,
-			buildArtifactTags(al.mediaStore, toolResult.Media),
+			buildArtifactTags(al.getMediaStore(), toolResult.Media),
 		)
 	}
 
@@ -979,8 +979,8 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	}
 	contentForLLM := toolResult.ContentForLLM()
 
-	if al.cfg.Tools.IsFilterSensitiveDataEnabled() {
-		contentForLLM = al.cfg.FilterSensitiveData(contentForLLM)
+	if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
+		contentForLLM = al.GetConfig().FilterSensitiveData(contentForLLM)
 	}
 
 	var toolResultMedia []string

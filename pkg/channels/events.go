@@ -3,7 +3,27 @@ package channels
 import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"time"
 )
+
+type ChannelRuntimeStatus struct {
+	State     string    `json:"state"`
+	LastError string    `json:"last_error,omitempty"`
+	UpdatedAt time.Time `json:"updated_at"`
+}
+
+func (m *Manager) RuntimeStatuses() map[string]ChannelRuntimeStatus {
+	statuses := make(map[string]ChannelRuntimeStatus)
+	m.runtimeStatus.Range(func(key, value any) bool {
+		statuses[key.(string)] = value.(ChannelRuntimeStatus)
+		return true
+	})
+	return statuses
+}
+
+func (m *Manager) updateRuntimeStatus(name, state, lastError string) {
+	m.runtimeStatus.Store(name, ChannelRuntimeStatus{State: state, LastError: lastError, UpdatedAt: time.Now()})
+}
 
 func channelTypeForEvent(m *Manager, channelName string) string {
 	if m == nil {
@@ -26,7 +46,21 @@ func (m *Manager) publishChannelEvent(
 	severity runtimeevents.Severity,
 	payload any,
 ) {
-	if m == nil || m.runtimeEvents == nil {
+	if m == nil {
+		return
+	}
+	switch kind {
+	case runtimeevents.KindChannelLifecycleStarted:
+		m.updateRuntimeStatus(channelName, "running", "")
+	case runtimeevents.KindChannelLifecycleInitialized:
+		m.updateRuntimeStatus(channelName, "initialized", "")
+	case runtimeevents.KindChannelLifecycleStopped:
+		m.updateRuntimeStatus(channelName, "stopped", "")
+	case runtimeevents.KindChannelLifecycleStartFailed:
+		status, _ := payload.(ChannelLifecyclePayload)
+		m.updateRuntimeStatus(channelName, "error", status.Error)
+	}
+	if m.runtimeEvents == nil {
 		return
 	}
 	if scope.Channel == "" {

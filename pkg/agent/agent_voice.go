@@ -53,20 +53,20 @@ func (al *AgentLoop) sendVoiceResponseIfEnabled(
 		return
 	}
 	provider := al.currentTTSProvider()
-	if provider == nil || al.mediaStore == nil || al.bus == nil {
+	if provider == nil || al.getMediaStore() == nil || al.bus == nil {
 		logger.WarnCF("voice-tts", "Cannot synthesize response: TTS runtime is not ready", nil)
 		return
 	}
 
 	channel, chatID := opts.Dispatch.Channel(), opts.Dispatch.ChatID()
-	ref, err := tts.SynthesizeAndStore(ctx, provider, al.mediaStore, text, "", channel, chatID)
+	ref, err := tts.SynthesizeAndStore(ctx, provider, al.getMediaStore(), text, "", channel, chatID)
 	if err != nil {
 		logger.WarnCF("voice-tts", "Failed to synthesize response", map[string]any{"error": err.Error()})
 		return
 	}
 
 	part := bus.MediaPart{Ref: ref}
-	if _, meta, resolveErr := al.mediaStore.ResolveWithMeta(ref); resolveErr == nil {
+	if _, meta, resolveErr := al.getMediaStore().ResolveWithMeta(ref); resolveErr == nil {
 		part.Filename = meta.Filename
 		part.ContentType = meta.ContentType
 		part.Type = inferMediaType(meta.Filename, meta.ContentType)
@@ -99,11 +99,11 @@ func (al *AgentLoop) hasAudioInput(msg bus.InboundMessage) bool {
 	if audioAnnotationRe.MatchString(msg.Content) {
 		return true
 	}
-	if al.mediaStore == nil {
+	if al.getMediaStore() == nil {
 		return false
 	}
 	for _, ref := range msg.Media {
-		_, meta, err := al.mediaStore.ResolveWithMeta(ref)
+		_, meta, err := al.getMediaStore().ResolveWithMeta(ref)
 		if err == nil && utils.IsAudioFile(meta.Filename, meta.ContentType) {
 			return true
 		}

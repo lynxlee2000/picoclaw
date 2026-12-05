@@ -18,12 +18,53 @@ const (
 )
 
 type GatewayConfig struct {
-	Host          string `json:"host"                      env:"PICOCLAW_GATEWAY_HOST"`
-	Port          int    `json:"port"                      env:"PICOCLAW_GATEWAY_PORT"`
-	HotReload     bool   `json:"hot_reload"                env:"PICOCLAW_GATEWAY_HOT_RELOAD"`
-	LogLevel      string `json:"log_level,omitempty"       env:"PICOCLAW_LOG_LEVEL"`
-	LogMaxSizeMB  int    `json:"log_max_size_mb,omitempty" env:"PICOCLAW_GATEWAY_LOG_MAX_SIZE_MB"`
-	LogMaxBackups int    `json:"log_max_backups,omitempty" env:"PICOCLAW_GATEWAY_LOG_MAX_BACKUPS"`
+	ControlPlane  ControlPlaneConfig `json:"control_plane"`
+	Host          string             `json:"host"                      env:"PICOCLAW_GATEWAY_HOST"`
+	Port          int                `json:"port"                      env:"PICOCLAW_GATEWAY_PORT"`
+	HotReload     bool               `json:"hot_reload"                env:"PICOCLAW_GATEWAY_HOT_RELOAD"`
+	LogLevel      string             `json:"log_level,omitempty"       env:"PICOCLAW_LOG_LEVEL"`
+	LogMaxSizeMB  int                `json:"log_max_size_mb,omitempty" env:"PICOCLAW_GATEWAY_LOG_MAX_SIZE_MB"`
+	LogMaxBackups int                `json:"log_max_backups,omitempty" env:"PICOCLAW_GATEWAY_LOG_MAX_BACKUPS"`
+}
+
+type ControlPlaneConfig struct {
+	Enabled                   bool  `json:"enabled" env:"PICOCLAW_GATEWAY_CONTROL_PLANE_ENABLED"`
+	AuthRequired              bool  `json:"auth_required" env:"PICOCLAW_GATEWAY_CONTROL_PLANE_AUTH_REQUIRED"`
+	MaxPicoConnections        int   `json:"max_pico_connections,omitempty"`
+	PicoConnectionsPerSession int   `json:"pico_connections_per_session,omitempty"`
+	PicoWriteQueueSize        int   `json:"pico_write_queue_size,omitempty"`
+	MaxEventSubscribers       int   `json:"max_event_subscribers,omitempty"`
+	EventSubscriberQueueSize  int   `json:"event_subscriber_queue_size,omitempty"`
+	EventRingBufferSize       int   `json:"event_ring_buffer_size,omitempty"`
+	WSPingInterval            int   `json:"ws_ping_interval,omitempty"`
+	WSPongTimeout             int   `json:"ws_pong_timeout,omitempty"`
+	WSWriteTimeout            int   `json:"ws_write_timeout,omitempty"`
+	MaxRequestBodyBytes       int64 `json:"max_request_body_bytes,omitempty"`
+	PairingRateLimitPerMin    int   `json:"pairing_rate_limit_per_min,omitempty"`
+}
+
+func (c ControlPlaneConfig) Limits() ControlPlaneConfig {
+	limit := func(value, fallback, maximum int) int {
+		if value <= 0 {
+			return fallback
+		}
+		return min(value, maximum)
+	}
+	c.MaxPicoConnections = limit(c.MaxPicoConnections, 64, 1024)
+	c.PicoConnectionsPerSession = limit(c.PicoConnectionsPerSession, 16, c.MaxPicoConnections)
+	c.PicoWriteQueueSize = limit(c.PicoWriteQueueSize, 128, 1024)
+	c.MaxEventSubscribers = limit(c.MaxEventSubscribers, 32, 256)
+	c.EventSubscriberQueueSize = limit(c.EventSubscriberQueueSize, 256, 1024)
+	c.EventRingBufferSize = limit(c.EventRingBufferSize, 2048, 8192)
+	c.WSPingInterval = limit(c.WSPingInterval, 15, 120)
+	c.WSPongTimeout = limit(c.WSPongTimeout, 10, 120)
+	c.WSWriteTimeout = limit(c.WSWriteTimeout, 10, 120)
+	if c.MaxRequestBodyBytes <= 0 {
+		c.MaxRequestBodyBytes = 1 << 20
+	}
+	c.MaxRequestBodyBytes = min(c.MaxRequestBodyBytes, 16<<20)
+	c.PairingRateLimitPerMin = limit(c.PairingRateLimitPerMin, 10, 120)
+	return c
 }
 
 func canonicalGatewayLogLevel(level logger.LogLevel) string {

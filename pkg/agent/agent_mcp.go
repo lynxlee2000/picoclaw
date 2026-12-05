@@ -132,16 +132,16 @@ func (al *AgentLoop) warnMCPInitFailure(err error) {
 // registry and the workspace used to resolve relative env files. The boolean
 // is false when MCP is disabled or there is nothing to initialize.
 func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) {
-	if !al.cfg.Tools.IsToolEnabled("mcp") {
+	if !al.GetConfig().Tools.IsToolEnabled("mcp") {
 		return config.MCPConfig{}, "", false
 	}
 
-	if al.cfg.Tools.MCP.Servers == nil || len(al.cfg.Tools.MCP.Servers) == 0 {
+	if al.GetConfig().Tools.MCP.Servers == nil || len(al.GetConfig().Tools.MCP.Servers) == 0 {
 		logger.WarnCF("agent", "MCP is enabled but no servers are configured, skipping MCP initialization", nil)
 		return config.MCPConfig{}, "", false
 	}
 
-	mcpCfg := filterMCPConfigServers(al.cfg.Tools.MCP, al.registry.allowedMCPServers())
+	mcpCfg := filterMCPConfigServers(al.GetConfig().Tools.MCP, al.GetRegistry().allowedMCPServers())
 	if mcpCfg.Servers == nil || len(mcpCfg.Servers) == 0 {
 		logger.InfoCF(
 			"agent",
@@ -162,8 +162,8 @@ func (al *AgentLoop) mcpInitializationConfig() (config.MCPConfig, string, bool) 
 		return config.MCPConfig{}, "", false
 	}
 
-	workspacePath := al.cfg.WorkspacePath()
-	if defaultAgent := al.registry.GetDefaultAgent(); defaultAgent != nil && defaultAgent.Workspace != "" {
+	workspacePath := al.GetConfig().WorkspacePath()
+	if defaultAgent := al.GetRegistry().GetDefaultAgent(); defaultAgent != nil && defaultAgent.Workspace != "" {
 		workspacePath = defaultAgent.Workspace
 	}
 	return mcpCfg, workspacePath, true
@@ -272,7 +272,7 @@ func (al *AgentLoop) ensureMCPInitialized(ctx context.Context) error {
 			return
 		}
 
-		al.mcp.setManager(mcpManager, mcpConnectionSignature(al.cfg, mcpCfg, workspacePath))
+		al.mcp.setManager(mcpManager, mcpConnectionSignature(al.GetConfig(), mcpCfg, workspacePath))
 	})
 
 	return al.mcp.getInitErr()
@@ -286,7 +286,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 	servers := mcpManager.GetServers()
 	uniqueTools := 0
 	totalRegistrations := 0
-	agentIDs := al.registry.ListAgentIDs()
+	agentIDs := al.GetRegistry().ListAgentIDs()
 	agentCount := len(agentIDs)
 
 	for serverName, conn := range servers {
@@ -297,12 +297,12 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 		// registration so filtered-out tools never reach an agent.
 		serverTools := filterMCPToolsByConfig(conn.Tools, serverCfg)
 		uniqueTools += len(serverTools)
-		registerAsHidden := serverCfg.EffectiveDeferred(al.cfg.Tools.MCP.Discovery.Enabled)
+		registerAsHidden := serverCfg.EffectiveDeferred(al.GetConfig().Tools.MCP.Discovery.Enabled)
 		registeredToolsByAgent := make(map[string]map[string]struct{}, len(agentIDs))
 
 		for _, tool := range serverTools {
 			for _, agentID := range agentIDs {
-				agent, ok := al.registry.GetAgent(agentID)
+				agent, ok := al.GetRegistry().GetAgent(agentID)
 				if !ok {
 					continue
 				}
@@ -319,7 +319,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 				mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
 				toolName := mcpTool.Name()
 				mcpTool.SetWorkspace(agent.Workspace)
-				mcpTool.SetMaxInlineTextRunes(al.cfg.Tools.MCP.GetMaxInlineTextChars())
+				mcpTool.SetMaxInlineTextRunes(al.GetConfig().Tools.MCP.GetMaxInlineTextChars())
 				mcpTool.SetEventPublisher(al.runtimeEvents)
 				mcpTool.SetParallelSafe(serverCfg.SupportsParallelToolCalls)
 
@@ -346,7 +346,7 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 		}
 
 		for _, agentID := range agentIDs {
-			agent, ok := al.registry.GetAgent(agentID)
+			agent, ok := al.GetRegistry().GetAgent(agentID)
 			if !ok {
 				continue
 			}
@@ -368,9 +368,9 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 		})
 
 	// Initializes Discovery Tools only if enabled by configuration
-	if al.cfg.Tools.MCP.Enabled && al.cfg.Tools.MCP.Discovery.Enabled {
-		useBM25 := al.cfg.Tools.MCP.Discovery.UseBM25
-		useRegex := al.cfg.Tools.MCP.Discovery.UseRegex
+	if al.GetConfig().Tools.MCP.Enabled && al.GetConfig().Tools.MCP.Discovery.Enabled {
+		useBM25 := al.GetConfig().Tools.MCP.Discovery.UseBM25
+		useRegex := al.GetConfig().Tools.MCP.Discovery.UseRegex
 
 		// Fail fast: If discovery is enabled but no search method is turned on
 		if !useBM25 && !useRegex {
@@ -379,12 +379,12 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 			)
 		}
 
-		ttl := al.cfg.Tools.MCP.Discovery.TTL
+		ttl := al.GetConfig().Tools.MCP.Discovery.TTL
 		if ttl <= 0 {
 			ttl = 5 // Default value
 		}
 
-		maxSearchResults := al.cfg.Tools.MCP.Discovery.MaxSearchResults
+		maxSearchResults := al.GetConfig().Tools.MCP.Discovery.MaxSearchResults
 		if maxSearchResults <= 0 {
 			maxSearchResults = 5 // Default value
 		}
@@ -394,11 +394,11 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 		})
 
 		for _, agentID := range agentIDs {
-			agent, ok := al.registry.GetAgent(agentID)
+			agent, ok := al.GetRegistry().GetAgent(agentID)
 			if !ok {
 				continue
 			}
-			if !agentHasDiscoverableMCPServers(al.cfg, agent.MCPServerAllowlist) {
+			if !agentHasDiscoverableMCPServers(al.GetConfig(), agent.MCPServerAllowlist) {
 				continue
 			}
 

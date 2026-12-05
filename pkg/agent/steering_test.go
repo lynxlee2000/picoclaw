@@ -601,13 +601,11 @@ func (p *blockingDirectProvider) Chat(
 	p.mu.Lock()
 	p.calls++
 	call := p.calls
-	firstStarted := p.firstStarted
 	releaseFirst := p.releaseFirst
 	firstResp := p.firstResp
 	finalResp := p.finalResp
 	if call == 1 && p.firstStarted != nil {
 		close(p.firstStarted)
-		p.firstStarted = nil
 	}
 	p.mu.Unlock()
 
@@ -623,7 +621,6 @@ func (p *blockingDirectProvider) Chat(
 	p.mu.Lock()
 	p.secondCallMessages = append([]providers.Message(nil), messages...)
 	p.mu.Unlock()
-	_ = firstStarted
 	return &providers.LLMResponse{Content: finalResp}, nil
 }
 

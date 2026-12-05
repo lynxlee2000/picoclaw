@@ -44,6 +44,14 @@ func loadSecurityConfig(cfg *Config, securityPath string) error {
 		return fmt.Errorf("failed to read security config: %w", err)
 	}
 
+	return mergeSecurityConfig(cfg, data, securityPath)
+}
+
+func mergeSecurityConfig(cfg *Config, data []byte, source string) error {
+	if len(data) == 0 {
+		return nil
+	}
+
 	// Save existing channels and ModelList before unmarshal
 	savedChannels := make(ChannelsConfig, len(cfg.Channels))
 	for name, bc := range cfg.Channels {
@@ -75,7 +83,7 @@ func loadSecurityConfig(cfg *Config, securityPath string) error {
 	// Unmarshal non-channel fields from security.yml
 	// This will resolve encrypted values for model_list, tools, etc.
 	if err := yaml.Unmarshal(data, cfg); err != nil {
-		return fmt.Errorf("failed to parse security config %s: %w", securityPath, err)
+		return fmt.Errorf("failed to parse security config %s: %w", source, err)
 	}
 	if err := applyLegacySkillsSecurityConfig(cfg, data); err != nil {
 		return fmt.Errorf("failed to parse legacy skills security config: %w", err)

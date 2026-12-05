@@ -330,6 +330,7 @@ func DefaultConfig() *Config {
 			},
 		},
 		Gateway: GatewayConfig{
+			ControlPlane:  ControlPlaneConfig{Enabled: true, AuthRequired: true},
 			Host:          "localhost",
 			Port:          18790,
 			HotReload:     false,
@@ -603,9 +604,9 @@ func defaultChannels() ChannelsConfig {
 		},
 		"pico": map[string]any{
 			"settings": map[string]any{
-				"ping_interval":   30,
-				"read_timeout":    60,
-				"max_connections": 100,
+				"ping_interval":   15,
+				"read_timeout":    25,
+				"max_connections": 64,
 				"streaming":       map[string]any{"enabled": true},
 			},
 		},

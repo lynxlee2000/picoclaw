@@ -5,7 +5,6 @@ package api
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -13,10 +12,9 @@ import (
 	"strings"
 	"time"
 
-	"rsc.io/qr"
-
 	"github.com/sipeed/picoclaw/pkg/channels/weixin"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -80,7 +78,7 @@ func (h *Handler) handleStartWeixinFlow(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	dataURI, err := generateQRDataURI(qrResp.QrcodeImgContent)
+	dataURI, err := fileutil.QRCodeDataURI(qrResp.QrcodeImgContent)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to generate QR image: %v", err), http.StatusInternalServerError)
 		return
@@ -248,17 +246,6 @@ func (h *Handler) saveWeixinBinding(token, accountID string) error {
 		})
 	}
 	return nil
-}
-
-// generateQRDataURI encodes content as a QR code PNG and returns a data URI.
-func generateQRDataURI(content string) (string, error) {
-	code, err := qr.Encode(content, qr.L)
-	if err != nil {
-		return "", fmt.Errorf("qr encode: %w", err)
-	}
-	pngBytes := code.PNG()
-	encoded := base64.StdEncoding.EncodeToString(pngBytes)
-	return "data:image/png;base64," + encoded, nil
 }
 
 func newWeixinFlowID() string {

@@ -3,6 +3,7 @@
 package agent
 
 import (
+	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
 	"github.com/sipeed/picoclaw/pkg/audio/asr"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -21,7 +22,15 @@ func (al *AgentLoop) RegisterTool(tool toolshared.Tool) {
 }
 
 func (al *AgentLoop) SetChannelManager(cm *channels.Manager) {
+	al.mu.Lock()
+	defer al.mu.Unlock()
 	al.channelManager = cm
+}
+
+func (al *AgentLoop) getChannelManager() interfaces.ChannelManager {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	return al.channelManager
 }
 
 func (al *AgentLoop) GetRegistry() *AgentRegistry {
@@ -36,8 +45,22 @@ func (al *AgentLoop) GetConfig() *config.Config {
 	return al.cfg
 }
 
+func (al *AgentLoop) configAndRegistry() (*config.Config, *AgentRegistry) {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	return al.cfg, al.registry
+}
+
+func (al *AgentLoop) getMediaStore() media.MediaStore {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	return al.mediaStore
+}
+
 func (al *AgentLoop) SetMediaStore(s media.MediaStore) {
+	al.mu.Lock()
 	al.mediaStore = s
+	al.mu.Unlock()
 
 	// Propagate store to all registered tools that can emit media.
 	registry := al.GetRegistry()
@@ -54,7 +77,15 @@ func (al *AgentLoop) SetMediaStore(s media.MediaStore) {
 }
 
 func (al *AgentLoop) SetTranscriber(t asr.Transcriber) {
+	al.mu.Lock()
+	defer al.mu.Unlock()
 	al.transcriber = t
+}
+
+func (al *AgentLoop) transcriptionRuntime() (asr.Transcriber, media.MediaStore) {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	return al.transcriber, al.mediaStore
 }
 
 func (al *AgentLoop) SetReloadFunc(fn func() error) {

@@ -2,6 +2,7 @@ package pico
 
 import (
 	"context"
+	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -27,6 +28,7 @@ import (
 	mediastore "github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // allSessionsSessionID identifies observer connections that receive
@@ -38,9 +40,8 @@ type picoConn struct {
 	id        string
 	conn      *websocket.Conn
 	sessionID string
-	writeMu   sync.Mutex
+	writer    *wsutil.Conn
 	closed    atomic.Bool
-	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
 
 var allowedInlineImageMIMETypes = map[string]struct{}{
@@ -183,23 +184,19 @@ func outboundMessageIsFinal(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["outbound_kind"]), "final")
 }
 
-// writeJSON sends a JSON message to the connection with write locking.
 func (pc *picoConn) writeJSON(v any) error {
-	if pc.closed.Load() {
+	if pc.closed.Load() || pc.writer == nil {
 		return fmt.Errorf("connection closed")
 	}
-	pc.writeMu.Lock()
-	defer pc.writeMu.Unlock()
-	return pc.conn.WriteJSON(v)
+	return pc.writer.SendJSON(v)
 }
 
 // close closes the connection.
 func (pc *picoConn) close() {
 	if pc.closed.CompareAndSwap(false, true) {
-		if pc.cancel != nil {
-			pc.cancel()
+		if pc.writer != nil {
+			pc.writer.Close()
 		}
-		pc.conn.Close()
 	}
 }
 
@@ -212,6 +209,8 @@ type PicoChannel struct {
 	config             *config.PicoSettings
 	workspace          string
 	upgrader           websocket.Upgrader
+	access             channels.PicoAccess
+	controlLimits      config.ControlPlaneConfig
 	connections        map[string]*picoConn            // connID -> *picoConn
 	sessionConnections map[string]map[string]*picoConn // sessionID -> connID -> *picoConn
 	connsMu            sync.RWMutex
@@ -222,6 +221,7 @@ type PicoChannel struct {
 	// restore the "Working for…" indicator instead of losing it.
 	typingMu        sync.Mutex
 	typingStartedAt map[string]int64
+	messageIDs      messageIDs
 	// broadcastFn lets tests intercept outbound broadcasts. nil → broadcastToSession.
 	broadcastFn func(chatID string, msg PicoMessage) error
 }
@@ -235,7 +235,10 @@ func NewPicoChannel(
 	if cfg.Token.String() == "" {
 		return nil, fmt.Errorf("pico token is required")
 	}
+	return newPicoChannel(bc, cfg, messageBus), nil
+}
 
+func newPicoChannel(bc *config.Channel, cfg *config.PicoSettings, messageBus *bus.MessageBus) *PicoChannel {
 	base := channels.NewBaseChannel("pico", cfg, messageBus, bc.AllowFrom)
 
 	allowOrigins := cfg.AllowOrigins
@@ -270,7 +273,7 @@ func NewPicoChannel(
 		channels.NewToolFeedbackAnimator(ch.EditMessage),
 		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
 	)
-	return ch, nil
+	return ch
 }
 
 // createAndAddConnection checks MaxConnections and registers a connection atomically.
@@ -293,6 +296,18 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		id:        connID,
 		conn:      conn,
 		sessionID: sessionID,
+	}
+	if conn != nil {
+		limits := c.controlLimits.Limits()
+		if !c.IsRunning() || len(c.sessionConnections[sessionID]) >= limits.PicoConnectionsPerSession {
+			return nil, channels.ErrTemporary
+		}
+		ping := time.Duration(c.config.PingInterval) * time.Second
+		if ping <= 0 || c.controlLimits.WSPingInterval > 0 {
+			ping = time.Duration(limits.WSPingInterval) * time.Second
+		}
+		conn.SetReadLimit(24 << 20) // Base64 envelope for a 16 MiB upload.
+		pc.writer = wsutil.NewWithDeadline(conn, limits.PicoWriteQueueSize, ping, c.readTimeout(), time.Duration(limits.WSWriteTimeout)*time.Second)
 	}
 
 	c.connections[pc.id] = pc
@@ -402,6 +417,12 @@ func (c *PicoChannel) Stop(ctx context.Context) error {
 
 // WebhookPath implements channels.WebhookHandler.
 func (c *PicoChannel) WebhookPath() string { return "/pico/" }
+
+func (c *PicoChannel) SetPicoAccess(access channels.PicoAccess) { c.access = access }
+
+func (c *PicoChannel) ApprovalResolved(chatID, token, status string) {
+	_ = c.broadcastToSession(chatID, newMessage(TypeApprovalResolved, map[string]any{"token": token, "status": status}))
+}
 
 // ServeHTTP implements http.Handler for the shared HTTP server.
 func (c *PicoChannel) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -1143,7 +1164,7 @@ func (c *PicoChannel) handleMediaDownload(w http.ResponseWriter, r *http.Request
 		http.Error(w, "channel not running", http.StatusServiceUnavailable)
 		return
 	}
-	if !c.authenticate(r) {
+	if _, _, ok := c.authorize(r); !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
@@ -1242,8 +1263,15 @@ func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage
 	activity := newMessage(TypeSessionActivity, payload)
 	activity.SessionID = sessionID
 
+	encoded, err := json.Marshal(activity)
+	if err != nil {
+		return
+	}
 	for _, pc := range c.sessionConnectionsSnapshot(allSessionsSessionID) {
-		if err := pc.writeJSON(activity); err != nil {
+		if pc.writer == nil {
+			continue
+		}
+		if err := pc.writer.Send(encoded); err != nil {
 			logger.DebugCF("pico", "Write session activity failed", map[string]any{
 				"conn_id": pc.id,
 				"error":   err.Error(),
@@ -1258,9 +1286,16 @@ func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
 	sessionID := strings.TrimPrefix(chatID, "pico:")
 	msg.SessionID = sessionID
 
+	encoded, err := json.Marshal(msg)
+	if err != nil {
+		return err
+	}
 	var sent bool
 	for _, pc := range c.sessionConnectionsSnapshot(sessionID) {
-		if err := pc.writeJSON(msg); err != nil {
+		if pc.writer == nil || pc.closed.Load() {
+			continue
+		}
+		if err := pc.writer.Send(encoded); err != nil {
 			logger.DebugCF("pico", "Write to connection failed", map[string]any{
 				"conn_id": pc.id,
 				"error":   err.Error(),
@@ -1287,16 +1322,16 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Authenticate
-	if !c.authenticate(r) {
+	protocol, attach, ok := c.authorize(r)
+	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
 
 	// Check connection limit
 	maxConns := c.config.MaxConnections
-	if maxConns <= 0 {
-		maxConns = 100
+	if maxConns <= 0 || c.controlLimits.MaxPicoConnections > 0 {
+		maxConns = c.controlLimits.Limits().MaxPicoConnections
 	}
 	if c.currentConnCount() >= maxConns {
 		http.Error(w, "too many connections", http.StatusServiceUnavailable)
@@ -1310,7 +1345,7 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	allSessions := r.URL.Query().Get("all_sessions")
 	if allSessions == "1" || strings.EqualFold(allSessions, "true") {
 		sessionID = allSessionsSessionID
-	} else if sessionID == allSessionsSessionID {
+	} else if sessionID == allSessionsSessionID || len(sessionID) > 256 {
 		http.Error(w, "invalid session_id", http.StatusBadRequest)
 		return
 	} else if sessionID == "" {
@@ -1319,8 +1354,8 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Echo the matched subprotocol back so the browser accepts the upgrade.
 	var responseHeader http.Header
-	if proto := c.matchedSubprotocol(r); proto != "" {
-		responseHeader = http.Header{"Sec-WebSocket-Protocol": {proto}}
+	if protocol != "" {
+		responseHeader = http.Header{"Sec-WebSocket-Protocol": {protocol}}
 	}
 
 	conn, err := c.upgrader.Upgrade(w, r, responseHeader)
@@ -1331,8 +1366,18 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	untrack := func() {}
+	if attach != nil {
+		var valid bool
+		untrack, valid = attach(func() { _ = conn.Close() })
+		if !valid {
+			_ = conn.Close()
+			return
+		}
+	}
 	pc, err := c.createAndAddConnection(conn, sessionID, maxConns)
 	if err != nil {
+		untrack()
 		_ = conn.WriteControl(
 			websocket.CloseMessage,
 			websocket.FormatCloseMessage(websocket.CloseTryAgainLater, "too many connections"),
@@ -1349,7 +1394,17 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	c.sendTypingSnapshot(pc)
 
-	go c.readLoop(pc)
+	go func() {
+		defer untrack()
+		c.readLoop(pc)
+	}()
+}
+
+func (c *PicoChannel) authorize(r *http.Request) (string, func(func()) (func(), bool), bool) {
+	if c.access != nil {
+		return c.access(r, c.config.Token.String(), c.config.AllowTokenQuery)
+	}
+	return c.matchedSubprotocol(r), nil, c.authenticate(r)
 }
 
 // authenticate checks the request for a valid token:
@@ -1365,7 +1420,7 @@ func (c *PicoChannel) authenticate(r *http.Request) bool {
 	// Check Authorization header
 	auth := r.Header.Get("Authorization")
 	if after, ok := strings.CutPrefix(auth, "Bearer "); ok {
-		if after == token {
+		if subtle.ConstantTimeCompare([]byte(after), []byte(token)) == 1 {
 			return true
 		}
 	}
@@ -1377,7 +1432,7 @@ func (c *PicoChannel) authenticate(r *http.Request) bool {
 
 	// Check query parameter only when explicitly allowed
 	if c.config.AllowTokenQuery {
-		if r.URL.Query().Get("token") == token {
+		if subtle.ConstantTimeCompare([]byte(r.URL.Query().Get("token")), []byte(token)) == 1 {
 			return true
 		}
 	}
@@ -1390,11 +1445,23 @@ func (c *PicoChannel) authenticate(r *http.Request) bool {
 func (c *PicoChannel) matchedSubprotocol(r *http.Request) string {
 	token := c.config.Token.String()
 	for _, proto := range websocket.Subprotocols(r) {
-		if after, ok := strings.CutPrefix(proto, "token."); ok && after == token {
+		if after, ok := strings.CutPrefix(proto, "token."); ok && token != "" && subtle.ConstantTimeCompare([]byte(after), []byte(token)) == 1 {
 			return proto
 		}
 	}
 	return ""
+}
+
+func (c *PicoChannel) readTimeout() time.Duration {
+	if c.config.ReadTimeout > 0 && c.controlLimits.WSPingInterval <= 0 && c.controlLimits.WSPongTimeout <= 0 {
+		return time.Duration(c.config.ReadTimeout) * time.Second
+	}
+	limits := c.controlLimits.Limits()
+	ping := limits.WSPingInterval
+	if c.config.PingInterval > 0 && c.controlLimits.WSPingInterval <= 0 {
+		ping = c.config.PingInterval
+	}
+	return time.Duration(ping+limits.WSPongTimeout) * time.Second
 }
 
 // readLoop reads messages from a WebSocket connection.
@@ -1409,23 +1476,7 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 		}
 	}()
 
-	readTimeout := time.Duration(c.config.ReadTimeout) * time.Second
-	if readTimeout <= 0 {
-		readTimeout = 60 * time.Second
-	}
-
-	_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
-	pc.conn.SetPongHandler(func(appData string) error {
-		_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
-		return nil
-	})
-
-	// Start ping ticker
-	pingInterval := time.Duration(c.config.PingInterval) * time.Second
-	if pingInterval <= 0 {
-		pingInterval = 30 * time.Second
-	}
-	go c.pingLoop(pc, pingInterval)
+	readTimeout := c.readTimeout()
 
 	for {
 		select {
@@ -1458,29 +1509,6 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 	}
 }
 
-// pingLoop sends periodic ping frames to keep the connection alive.
-func (c *PicoChannel) pingLoop(pc *picoConn, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-c.ctx.Done():
-			return
-		case <-ticker.C:
-			if pc.closed.Load() {
-				return
-			}
-			pc.writeMu.Lock()
-			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
-			if err != nil {
-				return
-			}
-		}
-	}
-}
-
 // handleMessage processes an inbound Pico Protocol message.
 func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
 	switch msg.Type {
@@ -1508,6 +1536,53 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		return
 	}
 
+	sessionID := msg.SessionID
+	if sessionID == "" {
+		sessionID = pc.sessionID
+	}
+	clientID, _ := msg.Payload[PayloadKeyClientMsgID].(string)
+	explicitID := clientID != ""
+	if !explicitID {
+		clientID = msg.ID
+	}
+	if sessionID == allSessionsSessionID || len(sessionID) > 256 || len(clientID) > 256 {
+		pc.writeJSON(newErrorWithPayload("invalid_message", "invalid session or message ID", map[string]any{"request_id": msg.ID}))
+		return
+	}
+	ack := func(duplicate bool) {
+		frame := newMessage(TypeMessageAck, map[string]any{PayloadKeyClientMsgID: clientID, "deduplicated": duplicate})
+		frame.ID, frame.SessionID = msg.ID, sessionID
+		pc.writeJSON(frame)
+	}
+	if clientID != "" {
+		entry, duplicate := c.messageIDs.reserve(sessionID, clientID)
+		if entry == nil {
+			pc.writeJSON(newErrorWithPayload("busy", "too many outstanding messages", map[string]any{"request_id": msg.ID}))
+			return
+		}
+		if duplicate {
+			select {
+			case <-entry.done:
+				if entry.accepted {
+					ack(true)
+				} else {
+					pc.writeJSON(newErrorWithPayload("delivery_failed", "message was not accepted", map[string]any{"request_id": msg.ID}))
+				}
+			case <-c.ctx.Done():
+			}
+			return
+		}
+		defer c.messageIDs.finish(sessionID, clientID, entry)
+		c.handleNewMessage(pc, msg, sessionID, entry)
+		if explicitID && entry.accepted {
+			ack(false)
+		}
+		return
+	}
+	c.handleNewMessage(pc, msg, sessionID, &messageReceipt{})
+}
+
+func (c *PicoChannel) handleNewMessage(pc *picoConn, msg PicoMessage, sessionID string, receipt *messageReceipt) {
 	content, _ := msg.Payload["content"].(string)
 	media, err := parseInlineImageMedia(msg.Payload)
 	if err != nil {
@@ -1530,11 +1605,6 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 			"request_id": msg.ID,
 		}))
 		return
-	}
-
-	sessionID := msg.SessionID
-	if sessionID == "" {
-		sessionID = pc.sessionID
 	}
 
 	chatID := "pico:" + sessionID
@@ -1612,7 +1682,11 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		Raw:       metadata,
 	}
 
-	c.HandleInboundContext(c.ctx, chatID, content, media, inboundCtx, sender)
+	if err := c.HandleInboundContext(c.ctx, chatID, content, media, inboundCtx, sender); err != nil {
+		pc.writeJSON(newErrorWithPayload("delivery_failed", "message was not accepted", map[string]any{"request_id": msg.ID}))
+		return
+	}
+	receipt.accepted = true
 }
 
 func picoAttachmentsToStore(raw any, mediaURLs []string) ([]any, error) {

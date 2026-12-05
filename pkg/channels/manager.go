@@ -102,6 +102,8 @@ type Manager struct {
 	workers                   map[string]*channelWorker
 	bus                       *bus.MessageBus
 	runtimeEvents             runtimeevents.Bus
+	runtimeStatus             sync.Map
+	picoAccess                PicoAccess
 	config                    atomic.Pointer[config.Config]
 	mediaStore                media.MediaStore
 	dispatchTask              *asyncTask
@@ -109,6 +111,7 @@ type Manager struct {
 	mux                       *dynamicServeMux
 	httpServer                *http.Server
 	httpListeners             []net.Listener
+	lifecycleMu               sync.Mutex
 	mu                        sync.RWMutex
 	placeholders              sync.Map              // "channel:chatID" → placeholderID (string)
 	typingStops               sync.Map              // "channel:chatID" → func()
@@ -1060,12 +1063,16 @@ func (m *Manager) initChannel(typeName, channelName string) {
 	})
 	ch, err := f(channelName, typeName, m.config.Load(), m.bus)
 	if err != nil {
+		m.updateRuntimeStatus(channelName, "error", err.Error())
 		logger.ErrorCF("channels", "Failed to initialize channel", map[string]any{
 			"channel": channelName,
 			"type":    typeName,
 			"error":   err.Error(),
 		})
 	} else {
+		if setter, ok := ch.(interface{ SetPicoAccess(PicoAccess) }); ok {
+			setter.SetPicoAccess(m.picoAccess)
+		}
 		// Inject MediaStore if channel supports it
 		if m.mediaStore != nil {
 			if setter, ok := ch.(mediaStoreSetter); ok {
@@ -1145,7 +1152,7 @@ func (m *Manager) getChannelConfigAndEnabled(channelName string) (*config.Channe
 	case *config.WeixinSettings:
 		return bc, settings.Token.String() != ""
 	case *config.PicoSettings:
-		return bc, settings.Token.String() != ""
+		return bc, m.picoAccess != nil || settings.Token.String() != ""
 	case *config.IRCSettings:
 		return bc, settings.Server != ""
 	case *config.LINESettings:
@@ -1272,6 +1279,8 @@ func (m *Manager) unregisterChannelHTTPHandler(name string, ch Channel) {
 }
 
 func (m *Manager) StartAll(ctx context.Context) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1425,6 +1434,8 @@ func (m *Manager) StartAll(ctx context.Context) error {
 }
 
 func (m *Manager) StopAll(ctx context.Context) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -1636,7 +1647,7 @@ func (m *Manager) sendWithRetry(
 	name string,
 	w *channelWorker,
 	msg bus.OutboundMessage,
-) ([]string, bool) {
+) ([]string, error) {
 	// Rate limit: wait for token
 	if err := w.limiter.Wait(ctx); err != nil {
 		// ctx canceled, shutting down
@@ -1651,13 +1662,13 @@ func (m *Manager) sendWithRetry(
 				Error:            err.Error(),
 			},
 		)
-		return nil, false
+		return nil, err
 	}
 
 	// Pre-send: stop typing and try to edit placeholder
 	if msgIDs, handled := m.preSend(ctx, name, msg, w.ch); handled {
 		m.publishOutboundSent(name, msg, msgIDs)
-		return msgIDs, true
+		return msgIDs, nil
 	}
 
 	var lastErr error
@@ -1666,7 +1677,7 @@ func (m *Manager) sendWithRetry(
 		msgIDs, lastErr = w.ch.Send(ctx, msg)
 		if lastErr == nil {
 			m.publishOutboundSent(name, msg, msgIDs)
-			return msgIDs, true
+			return msgIDs, nil
 		}
 
 		// Permanent failures — don't retry
@@ -1685,7 +1696,7 @@ func (m *Manager) sendWithRetry(
 			case <-time.After(rateLimitBackoff(lastErr)):
 				continue
 			case <-ctx.Done():
-				return nil, false
+				return nil, ctx.Err()
 			}
 		}
 
@@ -1694,7 +1705,7 @@ func (m *Manager) sendWithRetry(
 		select {
 		case <-time.After(backoff):
 		case <-ctx.Done():
-			return nil, false
+			return nil, ctx.Err()
 		}
 	}
 
@@ -1707,7 +1718,7 @@ func (m *Manager) sendWithRetry(
 	})
 	m.publishOutboundFailed(name, msg, lastErr, false)
 
-	return nil, false
+	return nil, lastErr
 }
 
 func dispatchLoop[M any](
@@ -1981,11 +1992,19 @@ func (m *Manager) GetEnabledChannels() []string {
 	return names
 }
 
-// Reload updates the config reference without restarting channels.
-// This is used when channel config hasn't changed but other parts of the config have.
+// Reload replaces channels whose configuration changed and drains their retired workers.
 func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
+	m.lifecycleMu.Lock()
+	defer m.lifecycleMu.Unlock()
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	var retired []*channelWorker
+	defer func() {
+		m.mu.Unlock()
+		for _, w := range retired {
+			<-w.done
+			<-w.mediaDone
+		}
+	}()
 
 	// Save old config so we can revert on error.
 	oldConfig := m.config.Load()
@@ -2005,12 +2024,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		return err
 	}
 
-	deferFuncs := make([]func(), 0, len(removed)+len(added))
 	for _, name := range removed {
-		// Capture the instances being retired before initChannels replaces them
-		// under the same name. A channel whose settings changed appears in both
-		// `removed` and `added`, so the cleanup must release exactly these
-		// instances and leave the replacement channel and its worker untouched.
 		channel := m.channels[name]
 		worker := m.workers[name]
 		logger.InfoCF("channels", "Stopping channel", map[string]any{
@@ -2024,9 +2038,16 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 				})
 			}
 		}
-		deferFuncs = append(deferFuncs, func() {
-			m.retireChannelInstance(name, channel, worker)
-		})
+		if channel != nil && m.mux != nil {
+			m.unregisterChannelHTTPHandler(name, channel)
+		}
+		delete(m.channels, name)
+		delete(m.workers, name)
+		m.runtimeStatus.Delete(name)
+		if worker != nil {
+			worker.shutdown()
+			retired = append(retired, worker)
+		}
 	}
 	// Reuse the manager lifecycle context so workers added during a reload are
 	// canceled by StopAll together with the startup dispatchers. Allocating a
@@ -2098,27 +2119,13 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			runtimeevents.SeverityInfo,
 			ChannelLifecyclePayload{Type: channelType},
 		)
-		deferFuncs = append(deferFuncs, func() {
-			m.RegisterChannel(name, channel)
-		})
+		if m.mux != nil {
+			m.registerChannelHTTPHandler(name, channel)
+		}
 	}
 
 	// Commit config snapshot only on full success.
 	m.channelConfigs = cfg.Channels
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				logger.ErrorCF("channels", "channel registration goroutine panic recovered",
-					map[string]any{
-						"panic": fmt.Sprintf("%v", r),
-						"stack": string(debug.Stack()),
-					})
-			}
-		}()
-		for _, f := range deferFuncs {
-			f()
-		}
-	}()
 	return nil
 }
 
@@ -2192,13 +2199,16 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 			}
 			chunkMsg := msg
 			chunkMsg.Content = chunk
-			m.sendWithRetry(ctx, channelName, w, chunkMsg)
+			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
+				return err
+			}
 		}
 	} else {
 		if len(chunks) == 1 {
 			msg.Content = chunks[0]
 		}
-		m.sendWithRetry(ctx, channelName, w, msg)
+		_, err := m.sendWithRetry(ctx, channelName, w, msg)
+		return err
 	}
 	return nil
 }

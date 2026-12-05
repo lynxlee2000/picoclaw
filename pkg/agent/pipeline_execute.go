@@ -122,7 +122,7 @@ func (p *Pipeline) ExecuteTools(
 		feedback:  newToolFeedbackBatch(al, ts, exec),
 	}
 
-	maxParallel := al.cfg.Agents.Defaults.MaxParallelToolCalls
+	maxParallel := al.GetConfig().Agents.Defaults.MaxParallelToolCalls
 	segments := planToolBatch(ts, normalizedToolCalls, maxParallel)
 
 toolLoop:

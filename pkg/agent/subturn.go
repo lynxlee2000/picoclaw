@@ -50,7 +50,7 @@ var (
 
 // getSubTurnConfig returns the effective SubTurn configuration with defaults applied.
 func (al *AgentLoop) getSubTurnConfig() subTurnRuntimeConfig {
-	cfg := al.cfg.Agents.Defaults.SubTurn
+	cfg := al.GetConfig().Agents.Defaults.SubTurn
 
 	maxDepth := cfg.MaxDepth
 	if maxDepth <= 0 {
@@ -307,14 +307,14 @@ func spawnSubTurn(
 	var baseAgent *AgentInstance
 	if cfg.TargetAgentID != "" {
 		var ok bool
-		baseAgent, ok = al.registry.GetAgent(cfg.TargetAgentID)
+		baseAgent, ok = al.GetRegistry().GetAgent(cfg.TargetAgentID)
 		if !ok {
 			return nil, fmt.Errorf("target agent %q not found in registry", cfg.TargetAgentID)
 		}
 	} else {
 		baseAgent = parentTS.agent
 		if baseAgent == nil {
-			baseAgent = al.registry.GetDefaultAgent()
+			baseAgent = al.GetRegistry().GetDefaultAgent()
 		}
 	}
 	if baseAgent == nil {

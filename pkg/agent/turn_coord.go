@@ -186,7 +186,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 			select {
 			case result, ok := <-ts.pendingResults:
 				if ok && result != nil && result.ForLLM != "" {
-					content := al.cfg.FilterSensitiveData(result.ForLLM)
+					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
 					pendingMessages = append(pendingMessages, msg)
 				}
@@ -197,7 +197,7 @@ func (al *AgentLoop) runTurn(ctx context.Context, ts *turnState, pipeline *Pipel
 
 		// Inject pending steering messages
 		if len(pendingMessages) > 0 {
-			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.mediaStore, mediaOpts, 0)
+			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.getMediaStore(), mediaOpts, 0)
 			totalContentLen := 0
 			for i, pm := range pendingMessages {
 				messages = append(messages, resolvedPending[i])
@@ -433,7 +433,7 @@ func (al *AgentLoop) selectCandidates(
 
 // resolveContextManager selects the ContextManager implementation based on config.
 func (al *AgentLoop) resolveContextManager() ContextManager {
-	name := al.cfg.Agents.Defaults.ContextManager
+	name := al.GetConfig().Agents.Defaults.ContextManager
 	switch name {
 	case "seahorse":
 		cm, err := newSeahorseContextManager(al)

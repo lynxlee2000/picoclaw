@@ -13,13 +13,15 @@ const (
 	TypePing        = "ping"
 
 	// TypeMessageCreate is sent from server to client.
-	TypeMessageCreate   = "message.create"
-	TypeMessageUpdate   = "message.update"
-	TypeMessageDelete   = "message.delete"
-	TypeMediaCreate     = "media.create"
-	TypeTypingStart     = "typing.start"
-	TypeTypingStop      = "typing.stop"
-	TypeSessionActivity = "session.activity"
+	TypeMessageAck       = "message.ack"
+	TypeApprovalResolved = "approval.resolved"
+	TypeMessageCreate    = "message.create"
+	TypeMessageUpdate    = "message.update"
+	TypeMessageDelete    = "message.delete"
+	TypeMediaCreate      = "media.create"
+	TypeTypingStart      = "typing.start"
+	TypeTypingStop       = "typing.stop"
+	TypeSessionActivity  = "session.activity"
 	// TypeSessionCompaction is an ephemeral per-session UI state update. The
 	// payload carries PayloadKeyCompactionPhase as a channels.CompactionState
 	// value ("running", "completed", or "idle").
@@ -31,6 +33,7 @@ const (
 	TypeError        = "error"
 	TypePong         = "pong"
 
+	PayloadKeyClientMsgID = "client_msg_id"
 	PayloadKeyContent     = "content"
 	PayloadKeyThought     = "thought"
 	PayloadKeyKind        = "kind"

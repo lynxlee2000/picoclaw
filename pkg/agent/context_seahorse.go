@@ -47,17 +47,23 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	agent := al.registry.GetDefaultAgent()
 	dbPath := agent.Workspace + "/sessions/seahorse.db"
 
-	// Create CompleteFn from provider
-	target := agent.compactionTarget(al.cfg)
-	// seahorse chooses its own output budget per call, so only thinking applies.
-	extraOpts := map[string]any{}
-	target.applyThinking(extraOpts, agent.ID)
-	completeFn := providerToCompleteFnWithOptions(
-		target.provider,
-		target.model,
-		llmRetryFromConfig(al.cfg),
-		extraOpts,
-	)
+	completeFn := func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, error) {
+		al.activeRequestsInc()
+		defer al.activeRequestsDec()
+		cfg, registry := al.configAndRegistry()
+		instance := registry.GetDefaultAgent()
+		if instance == nil {
+			return "", fmt.Errorf("no default agent available for compaction")
+		}
+		target := instance.compactionTarget(cfg)
+		extraOpts := map[string]any{}
+		target.applyThinking(extraOpts, instance.ID)
+		complete := providerToCompleteFnWithOptions(target.provider, target.model, llmRetryFromConfig(cfg), extraOpts)
+		if complete == nil {
+			return "", fmt.Errorf("no provider available for compaction")
+		}
+		return complete(ctx, prompt, opts)
+	}
 
 	// Create engine
 	engine, err := seahorse.NewEngine(seahorse.Config{
@@ -88,9 +94,7 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	}
 
 	// Register seahorse tools with the agent's tool registry
-	retrieval := mgr.engine.GetRetrieval()
-	al.RegisterTool(seahorse.NewGrepTool(retrieval))
-	al.RegisterTool(seahorse.NewExpandTool(retrieval))
+	mgr.registerTools(al)
 
 	// Bootstrap all existing sessions at startup
 	if agent.Sessions != nil {
@@ -101,6 +105,12 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	}
 
 	return mgr, nil
+}
+
+func (m *seahorseContextManager) registerTools(al *AgentLoop) {
+	retrieval := m.engine.GetRetrieval()
+	al.RegisterTool(seahorse.NewGrepTool(retrieval))
+	al.RegisterTool(seahorse.NewExpandTool(retrieval))
 }
 
 // pruneStores returns the session store of every agent. The seahorse database

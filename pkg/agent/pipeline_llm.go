@@ -42,8 +42,8 @@ func (p *Pipeline) CallLLM(
 	exec.providerToolDefs = filterToolsByTurnProfile(exec.providerToolDefs, ts.profile)
 
 	// Native web search support
-	webSearchEnabled := al.cfg.Tools.IsToolEnabled("web") && turnProfileToolAllowed(ts.profile, "web_search")
-	exec.useNativeSearch = webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+	webSearchEnabled := al.GetConfig().Tools.IsToolEnabled("web") && turnProfileToolAllowed(ts.profile, "web_search")
+	exec.useNativeSearch = webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
 		func() bool {
 			if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
 				return ns.SupportsNativeSearch()
@@ -129,7 +129,7 @@ func (p *Pipeline) CallLLM(
 	// whenever the active provider changes after the request was built.
 	refreshNativeSearch := func() {
 		wasNative := exec.useNativeSearch
-		exec.useNativeSearch = webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+		exec.useNativeSearch = webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
 			func() bool {
 				if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
 					return ns.SupportsNativeSearch()
@@ -263,7 +263,7 @@ func (p *Pipeline) CallLLM(
 			callOpts := shallowCloneLLMOptions(exec.llmOpts)
 			delete(callOpts, "thinking_level")
 			candidateTools := toolDefsForCall
-			candidateNativeSearch := webSearchEnabled && al.cfg.Tools.Web.PreferNative &&
+			candidateNativeSearch := webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
 				func() bool {
 					if ns, ok := candidateProvider.(providers.NativeSearchCapable); ok {
 						return ns.SupportsNativeSearch()
@@ -816,7 +816,7 @@ func (p *Pipeline) CallLLM(
 		// children: let the model react to their results instead of orphaning
 		// them.
 		if (ts.parentTurnState != nil || ts.joinSubTurns) && !exec.gracefulTerminal {
-			if msgs := ts.joinChildren(turnCtx, al.cfg.FilterSensitiveData); len(msgs) > 0 {
+			if msgs := ts.joinChildren(turnCtx, al.GetConfig().FilterSensitiveData); len(msgs) > 0 {
 				cancelConfiguredStreamingLLM(turnCtx, exec)
 				logger.InfoCF("agent", "Joined async children after direct LLM response; continuing turn",
 					map[string]any{

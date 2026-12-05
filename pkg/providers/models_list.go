@@ -55,9 +55,13 @@ func ListUpstreamModels(
 		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
-	body, err := io.ReadAll(resp.Body)
+	const maxResponse = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 	if err != nil {
 		return nil, fmt.Errorf("read response: %w", err)
+	}
+	if len(body) > maxResponse {
+		return nil, fmt.Errorf("model listing exceeds %d bytes", maxResponse)
 	}
 
 	// {"data": [...]} envelope. Distinguish "envelope shape with empty list"

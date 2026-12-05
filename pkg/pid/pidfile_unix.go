@@ -60,7 +60,7 @@ func procStatusTgid(status []byte) (int, bool) {
 }
 
 // isPicoclawProcess reads /proc/<pid>/comm to confirm the process name
-// contains "picoclaw". Returns false when the comm file can be read and
+// contains "picoclaw" or "picobot". Returns false when the comm file can be read and
 // the name does not match (e.g., PID was reused by an unrelated process).
 // Returns true if /proc/<pid>/comm is unreadable so the call site falls
 // back to trusting the liveness check alone.
@@ -69,5 +69,6 @@ func isPicoclawProcess(pid int) bool {
 	if err != nil {
 		return true // cannot verify — trust liveness check
 	}
-	return strings.Contains(strings.TrimSpace(string(data)), "picoclaw")
+	name := strings.ToLower(strings.TrimSpace(string(data)))
+	return strings.Contains(name, "picoclaw") || strings.Contains(name, "picobot")
 }

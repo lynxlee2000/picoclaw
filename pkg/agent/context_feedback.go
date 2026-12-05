@@ -25,7 +25,7 @@ func (al *AgentLoop) notifyContextFeedback(ts *turnState, content string) {
 	if al == nil || al.bus == nil || content == "" {
 		return
 	}
-	if al.cfg == nil || !al.cfg.Agents.Defaults.IsToolFeedbackEnabled() {
+	if al.GetConfig() == nil || !al.GetConfig().Agents.Defaults.IsToolFeedbackEnabled() {
 		return
 	}
 	if ts == nil || ts.agent == nil || ts.channel == "" || ts.opts.SuppressToolFeedback {

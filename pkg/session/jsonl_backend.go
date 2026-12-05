@@ -46,6 +46,12 @@ func NewJSONLBackend(store memory.Store) *JSONLBackend {
 	return &JSONLBackend{store: store}
 }
 
+// JSONLStore exposes the shared store for session administration.
+func (b *JSONLBackend) JSONLStore() *memory.JSONLStore {
+	store, _ := b.store.(*memory.JSONLStore)
+	return store
+}
+
 func (b *JSONLBackend) resolveSessionKey(ctx context.Context, sessionKey string) (string, error) {
 	metaStore, ok := b.store.(metaAwareStore)
 	if !ok {

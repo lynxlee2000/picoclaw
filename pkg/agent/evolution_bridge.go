@@ -34,6 +34,13 @@ type evolutionBridge struct {
 	scheduledWorkspaces map[string]struct{}
 }
 
+func (al *AgentLoop) EvolutionRuntime() *evolution.Runtime {
+	if bridge := al.currentEvolutionBridge(); bridge != nil {
+		return bridge.runtime
+	}
+	return nil
+}
+
 const evolutionDirectDeliveryAttr = "evolution_direct_delivery"
 
 func newEvolutionBridge(

@@ -17,6 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // PicoClientChannel connects to a remote Pico Protocol WebSocket server.
@@ -94,13 +95,20 @@ func (c *PicoClientChannel) dial() error {
 		return err
 	}
 
-	connCtx, connCancel := context.WithCancel(c.ctx)
+	pingInterval := time.Duration(c.config.PingInterval) * time.Second
+	if pingInterval <= 0 {
+		pingInterval = 15 * time.Second
+	}
+	readTimeout := time.Duration(c.config.ReadTimeout) * time.Second
+	if readTimeout <= 0 {
+		readTimeout = pingInterval + 10*time.Second
+	}
 
 	pc := &picoConn{
 		id:        uuid.New().String(),
 		conn:      ws,
 		sessionID: c.config.SessionID,
-		cancel:    connCancel,
+		writer:    wsutil.New(ws, 128, pingInterval, readTimeout),
 	}
 	if pc.sessionID == "" {
 		pc.sessionID = uuid.New().String()
@@ -110,7 +118,7 @@ func (c *PicoClientChannel) dial() error {
 	c.conn = pc
 	c.mu.Unlock()
 
-	go c.readLoop(connCtx, pc)
+	go c.readLoop(pc, readTimeout)
 	return nil
 }
 
@@ -152,28 +160,12 @@ func (c *PicoClientChannel) reconnectLoop() {
 	}
 }
 
-func (c *PicoClientChannel) readLoop(connCtx context.Context, pc *picoConn) {
+func (c *PicoClientChannel) readLoop(pc *picoConn, readTimeout time.Duration) {
 	defer pc.close()
-
-	readTimeout := time.Duration(c.config.ReadTimeout) * time.Second
-	if readTimeout <= 0 {
-		readTimeout = 60 * time.Second
-	}
-
-	_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
-	pc.conn.SetPongHandler(func(string) error {
-		return pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
-	})
-
-	pingInterval := time.Duration(c.config.PingInterval) * time.Second
-	if pingInterval <= 0 {
-		pingInterval = 30 * time.Second
-	}
-	go c.pingLoop(connCtx, pc, pingInterval)
 
 	for {
 		select {
-		case <-connCtx.Done():
+		case <-c.ctx.Done():
 			return
 		default:
 		}
@@ -200,27 +192,6 @@ func (c *PicoClientChannel) readLoop(connCtx context.Context, pc *picoConn) {
 		}
 
 		c.handleInbound(pc, msg)
-	}
-}
-
-func (c *PicoClientChannel) pingLoop(connCtx context.Context, pc *picoConn, interval time.Duration) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-connCtx.Done():
-			return
-		case <-ticker.C:
-			if pc.closed.Load() {
-				return
-			}
-			pc.writeMu.Lock()
-			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
-			if err != nil {
-				return
-			}
-		}
 	}
 }
 

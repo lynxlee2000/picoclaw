@@ -830,6 +830,12 @@ func TestEvolutionBridge_TurnEndUsesPayloadWorkspace(t *testing.T) {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
 
+	t.Cleanup(func() {
+		if err := bridge.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
 	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,
 		Scope: runtimeevents.Scope{
@@ -867,6 +873,12 @@ func TestEvolutionBridge_TurnEndUsesExplicitAttemptTrail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newEvolutionBridge: %v", err)
 	}
+
+	t.Cleanup(func() {
+		if err := bridge.Close(); err != nil {
+			t.Error(err)
+		}
+	})
 
 	err = bridge.OnRuntimeEvent(context.Background(), runtimeevents.Event{
 		Kind: runtimeevents.KindAgentTurnEnd,

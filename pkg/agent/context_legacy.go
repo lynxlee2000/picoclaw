@@ -972,12 +972,12 @@ func (m *legacyContextManager) retryLLMCall(
 	var resp *providers.LLMResponse
 	var err error
 	// The provider wants the model ID, not the model_list alias agent.Model holds.
-	target := agent.compactionTarget(m.al.cfg)
+	target := agent.compactionTarget(m.al.GetConfig())
 	// The caller's cap bounds the stored checkpoint. An auxiliary compaction
 	// model can impose a stricter output limit, but must not raise that cap.
 	targetMaxTokens := maxTokens
-	if m.al.cfg != nil {
-		targetMaxTokens = target.maxTokens(&m.al.cfg.Agents.Defaults, maxTokens)
+	if m.al.GetConfig() != nil {
+		targetMaxTokens = target.maxTokens(&m.al.GetConfig().Agents.Defaults, maxTokens)
 	}
 	if targetMaxTokens > 0 && (maxTokens <= 0 || targetMaxTokens < maxTokens) {
 		maxTokens = targetMaxTokens
@@ -1000,7 +1000,7 @@ func (m *legacyContextManager) retryLLMCall(
 				nil,
 				target.model,
 				opts,
-				llmRetryFromConfig(m.al.cfg),
+				llmRetryFromConfig(m.al.GetConfig()),
 			)
 		}()
 

@@ -44,14 +44,14 @@ func (b *toolFeedbackBatch) publish(
 	toolArgs map[string]any,
 	messages []providers.Message,
 ) {
-	if !shouldPublishToolFeedback(b.al.cfg, b.ts) || b.ts.channel == "pico" {
+	if !shouldPublishToolFeedback(b.al.GetConfig(), b.ts) || b.ts.channel == "pico" {
 		return
 	}
 	if b.compact && b.sent {
 		return
 	}
 
-	maxArgsLen := b.al.cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength()
+	maxArgsLen := b.al.GetConfig().Agents.Defaults.GetToolFeedbackMaxArgsLength()
 	explanation := toolFeedbackExplanationForToolCall(b.exec.response, toolCall, messages)
 	var content string
 	if b.compact {

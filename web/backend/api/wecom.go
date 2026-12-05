@@ -12,6 +12,7 @@ import (
 
 	wecomqr "github.com/sipeed/picoclaw/pkg/channels/wecom"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -69,7 +70,7 @@ func (h *Handler) handleStartWecomFlow(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dataURI, err := generateQRDataURI(session.AuthURL)
+	dataURI, err := fileutil.QRCodeDataURI(session.AuthURL)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("failed to generate QR image: %v", err), http.StatusInternalServerError)
 		return

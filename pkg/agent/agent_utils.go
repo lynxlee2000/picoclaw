@@ -551,6 +551,7 @@ func (al *AgentLoop) waitForActiveRequests(ctx context.Context, timeout time.Dur
 }
 
 func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider providers.StatefulProvider) {
+	al.retiredProviders = append(al.retiredProviders, provider)
 	waitCtx := ctx
 	if waitCtx == nil {
 		waitCtx = context.Background()
@@ -565,9 +566,11 @@ func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider provide
 		} else {
 			logger.WarnCF("agent", "Provider reload grace period expired with in-flight requests still running", fields)
 		}
+		return
 	}
 
-	provider.Close()
+	closeUniqueStatefulProviders(al.retiredProviders...)
+	al.retiredProviders = nil
 }
 
 // makePendingTurnID generates a unique turn ID for placeholder turns.

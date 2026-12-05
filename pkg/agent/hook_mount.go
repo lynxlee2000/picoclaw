@@ -134,7 +134,7 @@ func hookTimeoutFromMS(ms int) time.Duration {
 }
 
 func (al *AgentLoop) ensureHooksInitialized(ctx context.Context) error {
-	if al == nil || al.cfg == nil || al.hooks == nil {
+	if al == nil || al.GetConfig() == nil || al.hooks == nil {
 		return nil
 	}
 
@@ -149,11 +149,11 @@ func (al *AgentLoop) ensureHooksInitialized(ctx context.Context) error {
 }
 
 func (al *AgentLoop) loadConfiguredHooks(ctx context.Context) error {
-	if al == nil || al.cfg == nil {
+	if al == nil || al.GetConfig() == nil {
 		return nil
 	}
 
-	regs, err := al.buildConfiguredHooks(ctx, al.cfg)
+	regs, err := al.buildConfiguredHooks(ctx, al.GetConfig())
 	if err != nil {
 		return err
 	}

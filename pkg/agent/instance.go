@@ -115,6 +115,12 @@ func NewAgentInstance(
 	cfg *config.Config,
 	provider providers.LLMProvider,
 ) *AgentInstance {
+	return newAgentInstance(agentCfg, defaults, cfg, provider, make(map[string]session.SessionStore))
+}
+
+func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaults, cfg *config.Config,
+	provider providers.LLMProvider, stores map[string]session.SessionStore,
+) *AgentInstance {
 	if cfg != nil {
 		// Keep the subprocess isolation runtime aligned with the latest loaded config
 		// before any tools or providers start spawning child processes.
@@ -246,11 +252,17 @@ func NewAgentInstance(
 	}
 
 	sessionsDir := filepath.Join(workspace, "sessions")
-	sessions, err := initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
-	if err != nil {
-		logger.ErrorCF("agent", "Failed to initialize session store",
-			map[string]any{"dir": sessionsDir, "error": err.Error()})
-		panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+	storeKey := sessionStoreKey(workspace)
+	sessions := stores[storeKey]
+	if sessions == nil {
+		var err error
+		sessions, err = initSessionStore(sessionsDir, cfg.Session.DurableWritesEnabled())
+		if err != nil {
+			logger.ErrorCF("agent", "Failed to initialize session store",
+				map[string]any{"dir": sessionsDir, "error": err.Error()})
+			panic(fmt.Sprintf("agent: initialize session store in %s: %v", sessionsDir, err))
+		}
+		stores[storeKey] = sessions
 	}
 
 	mcpDiscoveryActive := agentHasDiscoverableMCPServers(cfg, agentMCPServerAllowlist)
@@ -839,6 +851,16 @@ func closeUnreferencedStatefulProviders(
 // fallback backend: if the store cannot be created or the migration fails,
 // history cannot be persisted safely, so the caller must abort startup instead
 // of running on a partial or legacy store.
+func sessionStoreKey(workspace string) string {
+	if path, err := filepath.EvalSymlinks(workspace); err == nil {
+		workspace = path
+	}
+	if path, err := filepath.Abs(workspace); err == nil {
+		return path
+	}
+	return filepath.Clean(workspace)
+}
+
 func initSessionStore(dir string, durableWrites bool) (session.SessionStore, error) {
 	store, err := memory.NewJSONLStore(dir, memory.WithDurableWrites(durableWrites))
 	if err != nil {

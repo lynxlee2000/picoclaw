@@ -38,6 +38,7 @@ type RuntimeOptions struct {
 type Runtime struct {
 	cfg                 config.EvolutionConfig
 	mu                  sync.Mutex
+	draftMu             sync.Mutex
 	now                 func() time.Time
 	writer              *CaseWriter
 	store               *Store
@@ -220,6 +221,10 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
 	}
+	if !rt.draftMu.TryLock() {
+		return ErrDraftBusy
+	}
+	defer rt.draftMu.Unlock()
 
 	mode := rt.cfg.EffectiveMode()
 	runID := fmt.Sprintf("%d", rt.now().UnixNano())

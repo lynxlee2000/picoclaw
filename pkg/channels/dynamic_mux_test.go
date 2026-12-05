@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestDynamicServeMuxExactMatch(t *testing.T) {
@@ -158,5 +159,24 @@ func TestDynamicServeMuxHandleUsesHandler(t *testing.T) {
 	dm.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/handler", nil))
 	if !called {
 		t.Fatal("handler was not called")
+	}
+}
+
+func TestDynamicServeMuxCanReplaceRouteDuringRequest(t *testing.T) {
+	mux := newDynamicServeMux()
+	entered, release, updated := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	defer close(release)
+	mux.HandleFunc("/long/", func(w http.ResponseWriter, r *http.Request) { close(entered); <-release })
+	go mux.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/long/request", nil))
+	<-entered
+	go func() {
+		mux.Unhandle("/long/")
+		mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+		close(updated)
+	}()
+	select {
+	case <-updated:
+	case <-time.After(time.Second):
+		t.Fatal("an active request blocked the route update")
 	}
 }

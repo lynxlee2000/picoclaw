@@ -8,6 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
+	"github.com/sipeed/picoclaw/pkg/session"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -24,6 +25,18 @@ func NewAgentRegistry(
 	cfg *config.Config,
 	provider providers.LLMProvider,
 ) *AgentRegistry {
+	return newAgentRegistry(cfg, provider, nil)
+}
+
+func newAgentRegistry(cfg *config.Config, provider providers.LLMProvider, previous *AgentRegistry) *AgentRegistry {
+	stores := make(map[string]session.SessionStore)
+	if previous != nil {
+		for _, id := range previous.ListAgentIDs() {
+			if instance, ok := previous.GetAgent(id); ok {
+				stores[sessionStoreKey(instance.Workspace)] = instance.Sessions
+			}
+		}
+	}
 	registry := &AgentRegistry{
 		cfg:      cfg,
 		agents:   make(map[string]*AgentInstance),
@@ -36,14 +49,14 @@ func NewAgentRegistry(
 			ID:      "main",
 			Default: true,
 		}
-		instance := NewAgentInstance(implicitAgent, &cfg.Agents.Defaults, cfg, provider)
+		instance := newAgentInstance(implicitAgent, &cfg.Agents.Defaults, cfg, provider, stores)
 		registry.agents["main"] = instance
 		logger.InfoCF("agent", "Created implicit main agent (no agents.list configured)", nil)
 	} else {
 		for i := range agentConfigs {
 			ac := &agentConfigs[i]
 			id := routing.NormalizeAgentID(ac.ID)
-			instance := NewAgentInstance(ac, &cfg.Agents.Defaults, cfg, provider)
+			instance := newAgentInstance(ac, &cfg.Agents.Defaults, cfg, provider, stores)
 			registry.agents[id] = instance
 			logger.InfoCF("agent", "Registered agent",
 				map[string]any{

@@ -1,10 +1,21 @@
 package events
 
 const (
+	KindControlConfigUpdated         Kind = "control.config.updated"
+	KindControlWorkspaceUpdated      Kind = "control.workspace.file_updated"
+	KindControlSessionUpdated        Kind = "control.session.updated"
+	KindControlSessionDeleted        Kind = "control.session.deleted"
+	KindControlDevicePaired          Kind = "control.device.paired"
+	KindControlDeviceRevoked         Kind = "control.device.revoked"
+	KindControlEvolutionDraftUpdated Kind = "control.evolution.draft_updated"
+	KindControlSkillsUpdated         Kind = "control.skills.updated"
+
 	// KindAgentTurnStart is emitted when an agent turn starts.
 	KindAgentTurnStart Kind = "agent.turn.start"
 	// KindAgentTurnEnd is emitted when an agent turn ends.
-	KindAgentTurnEnd Kind = "agent.turn.end"
+	KindAgentTurnEnd           Kind = "agent.turn.end"
+	KindAgentApprovalRequested Kind = "agent.approval.requested"
+	KindAgentApprovalResolved  Kind = "agent.approval.resolved"
 
 	// KindAgentLLMRequest is emitted before an LLM request.
 	KindAgentLLMRequest Kind = "agent.llm.request"
@@ -106,8 +117,19 @@ const (
 )
 
 var knownKinds = []Kind{
+	KindControlConfigUpdated,
+	KindControlWorkspaceUpdated,
+	KindControlSessionUpdated,
+	KindControlSessionDeleted,
+	KindControlDevicePaired,
+	KindControlDeviceRevoked,
+	KindControlEvolutionDraftUpdated,
+	KindControlSkillsUpdated,
+
 	KindAgentTurnStart,
 	KindAgentTurnEnd,
+	KindAgentApprovalRequested,
+	KindAgentApprovalResolved,
 	KindAgentLLMRequest,
 	KindAgentLLMDelta,
 	KindAgentLLMResponse,

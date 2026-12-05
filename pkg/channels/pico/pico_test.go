@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 func newTestPicoChannel(t *testing.T) *PicoChannel {
@@ -1253,6 +1254,7 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 	sessionConn, sessionMessages, sessionCleanup := newTestPicoWebSocket(t)
 	defer sessionCleanup()
 	sessionPC := &picoConn{id: "session", conn: sessionConn, sessionID: "s-target"}
+	sessionPC.writer = wsutil.New(sessionConn, 128, 15*time.Second, 25*time.Second)
 	ch.sendTypingSnapshot(sessionPC)
 
 	started := mustReceivePicoMessage(t, sessionMessages)
@@ -1269,6 +1271,7 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 	observerConn, observerMessages, observerCleanup := newTestPicoWebSocket(t)
 	defer observerCleanup()
 	observerPC := &picoConn{id: "observer", conn: observerConn, sessionID: allSessionsSessionID}
+	observerPC.writer = wsutil.New(observerConn, 128, 15*time.Second, 25*time.Second)
 	ch.sendTypingSnapshot(observerPC)
 
 	activity := mustReceivePicoMessage(t, observerMessages)
@@ -1393,6 +1396,7 @@ func TestHandleMessageSend_RejectsAllSessionsConnection(t *testing.T) {
 	defer cleanup()
 
 	pc := &picoConn{id: "observer", conn: conn, sessionID: allSessionsSessionID}
+	ch.addConnForTest(pc)
 	ch.handleMessageSend(pc, newMessage(TypeMessageSend, map[string]any{
 		PayloadKeyContent: "hello",
 	}))
@@ -1704,6 +1708,9 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	}
 	if _, exists := c.connections[pc.id]; exists {
 		panic(fmt.Sprintf("duplicate conn id in test: %s", pc.id))
+	}
+	if pc.conn != nil {
+		pc.writer = wsutil.New(pc.conn, 128, 15*time.Second, 25*time.Second)
 	}
 	c.connections[pc.id] = pc
 	bySession, ok := c.sessionConnections[pc.sessionID]

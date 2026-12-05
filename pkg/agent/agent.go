@@ -76,6 +76,8 @@ type AgentLoop struct {
 	// answer when exec cannot classify a command.
 	pendingExecApprovals sync.Map
 	mu                   sync.RWMutex
+	reloadMu             sync.Mutex
+	retiredProviders     []providers.LLMProvider
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
@@ -383,12 +385,12 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 					return
 				}
 
-				if al.mediaStore != nil && m.MediaScope != "" {
+				if store := al.getMediaStore(); store != nil && m.MediaScope != "" {
 					// Release inbound media only after the turn that consumes it
 					// completes. The previous TODO placed this in the dispatch
 					// loop, where it ran before the worker read the files.
 					defer func() {
-						if releaseErr := al.mediaStore.ReleaseAll(m.MediaScope); releaseErr != nil {
+						if releaseErr := store.ReleaseAll(m.MediaScope); releaseErr != nil {
 							logger.WarnCF("agent", "Failed to release media", map[string]any{
 								"scope": m.MediaScope,
 								"error": releaseErr.Error(),
@@ -424,6 +426,8 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.reloadMu.Lock()
+	defer al.reloadMu.Unlock()
 	al.clearSessionModelOverrides()
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
@@ -447,6 +451,8 @@ func (al *AgentLoop) Close() {
 	}
 
 	al.GetRegistry().Close()
+	closeUniqueStatefulProviders(al.retiredProviders...)
+	al.retiredProviders = nil
 	if al.hooks != nil {
 		al.hooks.Close()
 	}
@@ -489,6 +495,8 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	provider providers.LLMProvider,
 	cfg *config.Config,
 ) error {
+	al.reloadMu.Lock()
+	defer al.reloadMu.Unlock()
 	// Validate inputs
 	if provider == nil {
 		return fmt.Errorf("provider cannot be nil")
@@ -515,7 +523,7 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 				registry = nil
 			}
 		}()
-		registry = NewAgentRegistry(cfg, provider)
+		registry = newAgentRegistry(cfg, provider, al.GetRegistry())
 	}()
 	if registry == nil {
 		if err := ctx.Err(); err != nil {
@@ -573,6 +581,9 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
 
 	al.mu.Unlock()
+	if runtimeContext, ok := al.contextManager.(interface{ registerTools(*AgentLoop) }); ok {
+		runtimeContext.registerTools(al)
+	}
 	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
 		logger.WarnCF("agent", "Reload reset session model overrides to the configured model",
 			map[string]any{"sessions": dropped})
@@ -588,7 +599,8 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 		if oldMCPManager != nil {
 			_ = oldMCPManager.CloseWithContext(ctx)
 		}
-		return err
+		// The replacement registry is live. The caller now owns its provider.
+		logger.Warnf("Reload stopped after installing the replacement provider: %v", err)
 	}
 
 	if oldEvolution != nil {
@@ -633,7 +645,9 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	// This prevents blocking readers while closing
 	if oldProvider, ok := extractProvider(oldRegistry); ok {
 		if stateful, ok := oldProvider.(providers.StatefulProvider); ok {
-			al.closeReloadedProvider(ctx, stateful)
+			if fmt.Sprintf("%T:%p", stateful, stateful) != fmt.Sprintf("%T:%p", provider, provider) {
+				al.closeReloadedProvider(ctx, stateful)
+			}
 		}
 	}
 
@@ -682,6 +696,8 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
+	al.activeRequestsInc()
+	defer al.activeRequestsDec()
 	var err error
 	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
 	if err != nil {

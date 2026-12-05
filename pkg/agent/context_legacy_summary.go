@@ -117,8 +117,8 @@ func (m *legacyContextManager) redactSummaryText(text string) string {
 		return text
 	}
 	text = fstools.RedactSecrets(text)
-	if m != nil && m.al != nil && m.al.cfg != nil {
-		text = m.al.cfg.FilterSensitiveData(text)
+	if m != nil && m.al != nil && m.al.GetConfig() != nil {
+		text = m.al.GetConfig().FilterSensitiveData(text)
 	}
 	return text
 }

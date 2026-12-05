@@ -327,9 +327,13 @@ func (s *JSONLStore) repairSessionMeta(key string, meta SessionMeta) (SessionMet
 // Keys are mapped to a fixed pool of shards via FNV hash, so
 // memory usage is O(1) regardless of total session count.
 func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
+	return &s.locks[shardIndex(key)]
+}
+
+func shardIndex(key string) uint32 {
 	h := fnv.New32a()
-	h.Write([]byte(key))
-	return &s.locks[h.Sum32()%numLockShards]
+	h.Write([]byte(sanitizeKey(key)))
+	return h.Sum32() % numLockShards
 }
 
 func (s *JSONLStore) jsonlPath(key string) string {
@@ -639,8 +643,13 @@ func (s *JSONLStore) ResolveSessionKey(_ context.Context, sessionKey string) (st
 
 	// Preserve direct sessions that predate metadata files. This also covers
 	// keys created while the index was being built.
+	lock := s.sessionLock(sessionKey)
+	lock.Lock()
+	defer lock.Unlock()
+	if canonical, ok := s.index.lookup(sessionKey); ok {
+		return canonical, true, nil
+	}
 	if s.sessionExists(sessionKey) {
-		s.index.store(sessionKey, nil)
 		return sessionKey, true, nil
 	}
 
@@ -648,25 +657,19 @@ func (s *JSONLStore) ResolveSessionKey(_ context.Context, sessionKey string) (st
 }
 
 func (s *JSONLStore) lockSessionPair(keyA, keyB string) func() {
-	lockA := s.sessionLock(keyA)
-	lockB := s.sessionLock(keyB)
-	if lockA == lockB {
-		lockA.Lock()
-		return func() { lockA.Unlock() }
+	indexA, indexB := shardIndex(keyA), shardIndex(keyB)
+	if indexA > indexB {
+		indexA, indexB = indexB, indexA
 	}
-	if keyA <= keyB {
-		lockA.Lock()
-		lockB.Lock()
-		return func() {
-			lockB.Unlock()
-			lockA.Unlock()
-		}
+	lockA, lockB := &s.locks[indexA], &s.locks[indexB]
+	lockA.Lock()
+	if lockA == lockB {
+		return lockA.Unlock
 	}
 	lockB.Lock()
-	lockA.Lock()
 	return func() {
-		lockA.Unlock()
 		lockB.Unlock()
+		lockA.Unlock()
 	}
 }
 

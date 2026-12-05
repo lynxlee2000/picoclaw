@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/constants"
+	"github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
@@ -38,6 +40,71 @@ type pendingExecApproval struct {
 	origin   bus.InboundContext
 	decision chan bool
 	expires  time.Time
+	ctx      context.Context
+	item     ExecApproval
+}
+
+type ExecApproval struct {
+	Token      string    `json:"token"`
+	Command    string    `json:"command"`
+	Reason     string    `json:"reason,omitempty"`
+	SessionKey string    `json:"session_key,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at"`
+}
+
+func (al *AgentLoop) ListPendingApprovals() []ExecApproval {
+	items := make([]ExecApproval, 0)
+	al.pendingExecApprovals.Range(func(_, value any) bool {
+		p, ok := value.(*pendingExecApproval)
+		if ok && time.Now().Before(p.expires) && (p.ctx == nil || p.ctx.Err() == nil) {
+			items = append(items, p.item)
+		}
+		return true
+	})
+	return items
+}
+
+func (al *AgentLoop) ResolveExecApproval(token string, approve bool, principal string) bool {
+	if principal != "owner" {
+		return false
+	}
+	value, ok := al.pendingExecApprovals.Load(token)
+	if !ok {
+		return false
+	}
+	p, ok := value.(*pendingExecApproval)
+	return ok && al.answerExecApproval(token, p, approve)
+}
+
+func (al *AgentLoop) answerExecApproval(token string, p *pendingExecApproval, approve bool) bool {
+	if !time.Now().Before(p.expires) || (p.ctx != nil && p.ctx.Err() != nil) {
+		return false
+	}
+	status := "denied"
+	if approve {
+		status = "approved"
+	}
+	return al.finishExecApproval(token, p, status)
+}
+
+func (al *AgentLoop) finishExecApproval(token string, p *pendingExecApproval, status string) bool {
+	if !al.pendingExecApprovals.CompareAndDelete(token, p) {
+		return false
+	}
+	p.decision <- status == "approved"
+	if al.RuntimeEventBus() != nil {
+		al.RuntimeEventBus().PublishNonBlocking(events.Event{Kind: events.KindAgentApprovalResolved,
+			Source: events.Source{Component: "agent"}, Scope: events.Scope{SessionKey: p.item.SessionKey, ChatID: p.origin.ChatID},
+			Payload: map[string]string{"token": token, "status": status}})
+	}
+	if cm := al.getChannelManager(); cm != nil {
+		if ch, ok := cm.GetChannel(p.origin.Channel); ok {
+			if notifier, ok := ch.(interface{ ApprovalResolved(string, string, string) }); ok {
+				notifier.ApprovalResolved(p.origin.ChatID, token, status)
+			}
+		}
+	}
+	return true
 }
 
 // ApprovalTimeout implements approvalTimeoutOverrider: a person needs longer
@@ -118,7 +185,8 @@ func (h *execUnknownCommandApprovalHook) ask(
 			Reason: "unknown command requires approval, but no interactive user is available",
 		}, nil
 	}
-	if al.channelManager == nil {
+	manager := al.getChannelManager()
+	if manager == nil {
 		return ApprovalDecision{
 			Reason: "unknown command requires approval, but no channel is available",
 		}, nil
@@ -144,7 +212,7 @@ func (h *execUnknownCommandApprovalHook) ask(
 		return ApprovalDecision{Approved: true}, nil
 	}
 
-	channel, ok := al.channelManager.GetChannel(origin.Channel)
+	channel, ok := manager.GetChannel(origin.Channel)
 	if !ok || !channel.IsRunning() {
 		return ApprovalDecision{
 			Reason: "unknown command requires approval, but its channel is not running",
@@ -173,9 +241,10 @@ func (h *execUnknownCommandApprovalHook) ask(
 		origin:   origin,
 		decision: make(chan bool, 1),
 		expires:  deadline,
+		ctx:      ctx,
+		item:     ExecApproval{Token: token, Command: display, Reason: reason, SessionKey: req.Meta.SessionKey, ExpiresAt: deadline},
 	}
 	al.pendingExecApprovals.Store(token, pending)
-	defer al.pendingExecApprovals.Delete(token)
 
 	remaining := time.Until(deadline)
 	if remaining < 0 {
@@ -209,8 +278,12 @@ func (h *execUnknownCommandApprovalHook) ask(
 		outboundCtx.Raw[metadataKeyApprovalReason] = reason
 	}
 
+	if al.RuntimeEventBus() != nil {
+		al.RuntimeEventBus().PublishNonBlocking(events.Event{Kind: events.KindAgentApprovalRequested,
+			Source: events.Source{Component: "agent"}, Scope: events.Scope{SessionKey: req.Meta.SessionKey, ChatID: origin.ChatID}, Payload: pending.item})
+	}
 	sendCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	err := al.channelManager.SendMessage(sendCtx, bus.OutboundMessage{
+	err := manager.SendMessage(sendCtx, bus.OutboundMessage{
 		Context:    outboundCtx,
 		AgentID:    req.Meta.AgentID,
 		SessionKey: req.Meta.SessionKey,
@@ -218,6 +291,7 @@ func (h *execUnknownCommandApprovalHook) ask(
 	})
 	cancel()
 	if err != nil {
+		al.finishExecApproval(token, pending, "cancelled")
 		logger.WarnCF("agent", "Failed to deliver unknown-command approval prompt", map[string]any{
 			"agent_id": req.Meta.AgentID,
 			"channel":  origin.Channel,
@@ -225,7 +299,6 @@ func (h *execUnknownCommandApprovalHook) ask(
 		})
 		return ApprovalDecision{Reason: "could not deliver the approval request"}, nil
 	}
-
 	logger.InfoCF("agent", "Unknown-command approval requested", map[string]any{
 		"agent_id": req.Meta.AgentID,
 		"channel":  origin.Channel,
@@ -236,11 +309,12 @@ func (h *execUnknownCommandApprovalHook) ask(
 	case approved := <-pending.decision:
 		return execApprovalDecision(approved), nil
 	case <-ctx.Done():
-		// Prefer a decision that arrived at the deadline over the timeout.
-		select {
-		case approved := <-pending.decision:
-			return execApprovalDecision(approved), nil
-		default:
+		status := "cancelled"
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			status = "expired"
+		}
+		if !al.finishExecApproval(token, pending, status) {
+			return execApprovalDecision(<-pending.decision), nil
 		}
 		al.sendExecApprovalReply(
 			ctx,
@@ -336,9 +410,8 @@ func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundM
 		case !sameExecRequester(origin, incoming):
 			response = "Only the requesting user can answer this approval."
 		default:
-			if _, loaded := al.pendingExecApprovals.LoadAndDelete(token); loaded {
-				approved := action == "approve" || action == "/approve"
-				pending.decision <- approved
+			approved := action == "approve" || action == "/approve"
+			if al.answerExecApproval(token, pending, approved) {
 				response = "Approval response received."
 				logger.InfoCF("agent", "Unknown-command approval answered", map[string]any{
 					"channel":  origin.Channel,
@@ -395,8 +468,8 @@ func (al *AgentLoop) sendExecApprovalReply(ctx context.Context, origin bus.Inbou
 	defer cancel()
 
 	msg := bus.OutboundMessage{Context: origin, Content: content}
-	if al.channelManager != nil {
-		if err := al.channelManager.SendMessage(sendCtx, msg); err == nil {
+	if manager := al.getChannelManager(); manager != nil {
+		if err := manager.SendMessage(sendCtx, msg); err == nil {
 			return
 		}
 	}

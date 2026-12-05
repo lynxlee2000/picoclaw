@@ -33,6 +33,8 @@ var (
 	once          sync.Once
 	mu            sync.RWMutex
 	writers       []io.Writer
+	memBuf        *logRing
+	output        io.Writer
 	consoleWriter zerolog.ConsoleWriter
 )
 
@@ -67,7 +69,8 @@ func init() {
 
 		writers = append(writers, consoleWriter)
 
-		logger = zerolog.New(io.MultiWriter(writers...)).With().Timestamp().Caller().Logger()
+		logger = zerolog.New(logOutput{}).With().Timestamp().Caller().Logger()
+		rebuildOutputLocked()
 	})
 }
 
@@ -113,7 +116,7 @@ func DisableConsole() {
 	mu.Lock()
 	defer mu.Unlock()
 	writers[0] = io.Discard
-	logger = logger.Output(io.MultiWriter(writers...))
+	rebuildOutputLocked()
 }
 
 // RedirectConsole sends console log lines to w instead of stdout. Commands that
@@ -123,7 +126,25 @@ func RedirectConsole(w io.Writer) {
 	defer mu.Unlock()
 	consoleWriter.Out = w
 	writers[0] = consoleWriter
-	logger = logger.Output(io.MultiWriter(writers...))
+	rebuildOutputLocked()
+}
+
+func rebuildOutputLocked() {
+	next := io.MultiWriter(writers...)
+	if memBuf != nil {
+		next = io.MultiWriter(memBuf, next)
+	}
+	output = zerolog.SyncWriter(next)
+	logger = logger.Output(logOutput{})
+}
+
+// Hold the read lock only during output, so field encoders can call logger APIs.
+type logOutput struct{}
+
+func (logOutput) Write(p []byte) (int, error) {
+	mu.RLock()
+	defer mu.RUnlock()
+	return output.Write(p)
 }
 
 func GetLevel() LogLevel {
@@ -192,7 +213,7 @@ func EnableFileLogging(filePath string) error {
 	} else {
 		writers[1] = logFile
 	}
-	logger = logger.Output(io.MultiWriter(writers...))
+	rebuildOutputLocked()
 
 	return nil
 }
@@ -207,7 +228,7 @@ func DisableFileLogging() {
 	}
 	if len(writers) > 1 {
 		writers = writers[:1]
-		logger = logger.Output(io.MultiWriter(writers...))
+		rebuildOutputLocked()
 	}
 }
 
@@ -297,13 +318,16 @@ func getEvent(logger zerolog.Logger, level LogLevel) *zerolog.Event {
 }
 
 func logMessage(level LogLevel, component string, message string, fields map[string]any) {
-	if level < currentLevel {
+	mu.RLock()
+	minLevel, active := currentLevel, logger
+	mu.RUnlock()
+	if level < minLevel {
 		return
 	}
 
 	skip, pkg := getCallerSkip()
 
-	event := getEvent(logger, level)
+	event := getEvent(active, level)
 
 	if component == "" {
 		component = pkg

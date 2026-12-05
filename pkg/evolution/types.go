@@ -39,6 +39,7 @@ const (
 	DraftStatusCandidate   DraftStatus = "candidate"
 	DraftStatusQuarantined DraftStatus = "quarantined"
 	DraftStatusAccepted    DraftStatus = "accepted"
+	DraftStatusDismissed   DraftStatus = "dismissed"
 )
 
 type SkillStatus string

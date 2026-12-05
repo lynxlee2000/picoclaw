@@ -10,11 +10,11 @@ func init() {
 	channels.RegisterSafeFactoryFull(
 		config.ChannelPico,
 		func(cfg *config.Config, bc *config.Channel, c *config.PicoSettings, b *bus.MessageBus) (*PicoChannel, error) {
-			ch, err := NewPicoChannel(bc, c, b)
-			if err != nil {
-				return nil, err
-			}
+			ch := newPicoChannel(bc, c, b)
 			ch.workspace = cfg.WorkspacePath()
+			if cfg.Gateway.ControlPlane.Enabled {
+				ch.controlLimits = cfg.Gateway.ControlPlane
+			}
 			return ch, nil
 		},
 	)

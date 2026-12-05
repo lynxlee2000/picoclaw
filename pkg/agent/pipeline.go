@@ -26,9 +26,11 @@ type Pipeline struct {
 
 // NewPipeline creates a Pipeline from an AgentLoop instance.
 func NewPipeline(al *AgentLoop) *Pipeline {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
 	return &Pipeline{
 		Bus:            al.bus,
-		Cfg:            al.GetConfig(),
+		Cfg:            al.cfg,
 		ContextManager: al.contextManager,
 		Hooks:          al.hooks,
 		Fallback:       al.fallback,
