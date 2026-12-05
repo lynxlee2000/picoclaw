@@ -1,0 +1,21 @@
+{
+  "name": "PicoBot",
+  "slug": "picobot",
+  "identifier": "io.picobot.app",
+  "urlSchemes": ["picobot"],
+  "i18n": {"dir": "locales", "source": "en"},
+  "icon": "resources/icon.png",
+  "ios": {
+    "launchScreen": {"background": "#14294b", "image": "resources/icon.png"},
+    "infoPlist": {
+      "NSLocalNetworkUsageDescription": "PicoBot connects to your personal Gateway.",
+      "NSCameraUsageDescription": "PicoBot uses the camera to pair with your Gateway.",
+      "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}
+    }
+  },
+  "android": {
+    "permissions": ["android.permission.INTERNET", "android.permission.CAMERA"],
+    "adaptiveIcon": {"foreground": "resources/icon.png", "background": "#14294b"},
+    "splash": "#14294b"
+  }
+}

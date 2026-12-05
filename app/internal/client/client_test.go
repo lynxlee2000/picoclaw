@@ -1,0 +1,374 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gorilla/websocket"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+)
+
+func newClient(t *testing.T, endpoint string) *GatewayClient {
+	t.Helper()
+	c, err := New(endpoint, "test-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func waitFor[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case item := <-ch:
+		return item
+	case <-time.After(4 * time.Second):
+		t.Fatal("timed out waiting for server")
+		var zero T
+		return zero
+	}
+}
+
+func TestAPIError(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_ = json.NewEncoder(w).Encode(protocol.APIErrorBody{Error: "bad_gateway_config", Message: "Model name is required."})
+	}))
+	defer srv.Close()
+	_, err := newClient(t, srv.URL).Info(t.Context())
+	var api *APIError
+	if !errors.As(err, &api) || api.Status != 400 || api.Code != "bad_gateway_config" ||
+		api.Message != "Model name is required." || !strings.Contains(err.Error(), api.Message) {
+		t.Fatalf("unexpected API error %#v", err)
+	}
+}
+
+func TestRedirectPolicy(t *testing.T) {
+	var hops atomic.Int32
+	var sameHostAuth, otherHostAuth, returnAuth atomic.Value
+	foreign := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		otherHostAuth.Store(r.Header.Get("Authorization"))
+		http.Redirect(w, r, r.URL.Query().Get("back"), http.StatusFound)
+	}))
+	defer foreign.Close()
+	origin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/info":
+			http.Redirect(w, r, "/same", http.StatusFound)
+		case "/same":
+			sameHostAuth.Store(r.Header.Get("Authorization"))
+			http.Redirect(w, r, foreign.URL+"?back="+url.QueryEscape("http://"+r.Host+"/end"), http.StatusFound)
+		case "/end":
+			returnAuth.Store(r.Header.Get("Authorization"))
+			_, _ = w.Write([]byte(`{"gateway_id":"test"}`))
+		case "/loop":
+			hops.Add(1)
+			http.Redirect(w, r, "/loop", http.StatusFound)
+		}
+	}))
+	defer origin.Close()
+	c := newClient(t, origin.URL)
+	info, err := c.Info(t.Context())
+	if err != nil || info.GatewayID != "test" {
+		t.Fatalf("redirect chain failed: %+v %v", info, err)
+	}
+	if sameHostAuth.Load() != "Bearer test-token" || otherHostAuth.Load() != "" || returnAuth.Load() != "" {
+		t.Fatalf("authorization on hops = %q, %q, %q", sameHostAuth.Load(), otherHostAuth.Load(), returnAuth.Load())
+	}
+	if _, err := c.Request(t.Context(), "GET", "/loop", nil, nil, ""); err == nil || hops.Load() != 4 {
+		t.Fatalf("expected three redirects, got %d requests and %v", hops.Load(), err)
+	}
+
+	var downgradeHits atomic.Int32
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downgradeHits.Add(1)
+	}))
+	defer plain.Close()
+	tls := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, plain.URL, http.StatusFound)
+	}))
+	defer tls.Close()
+	transport := tls.Client()
+	transport.CheckRedirect = checkRedirect
+	res, err := transport.Get(tls.URL)
+	if res != nil {
+		res.Body.Close()
+	}
+	if err == nil || !strings.Contains(err.Error(), "downgrade") || downgradeHits.Load() != 0 {
+		t.Fatalf("expected refused HTTPS downgrade, got %v and %d plain requests", err, downgradeHits.Load())
+	}
+}
+
+func TestMediaSameOrigin(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if (r.URL.Path != "/pico/media/item" && r.URL.Path != "/proxy/pico/media/item") ||
+			r.URL.Query().Get("v") != "a+b" || r.Header.Get("Authorization") != "Bearer test-token" {
+			t.Errorf("unexpected media request %s", r.URL)
+		}
+		_, _ = w.Write([]byte("media"))
+	}))
+	defer srv.Close()
+	c := newClient(t, srv.URL)
+	for _, route := range []string{"/pico/media/item?v=a%2Bb", srv.URL + "/pico/media/item?v=a%2Bb"} {
+		body, err := c.Media(t.Context(), route)
+		if err != nil || string(body) != "media" {
+			t.Fatalf("Media(%s) = %q, %v", route, body, err)
+		}
+	}
+	for _, route := range []string{
+		"https://example.invalid/pico/media/item", "//localhost/pico/media/item", "/pico/media/a%2Fb", "/pico/media/%2e%2e",
+	} {
+		if _, err := c.Media(t.Context(), route); err == nil {
+			t.Errorf("Media(%s) accepted an invalid route", route)
+		}
+	}
+	if requests.Load() != 2 {
+		t.Fatalf("unexpected request count %d", requests.Load())
+	}
+	prefixed := newClient(t, srv.URL+"/proxy")
+	if body, err := prefixed.Media(t.Context(), "/pico/media/item?v=a%2Bb"); err != nil || string(body) != "media" {
+		t.Fatalf("Gateway behind proxy: %q, %v", body, err)
+	}
+}
+
+func TestListModelsDecodesRedactedKeys(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`[{"model_name":"Pico","model":"test/model","api_keys":"[NOT_HERE]","streaming":{"enabled":true}}]`))
+	}))
+	defer srv.Close()
+	models, err := newClient(t, srv.URL).ListModels(t.Context())
+	if err != nil || len(models) != 1 || models[0].ModelName != "Pico" ||
+		models[0].Streaming == nil || !models[0].Streaming.Enabled || len(models[0].APIKeys) != 0 {
+		t.Fatalf("unexpected models %#v, %v", models, err)
+	}
+}
+
+func TestEventStreamReplayAndResync(t *testing.T) {
+	type query struct{ last, epoch string }
+	queries := make(chan query, 8)
+	frames := make(chan protocol.EventFrame, 12)
+	resync := make(chan protocol.EventFrame, 2)
+	subs := make(chan []string, 4)
+	var visits atomic.Int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/events" {
+			t.Errorf("unexpected path %s", r.URL.Path)
+		}
+		n := visits.Add(1)
+		q := r.URL.Query()
+		queries <- query{q.Get("last_seq"), q.Get("epoch")}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		switch n {
+		case 1:
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "hello", Epoch: "old", CurrentSeq: 10})
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "event", Seq: 11})
+		case 2:
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "hello", Epoch: "old", CurrentSeq: 12})
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "event", Seq: 11})
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "event", Seq: 12})
+		case 3:
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "hello", Epoch: "new", CurrentSeq: 2})
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "resync_required", Epoch: "new", CurrentSeq: 2})
+			_ = ws.WriteJSON(protocol.EventFrame{Type: "event", Seq: 3})
+		}
+		for {
+			var f protocol.EventFrame
+			if ws.ReadJSON(&f) != nil {
+				return
+			}
+			if f.Type == "subscribe" {
+				subs <- f.Kinds
+			}
+		}
+	}))
+	defer srv.Close()
+	stream := newClient(t, srv.URL).Events(t.Context(), func(frame protocol.EventFrame) { frames <- frame }, nil,
+		func(frame protocol.EventFrame) { resync <- frame })
+	defer stream.Close()
+	if got := waitFor(t, queries); got != (query{"0", ""}) {
+		t.Fatalf("first query = %+v", got)
+	}
+	waitFor(t, frames)
+	if got := waitFor(t, frames); got.Seq != 11 {
+		t.Fatalf("first event = %+v", got)
+	}
+	if err := stream.Subscribe([]string{"cron.*"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := waitFor(t, subs); len(got) != 1 || got[0] != "cron.*" {
+		t.Fatalf("subscription = %v", got)
+	}
+
+	stream.Reconnect()
+	if got := waitFor(t, queries); got != (query{"11", "old"}) {
+		t.Fatalf("replay query = %+v", got)
+	}
+	waitFor(t, frames)
+	if got := waitFor(t, frames); got.Seq != 12 {
+		t.Fatalf("replayed event = %+v", got)
+	}
+	if got := waitFor(t, subs); len(got) != 1 || got[0] != "cron.*" {
+		t.Fatalf("reconnected subscription = %v", got)
+	}
+
+	stream.Reconnect()
+	if got := waitFor(t, queries); got != (query{"12", "old"}) {
+		t.Fatalf("resync query = %+v", got)
+	}
+	waitFor(t, frames)
+	if got := waitFor(t, resync); got.CurrentSeq != 2 || got.Epoch != "new" {
+		t.Fatalf("resync = %+v", got)
+	}
+	waitFor(t, frames)
+	if got := waitFor(t, frames); got.Seq != 3 {
+		t.Fatalf("event after resync = %+v", got)
+	}
+
+	stream.Reconnect()
+	if got := waitFor(t, queries); got != (query{"3", "new"}) {
+		t.Fatalf("query after resync = %+v", got)
+	}
+}
+
+func TestReconnectCancelsStalledHandshake(t *testing.T) {
+	visits := make(chan struct{}, 8)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		visits <- struct{}{}
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	stream := newClient(t, srv.URL).Events(t.Context(), nil, nil)
+	defer stream.Close()
+	waitFor(t, visits)
+	stream.Reconnect()
+	waitFor(t, visits)
+}
+
+func TestChatStreamRetryDedup(t *testing.T) {
+	received := make(chan protocol.PicoFrame, 8)
+	acks := make(chan protocol.PicoFrame, 8)
+	connections := make(chan int, 8)
+	var visits atomic.Int32
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/pico/ws" || r.URL.Query().Get("session_id") != "session one" {
+			t.Errorf("unexpected WS route %s", r.URL)
+		}
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		n := int(visits.Add(1))
+		connections <- n
+		var frame protocol.PicoFrame
+		for ws.ReadJSON(&frame) == nil {
+			received <- frame
+			if n == 1 {
+				return // server accepted the message but lost the acknowledgment
+			}
+			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{
+				"client_msg_id": frame.Payload["client_msg_id"], "deduplicated": n == 2,
+			}})
+			frame = protocol.PicoFrame{}
+		}
+	}))
+	defer srv.Close()
+	chat := newClient(t, srv.URL).Chat(t.Context(), "session one", func(f protocol.PicoFrame) { acks <- f }, nil)
+	defer chat.Close()
+	waitFor(t, connections)
+	id, err := chat.Send("first", protocol.Attachment{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := waitFor(t, received)
+	chat.Reconnect()
+	waitFor(t, connections)
+	retry := waitFor(t, received)
+	if first.ID != id || retry.ID != id || retry.Payload["client_msg_id"] != id || retry.Payload["content"] != "first" {
+		t.Fatalf("retry did not preserve client ID: %+v, %+v", first, retry)
+	}
+	if frame := waitFor(t, acks); frame.Payload["deduplicated"] != true {
+		t.Fatalf("missing duplicate acknowledgment: %+v", frame)
+	}
+
+	chat.Reconnect()
+	waitFor(t, connections)
+	newID, err := chat.Send("second")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next := waitFor(t, received); next.ID != newID || newID == id {
+		t.Fatalf("acknowledged message was replayed: %+v", next)
+	}
+}
+
+func TestChatQueueIsBoundedAndCloseIsFinal(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	chat := &ChatStream{loop: newSocketLoop(ctx)}
+	for i := range maxPendingMessages {
+		if _, err := chat.Send(fmt.Sprint(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := chat.Send("overflow"); err == nil {
+		t.Fatal("message queue accepted an overflow")
+	}
+	chat.Close()
+	if _, err := chat.Send("after close"); !errors.Is(err, net.ErrClosed) {
+		t.Fatalf("send after close: %v", err)
+	}
+}
+
+func TestMultiGatewayPool(t *testing.T) {
+	var pool MultiGatewayPool
+	entry := func(id string) *Entry {
+		return &Entry{ID: id, Events: &EventStream{loop: newSocketLoop(t.Context())}}
+	}
+	a, replacement, b := entry("a"), entry("a"), entry("b")
+	pool.Upsert("a", a)
+	pool.Upsert("a", a)
+	if a.Events.loop.ctx.Err() != nil || pool.Get("a") != a {
+		t.Fatal("upserting the same entry closed it")
+	}
+	pool.Upsert("a", replacement)
+	pool.Upsert("b", b)
+	if a.Events.loop.ctx.Err() == nil || pool.Get("a") != replacement || len(pool.List()) != 2 {
+		t.Fatal("replacement failed")
+	}
+	pool.ReconnectAll()
+	waitFor(t, replacement.Events.loop.wake)
+	waitFor(t, b.Events.loop.wake)
+	pool.Remove("a")
+	if pool.Get("a") != nil || replacement.Events.loop.ctx.Err() == nil {
+		t.Fatal("remove did not close the entry")
+	}
+	pool.Close()
+	pool.Close()
+	if b.Events.loop.ctx.Err() == nil || len(pool.List()) != 0 {
+		t.Fatal("pool close did not close the remaining entries")
+	}
+	late := entry("late")
+	pool.Upsert("late", late)
+	if late.Events.loop.ctx.Err() == nil || pool.Get("late") != nil {
+		t.Fatal("closed pool accepted a stream")
+	}
+}

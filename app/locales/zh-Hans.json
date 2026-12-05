@@ -1,0 +1,20 @@
+{
+  "@@locale": "zh-Hans",
+  "brand": "PicoBot",
+  "chat": "对话",
+  "feed": "动态",
+  "explore": "探索与能力",
+  "exploreCompact": "探索",
+  "leftTitle": "左侧栏",
+  "leftHint": "左侧插槽 · 待重新设计",
+  "contentHint": "中间内容区插槽 · 待重新设计",
+  "rightTitle": "右侧栏",
+  "rightHint": "右侧插槽 · 待重新设计",
+  "openMenu": "打开侧边栏",
+  "toggleRight": "展开或收起右侧栏",
+  "hideRight": "收起右侧栏",
+  "themeLight": "浅色",
+  "themeDark": "深色",
+  "approvalNotification": "PicoBot 需要审批",
+  "openApp": "打开 PicoBot"
+}

@@ -1,0 +1,20 @@
+{
+  "@@locale": "en",
+  "brand": "PicoBot",
+  "chat": "Chat",
+  "feed": "Feed",
+  "explore": "Explore & Capabilities",
+  "exploreCompact": "Explore",
+  "leftTitle": "Sidebar",
+  "leftHint": "Left region slot — ready to design",
+  "contentHint": "Main content slot — ready to design",
+  "rightTitle": "Right Panel",
+  "rightHint": "Right region slot — ready to design",
+  "openMenu": "Open sidebar",
+  "toggleRight": "Toggle right panel",
+  "hideRight": "Collapse right panel",
+  "themeLight": "Light",
+  "themeDark": "Dark",
+  "approvalNotification": "PicoBot approval requested",
+  "openApp": "Open PicoBot"
+}

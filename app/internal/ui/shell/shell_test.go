@@ -1,0 +1,203 @@
+package shell_test
+
+import (
+	"image/png"
+	"math"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/ui/shell"
+	"github.com/sipeed/picoclaw/app/internal/ui/theme"
+)
+
+func TestSkeletonDesktopAndNarrow(t *testing.T) {
+	state := shell.New()
+	view := func(c *ui.Context) { shell.View(c, state, shell.DefaultSlots(state)) }
+
+	tt := ui.NewTester(view, 1160, 760)
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 66, Bottom: 26})
+	tt.Frame()
+	if tt.FramePending() {
+		t.Fatal("idle desktop skeleton requested extra frames")
+	}
+
+	// Verify desktop left nav buttons are compact icon-only squares (no text nodes for inactive tabs),
+	// accessible by label, aligned in a single slim 52px vertical column, and vertically centered.
+	assertNoTextNode := func(name string) {
+		t.Helper()
+		for _, a := range tt.AccessAll() {
+			if a.Name == name && a.Role != ui.RoleButton {
+				t.Fatalf("unexpected non-button text node %q (role=%v)", name, a.Role)
+			}
+		}
+	}
+	assertNoTextNode("Feed")
+	assertNoTextNode("Explore & Capabilities")
+
+	// Theme and language toggles must not appear in the shell chrome.
+	for _, removed := range []string{"Dark", "Light", "EN", "中文"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, removed); ok {
+			t.Fatalf("unexpected utility button %q still rendered in shell", removed)
+		}
+	}
+
+	chatBtn, ok := tt.AccessByRole(ui.RoleButton, "Chat")
+	if !ok || !chatBtn.Checked {
+		t.Fatalf("missing or unselected Chat rail button: %+v, ok=%v", chatBtn, ok)
+	}
+	feedBtn, ok := tt.AccessByRole(ui.RoleButton, "Feed")
+	if !ok {
+		t.Fatal("missing Feed rail button")
+	}
+	exploreBtn, ok := tt.AccessByRole(ui.RoleButton, "Explore & Capabilities")
+	if !ok {
+		t.Fatal("missing Explore & Capabilities rail button")
+	}
+	for _, b := range []ui.AccessInfo{chatBtn, feedBtn, exploreBtn} {
+		if math.Abs(float64(b.Bounds.W-theme.RailBtnSize)) > 0.5 ||
+			math.Abs(float64(b.Bounds.H-theme.RailBtnSize)) > 0.5 {
+			t.Fatalf("rail button %q not square icon-only %dx%d: %+v", b.Name, theme.RailBtnSize, theme.RailBtnSize, b.Bounds)
+		}
+	}
+	if math.Abs(float64(chatBtn.Bounds.X-feedBtn.Bounds.X)) > 0.5 ||
+		math.Abs(float64(feedBtn.Bounds.X-exploreBtn.Bounds.X)) > 0.5 {
+		t.Fatalf("rail buttons not aligned in a single vertical column: chat=%+v feed=%+v explore=%+v",
+			chatBtn.Bounds, feedBtn.Bounds, exploreBtn.Bounds)
+	}
+	if !(chatBtn.Bounds.Y < feedBtn.Bounds.Y && feedBtn.Bounds.Y < exploreBtn.Bounds.Y) {
+		t.Fatalf("rail buttons not stacked vertically in order: chat=%+v feed=%+v explore=%+v",
+			chatBtn.Bounds, feedBtn.Bounds, exploreBtn.Bounds)
+	}
+	railCenterX := chatBtn.Bounds.X + chatBtn.Bounds.W/2
+	if math.Abs(float64(railCenterX-theme.RailWidth/2)) > 0.5 {
+		t.Fatalf("rail did not stay slim at %dpx: centerX=%.1f", theme.RailWidth, railCenterX)
+	}
+	groupCenterY := (chatBtn.Bounds.Y + exploreBtn.Bounds.Y + exploreBtn.Bounds.H) / 2
+	if math.Abs(float64(groupCenterY-380)) > 2 {
+		t.Fatalf("rail buttons not vertically centered: centerY=%.1f want=380", groupCenterY)
+	}
+	if chatBtn.Bounds.Y <= 26 {
+		t.Fatalf("rail button overlaps macOS traffic lights: %+v", chatBtn.Bounds)
+	}
+
+	// Clicking icon-only rail buttons switches tabs.
+	if err := tt.Click("Feed"); err != nil {
+		t.Fatalf("click Feed rail button: %v", err)
+	}
+	if state.Tab != store.TabFeed {
+		t.Fatalf("state.Tab = %v, want TabFeed", state.Tab)
+	}
+	if !tt.HasText("Feed") {
+		t.Fatal("content slot did not switch to Feed")
+	}
+
+	// Switch locale to zh-Hans and verify localized rail labels and slots.
+	tt.SetLocale("zh-Hans")
+	tt.Frame()
+	for _, want := range []string{"对话", "动态", "探索与能力"} {
+		if _, ok := tt.AccessByRole(ui.RoleButton, want); !ok {
+			t.Fatalf("missing zh-Hans rail button %q", want)
+		}
+	}
+	assertNoTextNode("对话")
+	assertNoTextNode("探索与能力")
+	if !tt.HasText("右侧栏") {
+		t.Fatal("missing zh-Hans right panel")
+	}
+
+	// Windows/Linux titlebar clearance: collapsed right-panel toggle must stay left of bar.Right.
+	tt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138, Bottom: 40})
+	state.RightOpen = false
+	tt.Frame()
+	if tt.HasText("右侧插槽 · 待重新设计") {
+		t.Fatal("collapsed right panel still rendered")
+	}
+	toggleBtn, ok := tt.AccessByRole(ui.RoleButton, "展开或收起右侧栏")
+	if !ok {
+		t.Fatal("missing right-panel expand button when collapsed")
+	}
+	if toggleBtn.Bounds.X+toggleBtn.Bounds.W > 1160-138 {
+		t.Fatalf("right-panel toggle overlaps Windows titlebar buttons: %+v", toggleBtn.Bounds)
+	}
+
+	// Switch to Explore tab and verify minimum desktop/narrow window settles without pending frames.
+	if err := tt.Click("探索与能力"); err != nil {
+		t.Fatalf("click Explore rail button: %v", err)
+	}
+	if state.Tab != store.TabExplore {
+		t.Fatalf("state.Tab = %v, want TabExplore", state.Tab)
+	}
+	state.RightOpen = true
+
+	minT := ui.NewTester(view, 760, 530)
+	minT.Frame()
+	if minT.FramePending() {
+		t.Fatal("minimum window skeleton requested extra frames")
+	}
+
+	// Verify narrow/mobile shell keeps floating 3-tab dock cleanly without removed utility buttons.
+	state.Tab = store.TabChat
+	state.ThemeMode = theme.ModeLight
+	state.DrawerOpen = false
+	mob := ui.NewTester(view, 390, 844)
+	mob.SetLocale("en")
+	mob.Frame()
+	if mob.FramePending() {
+		t.Fatal("idle mobile skeleton requested extra frames")
+	}
+	if _, ok := mob.Find("Explore"); !ok {
+		t.Fatal("mobile dock missing compact Explore tab")
+	}
+	state.DrawerOpen = true
+	mob.Frame()
+	mob.Advance(time.Second)
+	if mob.FramePending() {
+		t.Fatal("settled mobile drawer requested extra frames")
+	}
+	for _, removed := range []string{"Dark", "Light", "EN", "中文"} {
+		if _, ok := mob.AccessByRole(ui.RoleButton, removed); ok {
+			t.Fatalf("unexpected utility button %q still rendered in mobile shell", removed)
+		}
+	}
+}
+
+func TestRenderSkeletonSnapshots(t *testing.T) {
+	dir := os.Getenv("PICOBOT_SNAPSHOT_DIR")
+	if dir == "" {
+		t.Skip("PICOBOT_SNAPSHOT_DIR not set")
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	save := func(name string, width, height int, dark bool, desktop bool) {
+		t.Helper()
+		state := shell.New()
+		if dark {
+			state.ThemeMode = theme.ModeDark
+		} else {
+			state.ThemeMode = theme.ModeLight
+		}
+		tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, shell.DefaultSlots(state)) }, width, height)
+		if desktop {
+			tt.SetTitleBar(ui.TitleBar{Height: 40, Left: 66, Bottom: 26})
+		}
+		tt.SetLocale("zh-Hans")
+		tt.SetDark(dark)
+		tt.Frame()
+		f, err := os.Create(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if err := png.Encode(f, tt.Image()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("skeleton_desktop_light.png", 1160, 760, false, true)
+	save("skeleton_desktop_dark.png", 1160, 760, true, true)
+	save("skeleton_mobile_light.png", 390, 844, false, false)
+}
