@@ -33,6 +33,9 @@ type RuntimeOptions struct {
 	SuccessJudgeFactory func(workspace string) SuccessJudge
 	Applier             *Applier
 	ApplierFactory      func(workspace string) *Applier
+	// MaxLLMCallsPerRun bounds the LLM calls in one cold-path run. Zero
+	// leaves the budget unlimited.
+	MaxLLMCallsPerRun int
 }
 
 type Runtime struct {
@@ -49,6 +52,7 @@ type Runtime struct {
 	successJudgeFactory func(workspace string) SuccessJudge
 	applier             *Applier
 	applierFactory      func(workspace string) *Applier
+	maxLLMCallsPerRun   int
 }
 
 type TurnCaseInput struct {
@@ -90,6 +94,7 @@ func NewRuntime(opts RuntimeOptions) (*Runtime, error) {
 		successJudgeFactory: opts.SuccessJudgeFactory,
 		applier:             opts.Applier,
 		applierFactory:      opts.ApplierFactory,
+		maxLLMCallsPerRun:   opts.MaxLLMCallsPerRun,
 	}, nil
 }
 
@@ -216,11 +221,19 @@ func uniqueTrimmedNames(values []string) []string {
 	return out
 }
 
+// RunColdPathOnceWithFocus runs one cold path with an explicit user focus. The
+// focus prioritizes related task records and is included in the LLM prompts; it
+// does not change which records are eligible.
+func (rt *Runtime) RunColdPathOnceWithFocus(ctx context.Context, workspace, focus string) error {
+	return rt.RunColdPathOnce(WithFocus(ctx, focus), workspace)
+}
+
 func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error {
 	if rt == nil || !rt.cfg.Enabled || workspace == "" {
 		return nil
 	}
 
+	ctx = WithLLMRunBudget(ctx, rt.maxLLMCallsPerRun)
 	mode := rt.cfg.EffectiveMode()
 	runID := fmt.Sprintf("%d", rt.now().UnixNano())
 	if mode == "" || mode == "observe" {
@@ -242,6 +255,9 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 	taskRecords, err := store.LoadTaskRecords()
 	if err != nil {
 		return err
+	}
+	if focus := FocusFromContext(ctx); focus != "" {
+		taskRecords = prioritizeTaskRecordsByFocus(taskRecords, focus)
 	}
 	patternRecords, err := store.LoadPatternRecords()
 	if err != nil {
@@ -383,7 +399,7 @@ func (rt *Runtime) RunColdPathOnce(ctx context.Context, workspace string) error 
 		var normalizationNotes []string
 		evidence := draftEvidenceForRule(rule, taskRecords)
 		draft, normalizationNotes = rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-		review := ReviewDraft(draft)
+		review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 		draft.Status = review.Status
 		draft.ReviewNotes = appendUniqueStrings(draft.ReviewNotes, append(review.ReviewNotes, normalizationNotes...)...)
 		draft.ScanFindings = appendUniqueStrings(draft.ScanFindings, review.Findings...)
@@ -727,7 +743,7 @@ func (rt *Runtime) finalizeDraft(
 	draft.MatchedSkillRefs = collectSkillRefs(matches)
 
 	draft, normalizationNotes := rt.normalizeDraftForWorkspace(workspace, rule, matches, evidence, draft)
-	review := ReviewDraft(draft)
+	review := ReviewDraftWithContext(draft, DraftReviewContext{Rule: rule, Evidence: evidence})
 	draft.Status = review.Status
 	draft.ReviewNotes = append([]string(nil), review.ReviewNotes...)
 	draft.ReviewNotes = append(draft.ReviewNotes, normalizationNotes...)

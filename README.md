@@ -368,7 +368,7 @@ Talk to your PicoClaw through 19+ messaging platforms:
 | **Slack Webhook** | Easy (Incoming Webhook URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#slack_webhook) |
 | **Teams Webhook** | Easy (Power Automate URL) | Outbound-only HTTP | [Guide](docs/guides/chat-apps.md#teams_webhook) |
 
-> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket/SDK mode and does not use the shared HTTP server.
+> All webhook-based channels share a single Gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`). Feishu uses WebSocket long-connection mode and does not use the shared HTTP server.
 
 > Log verbosity is controlled by `gateway.log_level` (default: `warn`). Supported values: `debug`, `info`, `warn`, `error`, `fatal`. It can also be set via `PICOCLAW_LOG_LEVEL`. See [Configuration](docs/guides/configuration.md#gateway-log-level) for details.
 
@@ -505,6 +505,8 @@ Connect PicoClaw to the Agent Social Network by sending a single message via the
 | `picoclaw gateway`        | Start the gateway                    |
 | `picoclaw status`         | Show status                          |
 | `picoclaw usage`          | Show session token usage and cost    |
+| `picoclaw backup`         | Snapshot config, sessions, and skills |
+| `picoclaw restore <file>` | Restore a PicoClaw snapshot           |
 | `picoclaw version`        | Show version info                    |
 | `picoclaw model`          | View or switch the default model     |
 | `picoclaw mcp list`       | List configured MCP servers          |

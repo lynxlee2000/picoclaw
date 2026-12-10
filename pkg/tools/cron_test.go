@@ -3,8 +3,8 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,7 +13,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/cron"
-	"github.com/sipeed/picoclaw/pkg/logger"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -29,6 +28,10 @@ type stubJobExecutor struct {
 	publishedChan   string
 	publishedChatID string
 	publishedKey    string
+	deliverErr      error
+	deliveredChan   string
+	deliveredChatID string
+	deliveredText   string
 }
 
 func (s *stubJobExecutor) ProcessDirectWithChannel(
@@ -42,17 +45,28 @@ func (s *stubJobExecutor) ProcessDirectWithChannel(
 	return s.response, s.err
 }
 
-func (s *stubJobExecutor) PublishResponseIfNeeded(
+func (s *stubJobExecutor) DeliverResponse(
 	_ context.Context,
 	channel, chatID, sessionKey, response string,
-) {
-	if s.alreadySent {
-		return
+) error {
+	if s.alreadySent || response == "" {
+		return nil
 	}
 	s.publishedResp = response
 	s.publishedChan = channel
 	s.publishedChatID = chatID
 	s.publishedKey = sessionKey
+	return s.deliverErr
+}
+
+func (s *stubJobExecutor) DeliverMessage(
+	_ context.Context,
+	channel, chatID, content string,
+) error {
+	s.deliveredChan = channel
+	s.deliveredChatID = chatID
+	s.deliveredText = content
+	return s.deliverErr
 }
 
 func newTestCronToolWithExecutorAndConfig(t *testing.T, executor JobExecutor, cfg *config.Config) *CronTool {
@@ -1520,16 +1534,9 @@ func TestCronTool_ExecuteJobReportsExecGuardDetail(t *testing.T) {
 	}
 }
 
-// TestCronTool_ExecuteJobLogsDroppedOutput pins that a job whose outcome cannot
-// be published still completes, and that the dropped publish is reported
-// instead of vanishing.
-func TestCronTool_ExecuteJobLogsDroppedOutput(t *testing.T) {
-	logPath := filepath.Join(t.TempDir(), "cron.log")
-	if err := logger.EnableFileLogging(logPath); err != nil {
-		t.Fatalf("EnableFileLogging() error: %v", err)
-	}
-	t.Cleanup(logger.DisableFileLogging)
-
+// TestCronTool_ExecuteJobReportsDroppedOutput pins that a command job whose
+// result cannot be published fails with the bus error instead of "ok".
+func TestCronTool_ExecuteJobReportsDroppedOutput(t *testing.T) {
 	tool := newTestCronToolWithConfig(t, config.DefaultConfig())
 	job := &cron.CronJob{}
 	job.Payload.Channel = "cli"
@@ -1539,14 +1546,44 @@ func TestCronTool_ExecuteJobLogsDroppedOutput(t *testing.T) {
 	// A closed bus rejects the publish; the command itself already ran.
 	tool.msgBus.Close()
 
-	mustExecuteJobOK(t, tool, job)
-
-	data, err := os.ReadFile(logPath)
-	if err != nil {
-		t.Fatalf("read log file: %v", err)
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if err == nil || !strings.Contains(err.Error(), "deliver job output to cli:direct") {
+		t.Fatalf("ExecuteJob() = %q, %v; want delivery error", got, err)
 	}
-	if !strings.Contains(string(data), "Failed to publish job output") {
-		t.Fatalf("log does not mention the dropped publish: %s", data)
+}
+
+// TestCronTool_ExecuteJobReportsCommandDeliveryFailure pins that the channel
+// manager's send error, not just a bus hand-off error, reaches the run state.
+func TestCronTool_ExecuteJobReportsCommandDeliveryFailure(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	job := &cron.CronJob{ID: "j-command"}
+	job.Payload.Channel = "telegram"
+	job.Payload.To = "chat-1"
+	job.Payload.Command = "echo hello"
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ExecuteJob() = %q, %v; want wrapped %v", got, err, cause)
+	}
+	if executor.deliveredText == "" {
+		t.Fatal("command output was not handed to the synchronous deliverer")
+	}
+}
+
+// TestCronTool_ExecuteJobReportsAgentDeliveryFailure pins the same for agent
+// jobs: the real delivery error reaches the run state, not "ok".
+func TestCronTool_ExecuteJobReportsAgentDeliveryFailure(t *testing.T) {
+	cause := errors.New("message bus backpressure")
+	executor := &stubJobExecutor{response: "hello", deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+	job := &cron.CronJob{ID: "j1"}
+	job.Payload.Message = "say hello"
+
+	got, err := tool.ExecuteJob(context.Background(), job)
+	if !errors.Is(err, cause) {
+		t.Fatalf("ExecuteJob() = %q, %v; want wrapped %v", got, err, cause)
 	}
 }
 
@@ -1610,6 +1647,37 @@ func TestCronTool_ExecuteJobFailureRecordedInJobState(t *testing.T) {
 	}
 	if !strings.Contains(current.State.LastError, "agent failure") {
 		t.Fatalf("lastError = %q, want mention of agent failure", current.State.LastError)
+	}
+}
+
+func TestCronTool_ExecuteJobDeliveryFailureRecordedInJobState(t *testing.T) {
+	cause := errors.New("channel send failed")
+	executor := &stubJobExecutor{deliverErr: cause}
+	tool := newTestCronToolWithExecutorAndConfig(t, executor, config.DefaultConfig())
+
+	tool.cronService.SetOnJob(func(job *cron.CronJob) (string, error) {
+		return tool.ExecuteJob(context.Background(), job)
+	})
+	if err := tool.cronService.Start(); err != nil {
+		t.Fatalf("Start() error: %v", err)
+	}
+	t.Cleanup(tool.cronService.Stop)
+
+	job := addTestCronJob(t, tool, "delivery-failure", "telegram", "chat-1", "echo hello")
+	if err := tool.cronService.RunJob(job.ID); err != nil {
+		t.Fatalf("RunJob() error: %v", err)
+	}
+	waitCronJobDone(t, tool, job.ID)
+
+	current, ok := tool.cronService.GetJob(job.ID)
+	if !ok {
+		t.Fatal("job disappeared")
+	}
+	if current.State.LastStatus != "error" {
+		t.Fatalf("lastStatus = %q, want error", current.State.LastStatus)
+	}
+	if !strings.Contains(current.State.LastError, cause.Error()) {
+		t.Fatalf("lastError = %q, want mention of %q", current.State.LastError, cause)
 	}
 }
 

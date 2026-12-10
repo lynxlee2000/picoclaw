@@ -65,6 +65,8 @@ func (f *fakeMediaChannel) SendMedia(
 
 type recordingChannelManager struct {
 	dismissed []string
+	sent      []bus.OutboundMessage
+	sendErr   error
 }
 
 func (m *recordingChannelManager) GetChannel(name string) (channels.Channel, bool) {
@@ -78,7 +80,8 @@ func (m *recordingChannelManager) GetEnabledChannels() []string {
 func (m *recordingChannelManager) InvokeTypingStop(channel, chatID string) {}
 
 func (m *recordingChannelManager) SendMessage(ctx context.Context, msg bus.OutboundMessage) error {
-	return nil
+	m.sent = append(m.sent, msg)
+	return m.sendErr
 }
 
 func (m *recordingChannelManager) SendMedia(
@@ -319,6 +322,7 @@ func newTestAgentLoop(
 				ModelName:         "test-model",
 				MaxTokens:         4096,
 				MaxToolIterations: 10,
+				SubTurn:           config.SubTurnConfig{MaxDepth: 3},
 			},
 		},
 	}
@@ -4613,6 +4617,7 @@ type resolvedImagePathVisionProvider struct {
 	models       []string
 	pathTagSeen  []bool
 	mediaSeen    []bool
+	rawMediaSeen []bool
 }
 
 func (p *resolvedImagePathVisionProvider) Chat(
@@ -4627,28 +4632,33 @@ func (p *resolvedImagePathVisionProvider) Chat(
 
 	pathTag := "[image:" + p.expectedPath + "]"
 	hasPathTag := false
-	hasMedia := false
+	hasInlineMedia := false
+	hasRawMedia := false
 	for _, msg := range messages {
 		if strings.Contains(msg.Content, pathTag) {
 			hasPathTag = true
 		}
 		for _, ref := range msg.Media {
-			if strings.TrimSpace(ref) != "" {
-				hasMedia = true
-				break
+			switch {
+			case strings.HasPrefix(ref, "data:image/"):
+				hasInlineMedia = true
+			case strings.HasPrefix(ref, "media://"):
+				hasRawMedia = true
 			}
 		}
 	}
 	p.pathTagSeen = append(p.pathTagSeen, hasPathTag)
-	p.mediaSeen = append(p.mediaSeen, hasMedia)
+	p.mediaSeen = append(p.mediaSeen, hasInlineMedia)
+	p.rawMediaSeen = append(p.rawMediaSeen, hasRawMedia)
 
 	if !hasPathTag {
 		return nil, fmt.Errorf("vision provider expected resolved image path tag %q", pathTag)
 	}
-	if hasMedia {
-		return nil, fmt.Errorf(
-			"vision provider expected resolved attachment turn without raw media refs",
-		)
+	if !hasInlineMedia {
+		return nil, fmt.Errorf("vision provider expected inline image data URL")
+	}
+	if hasRawMedia {
+		return nil, fmt.Errorf("vision provider expected no raw media refs")
 	}
 
 	return &providers.LLMResponse{
@@ -4936,8 +4946,15 @@ func TestAgentLoop_UserAttachmentRoutesToImageModelAfterMediaResolution(t *testi
 			[]bool{true},
 		)
 	}
-	if !slices.Equal(visionProvider.mediaSeen, []bool{false}) {
-		t.Fatalf("visionProvider mediaSeen = %v, want %v", visionProvider.mediaSeen, []bool{false})
+	if !slices.Equal(visionProvider.mediaSeen, []bool{true}) {
+		t.Fatalf("visionProvider mediaSeen = %v, want %v", visionProvider.mediaSeen, []bool{true})
+	}
+	if !slices.Equal(visionProvider.rawMediaSeen, []bool{false}) {
+		t.Fatalf(
+			"visionProvider rawMediaSeen = %v, want %v",
+			visionProvider.rawMediaSeen,
+			[]bool{false},
+		)
 	}
 }
 
@@ -6959,7 +6976,7 @@ func TestRun_PicoToolFeedbackSuppressesDuplicateInterimAssistantContent(t *testi
 	}
 }
 
-func TestResolveMediaRefs_ImageInjectsPathTag(t *testing.T) {
+func TestResolveMediaRefs_CurrentUserImageInlined(t *testing.T) {
 	store := media.NewFileMediaStore()
 	dir := t.TempDir()
 
@@ -6987,13 +7004,54 @@ func TestResolveMediaRefs_ImageInjectsPathTag(t *testing.T) {
 	}
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
-	if len(result[0].Media) != 0 {
-		t.Fatalf("expected 0 media (images use path tags), got %d", len(result[0].Media))
+	if len(result[0].Media) != 1 {
+		t.Fatalf("expected 1 inline image, got %d", len(result[0].Media))
+	}
+	if !strings.HasPrefix(result[0].Media[0], "data:image/png;base64,") {
+		t.Fatalf("expected inline data URL, got %q", result[0].Media[0])
 	}
 	localPath, _, _ := store.ResolveWithMeta(ref)
 	expectedContent := "describe this [image:" + localPath + "]"
 	if result[0].Content != expectedContent {
 		t.Fatalf("expected content %q, got %q", expectedContent, result[0].Content)
+	}
+}
+
+func TestResolveMediaRefs_HistoricalUserImageKeepsPathTagOnly(t *testing.T) {
+	store := media.NewFileMediaStore()
+	dir := t.TempDir()
+
+	pngPath := filepath.Join(dir, "historical.png")
+	pngHeader := []byte{
+		0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A,
+		0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52,
+		0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02,
+		0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xDE,
+	}
+	if err := os.WriteFile(pngPath, pngHeader, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(pngPath, media.MediaMeta{ContentType: "image/png"}, "test")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	messages := []providers.Message{
+		{Role: "user", Content: "[image: photo 1]", Media: []string{ref}},
+		{Role: "assistant", Content: "I see it."},
+		{Role: "user", Content: "what is that icon?"},
+	}
+	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 2)
+
+	if len(result[0].Media) != 0 {
+		t.Fatalf("historical user image should not be inlined, got %d media", len(result[0].Media))
+	}
+	expectedContent := "[image:" + pngPath + "]"
+	if result[0].Content != expectedContent {
+		t.Fatalf("expected historical path tag %q, got %q", expectedContent, result[0].Content)
+	}
+	if len(result[2].Media) != 0 {
+		t.Fatalf("follow-up message should have no media, got %d", len(result[2].Media))
 	}
 }
 
@@ -7362,8 +7420,11 @@ func TestResolveMediaRefs_UsesMetaContentType(t *testing.T) {
 	}
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
-	if len(result[0].Media) != 0 {
-		t.Fatalf("expected 0 media (images use path tags), got %d", len(result[0].Media))
+	if len(result[0].Media) != 1 {
+		t.Fatalf("expected 1 inline image, got %d", len(result[0].Media))
+	}
+	if !strings.HasPrefix(result[0].Media[0], "data:image/jpeg;base64,") {
+		t.Fatalf("expected JPEG data URL, got %q", result[0].Media[0])
 	}
 	localPath, _, _ := store.ResolveWithMeta(ref)
 	expectedContent := "hi [image:" + localPath + "]"
@@ -7593,8 +7654,11 @@ func TestResolveMediaRefs_MixedImageAndFile(t *testing.T) {
 	}
 	result := resolveMediaRefsWithOptions(messages, store, mediaResolveOptions{maxSize: config.DefaultMaxMediaSize}, 0)
 
-	if len(result[0].Media) != 0 {
-		t.Fatalf("expected 0 media (all types use path tags), got %d", len(result[0].Media))
+	if len(result[0].Media) != 1 {
+		t.Fatalf("expected 1 inline image, got %d", len(result[0].Media))
+	}
+	if !strings.HasPrefix(result[0].Media[0], "data:image/png;base64,") {
+		t.Fatalf("expected inline image data URL, got %q", result[0].Media[0])
 	}
 	imgLocalPath, _, _ := store.ResolveWithMeta(imgRef)
 	pdfLocalPath, _, _ := store.ResolveWithMeta(fileRef)
@@ -8183,7 +8247,7 @@ func TestRunWorkerPanicReleasesSessionTurnState(t *testing.T) {
 	}
 }
 
-func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
+func TestAgentLoop_Run_RetainsInboundMediaAfterTurn(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	cfg := &config.Config{
@@ -8197,12 +8261,16 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 		},
 	}
 
-	store := media.NewFileMediaStore()
+	store := media.NewFileMediaStoreWithCleanup(media.MediaCleanerConfig{
+		Enabled:  true,
+		MaxAge:   10 * time.Millisecond,
+		Interval: time.Hour,
+	})
 	mediaPath := filepath.Join(tmpDir, "inbound.png")
 	if err := os.WriteFile(mediaPath, []byte{0x89, 0x50, 0x4E, 0x47}, 0o644); err != nil {
 		t.Fatalf("WriteFile failed: %v", err)
 	}
-	scope := "test:media-release-scope"
+	scope := "test:media-retention-scope"
 	ref, err := store.Store(
 		mediaPath,
 		media.MediaMeta{Filename: "inbound.png", ContentType: "image/png"},
@@ -8241,20 +8309,105 @@ func TestAgentLoop_Run_ReleasesMediaScopeAfterTurn(t *testing.T) {
 		t.Fatalf("PublishInbound failed: %v", err)
 	}
 
-	deadline := time.Now().Add(responseTimeout)
-	for {
-		_, resolveErr := store.Resolve(ref)
-		_, statErr := os.Stat(mediaPath)
-		if resolveErr != nil && os.IsNotExist(statErr) {
-			break
+	select {
+	case outbound := <-msgBus.OutboundChan():
+		if outbound.Content != "ack" {
+			t.Fatalf("outbound content = %q, want %q", outbound.Content, "ack")
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf(
-				"media scope not released after turn: resolveErr=%v statErr=%v",
-				resolveErr,
-				statErr,
-			)
-		}
-		time.Sleep(10 * time.Millisecond)
+	case <-time.After(responseTimeout):
+		t.Fatal("timed out waiting for turn to finish")
+	}
+
+	// The turn must leave the inbound media resolvable for follow-ups.
+	if _, err := store.Resolve(ref); err != nil {
+		t.Fatalf("inbound media ref was released after the turn: %v", err)
+	}
+	if _, err := os.Stat(mediaPath); err != nil {
+		t.Fatalf("inbound media file was deleted after the turn: %v", err)
+	}
+
+	// The TTL cleaner, not the agent turn, owns the eventual cleanup.
+	time.Sleep(20 * time.Millisecond)
+	if removed := store.CleanExpired(); removed != 1 {
+		t.Fatalf("CleanExpired() removed %d entries, want 1", removed)
+	}
+	if _, err := store.Resolve(ref); err == nil {
+		t.Fatal("expired media ref should be unresolvable")
+	}
+	if _, err := os.Stat(mediaPath); !os.IsNotExist(err) {
+		t.Fatalf("expired media file should be deleted, stat err = %v", err)
+	}
+}
+
+func TestDeliverResponse_ReportsClosedBus(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	msgBus.Close()
+
+	ctx := context.Background()
+	if err := al.DeliverResponse(ctx, "pico", "pico:session-1", "session-1", "final reply"); err == nil {
+		t.Fatal("DeliverResponse() error = nil, want bus error")
+	}
+	if err := al.DeliverResponse(ctx, "pico", "pico:session-1", "session-1", ""); err != nil {
+		t.Fatalf("DeliverResponse(empty) error = %v, want nil", err)
+	}
+}
+
+func TestDeliverResponse_UsesChannelManager(t *testing.T) {
+	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
+	defer cleanup()
+
+	cm := &recordingChannelManager{}
+	al.channelManager = cm
+
+	if err := al.DeliverResponse(context.Background(), "telegram", "chat-1", "session-1", "final reply"); err != nil {
+		t.Fatalf("DeliverResponse() error = %v", err)
+	}
+	if len(cm.sent) != 1 {
+		t.Fatalf("channel manager sends = %d, want 1", len(cm.sent))
+	}
+	if cm.sent[0].Content != "final reply" {
+		t.Fatalf("sent content = %q, want final reply", cm.sent[0].Content)
+	}
+	select {
+	case msg := <-msgBus.OutboundChan():
+		t.Fatalf("expected synchronous channel delivery, got bus message %+v", msg)
+	default:
+	}
+}
+
+func TestDeliverResponse_ReportsChannelError(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled // only the agent loop and cleanup matter here
+	defer cleanup()
+
+	cause := errors.New("channel send failed")
+	al.channelManager = &recordingChannelManager{sendErr: cause}
+
+	err := al.DeliverResponse(context.Background(), "telegram", "chat-1", "session-1", "final reply")
+	if !errors.Is(err, cause) {
+		t.Fatalf("DeliverResponse() error = %v, want wrapped %v", err, cause)
+	}
+}
+
+func TestDeliverMessage_UsesChannelManager(t *testing.T) {
+	al, _, _, _, cleanup := newTestAgentLoop(t) //nolint:dogsled // only the agent loop and cleanup matter here
+	defer cleanup()
+
+	cm := &recordingChannelManager{}
+	al.channelManager = cm
+
+	const secret = "sk-or-v1-FAKEFAKEFAKEFAKEFAKE"
+	if err := al.DeliverMessage(context.Background(), "telegram", "chat-1", "command output "+secret); err != nil {
+		t.Fatalf("DeliverMessage() error = %v", err)
+	}
+	if len(cm.sent) != 1 {
+		t.Fatalf("channel manager sends = %d, want 1", len(cm.sent))
+	}
+	if strings.Contains(cm.sent[0].Content, secret) {
+		t.Fatalf("sent content leaked a credential: %q", cm.sent[0].Content)
+	}
+	if !strings.Contains(cm.sent[0].Content, "command output") {
+		t.Fatalf("sent content = %q, want command output", cm.sent[0].Content)
 	}
 }

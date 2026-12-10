@@ -27,6 +27,7 @@ import (
 	mediastore "github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/utils"
+	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // allSessionsSessionID identifies observer connections that receive
@@ -36,9 +37,8 @@ const allSessionsSessionID = "*"
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
 	id        string
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	sessionID string
-	writeMu   sync.Mutex
 	closed    atomic.Bool
 	cancel    context.CancelFunc // cancels per-connection goroutines (e.g. pingLoop)
 }
@@ -114,6 +114,16 @@ func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
 }
 
+func outboundMessageIsApprovalNotice(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindApprovalNotice,
+	)
+}
+
 func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
@@ -171,6 +181,7 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 		!outboundMessageIsThought(msg) &&
 		!outboundMessageIsToolCalls(msg) &&
 		!outboundMessageIsApproval(msg) &&
+		!outboundMessageIsApprovalNotice(msg) &&
 		!outboundMessageIsModelFailover(msg)
 }
 
@@ -188,18 +199,22 @@ func (pc *picoConn) writeJSON(v any) error {
 	if pc.closed.Load() {
 		return fmt.Errorf("connection closed")
 	}
-	pc.writeMu.Lock()
-	defer pc.writeMu.Unlock()
+	if pc.conn == nil {
+		return fmt.Errorf("connection not established")
+	}
 	return pc.conn.WriteJSON(v)
 }
 
 // close closes the connection.
 func (pc *picoConn) close() {
-	if pc.closed.CompareAndSwap(false, true) {
-		if pc.cancel != nil {
-			pc.cancel()
-		}
-		pc.conn.Close()
+	if !pc.closed.CompareAndSwap(false, true) {
+		return
+	}
+	if pc.cancel != nil {
+		pc.cancel()
+	}
+	if pc.conn != nil {
+		_ = pc.conn.Close()
 	}
 }
 
@@ -289,9 +304,15 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		}
 	}
 
+	var wrapped *wsutil.Conn
+	if conn != nil {
+		wrapped = wsutil.New(conn)
+		// Large inline media payloads can take longer than the shared default.
+		wrapped.SetWriteTimeout(0)
+	}
 	pc := &picoConn{
 		id:        connID,
-		conn:      conn,
+		conn:      wrapped,
 		sessionID: sessionID,
 	}
 
@@ -429,6 +450,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isToolCalls := outboundMessageIsToolCalls(msg)
 	isToolResult := outboundMessageIsToolResult(msg)
 	isApproval := outboundMessageIsApproval(msg)
+	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
 	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
@@ -464,6 +486,9 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		if approval := picoApprovalPayload(msg); approval != nil {
 			payload[PayloadKeyApproval] = approval
 		}
+
+	case isApprovalNotice:
+		payload[PayloadKeyKind] = MessageKindApprovalNotice
 
 	case isToolFeedback:
 		payload[PayloadKeyKind] = MessageKindToolFeedback
@@ -1471,9 +1496,7 @@ func (c *PicoChannel) pingLoop(pc *picoConn, interval time.Duration) {
 			if pc.closed.Load() {
 				return
 			}
-			pc.writeMu.Lock()
 			err := pc.conn.WriteMessage(websocket.PingMessage, nil)
-			pc.writeMu.Unlock()
 			if err != nil {
 				return
 			}

@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/constants"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/session"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 	"github.com/sipeed/picoclaw/pkg/utils"
@@ -85,12 +86,20 @@ type publishResponseOptions struct {
 	// surviveCanceledContext detaches the publish from the parent context so
 	// the message is still handed to the bus when the parent is already done.
 	surviveCanceledContext bool
+	// synchronous delivers through the channel manager and waits for the
+	// channel send outcome instead of only handing the message to the bus.
+	synchronous bool
 }
 
 // destinationChatTypes are the chat kinds tried, in order, to map a bare
 // channel+chatID onto its conversation: a sender knows the address but not
 // whether it is a DM or a group.
 var destinationChatTypes = []string{"direct", "group", "channel"}
+
+// deliveryConfirmationTimeout bounds a synchronous channel send, including
+// rate-limit waits and retries. Cron owns the outer job timeout; this is a
+// last-resort bound for a channel that never returns.
+const deliveryConfirmationTimeout = 2 * time.Minute
 
 // RecordDelivered appends a message the user has just seen in channel:chatID
 // to the history of the conversation behind that chat. Without it, text sent
@@ -203,6 +212,46 @@ func (al *AgentLoop) publishFinalResponseForInbound(
 	)
 }
 
+// DeliverResponse is PublishResponseIfNeeded for callers that must know the
+// reply reached the destination, not just the outbound bus (a cron run must
+// not report "ok" when the channel send failed).
+func (al *AgentLoop) DeliverResponse(ctx context.Context, channel, chatID, sessionKey, response string) error {
+	published, err := al.deliverResponse(
+		ctx, nil, channel, chatID, sessionKey, response,
+		al.latestAssistantUsage(ctx, sessionKey, response),
+		publishResponseOptions{synchronous: true},
+	)
+	if published {
+		al.RecordDelivered(ctx, sessionKey, channel, chatID, response)
+	}
+	return err
+}
+
+// DeliverMessage sends a command job result to channel:chat and reports the
+// channel error when the message could not be delivered.
+func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, content string) error {
+	return al.sendOutbound(ctx, bus.OutboundMessage{
+		Channel: channel,
+		ChatID:  chatID,
+		Context: bus.NewOutboundContext(channel, chatID, ""),
+		Content: content,
+	})
+}
+
+// sendOutbound prefers the channel manager's synchronous send path, which
+// reports whether the channel accepted the message. Without a manager it falls
+// back to the bus, where only a hand-off failure can be observed.
+func (al *AgentLoop) sendOutbound(ctx context.Context, msg bus.OutboundMessage) error {
+	msg = bus.NormalizeOutboundMessage(msg)
+	if al.channelManager != nil && msg.Channel != "" && !constants.IsInternalChannel(msg.Channel) {
+		// The bus applies redaction on PublishOutbound; keep the synchronous
+		// path from bypassing that boundary.
+		msg.Content = redact.Content(msg.Content)
+		return al.channelManager.SendMessage(ctx, msg)
+	}
+	return al.bus.PublishOutbound(ctx, msg)
+}
+
 func (al *AgentLoop) publishResponseIfNeeded(
 	ctx context.Context,
 	inbound *bus.InboundContext,
@@ -210,8 +259,31 @@ func (al *AgentLoop) publishResponseIfNeeded(
 	usage *bus.TokenUsage,
 	opts publishResponseOptions,
 ) bool {
+	published, err := al.deliverResponse(ctx, inbound, channel, chatID, sessionKey, response, usage, opts)
+	if err != nil {
+		// A reply that never reached the bus used to vanish without a trace.
+		// Log it so silent turns stay diagnosable.
+		logger.WarnCF("agent", "Failed to publish outbound response", map[string]any{
+			"channel":     channel,
+			"chat_id":     chatID,
+			"content_len": len(response),
+			"error":       err.Error(),
+		})
+	}
+	return published
+}
+
+// deliverResponse reports whether response was handed to the bus; a nil error
+// with false means it was intentionally suppressed.
+func (al *AgentLoop) deliverResponse(
+	ctx context.Context,
+	inbound *bus.InboundContext,
+	channel, chatID, sessionKey, response string,
+	usage *bus.TokenUsage,
+	opts publishResponseOptions,
+) (bool, error) {
 	if response == "" {
-		return false
+		return false, nil
 	}
 
 	alreadySentToSameChat := false
@@ -242,7 +314,7 @@ func (al *AgentLoop) publishResponseIfNeeded(
 			"Skipped outbound (message tool already sent to same chat)",
 			map[string]any{"channel": channel, "chat_id": chatID},
 		)
-		return false
+		return false, nil
 	}
 
 	msg := bus.OutboundMessage{
@@ -264,19 +336,24 @@ func (al *AgentLoop) publishResponseIfNeeded(
 	if opts.surviveCanceledContext {
 		pubCtx = context.WithoutCancel(ctx)
 	}
-	pubCtx, pubCancel := context.WithTimeout(pubCtx, 10*time.Second)
+	var pubCancel context.CancelFunc
+	if opts.synchronous {
+		// A channel send may spend time in rate limiting and retries. The
+		// caller (cron) bounds the whole run; this is only a safety net.
+		pubCtx, pubCancel = context.WithTimeout(pubCtx, deliveryConfirmationTimeout)
+	} else {
+		pubCtx, pubCancel = context.WithTimeout(pubCtx, 10*time.Second)
+	}
 	defer pubCancel()
 
-	if err := al.bus.PublishOutbound(pubCtx, msg); err != nil {
-		// A reply that never reached the bus used to vanish without a trace.
-		// Log it so silent turns stay diagnosable.
-		logger.WarnCF("agent", "Failed to publish outbound response", map[string]any{
-			"channel":     channel,
-			"chat_id":     chatID,
-			"content_len": len(response),
-			"error":       err.Error(),
-		})
-		return false
+	var err error
+	if opts.synchronous {
+		err = al.sendOutbound(pubCtx, msg)
+	} else {
+		err = al.bus.PublishOutbound(pubCtx, msg)
+	}
+	if err != nil {
+		return false, err
 	}
 	logger.InfoCF("agent", "Published outbound response",
 		map[string]any{
@@ -284,7 +361,7 @@ func (al *AgentLoop) publishResponseIfNeeded(
 			"chat_id":     chatID,
 			"content_len": len(response),
 		})
-	return true
+	return true, nil
 }
 
 // latestAssistantUsage returns the usage attached to the persisted assistant
