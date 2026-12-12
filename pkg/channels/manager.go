@@ -29,6 +29,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/health"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
+	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -149,6 +150,14 @@ type ChannelOutboundPayload struct {
 	ReplyToMessageID string   `json:"reply_to_message_id,omitempty"`
 	Error            string   `json:"error,omitempty"`
 	Retries          int      `json:"retries,omitempty"`
+}
+
+// ChannelInboundRateLimitPayload describes a message dropped by the per-sender
+// inbound rate limiter.
+type ChannelInboundRateLimitPayload struct {
+	SenderID          string `json:"sender_id,omitempty"`
+	MessagesPerMinute int    `json:"messages_per_minute,omitempty"`
+	Burst             int    `json:"burst,omitempty"`
 }
 
 type toolFeedbackMessageTracker interface {
@@ -809,7 +818,7 @@ type splitMarkerStreamer struct {
 func (s *splitMarkerStreamer) Update(ctx context.Context, content string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content)
+	return s.updateLocked(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) Finalize(ctx context.Context, content string) error {
@@ -819,6 +828,7 @@ func (s *splitMarkerStreamer) Finalize(ctx context.Context, content string) erro
 func (s *splitMarkerStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	content = redact.Content(content)
 	if err := s.finalizeLocked(ctx, content, usage); err != nil {
 		return err
 	}
@@ -833,7 +843,7 @@ func (s *splitMarkerStreamer) UpdateReasoning(ctx context.Context, content strin
 		return nil
 	}
 	setStreamerModelName(s.reasoning, s.modelName)
-	return s.reasoning.UpdateReasoning(ctx, content)
+	return s.reasoning.UpdateReasoning(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content string) error {
@@ -843,7 +853,7 @@ func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content str
 		return nil
 	}
 	setStreamerModelName(s.reasoning, s.modelName)
-	return s.reasoning.FinalizeReasoning(ctx, content)
+	return s.reasoning.FinalizeReasoning(ctx, redact.Content(content))
 }
 
 func (s *splitMarkerStreamer) SetModelName(modelName string) {
@@ -991,7 +1001,12 @@ type finalizeHookStreamer struct {
 	clearMarker func()
 }
 
+func (s *finalizeHookStreamer) Update(ctx context.Context, content string) error {
+	return s.Streamer.Update(ctx, redact.Content(content))
+}
+
 func (s *finalizeHookStreamer) Finalize(ctx context.Context, content string) error {
+	content = redact.Content(content)
 	if err := s.Streamer.Finalize(ctx, content); err != nil {
 		return err
 	}
@@ -1000,6 +1015,7 @@ func (s *finalizeHookStreamer) Finalize(ctx context.Context, content string) err
 }
 
 func (s *finalizeHookStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
+	content = redact.Content(content)
 	if streamer, ok := s.Streamer.(bus.ContextUsageStreamer); ok {
 		if err := streamer.FinalizeWithContext(ctx, content, usage); err != nil {
 			return err
@@ -1013,14 +1029,14 @@ func (s *finalizeHookStreamer) FinalizeWithContext(ctx context.Context, content 
 
 func (s *finalizeHookStreamer) UpdateReasoning(ctx context.Context, content string) error {
 	if streamer, ok := s.Streamer.(bus.ReasoningStreamer); ok {
-		return streamer.UpdateReasoning(ctx, content)
+		return streamer.UpdateReasoning(ctx, redact.Content(content))
 	}
 	return nil
 }
 
 func (s *finalizeHookStreamer) FinalizeReasoning(ctx context.Context, content string) error {
 	if streamer, ok := s.Streamer.(bus.ReasoningStreamer); ok {
-		return streamer.FinalizeReasoning(ctx, content)
+		return streamer.FinalizeReasoning(ctx, redact.Content(content))
 	}
 	return nil
 }
@@ -1090,6 +1106,33 @@ func (m *Manager) initChannel(typeName, channelName string) {
 		// Inject config-key name so runtime Name() matches the config entry.
 		if setter, ok := ch.(interface{ SetName(name string) }); ok {
 			setter.SetName(channelName)
+		}
+		if cfg := m.config.Load(); cfg != nil {
+			if bc := cfg.Channels[channelName]; bc != nil && bc.InboundRateLimit.Enabled {
+				if setter, ok := ch.(interface {
+					SetInboundRateLimit(cfg config.InboundRateLimitConfig)
+				}); ok {
+					setter.SetInboundRateLimit(bc.InboundRateLimit)
+				}
+				if setter, ok := ch.(interface {
+					SetInboundRateLimitObserver(observer InboundRateLimitObserver)
+				}); ok {
+					perMinute, burst := bc.InboundRateLimit.Effective()
+					setter.SetInboundRateLimitObserver(func(senderID string) {
+						m.publishChannelEvent(
+							runtimeevents.KindChannelInboundRateLimited,
+							channelName,
+							runtimeevents.Scope{Channel: channelName, SenderID: senderID},
+							runtimeevents.SeverityWarn,
+							ChannelInboundRateLimitPayload{
+								SenderID:          senderID,
+								MessagesPerMinute: perMinute,
+								Burst:             burst,
+							},
+						)
+					})
+				}
+			}
 		}
 		m.channels[channelName] = ch
 		m.publishChannelEvent(
@@ -1570,7 +1613,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 				}
 				chunkMsg := msg
 				chunkMsg.Content = chunk
-				m.sendWithRetry(ctx, name, w, chunkMsg)
+				_, _ = m.sendWithRetry(ctx, name, w, chunkMsg)
 			}
 		case <-w.stop:
 			if len(w.queue) == 0 {
@@ -2192,7 +2235,8 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 	if mlp, ok := w.ch.(MessageLengthProvider); ok {
 		maxLen = mlp.MaxMessageLength()
 	}
-	if chunks := splitOutboundMessageContent(msg, maxLen); len(chunks) > 1 {
+	chunks := splitOutboundMessageContent(msg, maxLen)
+	if len(chunks) > 1 {
 		for i, chunk := range chunks {
 			if i > 0 && !waitChunkSpacing(ctx) {
 				return ctx.Err()
@@ -2200,15 +2244,17 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 			chunkMsg := msg
 			chunkMsg.Content = chunk
 			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
-				return err
+				return fmt.Errorf("send chunk %d/%d to %s:%s: %w",
+					i+1, len(chunks), channelName, outboundMessageChatID(msg), err)
 			}
 		}
-	} else {
-		if len(chunks) == 1 {
-			msg.Content = chunks[0]
-		}
-		_, err := m.sendWithRetry(ctx, channelName, w, msg)
-		return err
+		return nil
+	}
+	if len(chunks) == 1 {
+		msg.Content = chunks[0]
+	}
+	if _, err := m.sendWithRetry(ctx, channelName, w, msg); err != nil {
+		return fmt.Errorf("send to %s:%s: %w", channelName, outboundMessageChatID(msg), err)
 	}
 	return nil
 }

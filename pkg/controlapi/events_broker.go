@@ -30,7 +30,7 @@ type eventBroker struct {
 	id, epoch string
 	seq       uint64
 	ring      [][]byte
-	clients   map[*wsutil.Conn]eventFilter
+	clients   map[*wsutil.AsyncConn]eventFilter
 	slots     chan struct{}
 	closed    bool
 	closeOnce sync.Once
@@ -57,7 +57,7 @@ func (f eventFilter) matches(kind string, delta bool) bool {
 }
 
 func newEventBroker(ctx context.Context, id, home string, bus events.Bus, limits config.ControlPlaneConfig) (*eventBroker, error) {
-	b := &eventBroker{id: id, epoch: rand.Text(), clients: make(map[*wsutil.Conn]eventFilter), slots: make(chan struct{}, limits.MaxEventSubscribers),
+	b := &eventBroker{id: id, epoch: rand.Text(), clients: make(map[*wsutil.AsyncConn]eventFilter), slots: make(chan struct{}, limits.MaxEventSubscribers),
 		ring:      make([][]byte, limits.EventRingBufferSize),
 		feedPath:  filepath.Join(home, "state", "feed-events.jsonl"),
 		feedQueue: make(chan protocol.ControlEvent, 512), feedDone: make(chan struct{})}
@@ -207,8 +207,9 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := time.Duration(s.limits.WSPingInterval) * time.Second
 	readTimeout := ping + time.Duration(s.limits.WSPongTimeout)*time.Second
-	writeTimeout := time.Duration(s.limits.WSWriteTimeout) * time.Second
-	conn := wsutil.NewWithDeadline(raw, s.limits.EventSubscriberQueueSize, ping, readTimeout, writeTimeout, b.bootstrap(last, r.URL.Query().Get("epoch"))...)
+	transport := wsutil.New(raw)
+	transport.SetWriteTimeout(time.Duration(s.limits.WSWriteTimeout) * time.Second)
+	conn := wsutil.NewAsync(transport, s.limits.EventSubscriberQueueSize, ping, readTimeout, b.bootstrap(last, r.URL.Query().Get("epoch"))...)
 	b.clients[conn] = eventFilter{includeDeltas: r.URL.Query().Get("include_deltas") == "1"}
 	b.mu.Unlock()
 	defer func() {

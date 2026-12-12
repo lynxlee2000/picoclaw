@@ -14,25 +14,22 @@ type frame struct {
 	data []byte
 }
 
-// Conn owns all data writes to a WebSocket. The caller owns its read loop.
-type Conn struct {
-	raw          *websocket.Conn
-	send         chan frame
-	done         chan struct{}
-	once         sync.Once
-	writeTimeout time.Duration
+// AsyncConn queues writes to a shared WebSocket transport. The caller owns its read loop.
+type AsyncConn struct {
+	conn *Conn
+	send chan frame
+	done chan struct{}
+	once sync.Once
 }
 
-func New(raw *websocket.Conn, queue int, ping, readTimeout time.Duration, first ...[]byte) *Conn {
-	return NewWithDeadline(raw, queue, ping, readTimeout, 10*time.Second, first...)
-}
-
-func NewWithDeadline(raw *websocket.Conn, queue int, ping, readTimeout, writeTimeout time.Duration, first ...[]byte) *Conn {
-	c := &Conn{raw: raw, send: make(chan frame, queue), done: make(chan struct{}), writeTimeout: writeTimeout}
-	_ = raw.SetReadDeadline(time.Now().Add(readTimeout))
-	raw.SetPongHandler(func(string) error { return raw.SetReadDeadline(time.Now().Add(readTimeout)) })
-	raw.SetPingHandler(func(data string) error {
-		if err := raw.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
+// NewAsync starts a single writer for data and heartbeats. It sends first before
+// draining the queue, using the write timeout configured on conn.
+func NewAsync(conn *Conn, queue int, ping, readTimeout time.Duration, first ...[]byte) *AsyncConn {
+	c := &AsyncConn{conn: conn, send: make(chan frame, queue), done: make(chan struct{})}
+	_ = conn.SetReadDeadline(time.Now().Add(readTimeout))
+	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(readTimeout)) })
+	conn.SetPingHandler(func(data string) error {
+		if err := conn.SetReadDeadline(time.Now().Add(readTimeout)); err != nil {
 			return err
 		}
 		return c.enqueue(frame{websocket.PongMessage, []byte(data)})
@@ -41,30 +38,30 @@ func NewWithDeadline(raw *websocket.Conn, queue int, ping, readTimeout, writeTim
 	return c
 }
 
-func (c *Conn) Close() {
+func (c *AsyncConn) Close() {
 	c.once.Do(func() {
 		close(c.done)
-		_ = c.raw.Close()
+		_ = c.conn.Close()
 	})
 }
 
 // CloseWithCode marks the connection closed and attempts a bounded close handshake.
-func (c *Conn) CloseWithCode(code int, reason string) {
+func (c *AsyncConn) CloseWithCode(code int, reason string) {
 	c.once.Do(func() {
 		close(c.done)
 		go func() {
-			defer c.raw.Close()
+			defer c.conn.Close()
 			// WriteControl serializes with the data writer and bounds the wait
 			// for both the write lock and the socket.
-			_ = c.raw.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(500*time.Millisecond))
+			_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(500*time.Millisecond))
 		}()
 	})
 }
 
 // Send queues immutable JSON bytes without waiting on the socket.
-func (c *Conn) Send(data []byte) error { return c.enqueue(frame{websocket.TextMessage, data}) }
+func (c *AsyncConn) Send(data []byte) error { return c.enqueue(frame{websocket.TextMessage, data}) }
 
-func (c *Conn) SendJSON(v any) error {
+func (c *AsyncConn) SendJSON(v any) error {
 	data, err := json.Marshal(v)
 	if err != nil {
 		return err
@@ -72,7 +69,7 @@ func (c *Conn) SendJSON(v any) error {
 	return c.Send(data)
 }
 
-func (c *Conn) enqueue(f frame) error {
+func (c *AsyncConn) enqueue(f frame) error {
 	select {
 	case <-c.done:
 		return net.ErrClosed
@@ -89,17 +86,16 @@ func (c *Conn) enqueue(f frame) error {
 	}
 }
 
-func (c *Conn) write(f frame) error {
+func (c *AsyncConn) write(f frame) error {
 	select {
 	case <-c.done:
 		return net.ErrClosed
 	default:
 	}
-	_ = c.raw.SetWriteDeadline(time.Now().Add(c.writeTimeout))
-	return c.raw.WriteMessage(f.kind, f.data)
+	return c.conn.WriteMessage(f.kind, f.data)
 }
 
-func (c *Conn) writeLoop(interval time.Duration, first [][]byte) {
+func (c *AsyncConn) writeLoop(interval time.Duration, first [][]byte) {
 	defer c.Close()
 	for _, data := range first {
 		if c.write(frame{websocket.TextMessage, data}) != nil {

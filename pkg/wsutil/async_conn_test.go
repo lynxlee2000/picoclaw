@@ -14,16 +14,16 @@ import (
 )
 
 func TestSlowConsumerDoesNotBlockAnotherConnection(t *testing.T) {
-	connected := make(chan *Conn, 2)
+	connected := make(chan *AsyncConn, 2)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
 		raw, err := upgrader.Upgrade(w, r, nil)
 		if err == nil {
-			connected <- New(raw, 2, time.Minute, 2*time.Minute)
+			connected <- NewAsync(New(raw), 2, time.Minute, 2*time.Minute)
 		}
 	}))
 	defer server.Close()
-	dial := func() (*websocket.Conn, *Conn) {
+	dial := func() (*websocket.Conn, *AsyncConn) {
 		t.Helper()
 		reader, res, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
 		if res != nil {
@@ -78,7 +78,7 @@ func TestPingPongReadTimeout(t *testing.T) {
 			disconnected <- err
 			return
 		}
-		conn := New(raw, 4, 20*time.Millisecond, readTimeout)
+		conn := NewAsync(New(raw), 4, 20*time.Millisecond, readTimeout)
 		defer conn.Close()
 		_, _, err = raw.ReadMessage()
 		disconnected <- err
@@ -131,7 +131,7 @@ func TestSlowConsumerReceivesPolicyClose(t *testing.T) {
 			return
 		}
 		// Fill a queue whose writer has not yet been scheduled.
-		conn := &Conn{raw: raw, send: make(chan frame, 1), done: make(chan struct{})}
+		conn := &AsyncConn{conn: New(raw), send: make(chan frame, 1), done: make(chan struct{})}
 		if err := conn.Send([]byte("queued")); err != nil {
 			kicked <- err
 			return

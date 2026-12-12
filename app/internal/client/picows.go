@@ -28,7 +28,7 @@ type pendingMessage struct {
 type ChatStream struct {
 	loop    *socketLoop
 	mu      sync.Mutex
-	conn    *wsutil.Conn
+	conn    *wsutil.AsyncConn
 	pending []pendingMessage
 }
 

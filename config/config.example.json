@@ -23,7 +23,7 @@
       "max_bootstrap_chars": 20000,
       "max_bootstrap_total_chars": 24000,
       "subturn": {
-        "max_depth": 3,
+        "max_depth": 1,
         "max_concurrent": 3
       },
       "memory": {
@@ -82,7 +82,15 @@
     "min_task_count": 2,
     "min_success_ratio": 0.7,
     "cold_path_trigger": "after_turn",
-    "cold_path_times": []
+    "cold_path_times": [],
+    "review_every_turns": 10,
+    "review_every_tool_calls": 10,
+    "min_idle_minutes": 15,
+    "interval_hours": 24,
+    "model": "",
+    "max_input_chars": 64000,
+    "max_calls_per_run": 64,
+    "skip_when_busy": true
   },
   "model_list": [
     {
@@ -484,9 +492,7 @@
       "discovery": {
         "enabled": false,
         "ttl": 5,
-        "max_search_results": 5,
-        "use_bm25": true,
-        "use_regex": false
+        "max_search_results": 5
       },
       "servers": {
         "context7": {
@@ -500,7 +506,9 @@
         "filesystem": {
           "enabled": false,
           "command": "npx",
-          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+          "args": ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"],
+          "lazy": true,
+          "idle_timeout_seconds": 300
         },
         "github": {
           "enabled": false,

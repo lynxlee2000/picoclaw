@@ -407,6 +407,53 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 	}
 }
 
+func TestSend_ApprovalNoticeKeepsTrackedToolFeedback(t *testing.T) {
+	ch := newTestPicoChannel(t)
+
+	if err := ch.Start(context.Background()); err != nil {
+		t.Fatalf("Start() error = %v", err)
+	}
+	defer ch.Stop(context.Background())
+
+	clientConn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
+	ch.RecordToolFeedbackMessage("pico:sess-1", "msg-progress", "🔧 `exec`\nRunning")
+
+	if _, err := ch.Send(context.Background(), bus.OutboundMessage{
+		ChatID:  "pico:sess-1",
+		Content: "Approval response received.",
+		Context: bus.InboundContext{
+			Channel: "pico",
+			ChatID:  "pico:sess-1",
+			Raw: map[string]string{
+				"message_kind": MessageKindApprovalNotice,
+			},
+		},
+	}); err != nil {
+		t.Fatalf("Send(approval notice) error = %v", err)
+	}
+
+	select {
+	case msg := <-received:
+		if msg.Type != TypeMessageCreate {
+			t.Fatalf("approval notice type = %q, want %q", msg.Type, TypeMessageCreate)
+		}
+		if got := msg.Payload[PayloadKeyKind]; got != MessageKindApprovalNotice {
+			t.Fatalf("approval notice kind = %#v, want %q", got, MessageKindApprovalNotice)
+		}
+		if _, ok := msg.Payload[PayloadKeyFinal]; ok {
+			t.Fatal("approval notice must not be marked final")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("expected approval notice to be delivered")
+	}
+
+	if msgID, ok := ch.CurrentToolFeedbackMessage("pico:sess-1"); !ok || msgID != "msg-progress" {
+		t.Fatalf("tracked tool feedback = (%q, %v), want (msg-progress, true)", msgID, ok)
+	}
+}
+
 func TestSend_ToolCallsMessageIncludesModelName(t *testing.T) {
 	ch := newTestPicoChannel(t)
 
@@ -1254,7 +1301,7 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 	sessionConn, sessionMessages, sessionCleanup := newTestPicoWebSocket(t)
 	defer sessionCleanup()
 	sessionPC := &picoConn{id: "session", conn: sessionConn, sessionID: "s-target"}
-	sessionPC.writer = wsutil.New(sessionConn, 128, 15*time.Second, 25*time.Second)
+	sessionPC.writer = wsutil.NewAsync(sessionConn, 128, 15*time.Second, 25*time.Second)
 	ch.sendTypingSnapshot(sessionPC)
 
 	started := mustReceivePicoMessage(t, sessionMessages)
@@ -1271,7 +1318,7 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 	observerConn, observerMessages, observerCleanup := newTestPicoWebSocket(t)
 	defer observerCleanup()
 	observerPC := &picoConn{id: "observer", conn: observerConn, sessionID: allSessionsSessionID}
-	observerPC.writer = wsutil.New(observerConn, 128, 15*time.Second, 25*time.Second)
+	observerPC.writer = wsutil.NewAsync(observerConn, 128, 15*time.Second, 25*time.Second)
 	ch.sendTypingSnapshot(observerPC)
 
 	activity := mustReceivePicoMessage(t, observerMessages)
@@ -1710,7 +1757,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 		panic(fmt.Sprintf("duplicate conn id in test: %s", pc.id))
 	}
 	if pc.conn != nil {
-		pc.writer = wsutil.New(pc.conn, 128, 15*time.Second, 25*time.Second)
+		pc.writer = wsutil.NewAsync(pc.conn, 128, 15*time.Second, 25*time.Second)
 	}
 	c.connections[pc.id] = pc
 	bySession, ok := c.sessionConnections[pc.sessionID]
@@ -1721,7 +1768,7 @@ func (c *PicoChannel) addConnForTest(pc *picoConn) {
 	bySession[pc.id] = pc
 }
 
-func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, func()) {
+func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func()) {
 	t.Helper()
 
 	received := make(chan PicoMessage, 4)
@@ -1743,16 +1790,15 @@ func newTestPicoWebSocket(t *testing.T) (*websocket.Conn, <-chan PicoMessage, fu
 	}))
 
 	wsURL := "ws" + strings.TrimPrefix(server.URL, "http")
-	clientConn, resp, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	clientConn, err := wsutil.Dial(context.Background(), wsURL, nil, 0)
 	if err != nil {
 		server.Close()
 		t.Fatalf("Dial() error = %v", err)
 	}
 
 	cleanup := func() {
-		clientConn.Close()
+		_ = clientConn.Close()
 		server.Close()
 	}
-	defer resp.Body.Close()
 	return clientConn, received, cleanup
 }

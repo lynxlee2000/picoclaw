@@ -88,9 +88,9 @@ func (l *socketLoop) run(attempt func(context.Context) bool) {
 	}
 }
 
-func prepareSocket(ctx context.Context, raw *websocket.Conn, queue int, maxBytes int64) (*wsutil.Conn, func()) {
+func prepareSocket(ctx context.Context, raw *websocket.Conn, queue int, maxBytes int64) (*wsutil.AsyncConn, func()) {
 	raw.SetReadLimit(maxBytes)
-	conn := wsutil.New(raw, queue, pingInterval, readTimeout)
+	conn := wsutil.NewAsync(wsutil.New(raw), queue, pingInterval, readTimeout)
 	stop := context.AfterFunc(ctx, conn.Close)
 	return conn, func() { stop(); conn.Close() }
 }
@@ -104,7 +104,7 @@ func reportSocketStatus(ctx context.Context, status func(error), err error) {
 type EventStream struct {
 	loop *socketLoop
 	mu   sync.Mutex
-	conn *wsutil.Conn
+	conn *wsutil.AsyncConn
 	// nil means no subscription has been sent yet.
 	kinds []string
 }
@@ -194,6 +194,6 @@ func (s *EventStream) Subscribe(kinds []string) error {
 	return nil
 }
 
-func (s *EventStream) sendSubscription(conn *wsutil.Conn) error {
+func (s *EventStream) sendSubscription(conn *wsutil.AsyncConn) error {
 	return conn.SendJSON(protocol.EventFrame{Type: "subscribe", Kinds: slices.Clone(s.kinds)})
 }

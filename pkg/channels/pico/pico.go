@@ -38,9 +38,9 @@ const allSessionsSessionID = "*"
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
 	id        string
-	conn      *websocket.Conn
+	conn      *wsutil.Conn
 	sessionID string
-	writer    *wsutil.Conn
+	writer    *wsutil.AsyncConn
 	closed    atomic.Bool
 }
 
@@ -115,6 +115,16 @@ func outboundMessageIsApproval(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), MessageKindApproval)
 }
 
+func outboundMessageIsApprovalNotice(msg bus.OutboundMessage) bool {
+	if len(msg.Context.Raw) == 0 {
+		return false
+	}
+	return strings.EqualFold(
+		strings.TrimSpace(msg.Context.Raw["message_kind"]),
+		MessageKindApprovalNotice,
+	)
+}
+
 func outboundMessageIsModelFailover(msg bus.OutboundMessage) bool {
 	if len(msg.Context.Raw) == 0 {
 		return false
@@ -172,6 +182,7 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 		!outboundMessageIsThought(msg) &&
 		!outboundMessageIsToolCalls(msg) &&
 		!outboundMessageIsApproval(msg) &&
+		!outboundMessageIsApprovalNotice(msg) &&
 		!outboundMessageIsModelFailover(msg)
 }
 
@@ -294,7 +305,6 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 
 	pc := &picoConn{
 		id:        connID,
-		conn:      conn,
 		sessionID: sessionID,
 	}
 	if conn != nil {
@@ -306,8 +316,15 @@ func (c *PicoChannel) createAndAddConnection(conn *websocket.Conn, sessionID str
 		if ping <= 0 || c.controlLimits.WSPingInterval > 0 {
 			ping = time.Duration(limits.WSPingInterval) * time.Second
 		}
-		conn.SetReadLimit(24 << 20) // Base64 envelope for a 16 MiB upload.
-		pc.writer = wsutil.NewWithDeadline(conn, limits.PicoWriteQueueSize, ping, c.readTimeout(), time.Duration(limits.WSWriteTimeout)*time.Second)
+		pc.conn = wsutil.New(conn)
+		pc.conn.SetReadLimit(24 << 20) // Base64 envelope for a 16 MiB upload.
+		// Allow large inline media writes unless the control plane sets a deadline.
+		var writeTimeout time.Duration
+		if c.controlLimits.Enabled {
+			writeTimeout = time.Duration(limits.WSWriteTimeout) * time.Second
+		}
+		pc.conn.SetWriteTimeout(writeTimeout)
+		pc.writer = wsutil.NewAsync(pc.conn, limits.PicoWriteQueueSize, ping, c.readTimeout())
 	}
 
 	c.connections[pc.id] = pc
@@ -450,6 +467,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	isToolCalls := outboundMessageIsToolCalls(msg)
 	isToolResult := outboundMessageIsToolResult(msg)
 	isApproval := outboundMessageIsApproval(msg)
+	isApprovalNotice := outboundMessageIsApprovalNotice(msg)
 	isModelFailover := outboundMessageIsModelFailover(msg)
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {
@@ -485,6 +503,9 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		if approval := picoApprovalPayload(msg); approval != nil {
 			payload[PayloadKeyApproval] = approval
 		}
+
+	case isApprovalNotice:
+		payload[PayloadKeyKind] = MessageKindApprovalNotice
 
 	case isToolFeedback:
 		payload[PayloadKeyKind] = MessageKindToolFeedback

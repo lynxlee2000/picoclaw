@@ -87,13 +87,11 @@ func (c *PicoClientChannel) dial() error {
 		header.Set("Authorization", "Bearer "+c.config.Token.String())
 	}
 
-	ws, resp, err := websocket.DefaultDialer.DialContext(c.ctx, c.config.URL, header)
-	if resp != nil && resp.Body != nil {
-		_ = resp.Body.Close()
-	}
+	ws, err := wsutil.Dial(c.ctx, c.config.URL, header, 0)
 	if err != nil {
 		return err
 	}
+	ws.SetWriteTimeout(0)
 
 	pingInterval := time.Duration(c.config.PingInterval) * time.Second
 	if pingInterval <= 0 {
@@ -108,7 +106,7 @@ func (c *PicoClientChannel) dial() error {
 		id:        uuid.New().String(),
 		conn:      ws,
 		sessionID: c.config.SessionID,
-		writer:    wsutil.New(ws, 128, pingInterval, readTimeout),
+		writer:    wsutil.NewAsync(ws, 128, pingInterval, readTimeout),
 	}
 	if pc.sessionID == "" {
 		pc.sessionID = uuid.New().String()

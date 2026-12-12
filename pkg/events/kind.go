@@ -55,6 +55,9 @@ const (
 	KindAgentSubTurnOrphan Kind = "agent.subturn.orphan"
 	// KindAgentError is emitted when agent execution reports an error.
 	KindAgentError Kind = "agent.error"
+	// KindAgentTokenBudgetExceeded is emitted when a daily token budget blocks
+	// an LLM call or a new turn.
+	KindAgentTokenBudgetExceeded Kind = "agent.token_budget_exceeded"
 
 	// KindChannelLifecycleStarted is emitted when a channel starts.
 	KindChannelLifecycleStarted Kind = "channel.lifecycle.started"
@@ -76,6 +79,9 @@ const (
 	KindChannelMessageOutboundFailed Kind = "channel.message.outbound_failed"
 	// KindChannelRateLimited is emitted when channel rate limiting blocks delivery.
 	KindChannelRateLimited Kind = "channel.rate_limited"
+	// KindChannelInboundRateLimited is emitted when the per-sender inbound
+	// rate limit drops a message before it reaches the agent.
+	KindChannelInboundRateLimited Kind = "channel.inbound_rate_limited"
 
 	// KindBusPublishFailed is emitted when message bus publish fails.
 	KindBusPublishFailed Kind = "bus.publish.failed"
@@ -108,6 +114,9 @@ const (
 	KindMCPServerConnecting Kind = "mcp.server.connecting"
 	// KindMCPServerFailed is emitted when an MCP server fails.
 	KindMCPServerFailed Kind = "mcp.server.failed"
+	// KindMCPServerIdle is emitted when a lazy MCP server's process is stopped;
+	// the next tool call starts it again.
+	KindMCPServerIdle Kind = "mcp.server.idle"
 	// KindMCPToolDiscovered is emitted when an MCP tool is discovered.
 	KindMCPToolDiscovered Kind = "mcp.tool.discovered"
 	// KindMCPToolCallStart is emitted when an MCP tool call starts.
@@ -147,6 +156,7 @@ var knownKinds = []Kind{
 	KindAgentSubTurnResultDelivered,
 	KindAgentSubTurnOrphan,
 	KindAgentError,
+	KindAgentTokenBudgetExceeded,
 	KindChannelLifecycleStarted,
 	KindChannelLifecycleInitialized,
 	KindChannelLifecycleStartFailed,
@@ -157,6 +167,7 @@ var knownKinds = []Kind{
 	KindChannelMessageOutboundSent,
 	KindChannelMessageOutboundFailed,
 	KindChannelRateLimited,
+	KindChannelInboundRateLimited,
 	KindBusPublishFailed,
 	KindBusMessageDropped,
 	KindBusCloseStarted,
@@ -171,6 +182,7 @@ var knownKinds = []Kind{
 	KindMCPServerConnected,
 	KindMCPServerConnecting,
 	KindMCPServerFailed,
+	KindMCPServerIdle,
 	KindMCPToolDiscovered,
 	KindMCPToolCallStart,
 	KindMCPToolCallEnd,

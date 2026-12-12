@@ -10,6 +10,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 func TestResolveExecApprovalSingleOwnerDecision(t *testing.T) {
@@ -142,6 +143,8 @@ func TestReloadProviderAndConfigDuringActiveTurnWithConcurrentReads(t *testing.T
 						return
 					}
 					_ = al.ListPendingApprovals()
+					_, _ = al.tokenBudgetBlockedNotice("reload-test", "pico", "sender")
+					al.recordTokenBudgetUsage(&turnState{}, &providers.UsageInfo{})
 					runtime.Gosched()
 				}
 			}
