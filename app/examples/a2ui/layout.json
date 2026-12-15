@@ -1,0 +1,33 @@
+{
+  "fallback_text": "山野观星夜，周六 19:30 在北坡集合。请选择小组并填写称呼。",
+  "layout": [
+    {"component":"Row","align":"center","children":[
+      {"component":"Icon","name":"event"},
+      {"component":"Text","text":"## 山野观星夜","weight":1},
+      {"component":"Badge","text":"开放报名","tone":"success"}
+    ]},
+    {"component":"Text","text":"周六 19:30  ·  北坡观景台","variant":"caption"},
+    {"component":"Grid","columns":2,"minItemWidth":8,"children":[
+      {"component":"Metric","label":"活动时长","value":90,"unit":"分钟","tone":"accent"},
+      {"component":"Metric","label":"剩余名额","value":6,"unit":"人","tone":"success"}
+    ]},
+    {"component":"Tabs","tabs":[
+      {"title":"报名","children":[
+        {"component":"TextField","label":"称呼","field":"nickname","required":"请填写称呼"},
+        {"component":"ChoicePicker","label":"选择小组","field":"group","options":["目视组","摄影组"],"required":"请选择小组"},
+        {"component":"CheckBox","label":"自带望远镜","field":"telescope"},
+        {"component":"Button","text":"确认报名"}
+      ]},
+      {"title":"活动安排","children":[
+        {"component":"Text","text":"**19:30**  集合，认识星图"},
+        {"component":"Text","text":"**20:00**  分组观测"},
+        {"component":"Text","text":"**21:00**  清点器材，结伴下山"},
+        {"component":"Collapsible","title":"行前准备","children":[
+          {"component":"Text","text":"备好保暖外套、饮用水和红光手电。"}
+        ]}
+      ]}
+    ]},
+    {"component":"Divider"},
+    {"component":"Text","variant":"caption","text":"本地演示，信息不会上传。"}
+  ]
+}

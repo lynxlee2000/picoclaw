@@ -44,6 +44,606 @@ func (msgs Messages) Brand() string {
 	return Catalog.Format(msgs.locale, "brand", nil)
 }
 
+// SpeechTitle says "Speech recognition"
+// in the language the app shows.
+func SpeechTitle() string { return In(i18n.Locale()).SpeechTitle() }
+
+// SpeechTitle says "Speech recognition"
+// in the language of msgs.
+func (msgs Messages) SpeechTitle() string {
+	return Catalog.Format(msgs.locale, "speechTitle", nil)
+}
+
+// SpeechEnable says "Enable local dictation"
+// in the language the app shows.
+func SpeechEnable() string { return In(i18n.Locale()).SpeechEnable() }
+
+// SpeechEnable says "Enable local dictation"
+// in the language of msgs.
+func (msgs Messages) SpeechEnable() string {
+	return Catalog.Format(msgs.locale, "speechEnable", nil)
+}
+
+// SpeechLocation says "Models and local recognition run on {gateway}."
+// in the language the app shows.
+func SpeechLocation(gateway string) string { return In(i18n.Locale()).SpeechLocation(gateway) }
+
+// SpeechLocation says "Models and local recognition run on {gateway}."
+// in the language of msgs.
+func (msgs Messages) SpeechLocation(gateway string) string {
+	return Catalog.Format(msgs.locale, "speechLocation", map[string]any{"gateway": gateway})
+}
+
+// SpeechHere says "this device"
+// in the language the app shows.
+func SpeechHere() string { return In(i18n.Locale()).SpeechHere() }
+
+// SpeechHere says "this device"
+// in the language of msgs.
+func (msgs Messages) SpeechHere() string {
+	return Catalog.Format(msgs.locale, "speechHere", nil)
+}
+
+// SpeechRemote says "Gateway {address}"
+// in the language the app shows.
+func SpeechRemote(address string) string { return In(i18n.Locale()).SpeechRemote(address) }
+
+// SpeechRemote says "Gateway {address}"
+// in the language of msgs.
+func (msgs Messages) SpeechRemote(address string) string {
+	return Catalog.Format(msgs.locale, "speechRemote", map[string]any{"address": address})
+}
+
+// SpeechConfirm says "Download Qwen3-ASR 0.6B and its required files ({size}). After setup, you can dictate offline. The microphone will op…"
+// in the language the app shows.
+func SpeechConfirm(size string) string { return In(i18n.Locale()).SpeechConfirm(size) }
+
+// SpeechConfirm says "Download Qwen3-ASR 0.6B and its required files ({size}). After setup, you can dictate offline. The microphone will op…"
+// in the language of msgs.
+func (msgs Messages) SpeechConfirm(size string) string {
+	return Catalog.Format(msgs.locale, "speechConfirm", map[string]any{"size": size})
+}
+
+// SpeechInstall says "Download and enable"
+// in the language the app shows.
+func SpeechInstall() string { return In(i18n.Locale()).SpeechInstall() }
+
+// SpeechInstall says "Download and enable"
+// in the language of msgs.
+func (msgs Messages) SpeechInstall() string {
+	return Catalog.Format(msgs.locale, "speechInstall", nil)
+}
+
+// SpeechResume says "Resume download"
+// in the language the app shows.
+func SpeechResume() string { return In(i18n.Locale()).SpeechResume() }
+
+// SpeechResume says "Resume download"
+// in the language of msgs.
+func (msgs Messages) SpeechResume() string {
+	return Catalog.Format(msgs.locale, "speechResume", nil)
+}
+
+// SpeechRemaining says "About {size} left to download. The microphone will open when the model is ready."
+// in the language the app shows.
+func SpeechRemaining(size string) string { return In(i18n.Locale()).SpeechRemaining(size) }
+
+// SpeechRemaining says "About {size} left to download. The microphone will open when the model is ready."
+// in the language of msgs.
+func (msgs Messages) SpeechRemaining(size string) string {
+	return Catalog.Format(msgs.locale, "speechRemaining", map[string]any{"size": size})
+}
+
+// SpeechDownload says "Download model"
+// in the language the app shows.
+func SpeechDownload() string { return In(i18n.Locale()).SpeechDownload() }
+
+// SpeechDownload says "Download model"
+// in the language of msgs.
+func (msgs Messages) SpeechDownload() string {
+	return Catalog.Format(msgs.locale, "speechDownload", nil)
+}
+
+// SpeechCancelDownload says "Cancel download"
+// in the language the app shows.
+func SpeechCancelDownload() string { return In(i18n.Locale()).SpeechCancelDownload() }
+
+// SpeechCancelDownload says "Cancel download"
+// in the language of msgs.
+func (msgs Messages) SpeechCancelDownload() string {
+	return Catalog.Format(msgs.locale, "speechCancelDownload", nil)
+}
+
+// SpeechCancelNote says "Stopping the download affects all devices on this Gateway. You can resume later."
+// in the language the app shows.
+func SpeechCancelNote() string { return In(i18n.Locale()).SpeechCancelNote() }
+
+// SpeechCancelNote says "Stopping the download affects all devices on this Gateway. You can resume later."
+// in the language of msgs.
+func (msgs Messages) SpeechCancelNote() string {
+	return Catalog.Format(msgs.locale, "speechCancelNote", nil)
+}
+
+// SpeechChecking says "Checking speech recognition…"
+// in the language the app shows.
+func SpeechChecking() string { return In(i18n.Locale()).SpeechChecking() }
+
+// SpeechChecking says "Checking speech recognition…"
+// in the language of msgs.
+func (msgs Messages) SpeechChecking() string {
+	return Catalog.Format(msgs.locale, "speechChecking", nil)
+}
+
+// SpeechDownloading says "Downloading {percent}"
+// in the language the app shows.
+func SpeechDownloading(percent string) string { return In(i18n.Locale()).SpeechDownloading(percent) }
+
+// SpeechDownloading says "Downloading {percent}"
+// in the language of msgs.
+func (msgs Messages) SpeechDownloading(percent string) string {
+	return Catalog.Format(msgs.locale, "speechDownloading", map[string]any{"percent": percent})
+}
+
+// SpeechVerifying says "Verifying files…"
+// in the language the app shows.
+func SpeechVerifying() string { return In(i18n.Locale()).SpeechVerifying() }
+
+// SpeechVerifying says "Verifying files…"
+// in the language of msgs.
+func (msgs Messages) SpeechVerifying() string {
+	return Catalog.Format(msgs.locale, "speechVerifying", nil)
+}
+
+// SpeechLoading says "Loading speech model…"
+// in the language the app shows.
+func SpeechLoading() string { return In(i18n.Locale()).SpeechLoading() }
+
+// SpeechLoading says "Loading speech model…"
+// in the language of msgs.
+func (msgs Messages) SpeechLoading() string {
+	return Catalog.Format(msgs.locale, "speechLoading", nil)
+}
+
+// SpeechUnloading says "Releasing speech model…"
+// in the language the app shows.
+func SpeechUnloading() string { return In(i18n.Locale()).SpeechUnloading() }
+
+// SpeechUnloading says "Releasing speech model…"
+// in the language of msgs.
+func (msgs Messages) SpeechUnloading() string {
+	return Catalog.Format(msgs.locale, "speechUnloading", nil)
+}
+
+// SpeechNotInstalled says "Not installed"
+// in the language the app shows.
+func SpeechNotInstalled() string { return In(i18n.Locale()).SpeechNotInstalled() }
+
+// SpeechNotInstalled says "Not installed"
+// in the language of msgs.
+func (msgs Messages) SpeechNotInstalled() string {
+	return Catalog.Format(msgs.locale, "speechNotInstalled", nil)
+}
+
+// SpeechInstalled says "Installed"
+// in the language the app shows.
+func SpeechInstalled() string { return In(i18n.Locale()).SpeechInstalled() }
+
+// SpeechInstalled says "Installed"
+// in the language of msgs.
+func (msgs Messages) SpeechInstalled() string {
+	return Catalog.Format(msgs.locale, "speechInstalled", nil)
+}
+
+// SpeechReady says "Ready"
+// in the language the app shows.
+func SpeechReady() string { return In(i18n.Locale()).SpeechReady() }
+
+// SpeechReady says "Ready"
+// in the language of msgs.
+func (msgs Messages) SpeechReady() string {
+	return Catalog.Format(msgs.locale, "speechReady", nil)
+}
+
+// SpeechAdmin says "Ask a Gateway administrator to install or manage this model."
+// in the language the app shows.
+func SpeechAdmin() string { return In(i18n.Locale()).SpeechAdmin() }
+
+// SpeechAdmin says "Ask a Gateway administrator to install or manage this model."
+// in the language of msgs.
+func (msgs Messages) SpeechAdmin() string {
+	return Catalog.Format(msgs.locale, "speechAdmin", nil)
+}
+
+// SpeechStatic says "This Gateway build has no local speech runtime. Use a voice-enabled build."
+// in the language the app shows.
+func SpeechStatic() string { return In(i18n.Locale()).SpeechStatic() }
+
+// SpeechStatic says "This Gateway build has no local speech runtime. Use a voice-enabled build."
+// in the language of msgs.
+func (msgs Messages) SpeechStatic() string {
+	return Catalog.Format(msgs.locale, "speechStatic", nil)
+}
+
+// SpeechPlatform says "This Gateway platform does not support local recognition."
+// in the language the app shows.
+func SpeechPlatform() string { return In(i18n.Locale()).SpeechPlatform() }
+
+// SpeechPlatform says "This Gateway platform does not support local recognition."
+// in the language of msgs.
+func (msgs Messages) SpeechPlatform() string {
+	return Catalog.Format(msgs.locale, "speechPlatform", nil)
+}
+
+// SpeechDownloadError says "Download interrupted. Check the Gateway network and retry to resume."
+// in the language the app shows.
+func SpeechDownloadError() string { return In(i18n.Locale()).SpeechDownloadError() }
+
+// SpeechDownloadError says "Download interrupted. Check the Gateway network and retry to resume."
+// in the language of msgs.
+func (msgs Messages) SpeechDownloadError() string {
+	return Catalog.Format(msgs.locale, "speechDownloadError", nil)
+}
+
+// SpeechChecksum says "Model verification failed. Download the model again."
+// in the language the app shows.
+func SpeechChecksum() string { return In(i18n.Locale()).SpeechChecksum() }
+
+// SpeechChecksum says "Model verification failed. Download the model again."
+// in the language of msgs.
+func (msgs Messages) SpeechChecksum() string {
+	return Catalog.Format(msgs.locale, "speechChecksum", nil)
+}
+
+// SpeechSpace says "Free up disk space on the Gateway and retry."
+// in the language the app shows.
+func SpeechSpace() string { return In(i18n.Locale()).SpeechSpace() }
+
+// SpeechSpace says "Free up disk space on the Gateway and retry."
+// in the language of msgs.
+func (msgs Messages) SpeechSpace() string {
+	return Catalog.Format(msgs.locale, "speechSpace", nil)
+}
+
+// SpeechStorage says "Check that the Gateway can write to its speech folder."
+// in the language the app shows.
+func SpeechStorage() string { return In(i18n.Locale()).SpeechStorage() }
+
+// SpeechStorage says "Check that the Gateway can write to its speech folder."
+// in the language of msgs.
+func (msgs Messages) SpeechStorage() string {
+	return Catalog.Format(msgs.locale, "speechStorage", nil)
+}
+
+// SpeechLoadError says "Could not load the model. Retry or choose CPU in Speech recognition."
+// in the language the app shows.
+func SpeechLoadError() string { return In(i18n.Locale()).SpeechLoadError() }
+
+// SpeechLoadError says "Could not load the model. Retry or choose CPU in Speech recognition."
+// in the language of msgs.
+func (msgs Messages) SpeechLoadError() string {
+	return Catalog.Format(msgs.locale, "speechLoadError", nil)
+}
+
+// SpeechError says "Could not reach the speech service. Try again."
+// in the language the app shows.
+func SpeechError() string { return In(i18n.Locale()).SpeechError() }
+
+// SpeechError says "Could not reach the speech service. Try again."
+// in the language of msgs.
+func (msgs Messages) SpeechError() string {
+	return Catalog.Format(msgs.locale, "speechError", nil)
+}
+
+// SpeechChanged says "Speech provider changed. Discard and record again to use the new provider."
+// in the language the app shows.
+func SpeechChanged() string { return In(i18n.Locale()).SpeechChanged() }
+
+// SpeechChanged says "Speech provider changed. Discard and record again to use the new provider."
+// in the language of msgs.
+func (msgs Messages) SpeechChanged() string {
+	return Catalog.Format(msgs.locale, "speechChanged", nil)
+}
+
+// SpeechProvider says "Recognition method"
+// in the language the app shows.
+func SpeechProvider() string { return In(i18n.Locale()).SpeechProvider() }
+
+// SpeechProvider says "Recognition method"
+// in the language of msgs.
+func (msgs Messages) SpeechProvider() string {
+	return Catalog.Format(msgs.locale, "speechProvider", nil)
+}
+
+// SpeechAuto says "Auto"
+// in the language the app shows.
+func SpeechAuto() string { return In(i18n.Locale()).SpeechAuto() }
+
+// SpeechAuto says "Auto"
+// in the language of msgs.
+func (msgs Messages) SpeechAuto() string {
+	return Catalog.Format(msgs.locale, "speechAuto", nil)
+}
+
+// SpeechLocal says "Local"
+// in the language the app shows.
+func SpeechLocal() string { return In(i18n.Locale()).SpeechLocal() }
+
+// SpeechLocal says "Local"
+// in the language of msgs.
+func (msgs Messages) SpeechLocal() string {
+	return Catalog.Format(msgs.locale, "speechLocal", nil)
+}
+
+// SpeechCloud says "Cloud"
+// in the language the app shows.
+func SpeechCloud() string { return In(i18n.Locale()).SpeechCloud() }
+
+// SpeechCloud says "Cloud"
+// in the language of msgs.
+func (msgs Messages) SpeechCloud() string {
+	return Catalog.Format(msgs.locale, "speechCloud", nil)
+}
+
+// SpeechActive says "In use · {name}"
+// in the language the app shows.
+func SpeechActive(name string) string { return In(i18n.Locale()).SpeechActive(name) }
+
+// SpeechActive says "In use · {name}"
+// in the language of msgs.
+func (msgs Messages) SpeechActive(name string) string {
+	return Catalog.Format(msgs.locale, "speechActive", map[string]any{"name": name})
+}
+
+// SpeechCloudNote says "Cloud recognition sends recordings to the Gateway’s configured provider."
+// in the language the app shows.
+func SpeechCloudNote() string { return In(i18n.Locale()).SpeechCloudNote() }
+
+// SpeechCloudNote says "Cloud recognition sends recordings to the Gateway’s configured provider."
+// in the language of msgs.
+func (msgs Messages) SpeechCloudNote() string {
+	return Catalog.Format(msgs.locale, "speechCloudNote", nil)
+}
+
+// SpeechAutoNote says "Auto uses configured cloud recognition first. Otherwise, it runs locally on the Gateway."
+// in the language the app shows.
+func SpeechAutoNote() string { return In(i18n.Locale()).SpeechAutoNote() }
+
+// SpeechAutoNote says "Auto uses configured cloud recognition first. Otherwise, it runs locally on the Gateway."
+// in the language of msgs.
+func (msgs Messages) SpeechAutoNote() string {
+	return Catalog.Format(msgs.locale, "speechAutoNote", nil)
+}
+
+// SpeechDevice says "Processing device"
+// in the language the app shows.
+func SpeechDevice() string { return In(i18n.Locale()).SpeechDevice() }
+
+// SpeechDevice says "Processing device"
+// in the language of msgs.
+func (msgs Messages) SpeechDevice() string {
+	return Catalog.Format(msgs.locale, "speechDevice", nil)
+}
+
+// SpeechVAD says "Detect silence"
+// in the language the app shows.
+func SpeechVAD() string { return In(i18n.Locale()).SpeechVAD() }
+
+// SpeechVAD says "Detect silence"
+// in the language of msgs.
+func (msgs Messages) SpeechVAD() string {
+	return Catalog.Format(msgs.locale, "speechVAD", nil)
+}
+
+// SpeechIdle says "Release when idle"
+// in the language the app shows.
+func SpeechIdle() string { return In(i18n.Locale()).SpeechIdle() }
+
+// SpeechIdle says "Release when idle"
+// in the language of msgs.
+func (msgs Messages) SpeechIdle() string {
+	return Catalog.Format(msgs.locale, "speechIdle", nil)
+}
+
+// SpeechMinutes says "{value} min"
+// in the language the app shows.
+func SpeechMinutes(value string) string { return In(i18n.Locale()).SpeechMinutes(value) }
+
+// SpeechMinutes says "{value} min"
+// in the language of msgs.
+func (msgs Messages) SpeechMinutes(value string) string {
+	return Catalog.Format(msgs.locale, "speechMinutes", map[string]any{"value": value})
+}
+
+// SpeechSeconds says "{value} s"
+// in the language the app shows.
+func SpeechSeconds(value string) string { return In(i18n.Locale()).SpeechSeconds(value) }
+
+// SpeechSeconds says "{value} s"
+// in the language of msgs.
+func (msgs Messages) SpeechSeconds(value string) string {
+	return Catalog.Format(msgs.locale, "speechSeconds", map[string]any{"value": value})
+}
+
+// SpeechUse says "Use model"
+// in the language the app shows.
+func SpeechUse() string { return In(i18n.Locale()).SpeechUse() }
+
+// SpeechUse says "Use model"
+// in the language of msgs.
+func (msgs Messages) SpeechUse() string {
+	return Catalog.Format(msgs.locale, "speechUse", nil)
+}
+
+// SpeechLoad says "Load"
+// in the language the app shows.
+func SpeechLoad() string { return In(i18n.Locale()).SpeechLoad() }
+
+// SpeechLoad says "Load"
+// in the language of msgs.
+func (msgs Messages) SpeechLoad() string {
+	return Catalog.Format(msgs.locale, "speechLoad", nil)
+}
+
+// SpeechUnload says "Unload"
+// in the language the app shows.
+func SpeechUnload() string { return In(i18n.Locale()).SpeechUnload() }
+
+// SpeechUnload says "Unload"
+// in the language of msgs.
+func (msgs Messages) SpeechUnload() string {
+	return Catalog.Format(msgs.locale, "speechUnload", nil)
+}
+
+// SpeechDelete says "Delete"
+// in the language the app shows.
+func SpeechDelete() string { return In(i18n.Locale()).SpeechDelete() }
+
+// SpeechDelete says "Delete"
+// in the language of msgs.
+func (msgs Messages) SpeechDelete() string {
+	return Catalog.Format(msgs.locale, "speechDelete", nil)
+}
+
+// SpeechDeleteTitle says "Delete local speech model?"
+// in the language the app shows.
+func SpeechDeleteTitle() string { return In(i18n.Locale()).SpeechDeleteTitle() }
+
+// SpeechDeleteTitle says "Delete local speech model?"
+// in the language of msgs.
+func (msgs Messages) SpeechDeleteTitle() string {
+	return Catalog.Format(msgs.locale, "speechDeleteTitle", nil)
+}
+
+// SpeechDeleteNote says "All devices on this Gateway will need the model downloaded again for local recognition."
+// in the language the app shows.
+func SpeechDeleteNote() string { return In(i18n.Locale()).SpeechDeleteNote() }
+
+// SpeechDeleteNote says "All devices on this Gateway will need the model downloaded again for local recognition."
+// in the language of msgs.
+func (msgs Messages) SpeechDeleteNote() string {
+	return Catalog.Format(msgs.locale, "speechDeleteNote", nil)
+}
+
+// SpeechSave says "Save changes"
+// in the language the app shows.
+func SpeechSave() string { return In(i18n.Locale()).SpeechSave() }
+
+// SpeechSave says "Save changes"
+// in the language of msgs.
+func (msgs Messages) SpeechSave() string {
+	return Catalog.Format(msgs.locale, "speechSave", nil)
+}
+
+// SpeechSaved says "Speech settings saved."
+// in the language the app shows.
+func SpeechSaved() string { return In(i18n.Locale()).SpeechSaved() }
+
+// SpeechSaved says "Speech settings saved."
+// in the language of msgs.
+func (msgs Messages) SpeechSaved() string {
+	return Catalog.Format(msgs.locale, "speechSaved", nil)
+}
+
+// SpeechSaving says "Applying settings…"
+// in the language the app shows.
+func SpeechSaving() string { return In(i18n.Locale()).SpeechSaving() }
+
+// SpeechSaving says "Applying settings…"
+// in the language of msgs.
+func (msgs Messages) SpeechSaving() string {
+	return Catalog.Format(msgs.locale, "speechSaving", nil)
+}
+
+// SpeechClose says "Close"
+// in the language the app shows.
+func SpeechClose() string { return In(i18n.Locale()).SpeechClose() }
+
+// SpeechClose says "Close"
+// in the language of msgs.
+func (msgs Messages) SpeechClose() string {
+	return Catalog.Format(msgs.locale, "speechClose", nil)
+}
+
+// SpeechTestMic says "Test microphone"
+// in the language the app shows.
+func SpeechTestMic() string { return In(i18n.Locale()).SpeechTestMic() }
+
+// SpeechTestMic says "Test microphone"
+// in the language of msgs.
+func (msgs Messages) SpeechTestMic() string {
+	return Catalog.Format(msgs.locale, "speechTestMic", nil)
+}
+
+// SpeechTestASR says "Test recognition"
+// in the language the app shows.
+func SpeechTestASR() string { return In(i18n.Locale()).SpeechTestASR() }
+
+// SpeechTestASR says "Test recognition"
+// in the language of msgs.
+func (msgs Messages) SpeechTestASR() string {
+	return Catalog.Format(msgs.locale, "speechTestASR", nil)
+}
+
+// SpeechTestDone says "Finish test"
+// in the language the app shows.
+func SpeechTestDone() string { return In(i18n.Locale()).SpeechTestDone() }
+
+// SpeechTestDone says "Finish test"
+// in the language of msgs.
+func (msgs Messages) SpeechTestDone() string {
+	return Catalog.Format(msgs.locale, "speechTestDone", nil)
+}
+
+// SpeechMicOK says "Microphone input detected."
+// in the language the app shows.
+func SpeechMicOK() string { return In(i18n.Locale()).SpeechMicOK() }
+
+// SpeechMicOK says "Microphone input detected."
+// in the language of msgs.
+func (msgs Messages) SpeechMicOK() string {
+	return Catalog.Format(msgs.locale, "speechMicOK", nil)
+}
+
+// SpeechMicQuiet says "No microphone input detected."
+// in the language the app shows.
+func SpeechMicQuiet() string { return In(i18n.Locale()).SpeechMicQuiet() }
+
+// SpeechMicQuiet says "No microphone input detected."
+// in the language of msgs.
+func (msgs Messages) SpeechMicQuiet() string {
+	return Catalog.Format(msgs.locale, "speechMicQuiet", nil)
+}
+
+// SpeechTestPrivacy says "Microphone tests stay on this device. Recognition tests use the current provider and never send a chat message."
+// in the language the app shows.
+func SpeechTestPrivacy() string { return In(i18n.Locale()).SpeechTestPrivacy() }
+
+// SpeechTestPrivacy says "Microphone tests stay on this device. Recognition tests use the current provider and never send a chat message."
+// in the language of msgs.
+func (msgs Messages) SpeechTestPrivacy() string {
+	return Catalog.Format(msgs.locale, "speechTestPrivacy", nil)
+}
+
+// SpeechBusy says "The model is in use. Try again in a moment."
+// in the language the app shows.
+func SpeechBusy() string { return In(i18n.Locale()).SpeechBusy() }
+
+// SpeechBusy says "The model is in use. Try again in a moment."
+// in the language of msgs.
+func (msgs Messages) SpeechBusy() string {
+	return Catalog.Format(msgs.locale, "speechBusy", nil)
+}
+
+// SpeechMicUnavailable says "Microphone access is unavailable in this build."
+// in the language the app shows.
+func SpeechMicUnavailable() string { return In(i18n.Locale()).SpeechMicUnavailable() }
+
+// SpeechMicUnavailable says "Microphone access is unavailable in this build."
+// in the language of msgs.
+func (msgs Messages) SpeechMicUnavailable() string {
+	return Catalog.Format(msgs.locale, "speechMicUnavailable", nil)
+}
+
 // Chat says "Chat"
 // in the language the app shows.
 func Chat() string { return In(i18n.Locale()).Chat() }
@@ -52,6 +652,556 @@ func Chat() string { return In(i18n.Locale()).Chat() }
 // in the language of msgs.
 func (msgs Messages) Chat() string {
 	return Catalog.Format(msgs.locale, "chat", nil)
+}
+
+// ChatStop says "Stop generating"
+// in the language the app shows.
+func ChatStop() string { return In(i18n.Locale()).ChatStop() }
+
+// ChatStop says "Stop generating"
+// in the language of msgs.
+func (msgs Messages) ChatStop() string {
+	return Catalog.Format(msgs.locale, "chatStop", nil)
+}
+
+// ChatStopFailed says "Could not stop the reply. Try again."
+// in the language the app shows.
+func ChatStopFailed() string { return In(i18n.Locale()).ChatStopFailed() }
+
+// ChatStopFailed says "Could not stop the reply. Try again."
+// in the language of msgs.
+func (msgs Messages) ChatStopFailed() string {
+	return Catalog.Format(msgs.locale, "chatStopFailed", nil)
+}
+
+// ChatRecord says "Dictate text"
+// in the language the app shows.
+func ChatRecord() string { return In(i18n.Locale()).ChatRecord() }
+
+// ChatRecord says "Dictate text"
+// in the language of msgs.
+func (msgs Messages) ChatRecord() string {
+	return Catalog.Format(msgs.locale, "chatRecord", nil)
+}
+
+// ChatFinishRecording says "Transcribe recording"
+// in the language the app shows.
+func ChatFinishRecording() string { return In(i18n.Locale()).ChatFinishRecording() }
+
+// ChatFinishRecording says "Transcribe recording"
+// in the language of msgs.
+func (msgs Messages) ChatFinishRecording() string {
+	return Catalog.Format(msgs.locale, "chatFinishRecording", nil)
+}
+
+// ChatCancelRecording says "Discard recording"
+// in the language the app shows.
+func ChatCancelRecording() string { return In(i18n.Locale()).ChatCancelRecording() }
+
+// ChatCancelRecording says "Discard recording"
+// in the language of msgs.
+func (msgs Messages) ChatCancelRecording() string {
+	return Catalog.Format(msgs.locale, "chatCancelRecording", nil)
+}
+
+// ChatMicStarting says "Opening microphone…"
+// in the language the app shows.
+func ChatMicStarting() string { return In(i18n.Locale()).ChatMicStarting() }
+
+// ChatMicStarting says "Opening microphone…"
+// in the language of msgs.
+func (msgs Messages) ChatMicStarting() string {
+	return Catalog.Format(msgs.locale, "chatMicStarting", nil)
+}
+
+// ChatRecording says "Recording {time}"
+// in the language the app shows.
+func ChatRecording(time_ string) string { return In(i18n.Locale()).ChatRecording(time_) }
+
+// ChatRecording says "Recording {time}"
+// in the language of msgs.
+func (msgs Messages) ChatRecording(time_ string) string {
+	return Catalog.Format(msgs.locale, "chatRecording", map[string]any{"time": time_})
+}
+
+// ChatMicDenied says "Allow microphone access in system settings to record."
+// in the language the app shows.
+func ChatMicDenied() string { return In(i18n.Locale()).ChatMicDenied() }
+
+// ChatMicDenied says "Allow microphone access in system settings to record."
+// in the language of msgs.
+func (msgs Messages) ChatMicDenied() string {
+	return Catalog.Format(msgs.locale, "chatMicDenied", nil)
+}
+
+// ChatRecordFailed says "Recording failed. Check your microphone and try again."
+// in the language the app shows.
+func ChatRecordFailed() string { return In(i18n.Locale()).ChatRecordFailed() }
+
+// ChatRecordFailed says "Recording failed. Check your microphone and try again."
+// in the language of msgs.
+func (msgs Messages) ChatRecordFailed() string {
+	return Catalog.Format(msgs.locale, "chatRecordFailed", nil)
+}
+
+// ChatTranscribing says "Transcribing…"
+// in the language the app shows.
+func ChatTranscribing() string { return In(i18n.Locale()).ChatTranscribing() }
+
+// ChatTranscribing says "Transcribing…"
+// in the language of msgs.
+func (msgs Messages) ChatTranscribing() string {
+	return Catalog.Format(msgs.locale, "chatTranscribing", nil)
+}
+
+// ChatTranscriptionFailed says "Transcription failed. Retry or discard the recording."
+// in the language the app shows.
+func ChatTranscriptionFailed() string { return In(i18n.Locale()).ChatTranscriptionFailed() }
+
+// ChatTranscriptionFailed says "Transcription failed. Retry or discard the recording."
+// in the language of msgs.
+func (msgs Messages) ChatTranscriptionFailed() string {
+	return Catalog.Format(msgs.locale, "chatTranscriptionFailed", nil)
+}
+
+// ChatASRUnavailable says "Configure a speech recognition model on the Gateway, then retry."
+// in the language the app shows.
+func ChatASRUnavailable() string { return In(i18n.Locale()).ChatASRUnavailable() }
+
+// ChatASRUnavailable says "Configure a speech recognition model on the Gateway, then retry."
+// in the language of msgs.
+func (msgs Messages) ChatASRUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatASRUnavailable", nil)
+}
+
+// ChatNoSpeech says "No speech detected. Discard this recording to record again."
+// in the language the app shows.
+func ChatNoSpeech() string { return In(i18n.Locale()).ChatNoSpeech() }
+
+// ChatNoSpeech says "No speech detected. Discard this recording to record again."
+// in the language of msgs.
+func (msgs Messages) ChatNoSpeech() string {
+	return Catalog.Format(msgs.locale, "chatNoSpeech", nil)
+}
+
+// ChatASRUnsupported says "Update your Gateway to use dictation."
+// in the language the app shows.
+func ChatASRUnsupported() string { return In(i18n.Locale()).ChatASRUnsupported() }
+
+// ChatASRUnsupported says "Update your Gateway to use dictation."
+// in the language of msgs.
+func (msgs Messages) ChatASRUnsupported() string {
+	return Catalog.Format(msgs.locale, "chatASRUnsupported", nil)
+}
+
+// ChatMain says "Main chat"
+// in the language the app shows.
+func ChatMain() string { return In(i18n.Locale()).ChatMain() }
+
+// ChatMain says "Main chat"
+// in the language of msgs.
+func (msgs Messages) ChatMain() string {
+	return Catalog.Format(msgs.locale, "chatMain", nil)
+}
+
+// ChatNew says "New chat"
+// in the language the app shows.
+func ChatNew() string { return In(i18n.Locale()).ChatNew() }
+
+// ChatNew says "New chat"
+// in the language of msgs.
+func (msgs Messages) ChatNew() string {
+	return Catalog.Format(msgs.locale, "chatNew", nil)
+}
+
+// ChatUntitled says "Untitled chat"
+// in the language the app shows.
+func ChatUntitled() string { return In(i18n.Locale()).ChatUntitled() }
+
+// ChatUntitled says "Untitled chat"
+// in the language of msgs.
+func (msgs Messages) ChatUntitled() string {
+	return Catalog.Format(msgs.locale, "chatUntitled", nil)
+}
+
+// ChatRecent says "Recent chats"
+// in the language the app shows.
+func ChatRecent() string { return In(i18n.Locale()).ChatRecent() }
+
+// ChatRecent says "Recent chats"
+// in the language of msgs.
+func (msgs Messages) ChatRecent() string {
+	return Catalog.Format(msgs.locale, "chatRecent", nil)
+}
+
+// ChatScrollToBottom says "Scroll to bottom"
+// in the language the app shows.
+func ChatScrollToBottom() string { return In(i18n.Locale()).ChatScrollToBottom() }
+
+// ChatScrollToBottom says "Scroll to bottom"
+// in the language of msgs.
+func (msgs Messages) ChatScrollToBottom() string {
+	return Catalog.Format(msgs.locale, "chatScrollToBottom", nil)
+}
+
+// ChatEarlierMessages says "Load earlier messages"
+// in the language the app shows.
+func ChatEarlierMessages() string { return In(i18n.Locale()).ChatEarlierMessages() }
+
+// ChatEarlierMessages says "Load earlier messages"
+// in the language of msgs.
+func (msgs Messages) ChatEarlierMessages() string {
+	return Catalog.Format(msgs.locale, "chatEarlierMessages", nil)
+}
+
+// ChatLoadingHistory says "Loading messages…"
+// in the language the app shows.
+func ChatLoadingHistory() string { return In(i18n.Locale()).ChatLoadingHistory() }
+
+// ChatLoadingHistory says "Loading messages…"
+// in the language of msgs.
+func (msgs Messages) ChatLoadingHistory() string {
+	return Catalog.Format(msgs.locale, "chatLoadingHistory", nil)
+}
+
+// CollapsePanel says "Collapse"
+// in the language the app shows.
+func CollapsePanel() string { return In(i18n.Locale()).CollapsePanel() }
+
+// CollapsePanel says "Collapse"
+// in the language of msgs.
+func (msgs Messages) CollapsePanel() string {
+	return Catalog.Format(msgs.locale, "collapsePanel", nil)
+}
+
+// ApprovalPending says "Pending approval ({count})"
+// in the language the app shows.
+func ApprovalPending(count string) string { return In(i18n.Locale()).ApprovalPending(count) }
+
+// ApprovalPending says "Pending approval ({count})"
+// in the language of msgs.
+func (msgs Messages) ApprovalPending(count string) string {
+	return Catalog.Format(msgs.locale, "approvalPending", map[string]any{"count": count})
+}
+
+// ApprovalTitle says "Allow this command to run?"
+// in the language the app shows.
+func ApprovalTitle() string { return In(i18n.Locale()).ApprovalTitle() }
+
+// ApprovalTitle says "Allow this command to run?"
+// in the language of msgs.
+func (msgs Messages) ApprovalTitle() string {
+	return Catalog.Format(msgs.locale, "approvalTitle", nil)
+}
+
+// ApprovalCopy says "Copy command"
+// in the language the app shows.
+func ApprovalCopy() string { return In(i18n.Locale()).ApprovalCopy() }
+
+// ApprovalCopy says "Copy command"
+// in the language of msgs.
+func (msgs Messages) ApprovalCopy() string {
+	return Catalog.Format(msgs.locale, "approvalCopy", nil)
+}
+
+// ApprovalCopied says "Command copied"
+// in the language the app shows.
+func ApprovalCopied() string { return In(i18n.Locale()).ApprovalCopied() }
+
+// ApprovalCopied says "Command copied"
+// in the language of msgs.
+func (msgs Messages) ApprovalCopied() string {
+	return Catalog.Format(msgs.locale, "approvalCopied", nil)
+}
+
+// ApprovalExpires says "Expires {time}"
+// in the language the app shows.
+func ApprovalExpires(time_ string) string { return In(i18n.Locale()).ApprovalExpires(time_) }
+
+// ApprovalExpires says "Expires {time}"
+// in the language of msgs.
+func (msgs Messages) ApprovalExpires(time_ string) string {
+	return Catalog.Format(msgs.locale, "approvalExpires", map[string]any{"time": time_})
+}
+
+// ApprovalReview says "Review command"
+// in the language the app shows.
+func ApprovalReview() string { return In(i18n.Locale()).ApprovalReview() }
+
+// ApprovalReview says "Review command"
+// in the language of msgs.
+func (msgs Messages) ApprovalReview() string {
+	return Catalog.Format(msgs.locale, "approvalReview", nil)
+}
+
+// ApprovalDeny says "Deny"
+// in the language the app shows.
+func ApprovalDeny() string { return In(i18n.Locale()).ApprovalDeny() }
+
+// ApprovalDeny says "Deny"
+// in the language of msgs.
+func (msgs Messages) ApprovalDeny() string {
+	return Catalog.Format(msgs.locale, "approvalDeny", nil)
+}
+
+// ApprovalAllow says "Allow once"
+// in the language the app shows.
+func ApprovalAllow() string { return In(i18n.Locale()).ApprovalAllow() }
+
+// ApprovalAllow says "Allow once"
+// in the language of msgs.
+func (msgs Messages) ApprovalAllow() string {
+	return Catalog.Format(msgs.locale, "approvalAllow", nil)
+}
+
+// ApprovalDenied says "Command denied"
+// in the language the app shows.
+func ApprovalDenied() string { return In(i18n.Locale()).ApprovalDenied() }
+
+// ApprovalDenied says "Command denied"
+// in the language of msgs.
+func (msgs Messages) ApprovalDenied() string {
+	return Catalog.Format(msgs.locale, "approvalDenied", nil)
+}
+
+// ApprovalExpired says "Request expired"
+// in the language the app shows.
+func ApprovalExpired() string { return In(i18n.Locale()).ApprovalExpired() }
+
+// ApprovalExpired says "Request expired"
+// in the language of msgs.
+func (msgs Messages) ApprovalExpired() string {
+	return Catalog.Format(msgs.locale, "approvalExpired", nil)
+}
+
+// ApprovalCancelled says "Request cancelled"
+// in the language the app shows.
+func ApprovalCancelled() string { return In(i18n.Locale()).ApprovalCancelled() }
+
+// ApprovalCancelled says "Request cancelled"
+// in the language of msgs.
+func (msgs Messages) ApprovalCancelled() string {
+	return Catalog.Format(msgs.locale, "approvalCancelled", nil)
+}
+
+// ApprovalUnavailable says "Request no longer available"
+// in the language the app shows.
+func ApprovalUnavailable() string { return In(i18n.Locale()).ApprovalUnavailable() }
+
+// ApprovalUnavailable says "Request no longer available"
+// in the language of msgs.
+func (msgs Messages) ApprovalUnavailable() string {
+	return Catalog.Format(msgs.locale, "approvalUnavailable", nil)
+}
+
+// ApprovalFailed says "Couldn’t submit your decision. Try again."
+// in the language the app shows.
+func ApprovalFailed() string { return In(i18n.Locale()).ApprovalFailed() }
+
+// ApprovalFailed says "Couldn’t submit your decision. Try again."
+// in the language of msgs.
+func (msgs Messages) ApprovalFailed() string {
+	return Catalog.Format(msgs.locale, "approvalFailed", nil)
+}
+
+// ChatCardExpired says "This card has expired."
+// in the language the app shows.
+func ChatCardExpired() string { return In(i18n.Locale()).ChatCardExpired() }
+
+// ChatCardExpired says "This card has expired."
+// in the language of msgs.
+func (msgs Messages) ChatCardExpired() string {
+	return Catalog.Format(msgs.locale, "chatCardExpired", nil)
+}
+
+// ChatCardUnavailable says "Couldn’t load or submit the card."
+// in the language the app shows.
+func ChatCardUnavailable() string { return In(i18n.Locale()).ChatCardUnavailable() }
+
+// ChatCardUnavailable says "Couldn’t load or submit the card."
+// in the language of msgs.
+func (msgs Messages) ChatCardUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatCardUnavailable", nil)
+}
+
+// CardRecommended says "Recommended"
+// in the language the app shows.
+func CardRecommended() string { return In(i18n.Locale()).CardRecommended() }
+
+// CardRecommended says "Recommended"
+// in the language of msgs.
+func (msgs Messages) CardRecommended() string {
+	return Catalog.Format(msgs.locale, "cardRecommended", nil)
+}
+
+// CardChoose says "Choose"
+// in the language the app shows.
+func CardChoose() string { return In(i18n.Locale()).CardChoose() }
+
+// CardChoose says "Choose"
+// in the language of msgs.
+func (msgs Messages) CardChoose() string {
+	return Catalog.Format(msgs.locale, "cardChoose", nil)
+}
+
+// CardChooseDate says "Choose date"
+// in the language the app shows.
+func CardChooseDate() string { return In(i18n.Locale()).CardChooseDate() }
+
+// CardChooseDate says "Choose date"
+// in the language of msgs.
+func (msgs Messages) CardChooseDate() string {
+	return Catalog.Format(msgs.locale, "cardChooseDate", nil)
+}
+
+// CardChooseTime says "Choose time"
+// in the language the app shows.
+func CardChooseTime() string { return In(i18n.Locale()).CardChooseTime() }
+
+// CardChooseTime says "Choose time"
+// in the language of msgs.
+func (msgs Messages) CardChooseTime() string {
+	return Catalog.Format(msgs.locale, "cardChooseTime", nil)
+}
+
+// CardChooseDateTime says "Choose date and time"
+// in the language the app shows.
+func CardChooseDateTime() string { return In(i18n.Locale()).CardChooseDateTime() }
+
+// CardChooseDateTime says "Choose date and time"
+// in the language of msgs.
+func (msgs Messages) CardChooseDateTime() string {
+	return Catalog.Format(msgs.locale, "cardChooseDateTime", nil)
+}
+
+// CardApply says "Apply"
+// in the language the app shows.
+func CardApply() string { return In(i18n.Locale()).CardApply() }
+
+// CardApply says "Apply"
+// in the language of msgs.
+func (msgs Messages) CardApply() string {
+	return Catalog.Format(msgs.locale, "cardApply", nil)
+}
+
+// CardClear says "Clear"
+// in the language the app shows.
+func CardClear() string { return In(i18n.Locale()).CardClear() }
+
+// CardClear says "Clear"
+// in the language of msgs.
+func (msgs Messages) CardClear() string {
+	return Catalog.Format(msgs.locale, "cardClear", nil)
+}
+
+// CardInvalidDate says "Choose a valid date or time."
+// in the language the app shows.
+func CardInvalidDate() string { return In(i18n.Locale()).CardInvalidDate() }
+
+// CardInvalidDate says "Choose a valid date or time."
+// in the language of msgs.
+func (msgs Messages) CardInvalidDate() string {
+	return Catalog.Format(msgs.locale, "cardInvalidDate", nil)
+}
+
+// CardFieldError says "This value couldn’t be saved."
+// in the language the app shows.
+func CardFieldError() string { return In(i18n.Locale()).CardFieldError() }
+
+// CardFieldError says "This value couldn’t be saved."
+// in the language of msgs.
+func (msgs Messages) CardFieldError() string {
+	return Catalog.Format(msgs.locale, "cardFieldError", nil)
+}
+
+// CardEditFailed says "This change couldn’t be applied. Edit the field or restore the previous value before submitting."
+// in the language the app shows.
+func CardEditFailed() string { return In(i18n.Locale()).CardEditFailed() }
+
+// CardEditFailed says "This change couldn’t be applied. Edit the field or restore the previous value before submitting."
+// in the language of msgs.
+func (msgs Messages) CardEditFailed() string {
+	return Catalog.Format(msgs.locale, "cardEditFailed", nil)
+}
+
+// CardRestore says "Restore previous value"
+// in the language the app shows.
+func CardRestore() string { return In(i18n.Locale()).CardRestore() }
+
+// CardRestore says "Restore previous value"
+// in the language of msgs.
+func (msgs Messages) CardRestore() string {
+	return Catalog.Format(msgs.locale, "cardRestore", nil)
+}
+
+// CardInvalidLink says "This link can’t be opened."
+// in the language the app shows.
+func CardInvalidLink() string { return In(i18n.Locale()).CardInvalidLink() }
+
+// CardInvalidLink says "This link can’t be opened."
+// in the language of msgs.
+func (msgs Messages) CardInvalidLink() string {
+	return Catalog.Format(msgs.locale, "cardInvalidLink", nil)
+}
+
+// CardChartUnavailable says "Check the chart’s labels and values."
+// in the language the app shows.
+func CardChartUnavailable() string { return In(i18n.Locale()).CardChartUnavailable() }
+
+// CardChartUnavailable says "Check the chart’s labels and values."
+// in the language of msgs.
+func (msgs Messages) CardChartUnavailable() string {
+	return Catalog.Format(msgs.locale, "cardChartUnavailable", nil)
+}
+
+// CardRowDetails says "Row details"
+// in the language the app shows.
+func CardRowDetails() string { return In(i18n.Locale()).CardRowDetails() }
+
+// CardRowDetails says "Row details"
+// in the language of msgs.
+func (msgs Messages) CardRowDetails() string {
+	return Catalog.Format(msgs.locale, "cardRowDetails", nil)
+}
+
+// CardPrecipitation says "Precipitation"
+// in the language the app shows.
+func CardPrecipitation() string { return In(i18n.Locale()).CardPrecipitation() }
+
+// CardPrecipitation says "Precipitation"
+// in the language of msgs.
+func (msgs Messages) CardPrecipitation() string {
+	return Catalog.Format(msgs.locale, "cardPrecipitation", nil)
+}
+
+// CardWind says "Wind"
+// in the language the app shows.
+func CardWind() string { return In(i18n.Locale()).CardWind() }
+
+// CardWind says "Wind"
+// in the language of msgs.
+func (msgs Messages) CardWind() string {
+	return Catalog.Format(msgs.locale, "cardWind", nil)
+}
+
+// CardForecast says "Forecast"
+// in the language the app shows.
+func CardForecast() string { return In(i18n.Locale()).CardForecast() }
+
+// CardForecast says "Forecast"
+// in the language of msgs.
+func (msgs Messages) CardForecast() string {
+	return Catalog.Format(msgs.locale, "cardForecast", nil)
+}
+
+// ChatHistoryFailed says "Couldn't load chat history."
+// in the language the app shows.
+func ChatHistoryFailed() string { return In(i18n.Locale()).ChatHistoryFailed() }
+
+// ChatHistoryFailed says "Couldn't load chat history."
+// in the language of msgs.
+func (msgs Messages) ChatHistoryFailed() string {
+	return Catalog.Format(msgs.locale, "chatHistoryFailed", nil)
 }
 
 // Feed says "Feed"
@@ -202,4 +1352,994 @@ func OpenApp() string { return In(i18n.Locale()).OpenApp() }
 // in the language of msgs.
 func (msgs Messages) OpenApp() string {
 	return Catalog.Format(msgs.locale, "openApp", nil)
+}
+
+// ComposerLabel says "Message"
+// in the language the app shows.
+func ComposerLabel() string { return In(i18n.Locale()).ComposerLabel() }
+
+// ComposerLabel says "Message"
+// in the language of msgs.
+func (msgs Messages) ComposerLabel() string {
+	return Catalog.Format(msgs.locale, "composerLabel", nil)
+}
+
+// ComposerHint says "Ask PicoBot anything"
+// in the language the app shows.
+func ComposerHint() string { return In(i18n.Locale()).ComposerHint() }
+
+// ComposerHint says "Ask PicoBot anything"
+// in the language of msgs.
+func (msgs Messages) ComposerHint() string {
+	return Catalog.Format(msgs.locale, "composerHint", nil)
+}
+
+// ComposerFiles says "Files"
+// in the language the app shows.
+func ComposerFiles() string { return In(i18n.Locale()).ComposerFiles() }
+
+// ComposerFiles says "Files"
+// in the language of msgs.
+func (msgs Messages) ComposerFiles() string {
+	return Catalog.Format(msgs.locale, "composerFiles", nil)
+}
+
+// ComposerSkills says "Skills"
+// in the language the app shows.
+func ComposerSkills() string { return In(i18n.Locale()).ComposerSkills() }
+
+// ComposerSkills says "Skills"
+// in the language of msgs.
+func (msgs Messages) ComposerSkills() string {
+	return Catalog.Format(msgs.locale, "composerSkills", nil)
+}
+
+// ComposerCommands says "Commands"
+// in the language the app shows.
+func ComposerCommands() string { return In(i18n.Locale()).ComposerCommands() }
+
+// ComposerCommands says "Commands"
+// in the language of msgs.
+func (msgs Messages) ComposerCommands() string {
+	return Catalog.Format(msgs.locale, "composerCommands", nil)
+}
+
+// ComposerEmpty says "No matches"
+// in the language the app shows.
+func ComposerEmpty() string { return In(i18n.Locale()).ComposerEmpty() }
+
+// ComposerEmpty says "No matches"
+// in the language of msgs.
+func (msgs Messages) ComposerEmpty() string {
+	return Catalog.Format(msgs.locale, "composerEmpty", nil)
+}
+
+// ComposerLoading says "Loading…"
+// in the language the app shows.
+func ComposerLoading() string { return In(i18n.Locale()).ComposerLoading() }
+
+// ComposerLoading says "Loading…"
+// in the language of msgs.
+func (msgs Messages) ComposerLoading() string {
+	return Catalog.Format(msgs.locale, "composerLoading", nil)
+}
+
+// ComposerOffline says "Suggestions are unavailable."
+// in the language the app shows.
+func ComposerOffline() string { return In(i18n.Locale()).ComposerOffline() }
+
+// ComposerOffline says "Suggestions are unavailable."
+// in the language of msgs.
+func (msgs Messages) ComposerOffline() string {
+	return Catalog.Format(msgs.locale, "composerOffline", nil)
+}
+
+// ComposerLoadFailed says "Couldn’t load suggestions."
+// in the language the app shows.
+func ComposerLoadFailed() string { return In(i18n.Locale()).ComposerLoadFailed() }
+
+// ComposerLoadFailed says "Couldn’t load suggestions."
+// in the language of msgs.
+func (msgs Messages) ComposerLoadFailed() string {
+	return Catalog.Format(msgs.locale, "composerLoadFailed", nil)
+}
+
+// ComposerUnavailable says "A reference is unavailable. Select it again or remove it."
+// in the language the app shows.
+func ComposerUnavailable() string { return In(i18n.Locale()).ComposerUnavailable() }
+
+// ComposerUnavailable says "A reference is unavailable. Select it again or remove it."
+// in the language of msgs.
+func (msgs Messages) ComposerUnavailable() string {
+	return Catalog.Format(msgs.locale, "composerUnavailable", nil)
+}
+
+// ComposerCommandConflict says "Place one command at the start. Only /use accepts skill references."
+// in the language the app shows.
+func ComposerCommandConflict() string { return In(i18n.Locale()).ComposerCommandConflict() }
+
+// ComposerCommandConflict says "Place one command at the start. Only /use accepts skill references."
+// in the language of msgs.
+func (msgs Messages) ComposerCommandConflict() string {
+	return Catalog.Format(msgs.locale, "composerCommandConflict", nil)
+}
+
+// ComposerSend says "Send"
+// in the language the app shows.
+func ComposerSend() string { return In(i18n.Locale()).ComposerSend() }
+
+// ComposerSend says "Send"
+// in the language of msgs.
+func (msgs Messages) ComposerSend() string {
+	return Catalog.Format(msgs.locale, "composerSend", nil)
+}
+
+// ComposerSendFailed says "Couldn’t send. Your draft has been kept."
+// in the language the app shows.
+func ComposerSendFailed() string { return In(i18n.Locale()).ComposerSendFailed() }
+
+// ComposerSendFailed says "Couldn’t send. Your draft has been kept."
+// in the language of msgs.
+func (msgs Messages) ComposerSendFailed() string {
+	return Catalog.Format(msgs.locale, "composerSendFailed", nil)
+}
+
+// ChatAttachFiles says "Attach files"
+// in the language the app shows.
+func ChatAttachFiles() string { return In(i18n.Locale()).ChatAttachFiles() }
+
+// ChatAttachFiles says "Attach files"
+// in the language of msgs.
+func (msgs Messages) ChatAttachFiles() string {
+	return Catalog.Format(msgs.locale, "chatAttachFiles", nil)
+}
+
+// ChatPastedImage says "Pasted image.png"
+// in the language the app shows.
+func ChatPastedImage() string { return In(i18n.Locale()).ChatPastedImage() }
+
+// ChatPastedImage says "Pasted image.png"
+// in the language of msgs.
+func (msgs Messages) ChatPastedImage() string {
+	return Catalog.Format(msgs.locale, "chatPastedImage", nil)
+}
+
+// ChatLongText says "Long text"
+// in the language the app shows.
+func ChatLongText() string { return In(i18n.Locale()).ChatLongText() }
+
+// ChatLongText says "Long text"
+// in the language of msgs.
+func (msgs Messages) ChatLongText() string {
+	return Catalog.Format(msgs.locale, "chatLongText", nil)
+}
+
+// ChatPreviewTitle says "Attachment preview"
+// in the language the app shows.
+func ChatPreviewTitle() string { return In(i18n.Locale()).ChatPreviewTitle() }
+
+// ChatPreviewTitle says "Attachment preview"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewTitle() string {
+	return Catalog.Format(msgs.locale, "chatPreviewTitle", nil)
+}
+
+// ChatPreviewClose says "Close preview"
+// in the language the app shows.
+func ChatPreviewClose() string { return In(i18n.Locale()).ChatPreviewClose() }
+
+// ChatPreviewClose says "Close preview"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewClose() string {
+	return Catalog.Format(msgs.locale, "chatPreviewClose", nil)
+}
+
+// ChatPreviewCopy says "Copy full text"
+// in the language the app shows.
+func ChatPreviewCopy() string { return In(i18n.Locale()).ChatPreviewCopy() }
+
+// ChatPreviewCopy says "Copy full text"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewCopy() string {
+	return Catalog.Format(msgs.locale, "chatPreviewCopy", nil)
+}
+
+// ChatPreviewCopied says "Copied"
+// in the language the app shows.
+func ChatPreviewCopied() string { return In(i18n.Locale()).ChatPreviewCopied() }
+
+// ChatPreviewCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewCopied() string {
+	return Catalog.Format(msgs.locale, "chatPreviewCopied", nil)
+}
+
+// ChatPreviewLoading says "Loading preview…"
+// in the language the app shows.
+func ChatPreviewLoading() string { return In(i18n.Locale()).ChatPreviewLoading() }
+
+// ChatPreviewLoading says "Loading preview…"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewLoading() string {
+	return Catalog.Format(msgs.locale, "chatPreviewLoading", nil)
+}
+
+// ChatPreviewUnavailable says "This attachment couldn’t be previewed."
+// in the language the app shows.
+func ChatPreviewUnavailable() string { return In(i18n.Locale()).ChatPreviewUnavailable() }
+
+// ChatPreviewUnavailable says "This attachment couldn’t be previewed."
+// in the language of msgs.
+func (msgs Messages) ChatPreviewUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatPreviewUnavailable", nil)
+}
+
+// ChatRemoveAttachment says "Remove {name}"
+// in the language the app shows.
+func ChatRemoveAttachment(name string) string { return In(i18n.Locale()).ChatRemoveAttachment(name) }
+
+// ChatRemoveAttachment says "Remove {name}"
+// in the language of msgs.
+func (msgs Messages) ChatRemoveAttachment(name string) string {
+	return Catalog.Format(msgs.locale, "chatRemoveAttachment", map[string]any{"name": name})
+}
+
+// ChatFilePickerFailed says "Couldn’t open the file picker."
+// in the language the app shows.
+func ChatFilePickerFailed() string { return In(i18n.Locale()).ChatFilePickerFailed() }
+
+// ChatFilePickerFailed says "Couldn’t open the file picker."
+// in the language of msgs.
+func (msgs Messages) ChatFilePickerFailed() string {
+	return Catalog.Format(msgs.locale, "chatFilePickerFailed", nil)
+}
+
+// ChatAttachmentTooLarge says "{name} exceeds the 16 MiB per-file limit."
+// in the language the app shows.
+func ChatAttachmentTooLarge(name string) string {
+	return In(i18n.Locale()).ChatAttachmentTooLarge(name)
+}
+
+// ChatAttachmentTooLarge says "{name} exceeds the 16 MiB per-file limit."
+// in the language of msgs.
+func (msgs Messages) ChatAttachmentTooLarge(name string) string {
+	return Catalog.Format(msgs.locale, "chatAttachmentTooLarge", map[string]any{"name": name})
+}
+
+// ChatAttachmentUnsupported says "Unsupported file: {name}. Choose an image, audio file, PDF, or text file."
+// in the language the app shows.
+func ChatAttachmentUnsupported(name string) string {
+	return In(i18n.Locale()).ChatAttachmentUnsupported(name)
+}
+
+// ChatAttachmentUnsupported says "Unsupported file: {name}. Choose an image, audio file, PDF, or text file."
+// in the language of msgs.
+func (msgs Messages) ChatAttachmentUnsupported(name string) string {
+	return Catalog.Format(msgs.locale, "chatAttachmentUnsupported", map[string]any{"name": name})
+}
+
+// ChatAttachmentUnreadable says "Couldn’t read {name}."
+// in the language the app shows.
+func ChatAttachmentUnreadable(name string) string {
+	return In(i18n.Locale()).ChatAttachmentUnreadable(name)
+}
+
+// ChatAttachmentUnreadable says "Couldn’t read {name}."
+// in the language of msgs.
+func (msgs Messages) ChatAttachmentUnreadable(name string) string {
+	return Catalog.Format(msgs.locale, "chatAttachmentUnreadable", map[string]any{"name": name})
+}
+
+// ChatAttachmentsTooLarge says "This message exceeds the 24 MiB limit after encoding. Remove some attachments or shorten the message."
+// in the language the app shows.
+func ChatAttachmentsTooLarge() string { return In(i18n.Locale()).ChatAttachmentsTooLarge() }
+
+// ChatAttachmentsTooLarge says "This message exceeds the 24 MiB limit after encoding. Remove some attachments or shorten the message."
+// in the language of msgs.
+func (msgs Messages) ChatAttachmentsTooLarge() string {
+	return Catalog.Format(msgs.locale, "chatAttachmentsTooLarge", nil)
+}
+
+// ChatReady says "How can I help?"
+// in the language the app shows.
+func ChatReady() string { return In(i18n.Locale()).ChatReady() }
+
+// ChatReady says "How can I help?"
+// in the language of msgs.
+func (msgs Messages) ChatReady() string {
+	return Catalog.Format(msgs.locale, "chatReady", nil)
+}
+
+// ChatPair says "Pair device"
+// in the language the app shows.
+func ChatPair() string { return In(i18n.Locale()).ChatPair() }
+
+// ChatPair says "Pair device"
+// in the language of msgs.
+func (msgs Messages) ChatPair() string {
+	return Catalog.Format(msgs.locale, "chatPair", nil)
+}
+
+// ChatAddress says "Server URL"
+// in the language the app shows.
+func ChatAddress() string { return In(i18n.Locale()).ChatAddress() }
+
+// ChatAddress says "Server URL"
+// in the language of msgs.
+func (msgs Messages) ChatAddress() string {
+	return Catalog.Format(msgs.locale, "chatAddress", nil)
+}
+
+// ChatCode says "Pairing code"
+// in the language the app shows.
+func ChatCode() string { return In(i18n.Locale()).ChatCode() }
+
+// ChatCode says "Pairing code"
+// in the language of msgs.
+func (msgs Messages) ChatCode() string {
+	return Catalog.Format(msgs.locale, "chatCode", nil)
+}
+
+// ChatCancel says "Cancel"
+// in the language the app shows.
+func ChatCancel() string { return In(i18n.Locale()).ChatCancel() }
+
+// ChatCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) ChatCancel() string {
+	return Catalog.Format(msgs.locale, "chatCancel", nil)
+}
+
+// ChatConnectFailed says "Service unavailable. Try again."
+// in the language the app shows.
+func ChatConnectFailed() string { return In(i18n.Locale()).ChatConnectFailed() }
+
+// ChatConnectFailed says "Service unavailable. Try again."
+// in the language of msgs.
+func (msgs Messages) ChatConnectFailed() string {
+	return Catalog.Format(msgs.locale, "chatConnectFailed", nil)
+}
+
+// ChatReconnecting says "Reconnecting…"
+// in the language the app shows.
+func ChatReconnecting() string { return In(i18n.Locale()).ChatReconnecting() }
+
+// ChatReconnecting says "Reconnecting…"
+// in the language of msgs.
+func (msgs Messages) ChatReconnecting() string {
+	return Catalog.Format(msgs.locale, "chatReconnecting", nil)
+}
+
+// ChatQueued says "Queued"
+// in the language the app shows.
+func ChatQueued() string { return In(i18n.Locale()).ChatQueued() }
+
+// ChatQueued says "Queued"
+// in the language of msgs.
+func (msgs Messages) ChatQueued() string {
+	return Catalog.Format(msgs.locale, "chatQueued", nil)
+}
+
+// MessageCopyUser says "Copy my message"
+// in the language the app shows.
+func MessageCopyUser() string { return In(i18n.Locale()).MessageCopyUser() }
+
+// MessageCopyUser says "Copy my message"
+// in the language of msgs.
+func (msgs Messages) MessageCopyUser() string {
+	return Catalog.Format(msgs.locale, "messageCopyUser", nil)
+}
+
+// MessageQuoteUser says "Quote my message"
+// in the language the app shows.
+func MessageQuoteUser() string { return In(i18n.Locale()).MessageQuoteUser() }
+
+// MessageQuoteUser says "Quote my message"
+// in the language of msgs.
+func (msgs Messages) MessageQuoteUser() string {
+	return Catalog.Format(msgs.locale, "messageQuoteUser", nil)
+}
+
+// MessageCopy says "Copy message"
+// in the language the app shows.
+func MessageCopy() string { return In(i18n.Locale()).MessageCopy() }
+
+// MessageCopy says "Copy message"
+// in the language of msgs.
+func (msgs Messages) MessageCopy() string {
+	return Catalog.Format(msgs.locale, "messageCopy", nil)
+}
+
+// MessageQuote says "Quote message"
+// in the language the app shows.
+func MessageQuote() string { return In(i18n.Locale()).MessageQuote() }
+
+// MessageQuote says "Quote message"
+// in the language of msgs.
+func (msgs Messages) MessageQuote() string {
+	return Catalog.Format(msgs.locale, "messageQuote", nil)
+}
+
+// MessageCopySelection says "Copy"
+// in the language the app shows.
+func MessageCopySelection() string { return In(i18n.Locale()).MessageCopySelection() }
+
+// MessageCopySelection says "Copy"
+// in the language of msgs.
+func (msgs Messages) MessageCopySelection() string {
+	return Catalog.Format(msgs.locale, "messageCopySelection", nil)
+}
+
+// MessageQuoteSelection says "Quote"
+// in the language the app shows.
+func MessageQuoteSelection() string { return In(i18n.Locale()).MessageQuoteSelection() }
+
+// MessageQuoteSelection says "Quote"
+// in the language of msgs.
+func (msgs Messages) MessageQuoteSelection() string {
+	return Catalog.Format(msgs.locale, "messageQuoteSelection", nil)
+}
+
+// MessageCopied says "Copied"
+// in the language the app shows.
+func MessageCopied() string { return In(i18n.Locale()).MessageCopied() }
+
+// MessageCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) MessageCopied() string {
+	return Catalog.Format(msgs.locale, "messageCopied", nil)
+}
+
+// MessageCopyFailed says "Couldn’t copy text."
+// in the language the app shows.
+func MessageCopyFailed() string { return In(i18n.Locale()).MessageCopyFailed() }
+
+// MessageCopyFailed says "Couldn’t copy text."
+// in the language of msgs.
+func (msgs Messages) MessageCopyFailed() string {
+	return Catalog.Format(msgs.locale, "messageCopyFailed", nil)
+}
+
+// MessageRemoveQuote says "Remove quote"
+// in the language the app shows.
+func MessageRemoveQuote() string { return In(i18n.Locale()).MessageRemoveQuote() }
+
+// MessageRemoveQuote says "Remove quote"
+// in the language of msgs.
+func (msgs Messages) MessageRemoveQuote() string {
+	return Catalog.Format(msgs.locale, "messageRemoveQuote", nil)
+}
+
+// MessageSources says "Sources ({count})"
+// in the language the app shows.
+func MessageSources(count string) string { return In(i18n.Locale()).MessageSources(count) }
+
+// MessageSources says "Sources ({count})"
+// in the language of msgs.
+func (msgs Messages) MessageSources(count string) string {
+	return Catalog.Format(msgs.locale, "messageSources", map[string]any{"count": count})
+}
+
+// MessageCopyLink says "Copy link"
+// in the language the app shows.
+func MessageCopyLink() string { return In(i18n.Locale()).MessageCopyLink() }
+
+// MessageCopyLink says "Copy link"
+// in the language of msgs.
+func (msgs Messages) MessageCopyLink() string {
+	return Catalog.Format(msgs.locale, "messageCopyLink", nil)
+}
+
+// MessageToolGroup says "{count} tool calls"
+// in the language the app shows.
+func MessageToolGroup(count string) string { return In(i18n.Locale()).MessageToolGroup(count) }
+
+// MessageToolGroup says "{count} tool calls"
+// in the language of msgs.
+func (msgs Messages) MessageToolGroup(count string) string {
+	return Catalog.Format(msgs.locale, "messageToolGroup", map[string]any{"count": count})
+}
+
+// MessageTool says "Tool call"
+// in the language the app shows.
+func MessageTool() string { return In(i18n.Locale()).MessageTool() }
+
+// MessageTool says "Tool call"
+// in the language of msgs.
+func (msgs Messages) MessageTool() string {
+	return Catalog.Format(msgs.locale, "messageTool", nil)
+}
+
+// MessageToolWaiting says "Awaiting approval"
+// in the language the app shows.
+func MessageToolWaiting() string { return In(i18n.Locale()).MessageToolWaiting() }
+
+// MessageToolWaiting says "Awaiting approval"
+// in the language of msgs.
+func (msgs Messages) MessageToolWaiting() string {
+	return Catalog.Format(msgs.locale, "messageToolWaiting", nil)
+}
+
+// MessageToolRunning says "Running"
+// in the language the app shows.
+func MessageToolRunning() string { return In(i18n.Locale()).MessageToolRunning() }
+
+// MessageToolRunning says "Running"
+// in the language of msgs.
+func (msgs Messages) MessageToolRunning() string {
+	return Catalog.Format(msgs.locale, "messageToolRunning", nil)
+}
+
+// MessageToolDone says "Completed"
+// in the language the app shows.
+func MessageToolDone() string { return In(i18n.Locale()).MessageToolDone() }
+
+// MessageToolDone says "Completed"
+// in the language of msgs.
+func (msgs Messages) MessageToolDone() string {
+	return Catalog.Format(msgs.locale, "messageToolDone", nil)
+}
+
+// MessageToolFailed says "Failed"
+// in the language the app shows.
+func MessageToolFailed() string { return In(i18n.Locale()).MessageToolFailed() }
+
+// MessageToolFailed says "Failed"
+// in the language of msgs.
+func (msgs Messages) MessageToolFailed() string {
+	return Catalog.Format(msgs.locale, "messageToolFailed", nil)
+}
+
+// MessageToolDenied says "Denied"
+// in the language the app shows.
+func MessageToolDenied() string { return In(i18n.Locale()).MessageToolDenied() }
+
+// MessageToolDenied says "Denied"
+// in the language of msgs.
+func (msgs Messages) MessageToolDenied() string {
+	return Catalog.Format(msgs.locale, "messageToolDenied", nil)
+}
+
+// MessageToolStopped says "Stopped"
+// in the language the app shows.
+func MessageToolStopped() string { return In(i18n.Locale()).MessageToolStopped() }
+
+// MessageToolStopped says "Stopped"
+// in the language of msgs.
+func (msgs Messages) MessageToolStopped() string {
+	return Catalog.Format(msgs.locale, "messageToolStopped", nil)
+}
+
+// MessageToolArgs says "Arguments"
+// in the language the app shows.
+func MessageToolArgs() string { return In(i18n.Locale()).MessageToolArgs() }
+
+// MessageToolArgs says "Arguments"
+// in the language of msgs.
+func (msgs Messages) MessageToolArgs() string {
+	return Catalog.Format(msgs.locale, "messageToolArgs", nil)
+}
+
+// MessageToolResult says "Result"
+// in the language the app shows.
+func MessageToolResult() string { return In(i18n.Locale()).MessageToolResult() }
+
+// MessageToolResult says "Result"
+// in the language of msgs.
+func (msgs Messages) MessageToolResult() string {
+	return Catalog.Format(msgs.locale, "messageToolResult", nil)
+}
+
+// MessageToolCopyArgs says "Copy arguments"
+// in the language the app shows.
+func MessageToolCopyArgs() string { return In(i18n.Locale()).MessageToolCopyArgs() }
+
+// MessageToolCopyArgs says "Copy arguments"
+// in the language of msgs.
+func (msgs Messages) MessageToolCopyArgs() string {
+	return Catalog.Format(msgs.locale, "messageToolCopyArgs", nil)
+}
+
+// MessageToolCopyResult says "Copy result"
+// in the language the app shows.
+func MessageToolCopyResult() string { return In(i18n.Locale()).MessageToolCopyResult() }
+
+// MessageToolCopyResult says "Copy result"
+// in the language of msgs.
+func (msgs Messages) MessageToolCopyResult() string {
+	return Catalog.Format(msgs.locale, "messageToolCopyResult", nil)
+}
+
+// MessageToolNoResult says "No output returned"
+// in the language the app shows.
+func MessageToolNoResult() string { return In(i18n.Locale()).MessageToolNoResult() }
+
+// MessageToolNoResult says "No output returned"
+// in the language of msgs.
+func (msgs Messages) MessageToolNoResult() string {
+	return Catalog.Format(msgs.locale, "messageToolNoResult", nil)
+}
+
+// ChatThinking says "Thinking…"
+// in the language the app shows.
+func ChatThinking() string { return In(i18n.Locale()).ChatThinking() }
+
+// ChatThinking says "Thinking…"
+// in the language of msgs.
+func (msgs Messages) ChatThinking() string {
+	return Catalog.Format(msgs.locale, "chatThinking", nil)
+}
+
+// ChatThought says "Reasoning"
+// in the language the app shows.
+func ChatThought() string { return In(i18n.Locale()).ChatThought() }
+
+// ChatThought says "Reasoning"
+// in the language of msgs.
+func (msgs Messages) ChatThought() string {
+	return Catalog.Format(msgs.locale, "chatThought", nil)
+}
+
+// ChatThoughtStopped says "Thinking stopped"
+// in the language the app shows.
+func ChatThoughtStopped() string { return In(i18n.Locale()).ChatThoughtStopped() }
+
+// ChatThoughtStopped says "Thinking stopped"
+// in the language of msgs.
+func (msgs Messages) ChatThoughtStopped() string {
+	return Catalog.Format(msgs.locale, "chatThoughtStopped", nil)
+}
+
+// ChatFailed says "Message not delivered"
+// in the language the app shows.
+func ChatFailed() string { return In(i18n.Locale()).ChatFailed() }
+
+// ChatFailed says "Message not delivered"
+// in the language of msgs.
+func (msgs Messages) ChatFailed() string {
+	return Catalog.Format(msgs.locale, "chatFailed", nil)
+}
+
+// ChatSteered says "Steered"
+// in the language the app shows.
+func ChatSteered() string { return In(i18n.Locale()).ChatSteered() }
+
+// ChatSteered says "Steered"
+// in the language of msgs.
+func (msgs Messages) ChatSteered() string {
+	return Catalog.Format(msgs.locale, "chatSteered", nil)
+}
+
+// ChatReadOnly says "This conversation is read-only."
+// in the language the app shows.
+func ChatReadOnly() string { return In(i18n.Locale()).ChatReadOnly() }
+
+// ChatReadOnly says "This conversation is read-only."
+// in the language of msgs.
+func (msgs Messages) ChatReadOnly() string {
+	return Catalog.Format(msgs.locale, "chatReadOnly", nil)
+}
+
+// ChatRetry says "Retry"
+// in the language the app shows.
+func ChatRetry() string { return In(i18n.Locale()).ChatRetry() }
+
+// ChatRetry says "Retry"
+// in the language of msgs.
+func (msgs Messages) ChatRetry() string {
+	return Catalog.Format(msgs.locale, "chatRetry", nil)
+}
+
+// ChatDismissError says "Dismiss error"
+// in the language the app shows.
+func ChatDismissError() string { return In(i18n.Locale()).ChatDismissError() }
+
+// ChatDismissError says "Dismiss error"
+// in the language of msgs.
+func (msgs Messages) ChatDismissError() string {
+	return Catalog.Format(msgs.locale, "chatDismissError", nil)
+}
+
+// ChatCompacting says "Compacting context…"
+// in the language the app shows.
+func ChatCompacting() string { return In(i18n.Locale()).ChatCompacting() }
+
+// ChatCompacting says "Compacting context…"
+// in the language of msgs.
+func (msgs Messages) ChatCompacting() string {
+	return Catalog.Format(msgs.locale, "chatCompacting", nil)
+}
+
+// ChatContextUsage says "Context {percent}%"
+// in the language the app shows.
+func ChatContextUsage(percent string) string { return In(i18n.Locale()).ChatContextUsage(percent) }
+
+// ChatContextUsage says "Context {percent}%"
+// in the language of msgs.
+func (msgs Messages) ChatContextUsage(percent string) string {
+	return Catalog.Format(msgs.locale, "chatContextUsage", map[string]any{"percent": percent})
+}
+
+// ChatContextWindow says "Context window"
+// in the language the app shows.
+func ChatContextWindow() string { return In(i18n.Locale()).ChatContextWindow() }
+
+// ChatContextWindow says "Context window"
+// in the language of msgs.
+func (msgs Messages) ChatContextWindow() string {
+	return Catalog.Format(msgs.locale, "chatContextWindow", nil)
+}
+
+// ChatContextModel says "Model"
+// in the language the app shows.
+func ChatContextModel() string { return In(i18n.Locale()).ChatContextModel() }
+
+// ChatContextModel says "Model"
+// in the language of msgs.
+func (msgs Messages) ChatContextModel() string {
+	return Catalog.Format(msgs.locale, "chatContextModel", nil)
+}
+
+// ChatContextTokens says "Tokens"
+// in the language the app shows.
+func ChatContextTokens() string { return In(i18n.Locale()).ChatContextTokens() }
+
+// ChatContextTokens says "Tokens"
+// in the language of msgs.
+func (msgs Messages) ChatContextTokens() string {
+	return Catalog.Format(msgs.locale, "chatContextTokens", nil)
+}
+
+// ChatContextCache says "Cache hit"
+// in the language the app shows.
+func ChatContextCache() string { return In(i18n.Locale()).ChatContextCache() }
+
+// ChatContextCache says "Cache hit"
+// in the language of msgs.
+func (msgs Messages) ChatContextCache() string {
+	return Catalog.Format(msgs.locale, "chatContextCache", nil)
+}
+
+// ChatContextCost says "Cost"
+// in the language the app shows.
+func ChatContextCost() string { return In(i18n.Locale()).ChatContextCost() }
+
+// ChatContextCost says "Cost"
+// in the language of msgs.
+func (msgs Messages) ChatContextCost() string {
+	return Catalog.Format(msgs.locale, "chatContextCost", nil)
+}
+
+// MessageTurnStats says "Turn usage"
+// in the language the app shows.
+func MessageTurnStats() string { return In(i18n.Locale()).MessageTurnStats() }
+
+// MessageTurnStats says "Turn usage"
+// in the language of msgs.
+func (msgs Messages) MessageTurnStats() string {
+	return Catalog.Format(msgs.locale, "messageTurnStats", nil)
+}
+
+// ChatTurnElapsed says "Elapsed"
+// in the language the app shows.
+func ChatTurnElapsed() string { return In(i18n.Locale()).ChatTurnElapsed() }
+
+// ChatTurnElapsed says "Elapsed"
+// in the language of msgs.
+func (msgs Messages) ChatTurnElapsed() string {
+	return Catalog.Format(msgs.locale, "chatTurnElapsed", nil)
+}
+
+// ChatTurnModelTime says "Model time"
+// in the language the app shows.
+func ChatTurnModelTime() string { return In(i18n.Locale()).ChatTurnModelTime() }
+
+// ChatTurnModelTime says "Model time"
+// in the language of msgs.
+func (msgs Messages) ChatTurnModelTime() string {
+	return Catalog.Format(msgs.locale, "chatTurnModelTime", nil)
+}
+
+// ChatTurnToolTime says "Tool time"
+// in the language the app shows.
+func ChatTurnToolTime() string { return In(i18n.Locale()).ChatTurnToolTime() }
+
+// ChatTurnToolTime says "Tool time"
+// in the language of msgs.
+func (msgs Messages) ChatTurnToolTime() string {
+	return Catalog.Format(msgs.locale, "chatTurnToolTime", nil)
+}
+
+// ChatTurnToolCalls says "Tool calls"
+// in the language the app shows.
+func ChatTurnToolCalls() string { return In(i18n.Locale()).ChatTurnToolCalls() }
+
+// ChatTurnToolCalls says "Tool calls"
+// in the language of msgs.
+func (msgs Messages) ChatTurnToolCalls() string {
+	return Catalog.Format(msgs.locale, "chatTurnToolCalls", nil)
+}
+
+// ChatTurnTTFT says "Avg TTFT"
+// in the language the app shows.
+func ChatTurnTTFT() string { return In(i18n.Locale()).ChatTurnTTFT() }
+
+// ChatTurnTTFT says "Avg TTFT"
+// in the language of msgs.
+func (msgs Messages) ChatTurnTTFT() string {
+	return Catalog.Format(msgs.locale, "chatTurnTTFT", nil)
+}
+
+// ChatPreviewOpen says "Preview"
+// in the language the app shows.
+func ChatPreviewOpen() string { return In(i18n.Locale()).ChatPreviewOpen() }
+
+// ChatPreviewOpen says "Preview"
+// in the language of msgs.
+func (msgs Messages) ChatPreviewOpen() string {
+	return Catalog.Format(msgs.locale, "chatPreviewOpen", nil)
+}
+
+// ChatSaveFile says "Save"
+// in the language the app shows.
+func ChatSaveFile() string { return In(i18n.Locale()).ChatSaveFile() }
+
+// ChatSaveFile says "Save"
+// in the language of msgs.
+func (msgs Messages) ChatSaveFile() string {
+	return Catalog.Format(msgs.locale, "chatSaveFile", nil)
+}
+
+// ChatSaveFileTitle says "Save file"
+// in the language the app shows.
+func ChatSaveFileTitle() string { return In(i18n.Locale()).ChatSaveFileTitle() }
+
+// ChatSaveFileTitle says "Save file"
+// in the language of msgs.
+func (msgs Messages) ChatSaveFileTitle() string {
+	return Catalog.Format(msgs.locale, "chatSaveFileTitle", nil)
+}
+
+// ChatSavedFile says "Saved {name}"
+// in the language the app shows.
+func ChatSavedFile(name string) string { return In(i18n.Locale()).ChatSavedFile(name) }
+
+// ChatSavedFile says "Saved {name}"
+// in the language of msgs.
+func (msgs Messages) ChatSavedFile(name string) string {
+	return Catalog.Format(msgs.locale, "chatSavedFile", map[string]any{"name": name})
+}
+
+// ChatSaveFailed says "Couldn’t save {name}."
+// in the language the app shows.
+func ChatSaveFailed(name string) string { return In(i18n.Locale()).ChatSaveFailed(name) }
+
+// ChatSaveFailed says "Couldn’t save {name}."
+// in the language of msgs.
+func (msgs Messages) ChatSaveFailed(name string) string {
+	return Catalog.Format(msgs.locale, "chatSaveFailed", map[string]any{"name": name})
+}
+
+// ChatImageLoading says "Loading image…"
+// in the language the app shows.
+func ChatImageLoading() string { return In(i18n.Locale()).ChatImageLoading() }
+
+// ChatImageLoading says "Loading image…"
+// in the language of msgs.
+func (msgs Messages) ChatImageLoading() string {
+	return Catalog.Format(msgs.locale, "chatImageLoading", nil)
+}
+
+// ChatImageUnavailable says "Image unavailable"
+// in the language the app shows.
+func ChatImageUnavailable() string { return In(i18n.Locale()).ChatImageUnavailable() }
+
+// ChatImageUnavailable says "Image unavailable"
+// in the language of msgs.
+func (msgs Messages) ChatImageUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatImageUnavailable", nil)
+}
+
+// ChatAudioPlay says "Play audio"
+// in the language the app shows.
+func ChatAudioPlay() string { return In(i18n.Locale()).ChatAudioPlay() }
+
+// ChatAudioPlay says "Play audio"
+// in the language of msgs.
+func (msgs Messages) ChatAudioPlay() string {
+	return Catalog.Format(msgs.locale, "chatAudioPlay", nil)
+}
+
+// ChatAudioPause says "Pause audio"
+// in the language the app shows.
+func ChatAudioPause() string { return In(i18n.Locale()).ChatAudioPause() }
+
+// ChatAudioPause says "Pause audio"
+// in the language of msgs.
+func (msgs Messages) ChatAudioPause() string {
+	return Catalog.Format(msgs.locale, "chatAudioPause", nil)
+}
+
+// ChatAudioLoading says "Loading audio…"
+// in the language the app shows.
+func ChatAudioLoading() string { return In(i18n.Locale()).ChatAudioLoading() }
+
+// ChatAudioLoading says "Loading audio…"
+// in the language of msgs.
+func (msgs Messages) ChatAudioLoading() string {
+	return Catalog.Format(msgs.locale, "chatAudioLoading", nil)
+}
+
+// ChatAudioUnavailable says "Audio unavailable"
+// in the language the app shows.
+func ChatAudioUnavailable() string { return In(i18n.Locale()).ChatAudioUnavailable() }
+
+// ChatAudioUnavailable says "Audio unavailable"
+// in the language of msgs.
+func (msgs Messages) ChatAudioUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatAudioUnavailable", nil)
+}
+
+// ChatVoiceMessage says "Voice message"
+// in the language the app shows.
+func ChatVoiceMessage() string { return In(i18n.Locale()).ChatVoiceMessage() }
+
+// ChatVoiceMessage says "Voice message"
+// in the language of msgs.
+func (msgs Messages) ChatVoiceMessage() string {
+	return Catalog.Format(msgs.locale, "chatVoiceMessage", nil)
+}
+
+// ChatFileAttachment says "File"
+// in the language the app shows.
+func ChatFileAttachment() string { return In(i18n.Locale()).ChatFileAttachment() }
+
+// ChatFileAttachment says "File"
+// in the language of msgs.
+func (msgs Messages) ChatFileAttachment() string {
+	return Catalog.Format(msgs.locale, "chatFileAttachment", nil)
+}
+
+// MessageFailoverSwitched says "Switched to {model}"
+// in the language the app shows.
+func MessageFailoverSwitched(model string) string {
+	return In(i18n.Locale()).MessageFailoverSwitched(model)
+}
+
+// MessageFailoverSwitched says "Switched to {model}"
+// in the language of msgs.
+func (msgs Messages) MessageFailoverSwitched(model string) string {
+	return Catalog.Format(msgs.locale, "messageFailoverSwitched", map[string]any{"model": model})
+}
+
+// MessageFailoverExhausted says "All fallback models failed"
+// in the language the app shows.
+func MessageFailoverExhausted() string { return In(i18n.Locale()).MessageFailoverExhausted() }
+
+// MessageFailoverExhausted says "All fallback models failed"
+// in the language of msgs.
+func (msgs Messages) MessageFailoverExhausted() string {
+	return Catalog.Format(msgs.locale, "messageFailoverExhausted", nil)
+}
+
+// MessageFailoverAttempts says "{count} failed attempts"
+// in the language the app shows.
+func MessageFailoverAttempts(count string) string {
+	return In(i18n.Locale()).MessageFailoverAttempts(count)
+}
+
+// MessageFailoverAttempts says "{count} failed attempts"
+// in the language of msgs.
+func (msgs Messages) MessageFailoverAttempts(count string) string {
+	return Catalog.Format(msgs.locale, "messageFailoverAttempts", map[string]any{"count": count})
+}
+
+// MessageFailoverSkipped says "Skipped"
+// in the language the app shows.
+func MessageFailoverSkipped() string { return In(i18n.Locale()).MessageFailoverSkipped() }
+
+// MessageFailoverSkipped says "Skipped"
+// in the language of msgs.
+func (msgs Messages) MessageFailoverSkipped() string {
+	return Catalog.Format(msgs.locale, "messageFailoverSkipped", nil)
 }

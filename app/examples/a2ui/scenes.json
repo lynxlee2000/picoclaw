@@ -1,0 +1,46 @@
+[
+  {"version":"1.0","createSurface":{
+    "surfaceId":"walk","catalogId":"https://picoclaw.dev/a2ui/v1_0/catalog.json",
+    "components":[{"id":"root","component":"Weather","title":"中山 · 周六","subtitle":"石岐区   /   模拟预报","temperature":"22°C","condition":"多云","icon":"partlyCloudy",
+      "details":[{"label":"体感温度","value":"23°C"},{"label":"相对湿度","value":"68%"},{"label":"能见度","value":"12 km"}],
+      "forecast":[
+        {"label":"早晨","temperature":"20°C","condition":"晴","icon":"sun","rain":"5%","wind":"8 km/h","highlight":true},
+        {"label":"中午","temperature":"26°C","condition":"多云","icon":"partlyCloudy","rain":"20%","wind":"12 km/h"},
+        {"label":"下午","temperature":"24°C","condition":"雷雨","icon":"storm","rain":"90%","wind":"18 km/h"},
+        {"label":"傍晚","temperature":"21°C","condition":"小雨","icon":"rain","rain":"60%","wind":"9 km/h"}
+      ],"note":"早晨最适合散步。下午有雷雨，建议在中午前结束行程。"}]
+  }},
+  {"version":"1.0","createSurface":{
+    "surfaceId":"headphones","catalogId":"https://picoclaw.dev/a2ui/v1_0/catalog.json",
+    "components":[{"id":"root","component":"ProductComparison","title":"通勤耳机怎么选","subtitle":"预算 600 元，优先考虑降噪和续航","items":{"@path":"/options"},"selectLabel":"选这款","action":{"event":{"name":"chooseProduct"}},"note":{"@path":"/note"}}],
+    "dataModel":{"note":"仅作比较，不会下单。","options":[
+      {"id":"air","name":"松风 Air","price":"¥459","badge":"最轻","specs":[{"label":"续航","value":"6 小时"},{"label":"单耳重量","value":"3.8 g"},{"label":"降噪","value":"普通"}],"summary":"久戴轻便"},
+      {"id":"pro","name":"拾光 Pro","price":"¥599","recommended":true,"specs":[{"label":"续航","value":"9 小时"},{"label":"单耳重量","value":"5 g"},{"label":"降噪","value":"自适应"}],"summary":"地铁和长途通勤首选"},
+      {"id":"lite","name":"岚音 Lite","price":"¥399","badge":"低价","specs":[{"label":"续航","value":"7 小时"},{"label":"单耳重量","value":"4 g"},{"label":"降噪","value":"基础"}],"summary":"日常短途够用"}
+    ]}
+  }},
+  {"version":"1.0","createSurface":{
+    "surfaceId":"weekend","catalogId":"https://picoclaw.dev/a2ui/v1_0/catalog.json",
+    "components":[{"id":"root","component":"TravelPlan","title":"杭州周末慢游","subtitle":"2 天 1 晚   ·   西湖与茶山","days":[
+      {"label":"周六 · 西湖","stops":[
+        {"time":"09:00","title":"步行白堤","location":"断桥残雪","detail":"从断桥出发，沿湖走到平湖秋月。"},
+        {"time":"11:30","title":"湖滨午餐","cost":"¥85","detail":"午餐后留半小时沿湖散步。"},
+        {"time":"14:00","title":"西湖游船","cost":"¥70","location":"湖滨码头","detail":"出发前确认末班船时间。"}]},
+      {"label":"周日 · 龙井","stops":[
+        {"time":"09:30","title":"茶园漫步","location":"龙井村","detail":"穿防滑鞋，雨后石阶湿滑。"},
+        {"time":"12:00","title":"茶村午餐","cost":"¥90"},
+        {"time":"15:30","title":"返程","location":"杭州东站","detail":"预留进站和安检时间。"}]}
+    ],"note":"已知预算合计 ¥245，住宿和交通另计。"}]
+  }},
+  {"version":"1.0","createSurface":{
+    "surfaceId":"service","catalogId":"https://picoclaw.dev/a2ui/v1_0/catalog.json",
+    "components":[{"id":"root","component":"DataDashboard","title":"接口响应周报","subtitle":"过去 7 天   ·   模拟数据",
+      "metrics":[{"label":"达标天数","value":"4 / 7","detail":"P95 低于 200 ms","tone":"accent"},{"label":"延迟峰值","value":420,"unit":"ms","detail":"周五","tone":"danger"},{"label":"最近一天","value":189,"unit":"ms","detail":"已回到目标内","tone":"success"}],
+      "goal":{"label":"本周达标率","value":4,"max":7},
+      "charts":[
+        {"title":"响应趋势","variant":"line","labels":["一","二","三","四","五","六","日"],"unit":"ms","series":[{"name":"P95","values":{"@path":"/latency"}},{"name":"阈值","values":[200,200,200,200,200,200,200]}]},
+        {"title":"请求来源","variant":"donut","labels":["移动端","桌面端","其他"],"values":[526,346,128]}
+      ],"note":"周四至周六连续超标，周日已回落。"}],
+    "dataModel":{"latency":[132,141,148,355,420,275,189]}
+  }}
+]

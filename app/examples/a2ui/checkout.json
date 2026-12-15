@@ -1,0 +1,24 @@
+{
+  "version":"1.0",
+  "updateComponents":{
+    "surfaceId":"dinner",
+    "components":[
+      {"id":"root","component":"Card","child":"form"},
+      {"id":"form","component":"Column","children":["summary","line","contact","preference","note","actions"]},
+      {"id":"summary","component":"Column","children":["heading","reservation"]},
+      {"id":"heading","component":"Text","text":{"@call":"formatString","args":{"value":"## ${/selection/menu}"}}},
+      {"id":"reservation","component":"Text","variant":"caption","text":{"@call":"formatString","args":{"value":"周六 ${/selection/time}   ·   2 人   ·   合计 ${formatCurrency(value:${/selection/price},currency:'CNY',decimals:0)}"}}},
+      {"id":"line","component":"Divider"},
+      {"id":"contact","component":"Row","align":"start","minItemWidth":10,"children":["name","phone"]},
+      {"id":"name","component":"TextField","label":"称呼","placeholder":"怎么称呼你？","weight":1,"value":{"@path":"/guest/name"},"@checks":[{"condition":{"@call":"required","args":{"value":{"@path":"/guest/name"}}},"message":"请填写称呼"}]},
+      {"id":"phone","component":"TextField","label":"手机尾号","weight":1,"variant":"number","placeholder":"后四位","value":{"@path":"/guest/phone"},"@checks":[{"condition":{"@call":"regex","args":{"value":{"@path":"/guest/phone"},"pattern":"^[0-9]{4}$"}},"message":"请输入四位数字"}]},
+      {"id":"preference","component":"ChoicePicker","label":"用餐偏好","variant":"multipleSelection","displayStyle":"chips","value":{"@path":"/guest/preferences"},"options":[{"label":"不吃生食","value":"cooked"},{"label":"少芥末","value":"mild"},{"label":"无酒精","value":"alcoholFree"}]},
+      {"id":"note","component":"TextField","label":"备注（选填）","placeholder":"过敏原或其他需求","value":{"@path":"/guest/note"}},
+      {"id":"actions","component":"Row","align":"center","justify":"end","children":["back","submit"]},
+      {"id":"back","component":"Button","variant":"borderless","child":"backText","action":{"event":{"name":"back"}}},
+      {"id":"backText","component":"Text","text":"重新选择"},
+      {"id":"submit","component":"Button","variant":"primary","child":"submitText","action":{"event":{"name":"confirm","context":{"menuId":{"@path":"/selection/menuId"},"time":{"@path":"/selection/time"},"guest":{"@path":"/guest"}}}}},
+      {"id":"submitText","component":"Text","text":"确认预订"}
+    ]
+  }
+}
