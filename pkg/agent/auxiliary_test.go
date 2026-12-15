@@ -8,7 +8,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/seahorse"
 )
 
 // auxRecorder answers "summary" and remembers what it was asked.
@@ -232,21 +231,5 @@ func TestAuxiliaryVision_TakesPrecedenceOverImageModel(t *testing.T) {
 				t.Fatalf("ImageCandidates = %+v, want one candidate for %s", agent.ImageCandidates, tt.want)
 			}
 		})
-	}
-}
-
-func TestProviderToCompleteFnWithOptions_MergesExtraOptions(t *testing.T) {
-	rec := &auxRecorder{}
-	complete := providerToCompleteFnWithOptions(rec, "m", llmRetry{}, map[string]any{"thinking_level": "off"})
-
-	if _, err := complete(context.Background(), "summarize", seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
-		t.Fatalf("complete: %v", err)
-	}
-
-	if got := rec.opts[0]["thinking_level"]; got != "off" {
-		t.Errorf("thinking_level = %v, want off", got)
-	}
-	if got := rec.opts[0]["max_tokens"]; got != 512 {
-		t.Errorf("max_tokens = %v, want seahorse's own 512", got)
 	}
 }

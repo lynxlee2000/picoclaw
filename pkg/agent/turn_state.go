@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"sort"
@@ -14,10 +15,9 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/session"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
@@ -61,24 +61,6 @@ const (
 	ToolControlContinue ToolControl = iota
 	// ToolControlBreak tells the tool loop to exit and return to the coordinator.
 	ToolControlBreak
-	// ToolControlFinalize tells the coordinator that all tool responses were
-	// handled and the turn should finalize without another LLM call.
-	ToolControlFinalize
-)
-
-// LLMPhase indicates which phase the turn is executing in.
-type LLMPhase int
-
-const (
-	LLMPhaseSetup LLMPhase = iota
-	LLMPhasePreLLM
-	LLMPhaseLLMCall
-	LLMPhaseProcessing
-	LLMPhaseToolLoop
-	LLMPhaseTools
-	LLMPhaseFinalizing
-	LLMPhaseCompleted
-	LLMPhaseAborted
 )
 
 // =============================================================================
@@ -126,7 +108,7 @@ type turnExecution struct {
 	// Core message state (accumulates throughout the turn)
 	messages         []providers.Message // built from ContextBuilder, grows per-iteration
 	loopWarnings     []providers.Message // turn-local warnings restored after context compaction
-	pendingMessages  []providers.Message // steering/SubTurn messages awaiting injection
+	pendingMessages  steeringBatch       // steering/SubTurn messages awaiting injection
 	history          []providers.Message // from ContextManager.Assemble
 	summary          string
 	currentTurnStart int
@@ -168,7 +150,9 @@ type turnExecution struct {
 	// LLM call per-iteration state
 	response            *providers.LLMResponse
 	normalizedToolCalls []providers.ToolCall
+	toolBatchID         string
 	allResponsesHandled bool
+	handledAttachments  []providers.Attachment
 	streamingPublisher  *streamingChunkPublisher
 	streamingFallback   bool
 	suppressReasoning   bool
@@ -184,19 +168,18 @@ type turnExecution struct {
 	// retried request with an unchanged prompt does not resend the event.
 	lastContextUsageNotified *bus.ContextUsage
 
-	// Phase tracking
-	phase LLMPhase
-
 	// Abort signaling for coordinator (set by Pipeline methods)
 	abortedByHardAbort bool // true when hard abort triggered during LLM/tools
 	abortedByHook      bool // true when HookActionAbortTurn triggered
 }
 
 func (exec *turnExecution) closeOwnedProviders() {
-	if exec == nil {
+	if exec == nil || len(exec.ownedProviders) == 0 {
 		return
 	}
-	closeUniqueStatefulProviders(exec.ownedProviders...)
+	owned := make(providerSet)
+	owned.add(exec.ownedProviders...)
+	owned.close()
 	exec.ownedProviders = nil
 }
 
@@ -212,10 +195,9 @@ func newTurnExecution(
 		history:               history,
 		summary:               summary,
 		messages:              messages,
-		pendingMessages:       append([]providers.Message(nil), opts.InitialSteeringMessages...),
+		pendingMessages:       append(steeringBatch(nil), opts.InitialSteeringMessages...),
 		currentTurnStart:      len(messages),
 		iteration:             0,
-		phase:                 LLMPhaseSetup,
 		contextWindow:         agent.ContextWindow,
 		contextWindowKnown:    agent.ContextWindowKnown,
 		maxTokens:             agent.MaxTokens,
@@ -298,16 +280,14 @@ type turnState struct {
 	persistedMessages    []providers.Message
 
 	// SubTurn support (from HEAD)
-	depth                int                         // SubTurn depth (0 for root turn)
-	parentTurnID         string                      // Parent turn ID (empty for root turn)
-	childTurnIDs         []string                    // Child turn IDs
-	pendingResults       chan *toolshared.ToolResult // Channel for SubTurn results
-	concurrencySem       chan struct{}               // Semaphore for limiting concurrent SubTurns
-	children             sync.WaitGroup              // Async children a SubTurn must join before finishing
-	joinSubTurns         bool                        // Root turns in CLI mode join spawned children
-	isFinished           atomic.Bool                 // Whether this turn has finished
-	session              session.SessionStore        // Session store reference
-	initialHistoryLength int                         // Snapshot of history length at turn start
+	depth          int                         // SubTurn depth (0 for root turn)
+	parentTurnID   string                      // Parent turn ID (empty for root turn)
+	childTurnIDs   []string                    // Child turn IDs
+	pendingResults chan *toolshared.ToolResult // Channel for SubTurn results
+	concurrencySem chan struct{}               // Semaphore for limiting concurrent SubTurns
+	children       sync.WaitGroup              // Async children a SubTurn must join before finishing
+	joinSubTurns   bool                        // Root turns in CLI mode join spawned children
+	isFinished     atomic.Bool                 // Whether this turn has finished
 
 	// Additional SubTurn fields
 	ctx        context.Context    // Context for this turn
@@ -388,56 +368,7 @@ func newTurnState(agent *AgentInstance, opts processOptions, scope turnEventScop
 		loopDetectionConfig: agent.LoopDetection.Normalized(),
 	}
 
-	// Bind session store and capture initial history length for rollback logic
-	if agent != nil && agent.Sessions != nil {
-		ts.session = agent.Sessions
-		// newTurnState has no context of its own; the snapshot it takes only
-		// touches the local session store, so a background context is used.
-		history, err := agent.Sessions.GetHistory(context.Background(), opts.Dispatch.SessionKey)
-		if err != nil {
-			warnSessionStoreError(opts.Dispatch.SessionKey, "get history", err)
-			history = []providers.Message{}
-		}
-		ts.initialHistoryLength = len(history)
-		ts.restorePointHistory = append([]providers.Message(nil), history...)
-		summary, err := agent.Sessions.GetSummary(context.Background(), opts.Dispatch.SessionKey)
-		if err != nil {
-			warnSessionStoreError(opts.Dispatch.SessionKey, "get summary", err)
-			summary = ""
-		}
-		ts.restorePointSummary = summary
-	}
-
 	return ts
-}
-
-func (al *AgentLoop) registerActiveTurn(ts *turnState) {
-	al.activeTurnStates.Store(ts.sessionKey, ts)
-}
-
-func (al *AgentLoop) clearActiveTurn(ts *turnState) {
-	al.releaseSessionTurnState(ts.sessionKey, ts)
-}
-
-func (al *AgentLoop) releaseSessionTurnState(sessionKey string, expected *turnState) {
-	if expected == nil {
-		al.activeTurnStates.Delete(sessionKey)
-		return
-	}
-	if actual, ok := al.activeTurnStates.Load(sessionKey); ok && actual == expected {
-		al.activeTurnStates.Delete(sessionKey)
-	}
-}
-
-func (al *AgentLoop) getActiveTurnState(sessionKey string) *turnState {
-	if val, ok := al.activeTurnStates.Load(sessionKey); ok {
-		if ts, ok := val.(*turnState); ok {
-			return ts
-		}
-		// Unexpected non-*turnState value — treat as "no active turn" to avoid
-		// panics. This should not happen under normal operation.
-	}
-	return nil
 }
 
 // activeTurnMessageCountForSession returns the active turn's protected message
@@ -451,19 +382,6 @@ func (al *AgentLoop) activeTurnMessageCountForSession(sessionKey string) int {
 		return 0
 	}
 	return activeTurnMessageCount(ts, nil)
-}
-
-// getAnyActiveTurnState returns any active turn state (for backward compatibility)
-func (al *AgentLoop) getAnyActiveTurnState() *turnState {
-	var firstTS *turnState
-	al.activeTurnStates.Range(func(key, value any) bool {
-		if ts, ok := value.(*turnState); ok {
-			firstTS = ts
-			return false
-		}
-		return true
-	})
-	return firstTS
 }
 
 func (al *AgentLoop) GetActiveTurnBySession(sessionKey string) *ActiveTurnInfo {
@@ -496,11 +414,7 @@ func (al *AgentLoop) GetActiveTurnTree(sessionKey string) []ActiveTurnInfo {
 		tree = append(tree, info)
 		for _, childID := range info.ChildTurnIDs {
 			// SubTurns are registered under their own turn ID, not the session key.
-			val, ok := al.activeTurnStates.Load(childID)
-			if !ok {
-				continue
-			}
-			if child, ok := val.(*turnState); ok {
+			if child := al.getActiveTurnState(childID); child != nil {
 				walk(child)
 			}
 		}
@@ -510,20 +424,15 @@ func (al *AgentLoop) GetActiveTurnTree(sessionKey string) []ActiveTurnInfo {
 	// Async spawns outlive the turn that started them, so a later root (e.g. the
 	// /subagents command itself) no longer lists them in childTurnIDs. Attach
 	// them to the current root.
-	al.activeTurnStates.Range(func(_, val any) bool {
-		child, ok := val.(*turnState)
-		if !ok || child.parentTurnState == nil {
-			return true
-		}
+	for _, child := range al.scheduler.activeTurns() {
 		prev := child.parentTurnState
-		if prev == root || prev.parentTurnState != nil || prev.sessionKey != sessionKey {
-			return true
+		if prev == nil || prev == root || prev.parentTurnState != nil || prev.sessionKey != sessionKey {
+			continue
 		}
 		start := len(tree)
 		walk(child)
 		tree[start].ParentTurnID = tree[0].TurnID
-		return true
-	})
+	}
 	return tree
 }
 
@@ -532,15 +441,11 @@ func (al *AgentLoop) GetActiveTurnTree(sessionKey string) []ActiveTurnInfo {
 // filter on Depth > 0. The result is ordered by start time, then turn ID, so a
 // status endpoint can render a stable list while polling.
 func (al *AgentLoop) ListActiveTurns() []ActiveTurnInfo {
-	turns := make([]ActiveTurnInfo, 0)
-	al.activeTurnStates.Range(func(_, value any) bool {
-		ts, ok := value.(*turnState)
-		if !ok {
-			return true
-		}
+	active := al.scheduler.activeTurns()
+	turns := make([]ActiveTurnInfo, 0, len(active))
+	for _, ts := range active {
 		turns = append(turns, ts.snapshot())
-		return true
-	})
+	}
 	sort.Slice(turns, func(i, j int) bool {
 		if !turns[i].StartedAt.Equal(turns[j].StartedAt) {
 			return turns[i].StartedAt.Before(turns[j].StartedAt)
@@ -548,6 +453,13 @@ func (al *AgentLoop) ListActiveTurns() []ActiveTurnInfo {
 		return turns[i].TurnID < turns[j].TurnID
 	})
 	return turns
+}
+
+func (ts *turnState) visibleUserMessage() string {
+	if ts.opts.Dispatch.Interaction() != nil {
+		return ""
+	}
+	return ts.userMessage
 }
 
 func (ts *turnState) snapshot() ActiveTurnInfo {
@@ -569,7 +481,7 @@ func (ts *turnState) snapshot() ActiveTurnInfo {
 		SessionKey:   ts.sessionKey,
 		Channel:      ts.channel,
 		ChatID:       ts.chatID,
-		UserMessage:  ts.userMessage,
+		UserMessage:  ts.visibleUserMessage(),
 		Phase:        ts.phase,
 		Iteration:    ts.iteration,
 		StartedAt:    ts.startedAt,
@@ -917,55 +829,41 @@ func (ts *turnState) persistedMessagesSnapshot() []providers.Message {
 	return append([]providers.Message(nil), ts.persistedMessages...)
 }
 
-func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) {
-	// The helper has no context of its own; refreshing the restore point only
-	// touches the local session store, so a background context is used.
-	history, err := agent.Sessions.GetHistory(context.Background(), ts.sessionKey)
+// Read the committed prefix once after admission and again after compaction.
+// An unsuccessful read must not replace a valid rollback point with empty data.
+func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) error {
+	ctx := context.Background()
+	history, err := agent.Sessions.GetHistory(ctx, ts.sessionKey)
 	if err != nil {
-		warnSessionStoreError(ts.sessionKey, "get history", err)
-		history = []providers.Message{}
+		return fmt.Errorf("load session history: %w", err)
 	}
-	summary, err := agent.Sessions.GetSummary(context.Background(), ts.sessionKey)
+	summary, err := agent.Sessions.GetSummary(ctx, ts.sessionKey)
 	if err != nil {
-		warnSessionStoreError(ts.sessionKey, "get summary", err)
-		summary = ""
+		return fmt.Errorf("load session summary: %w", err)
 	}
-
-	persisted := ts.persistedMessagesSnapshot()
-
-	if matched := matchingTurnMessageTail(history, persisted); matched > 0 {
-		history = append([]providers.Message(nil), history[:len(history)-matched]...)
-	}
-
-	ts.captureRestorePoint(history, summary)
-	// Compaction may have shrunk the history that precedes this turn; a hard
-	// abort rolls the session back to exactly that length.
-	ts.mu.Lock()
-	ts.initialHistoryLength = len(history)
-	ts.mu.Unlock()
+	matched := matchingTurnMessageTail(history, ts.persistedMessagesSnapshot())
+	ts.captureRestorePoint(history[:len(history)-matched], summary)
+	return nil
 }
 
-func (ts *turnState) initialHistoryLen() int {
-	ts.mu.RLock()
-	defer ts.mu.RUnlock()
-	return ts.initialHistoryLength
-}
+var errSessionWrite = errors.New("session write failed")
 
-// ingestMessage calls the ContextManager's Ingest method for a persisted message.
-// Errors are logged but never block the turn.
-func (ts *turnState) ingestMessage(ctx context.Context, al *AgentLoop, msg providers.Message) {
-	if al.contextManager == nil {
-		return
+// appendEntry is the only way a turn commits a message. Advance the rollback
+// boundary and the context projection only after the journal accepts it.
+func (ts *turnState) appendEntry(ctx context.Context, al *AgentLoop, entry transcript.Entry) error {
+	if ts.opts.NoHistory {
+		return nil
 	}
-	if err := al.contextManager.Ingest(ctx, &IngestRequest{
-		SessionKey: ts.sessionKey,
-		Message:    msg,
-	}); err != nil {
-		logger.WarnCF("agent", "Context manager ingest failed", map[string]any{
-			"session_key": ts.sessionKey,
-			"error":       err.Error(),
-		})
+	if err := ts.agent.Sessions.AppendEntry(ctx, ts.sessionKey, entry); err != nil {
+		return fmt.Errorf("%w: append %s: %w", errSessionWrite, entry.Role, err)
 	}
+	ts.recordPersistedMessage(entry.Message)
+	if manager := al.contextManager; manager != nil {
+		if err := manager.Ingest(ctx, &IngestRequest{SessionKey: ts.sessionKey, Message: entry.Message}); err != nil {
+			return fmt.Errorf("%w: ingest %s: %w", errSessionWrite, entry.Role, err)
+		}
+	}
+	return nil
 }
 
 func (ts *turnState) restoreSession(agent *AgentInstance) error {
@@ -976,14 +874,16 @@ func (ts *turnState) restoreSession(agent *AgentInstance) error {
 
 	// restoreSession has no context of its own; restoring only touches the
 	// local session store, so a background context is used.
-	ctx := context.Background()
-	if err := agent.Sessions.SetHistory(ctx, ts.sessionKey, history); err != nil {
-		return fmt.Errorf("restore session history: %w", err)
+	ctx := withTurnState(context.Background(), ts)
+	if err := replaceSession(ctx, agent.Sessions, ts.sessionKey, history, summary); err != nil {
+		return err
 	}
-	if err := agent.Sessions.SetSummary(ctx, ts.sessionKey, summary); err != nil {
-		return fmt.Errorf("restore session summary: %w", err)
+	if ts.al != nil {
+		if projection, ok := ts.al.contextManager.(contextProjection); ok {
+			return projection.Reconcile(ctx, ts.sessionKey, history)
+		}
 	}
-	return agent.Sessions.Save(ctx, ts.sessionKey)
+	return nil
 }
 
 func matchingTurnMessageTail(history, persisted []providers.Message) int {
@@ -1113,22 +1013,24 @@ func (ts *turnState) Finish(isHardAbort bool) {
 		ts.parentEnded.Store(true)
 	}
 
-	// Cancel the turn context
-	if ts.cancelFunc != nil {
-		ts.cancelFunc()
+	// Cancel the turn context.
+	ts.mu.RLock()
+	cancelFunc := ts.cancelFunc
+	var children []string
+	if isHardAbort && ts.al != nil {
+		children = append([]string(nil), ts.childTurnIDs...)
+	}
+	ts.mu.RUnlock()
+
+	if cancelFunc != nil {
+		cancelFunc()
 	}
 
-	// Hard abort cascades to all child turns
-	if isHardAbort && ts.al != nil {
-		ts.mu.RLock()
-		children := append([]string(nil), ts.childTurnIDs...)
-		ts.mu.RUnlock()
-		for _, childID := range children {
-			if val, ok := ts.al.activeTurnStates.Load(childID); ok {
-				if child, ok := val.(*turnState); ok {
-					child.Finish(true)
-				}
-			}
+	// Hard abort cascades both the hard-abort flag and context cancellation to
+	// all child turns so descendants consistently report TurnEndStatusAborted.
+	for _, childID := range children {
+		if child := ts.al.getActiveTurnState(childID); child != nil {
+			child.abort()
 		}
 	}
 }

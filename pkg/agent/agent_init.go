@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
@@ -95,6 +94,7 @@ func NewAgentLoop(
 	}
 
 	al := &AgentLoop{
+		requests:          newRequestGroup(),
 		bus:               msgBus,
 		stopCh:            make(chan struct{}),
 		cfg:               cfg,
@@ -103,7 +103,7 @@ func NewAgentLoop(
 		fallback:          fallbackChain,
 		cmdRegistry:       commands.NewRegistry(commands.BuiltinDefinitions()),
 		evolution:         bridge,
-		steering:          newSteeringQueue(parseSteeringMode(cfg.Agents.Defaults.SteeringMode)),
+		scheduler:         sessionScheduler{mode: parseSteeringMode(cfg.Agents.Defaults.SteeringMode)},
 		workerSem:         make(chan struct{}, workerPoolSize),
 		usageAnchors:      newUsageAnchorStore(),
 		tokenBudget:       newDailyTokenBudget(tokenBudgetPath),
@@ -127,7 +127,7 @@ func NewAgentLoop(
 			})
 		}
 	}
-	al.activeReqCond = sync.NewCond(&al.activeReqMu)
+	registry.install(&al.requests, fallbackChain)
 	al.refreshRuntimeEventLogger(cfg)
 	al.providerFactory = providers.CreateProviderFromConfig
 	al.hooks = NewHookManager(al.runtimeEvents.Channel())
@@ -245,11 +245,8 @@ func registerSharedTools(
 					}
 				}()
 				outboundCtx := bus.NewOutboundContext(channel, chatID, replyToMessageID)
-				outboundAgentID, outboundSessionKey, outboundScope := outboundTurnMetadata(
-					toolshared.ToolAgentID(ctx),
-					toolshared.ToolSessionKey(ctx),
-					toolshared.ToolSessionScope(ctx),
-				)
+				outboundAgentID, outboundSessionKey := toolshared.ToolAgentID(ctx), toolshared.ToolSessionKey(ctx)
+				outboundScope := toolshared.ToolSessionScope(ctx)
 				if len(mediaParts) > 0 {
 					outboundMedia := bus.OutboundMediaMessage{
 						Channel:    channel,
@@ -260,8 +257,8 @@ func registerSharedTools(
 						Scope:      outboundScope,
 						Parts:      mediaParts,
 					}
-					if al.channelManager != nil && channel != "" {
-						return al.channelManager.SendMedia(ctx, outboundMedia)
+					if manager := al.getChannelManager(); manager != nil && channel != "" {
+						return manager.SendMedia(ctx, outboundMedia)
 					}
 					pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
 					defer pubCancel()
@@ -277,8 +274,8 @@ func registerSharedTools(
 					Content:          content,
 					ReplyToMessageID: replyToMessageID,
 				}
-				if al.channelManager != nil && channel != "" {
-					return al.channelManager.SendMessage(ctx, outboundMessage)
+				if manager := al.getChannelManager(); manager != nil && channel != "" {
+					return manager.SendMessage(ctx, outboundMessage)
 				}
 				pubCtx, pubCancel := context.WithTimeout(context.Background(), 5*time.Second)
 				defer pubCancel()
@@ -289,10 +286,11 @@ func registerSharedTools(
 		if cfg.Tools.IsToolEnabled("reaction") {
 			reactionTool := integrationtools.NewReactionTool()
 			reactionTool.SetReactionCallback(func(ctx context.Context, channel, chatID, messageID string) error {
-				if al.channelManager == nil {
+				manager := al.getChannelManager()
+				if manager == nil {
 					return fmt.Errorf("channel manager not configured")
 				}
-				ch, ok := al.channelManager.GetChannel(channel)
+				ch, ok := manager.GetChannel(channel)
 				if !ok {
 					return fmt.Errorf("channel %s not found", channel)
 				}
@@ -304,6 +302,28 @@ func registerSharedTools(
 				return err
 			})
 			agent.Tools.Register(reactionTool)
+		}
+
+		if cfg.Tools.IsToolEnabled("render_ui") {
+			renderUITool := integrationtools.NewRenderUITool()
+			renderUITool.SetSendCallback(func(ctx context.Context, presentation bus.Presentation, text string) error {
+				channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
+				if channel == "" || chatID == "" {
+					return fmt.Errorf("missing client conversation")
+				}
+				return al.sendOutbound(ctx, bus.OutboundMessage{
+					Channel:      channel,
+					ChatID:       chatID,
+					Content:      text,
+					Presentation: presentation,
+					AgentID: toolshared.ToolAgentID(
+						ctx,
+					),
+					SessionKey: toolshared.ToolSessionKey(ctx),
+					Scope:      toolshared.ToolSessionScope(ctx),
+				})
+			})
+			agent.Tools.Register(renderUITool)
 		}
 
 		// Send file tool (outbound media via MediaStore — store injected later by SetMediaStore)

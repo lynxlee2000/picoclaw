@@ -70,7 +70,7 @@ func (al *AgentLoop) notifyCompactionStateFromCtx(
 	sessionKey string,
 	state channels.CompactionState,
 ) {
-	if al == nil || al.channelManager == nil {
+	if al == nil {
 		return
 	}
 	ts := turnStateFromContext(ctx)
@@ -97,7 +97,7 @@ func (al *AgentLoop) notifyCompactionState(ts *turnState, state channels.Compact
 // tool-feedback setting: the indicator is a UI state signal, not a progress
 // card.
 func (al *AgentLoop) notifyCompactionStateForTarget(channel, chatID string, state channels.CompactionState) {
-	if al == nil || al.channelManager == nil {
+	if al == nil {
 		return
 	}
 	channel = strings.TrimSpace(channel)
@@ -105,11 +105,7 @@ func (al *AgentLoop) notifyCompactionStateForTarget(channel, chatID string, stat
 	if channel == "" || chatID == "" {
 		return
 	}
-	ch, ok := al.channelManager.GetChannel(channel)
-	if !ok || ch == nil {
-		return
-	}
-	capable, ok := ch.(channels.CompactionStateCapable)
+	capable, ok := al.channel(channel).(channels.CompactionStateCapable)
 	if !ok {
 		return
 	}

@@ -21,12 +21,8 @@ import (
 // dequeuePendingSubTurnResultsForTest is the local test-only copy of the
 // removed production method.
 func dequeuePendingSubTurnResultsForTest(al *AgentLoop, sessionKey string) []*toolshared.ToolResult {
-	tsInterface, ok := al.activeTurnStates.Load(sessionKey)
-	if !ok {
-		return nil
-	}
-	ts, ok := tsInterface.(*turnState)
-	if !ok {
+	ts := al.getActiveTurnState(sessionKey)
+	if ts == nil {
 		return nil
 	}
 	var results []*toolshared.ToolResult
@@ -146,7 +142,6 @@ func TestSpawnSubTurn(t *testing.T) {
 				depth:          tt.parentDepth,
 				childTurnIDs:   []string{},
 				pendingResults: make(chan *toolshared.ToolResult, 10),
-				session:        &ephemeralSessionStore{},
 				agent:          al.registry.GetDefaultAgent(),
 			}
 
@@ -206,7 +201,9 @@ func TestSpawnSubTurn_EphemeralSessionIsolation(t *testing.T) {
 	defer cleanup()
 
 	// Parent uses its own ephemeral store pre-seeded with one message
+	parentAgent := *al.GetRegistry().GetDefaultAgent()
 	parentSession := &ephemeralSessionStore{}
+	parentAgent.Sessions = parentSession
 	if err := parentSession.AddMessage(context.Background(), "", "user", "parent msg"); err != nil {
 		t.Fatalf("AddMessage: %v", err)
 	}
@@ -216,7 +213,7 @@ func TestSpawnSubTurn_EphemeralSessionIsolation(t *testing.T) {
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
-		session:        parentSession,
+		agent:          &parentAgent,
 	}
 
 	cfg := SubTurnConfig{}
@@ -238,18 +235,9 @@ func TestSpawnSubTurn_EphemeralSessionIsolation(t *testing.T) {
 		t.Errorf("parent session polluted: expected %d messages, got %d", originalParentLen, got)
 	}
 
-	// The child's agent.Sessions must NOT be the same pointer as the parent's session.
-	// We verify this indirectly: spawnSubTurn stores childTS in activeTurnStates during
-	// execution (deleted on return), so we can't easily grab childTS after the call.
-	// Instead, confirm that the child session is a distinct ephemeralSessionStore by
-	// checking the parent session key is only used by the parent store.
-	// If isolation is correct, parent.session.GetHistory(childID) is always empty
-	// (the child never wrote to the parent store).
-	al.activeTurnStates.Range(func(k, v any) bool {
-		// No active turns should remain after spawnSubTurn returns
-		t.Errorf("unexpected active turn state left after spawnSubTurn: key=%v", k)
-		return true
-	})
+	if active := al.scheduler.activeTurns(); len(active) > 0 {
+		t.Errorf("unexpected active turns after spawnSubTurn: %d", len(active))
+	}
 }
 
 // ====================== Extra Independent Test: Result Delivery Path (Async) ======================
@@ -263,7 +251,6 @@ func TestSpawnSubTurn_ResultDelivery(t *testing.T) {
 		turnID:         "parent-1",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 1),
-		session:        &ephemeralSessionStore{},
 	}
 
 	// Set Async=true to test async result delivery via pendingResults channel
@@ -293,7 +280,6 @@ func TestSpawnSubTurn_ResultDeliverySync(t *testing.T) {
 		turnID:         "parent-sync-1",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 1),
-		session:        &ephemeralSessionStore{},
 	}
 
 	// Sync call (Async=false, the default) - result should be returned directly
@@ -334,9 +320,9 @@ func TestSpawnSubTurn_OrphanResultRouting(t *testing.T) {
 		turnID:         "parent-1",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 1),
-		session:        &ephemeralSessionStore{},
 	}
 
+	parent.agent = &AgentInstance{Sessions: &ephemeralSessionStore{}}
 	// Simulate parent finishing before child delivers result
 	parent.Finish(false)
 
@@ -350,7 +336,7 @@ func TestSpawnSubTurn_OrphanResultRouting(t *testing.T) {
 	}
 
 	// Verify history is NOT polluted
-	parentHistory, err := parent.session.GetHistory(context.Background(), "")
+	parentHistory, err := parent.agent.Sessions.GetHistory(context.Background(), "")
 	if err != nil {
 		t.Fatalf("GetHistory: %v", err)
 	}
@@ -370,7 +356,6 @@ func TestSubTurnResultChannelRegistration(t *testing.T) {
 		turnID:         "parent-reg-1",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 4),
-		session:        &ephemeralSessionStore{},
 	}
 
 	cfg := SubTurnConfig{}
@@ -401,11 +386,10 @@ func TestDequeuePendingSubTurnResults(t *testing.T) {
 		ctx:            context.Background(),
 		turnID:         sessionKey,
 		depth:          0,
-		session:        &ephemeralSessionStore{},
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 	}
-	al.activeTurnStates.Store(sessionKey, ts)
-	defer al.activeTurnStates.Delete(sessionKey)
+	al.setTestTurn(sessionKey, ts)
+	defer al.setTestTurn(sessionKey, nil)
 
 	// Put 3 results in
 	ts.pendingResults <- &toolshared.ToolResult{ForLLM: "result-1"}
@@ -425,8 +409,8 @@ func TestDequeuePendingSubTurnResults(t *testing.T) {
 		t.Errorf("expected empty after drain, got %d", len(results))
 	}
 
-	// After removing from activeTurnStates, returns nil
-	al.activeTurnStates.Delete(sessionKey)
+	// After removing from the scheduler, returns nil
+	al.setTestTurn(sessionKey, nil)
 	if results := dequeuePendingSubTurnResultsForTest(al, sessionKey); results != nil {
 		t.Error("expected nil for unregistered session")
 	}
@@ -443,7 +427,6 @@ func TestSubTurnConcurrencySemaphore(t *testing.T) {
 		turnID:         "parent-concurrency",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 10),
-		session:        &ephemeralSessionStore{},
 		concurrencySem: make(chan struct{}, 2), // Only allow 2 concurrent children
 	}
 
@@ -602,13 +585,12 @@ func TestHardAbortCascading(t *testing.T) {
 		cancelFunc:     rootCancel,
 		turnID:         sessionKey,
 		depth:          0,
-		session:        &ephemeralSessionStore{},
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, 5),
 		al:             al,
 	}
-	al.activeTurnStates.Store(sessionKey, rootTS)
-	defer al.activeTurnStates.Delete(sessionKey)
+	al.setTestTurn(sessionKey, rootTS)
+	defer al.setTestTurn(sessionKey, nil)
 
 	// Child turn with an INDEPENDENT context (simulates spawnSubTurn behavior:
 	// context.WithTimeout(context.Background(), ...) — NOT derived from parent).
@@ -622,8 +604,8 @@ func TestHardAbortCascading(t *testing.T) {
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		al:             al,
 	}
-	al.activeTurnStates.Store(childID, childTS)
-	defer al.activeTurnStates.Delete(childID)
+	al.setTestTurn(childID, childTS)
+	defer al.setTestTurn(childID, nil)
 
 	// Wire child into root's childTurnIDs (as spawnSubTurn would do)
 	rootTS.childTurnIDs = append(rootTS.childTurnIDs, childID)
@@ -666,71 +648,113 @@ func TestHardAbortCascading(t *testing.T) {
 	}
 }
 
-// TestHardAbortSessionRollback verifies that HardAbort rolls back session history
-// to the state before the turn started, discarding all messages added during the turn.
+// The provider deliberately stays alive after observing cancellation. No
+// caller may truncate history while that turn can still finish a write.
+type drainingProvider struct {
+	started, canceled, release chan struct{}
+}
+
+func (p *drainingProvider) GetDefaultModel() string { return "draining" }
+
+func (p *drainingProvider) Chat(
+	ctx context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
+	close(p.started)
+	<-ctx.Done()
+	close(p.canceled)
+	<-p.release
+	return nil, ctx.Err()
+}
+
 func TestHardAbortSessionRollback(t *testing.T) {
-	al, _, _, provider, cleanup := newTestAgentLoop(t)
-	_ = provider
-	defer cleanup()
-
-	// Create a session with initial history
-	sess := &ephemeralSessionStore{
-		history: []providers.Message{
-			{Role: "user", Content: "initial message 1"},
-			{Role: "assistant", Content: "initial response 1"},
-		},
-	}
-
-	// Create a root turnState with initialHistoryLength = 2
-	rootTS := &turnState{
-		ctx:                  context.Background(),
-		turnID:               "test-session",
-		depth:                0,
-		session:              sess,
-		initialHistoryLength: 2, // Snapshot: 2 messages
-		pendingResults:       make(chan *toolshared.ToolResult, 16),
-		concurrencySem:       make(chan struct{}, 5),
-	}
-
-	// Register the turn state
-	al.activeTurnStates.Store("test-session", rootTS)
-
-	// Simulate adding messages during the turn (e.g., user input + assistant response)
-	if err := sess.AddMessage(context.Background(), "", "user", "new user message"); err != nil {
-		t.Fatalf("AddMessage: %v", err)
-	}
-	if err := sess.AddMessage(context.Background(), "", "assistant", "new assistant response"); err != nil {
-		t.Fatalf("AddMessage: %v", err)
-	}
-
-	// Verify history grew to 4 messages
-	preAbortHistory, err := sess.GetHistory(context.Background(), "")
-	if err != nil {
-		t.Fatalf("GetHistory: %v", err)
-	}
-	if len(preAbortHistory) != 4 {
-		t.Fatalf("expected 4 messages before abort, got %d", len(preAbortHistory))
-	}
-
-	// Trigger HardAbort
-	err = al.HardAbort("test-session")
-	if err != nil {
-		t.Fatalf("HardAbort failed: %v", err)
-	}
-
-	// Verify history rolled back to initial 2 messages
-	finalHistory, err := sess.GetHistory(context.Background(), "")
-	if err != nil {
-		t.Fatalf("GetHistory: %v", err)
-	}
-	if len(finalHistory) != 2 {
-		t.Errorf("expected history to rollback to 2 messages, got %d", len(finalHistory))
-	}
-
-	// Verify the content matches the initial state
-	if finalHistory[0].Content != "initial message 1" ||
-		finalHistory[1].Content != "initial response 1" {
-		t.Error("history content does not match initial state after rollback")
+	for _, wait := range []bool{false, true} {
+		t.Run(fmt.Sprintf("wait=%t", wait), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			provider := &drainingProvider{
+				started:  make(chan struct{}),
+				canceled: make(chan struct{}),
+				release:  make(chan struct{}),
+			}
+			al, agent, cleanup := newTurnCoordTestLoop(t, provider)
+			defer cleanup()
+			release := sync.OnceFunc(func() { close(provider.release) })
+			defer release()
+			const key = "test-abort"
+			initial := []providers.Message{
+				{Role: "user", Content: "initial message"},
+				{Role: "assistant", Content: "initial reply"},
+			}
+			if err := agent.Sessions.SetHistory(ctx, key, initial); err != nil {
+				t.Fatal(err)
+			}
+			finished := make(chan error, 1)
+			go func() { _, err := al.runAgentLoop(ctx, agent, makeTestProcessOpts(key)); finished <- err }()
+			select {
+			case <-provider.started:
+			case <-ctx.Done():
+				t.Fatal("model did not start")
+			}
+			before, readErr := agent.Sessions.GetHistory(ctx, key)
+			if readErr != nil || len(before) <= len(initial) {
+				t.Fatalf("new input not saved: %+v %v", before, readErr)
+			}
+			stopped := make(chan error, 1)
+			go func() {
+				if wait {
+					stopped <- al.HardAbortAndWait(ctx, key)
+				} else {
+					stopped <- al.HardAbort(key)
+				}
+			}()
+			select {
+			case <-provider.canceled:
+			case <-ctx.Done():
+				t.Fatal("provider did not receive cancellation")
+			}
+			if wait {
+				select {
+				case err := <-stopped:
+					t.Fatalf("wait returned before turn exited: %v", err)
+				default:
+				}
+			} else if err := <-stopped; err != nil {
+				t.Fatal(err)
+			}
+			if stillRunning, err := agent.Sessions.GetHistory(
+				ctx,
+				key,
+			); err != nil ||
+				len(stillRunning) != len(before) {
+				t.Fatalf("history was truncated by the caller: %+v %v", stillRunning, err)
+			}
+			if err := agent.Sessions.AddMessage(ctx, key, "assistant", "late write"); err != nil {
+				t.Fatal(err)
+			}
+			release()
+			if wait {
+				if err := <-stopped; err != nil {
+					t.Fatal(err)
+				}
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-ctx.Done():
+				t.Fatal("turn did not finish")
+			}
+			got, err := agent.Sessions.GetHistory(ctx, key)
+			if err != nil || len(got) != 2 || got[0].Content != initial[0].Content ||
+				got[1].Content != initial[1].Content {
+				t.Fatalf("rollback: %+v %v", got, err)
+			}
+		})
 	}
 }
 
@@ -773,12 +797,10 @@ func TestNestedSubTurnHierarchy(t *testing.T) {
 	}()
 
 	// Create a root turn
-	rootSession := &ephemeralSessionStore{}
 	rootTS := &turnState{
 		ctx:            context.Background(),
 		turnID:         "root-turn",
 		depth:          0,
-		session:        rootSession,
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, 5),
 	}
@@ -867,66 +889,6 @@ func TestDeliverSubTurnResultNoDeadlock(t *testing.T) {
 	}
 }
 
-// TestHardAbortOrderOfOperations verifies that HardAbort calls Finish() before
-// rolling back session history, minimizing the race window where new messages
-// could be added after rollback.
-func TestHardAbortOrderOfOperations(t *testing.T) {
-	al, _, _, provider, cleanup := newTestAgentLoop(t)
-	_ = provider
-	defer cleanup()
-
-	sess := &ephemeralSessionStore{
-		history: []providers.Message{
-			{Role: "user", Content: "initial message"},
-			{Role: "assistant", Content: "response 1"},
-			{Role: "user", Content: "follow-up"},
-		},
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	rootTS := &turnState{
-		ctx:                  ctx,
-		cancelFunc:           cancel,
-		turnID:               "test-session-order",
-		depth:                0,
-		session:              sess,
-		initialHistoryLength: 1, // Snapshot: 1 message
-		pendingResults:       make(chan *toolshared.ToolResult, 16),
-		concurrencySem:       make(chan struct{}, 5),
-	}
-
-	al.activeTurnStates.Store("test-session-order", rootTS)
-
-	// Trigger HardAbort
-	err := al.HardAbort("test-session-order")
-	if err != nil {
-		t.Fatalf("HardAbort failed: %v", err)
-	}
-
-	// Verify context was canceled (Finish() was called)
-	select {
-	case <-rootTS.ctx.Done():
-		// Good - context was canceled
-	default:
-		t.Error("expected context to be canceled after HardAbort")
-	}
-
-	// Verify history was rolled back
-	finalHistory, err := sess.GetHistory(context.Background(), "")
-	if err != nil {
-		t.Fatalf("GetHistory: %v", err)
-	}
-	if len(finalHistory) != 1 {
-		t.Errorf("expected history to rollback to 1 message, got %d", len(finalHistory))
-	}
-
-	if finalHistory[0].Content != "initial message" {
-		t.Error("history content does not match initial state after rollback")
-	}
-}
-
 // TestFinishedChannelClosedState verifies that Finish() closes the Finished() channel
 // so that child turns can safely abort waiting.
 func TestFinishedChannelClosedState(t *testing.T) {
@@ -984,11 +946,10 @@ func TestFinalPollCapturesLateResults(t *testing.T) {
 		ctx:            context.Background(),
 		turnID:         sessionKey,
 		depth:          0,
-		session:        &ephemeralSessionStore{},
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 	}
-	al.activeTurnStates.Store(sessionKey, ts)
-	defer al.activeTurnStates.Delete(sessionKey)
+	al.setTestTurn(sessionKey, ts)
+	defer al.setTestTurn(sessionKey, nil)
 
 	// Simulate results arriving after last iteration poll
 	ts.pendingResults <- &toolshared.ToolResult{ForLLM: "result 1"}
@@ -1030,7 +991,6 @@ func TestSpawnSubTurn_PanicRecovery(t *testing.T) {
 		turnID:         "parent-panic",
 		depth:          0,
 		pendingResults: make(chan *toolshared.ToolResult, 1),
-		session:        &ephemeralSessionStore{},
 	}
 
 	collector, collectCleanup := newEventCollector(t, al)
@@ -1126,14 +1086,13 @@ func TestGetActiveTurn(t *testing.T) {
 		parentTurnID:   "",
 		depth:          0,
 		childTurnIDs:   []string{},
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
 
 	sessionKey := "test-session"
-	al.activeTurnStates.Store(sessionKey, rootTS)
-	defer al.activeTurnStates.Delete(sessionKey)
+	al.setTestTurn(sessionKey, rootTS)
+	defer al.setTestTurn(sessionKey, nil)
 
 	// Test: GetActiveTurn should return turn info
 	info := al.GetActiveTurnBySession(sessionKey)
@@ -1183,14 +1142,13 @@ func TestGetActiveTurn_WithChildren(t *testing.T) {
 		parentTurnID:   "",
 		depth:          0,
 		childTurnIDs:   []string{"child-1", "child-2"},
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
 
 	sessionKey := "test-session-with-children"
-	al.activeTurnStates.Store(sessionKey, rootTS)
-	defer al.activeTurnStates.Delete(sessionKey)
+	al.setTestTurn(sessionKey, rootTS)
+	defer al.setTestTurn(sessionKey, nil)
 
 	info := al.GetActiveTurnBySession(sessionKey)
 	if info == nil {
@@ -1215,7 +1173,6 @@ func TestTurnStateInfo_ThreadSafety(t *testing.T) {
 		parentTurnID:   "parent",
 		depth:          1,
 		childTurnIDs:   []string{},
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1245,32 +1202,21 @@ func TestTurnStateInfo_ThreadSafety(t *testing.T) {
 	<-done
 }
 
-// TestInjectFollowUp verifies that InjectFollowUp enqueues messages
-func TestInjectFollowUp(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "gpt-4o-mini",
-				Provider:  "mock",
-			},
-		},
+func TestSteeringRequiresAnExplicitSession(t *testing.T) {
+	al, _, cleanup := newTurnCoordTestLoop(t, &simpleConvProvider{})
+	defer cleanup()
+	msg := providers.Message{Role: "user", Content: "Follow-up task"}
+	if err := al.enqueueSteeringMessage("", "", msg); err == nil {
+		t.Fatal("accepted unscoped input")
 	}
-
-	al := NewAgentLoop(cfg, nil, &simpleMockProviderAPI{response: "ok"})
-
-	msg := providers.Message{
-		Role:    "user",
-		Content: "Follow-up task",
+	if err := al.enqueueSteeringMessage("first", "main", msg); err != nil {
+		t.Fatal(err)
 	}
-
-	err := al.enqueueSteeringMessage("", "", msg)
-	if err != nil {
-		t.Fatalf("enqueueSteeringMessage failed: %v", err)
+	if got := al.scheduler.dequeueScope("second"); len(got) > 0 {
+		t.Fatal("took another session's follow-up")
 	}
-
-	// Verify message was enqueued
-	if al.steering.lenScope(manualSteeringScope) != 1 {
-		t.Errorf("Expected 1 message in queue, got %d", al.steering.lenScope(manualSteeringScope))
+	if got := al.scheduler.dequeueScope("first"); len(got) != 1 || got[0].Content != msg.Content {
+		t.Fatalf("queued: %+v", got)
 	}
 }
 
@@ -1288,24 +1234,22 @@ func TestInterruptHard_Alias(t *testing.T) {
 
 	rootCtx := context.Background()
 	rootTS := &turnState{
-		ctx:                  rootCtx,
-		turnID:               "test-turn",
-		depth:                0,
-		session:              newEphemeralSession(),
-		initialHistoryLength: 0,
-		pendingResults:       make(chan *toolshared.ToolResult, 16),
-		concurrencySem:       make(chan struct{}, testMaxConcurrentSubTurns),
+		ctx:            rootCtx,
+		turnID:         "test-turn",
+		depth:          0,
+		pendingResults: make(chan *toolshared.ToolResult, 16),
+		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
 
 	sessionKey := "test-session-interrupt"
-	al.activeTurnStates.Store(sessionKey, rootTS)
+	al.setTestTurn(sessionKey, rootTS)
 
 	// Test requestHardAbort (InterruptHard was removed)
 	if !rootTS.requestHardAbort() {
 		t.Errorf("requestHardAbort returned false")
 	}
 
-	// Verify turn was finished (removed from activeTurnStates)
+	// Verify turn was finished (removed from the scheduler)
 	info := al.GetActiveTurnBySession(sessionKey)
 	_ = info // turn may still be in map briefly; hard abort sets isFinished on the state
 }
@@ -1474,7 +1418,6 @@ func TestConcurrencySemaphore_Timeout(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-timeout-test",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1541,7 +1484,6 @@ func TestSubTurnCanceledParentStillUsesFreeSlot(t *testing.T) {
 		ctx:            parentCtx,
 		turnID:         "parent-canceled",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1613,7 +1555,6 @@ func TestContextWrapping_SingleLayer(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-context-test",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1658,7 +1599,6 @@ func TestSyncSubTurn_NoChannelDelivery(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-sync-test",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1714,7 +1654,6 @@ func TestAsyncSubTurn_ChannelDelivery(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-async-test",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1778,19 +1717,18 @@ func TestGrandchildAbort_CascadingCancellation(t *testing.T) {
 		cancelFunc:     gpCancel,
 		turnID:         "grandparent",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 		childTurnIDs:   []string{"parent"},
 		al:             al,
 	}
 
-	al.activeTurnStates.Store("grandparent", grandparentTS)
-	al.activeTurnStates.Store("parent", parentTS)
-	al.activeTurnStates.Store("grandchild", childTS)
-	defer al.activeTurnStates.Delete("grandparent")
-	defer al.activeTurnStates.Delete("parent")
-	defer al.activeTurnStates.Delete("grandchild")
+	al.setTestTurn("grandparent", grandparentTS)
+	al.setTestTurn("parent", parentTS)
+	al.setTestTurn("grandchild", childTS)
+	defer al.setTestTurn("grandparent", nil)
+	defer al.setTestTurn("parent", nil)
+	defer al.setTestTurn("grandchild", nil)
 
 	// All contexts must be active before the abort
 	for _, ctx := range []context.Context{gpCtx, parentCtx, childCtx} {
@@ -1877,7 +1815,6 @@ func TestSpawnDuringAbort_RaceCondition(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-abort-race",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -1995,7 +1932,6 @@ func TestAsyncSubTurn_ParentFinishesEarly(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-fast",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2067,7 +2003,6 @@ func TestAsyncSubTurn_ParentWaitsForChild(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-wait",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2233,7 +2168,6 @@ func TestSubTurn_IndependentContext(t *testing.T) {
 		ctx:            ctx,
 		turnID:         "parent-independent",
 		depth:          0,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 16),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
 	}
@@ -2367,7 +2301,6 @@ func TestSpawnSubTurn_TargetAgentID_UsesTargetAgent(t *testing.T) {
 		childTurnIDs:   []string{},
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
-		session:        &ephemeralSessionStore{},
 		agent:          alphaAgent,
 	}
 
@@ -2402,7 +2335,6 @@ func TestSpawnSubTurn_TargetAgentID_NotFound(t *testing.T) {
 		childTurnIDs:   []string{},
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
-		session:        &ephemeralSessionStore{},
 		agent:          alphaAgent,
 	}
 
@@ -2431,7 +2363,6 @@ func TestSpawnSubTurn_TargetAgentID_EmptyModelAccepted(t *testing.T) {
 		childTurnIDs:   []string{},
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, testMaxConcurrentSubTurns),
-		session:        &ephemeralSessionStore{},
 		agent:          alphaAgent,
 	}
 
@@ -2537,7 +2468,6 @@ func TestSpawnSubTurn_SuppressesToolFeedback(t *testing.T) {
 		ctx:            context.Background(),
 		turnID:         "parent-feedback",
 		pendingResults: make(chan *toolshared.ToolResult, 10),
-		session:        &ephemeralSessionStore{},
 		agent:          al.registry.GetDefaultAgent(),
 		opts: processOptions{Dispatch: DispatchRequest{
 			InboundContext: &bus.InboundContext{Channel: "telegram", ChatID: "42"},

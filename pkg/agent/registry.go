@@ -14,10 +14,18 @@ import (
 
 // AgentRegistry manages multiple agent instances and routes messages to them.
 type AgentRegistry struct {
-	cfg      *config.Config
-	agents   map[string]*AgentInstance
-	resolver *routing.RouteResolver
-	mu       sync.RWMutex
+	cfg        *config.Config
+	agents     map[string]*AgentInstance
+	resolver   *routing.RouteResolver
+	profile    config.EffectiveTurnProfile
+	profileErr error
+	retired    bool
+	// Own the injected provider even when all agents select other models,
+	// or when evolution continues to use it after a model switch.
+	sharedProvider providers.StatefulProvider
+	group          *requestGroup
+	fallback       *providers.FallbackChain
+	mu             sync.RWMutex
 }
 
 // NewAgentRegistry creates a registry from config, instantiating all agents.
@@ -28,7 +36,9 @@ func NewAgentRegistry(
 	return newAgentRegistry(cfg, provider, nil)
 }
 
-func newAgentRegistry(cfg *config.Config, provider providers.LLMProvider, previous *AgentRegistry) *AgentRegistry {
+func newAgentRegistry(
+	cfg *config.Config, provider providers.LLMProvider, previous *AgentRegistry,
+) (built *AgentRegistry) {
 	stores := make(map[string]session.SessionStore)
 	if previous != nil {
 		for _, id := range previous.ListAgentIDs() {
@@ -43,6 +53,15 @@ func newAgentRegistry(cfg *config.Config, provider providers.LLMProvider, previo
 		resolver: routing.NewRouteResolver(cfg),
 	}
 
+	// A later agent may fail after earlier instances have opened resources.
+	defer func() {
+		if built == nil {
+			registry.discard(previous, provider)
+		}
+	}()
+
+	// The registry and its resolved profile are replaced together on reload.
+	registry.profile, _, registry.profileErr = cfg.Agents.Defaults.ResolveTurnProfile()
 	agentConfigs := cfg.Agents.List
 	if len(agentConfigs) == 0 {
 		implicitAgent := &config.AgentConfig{
@@ -65,6 +84,12 @@ func newAgentRegistry(cfg *config.Config, provider providers.LLMProvider, previo
 					"workspace": instance.Workspace,
 					"model":     instance.Model,
 				})
+		}
+	}
+
+	if injected, ok := provider.(providers.StatefulProvider); ok {
+		if _, used := resourcesOf(registry.agents).providers[injected]; !used || cfg.Evolution.Enabled {
+			registry.sharedProvider = injected
 		}
 	}
 
@@ -173,14 +198,7 @@ func (r *AgentRegistry) ForEachTool(name string, fn func(toolshared.Tool)) {
 
 // Close releases resources held by all registered agents.
 func (r *AgentRegistry) Close() {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	for _, agent := range r.agents {
-		if err := agent.Close(); err != nil {
-			logger.WarnCF("agent", "Failed to close agent",
-				map[string]any{"agent_id": agent.ID, "error": err.Error()})
-		}
-	}
+	r.takeResources().close()
 }
 
 // GetDefaultAgent returns the default agent instance.

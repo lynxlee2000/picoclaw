@@ -49,6 +49,11 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		return nil, false, nil
 	}
 
+	if id := ts.opts.Dispatch.ReplyRecordID(); id != "" {
+		if identified, ok := streamer.(bus.RecordStreamer); ok {
+			identified.SetRecordID(id)
+		}
+	}
 	publisher := &streamingChunkPublisher{
 		streamer:  streamer,
 		channel:   ts.channel,
@@ -290,7 +295,7 @@ func (p *Pipeline) configuredStreamingEligible(ts *turnState, exec *turnExecutio
 		})
 		return false
 	}
-	if !ts.opts.SendResponse && !ts.opts.AllowInterimPicoPublish {
+	if !ts.opts.SendResponse && !ts.opts.AllowInterimPublish {
 		logger.DebugCF("agent", "configured streaming not used", map[string]any{
 			"agent_id": ts.agent.ID,
 			"channel":  ts.channel,
@@ -310,7 +315,19 @@ func (p *Pipeline) configuredStreamingEligible(ts *turnState, exec *turnExecutio
 		})
 		return false
 	}
-	if exec.activeModelConfig == nil || !exec.activeModelConfig.Streaming.Enabled {
+	// A caller can override the model default for this turn only. The
+	// channel and provider must still support streaming.
+	if inbound := ts.opts.Dispatch.InboundContext; inbound != nil && inbound.Stream != nil {
+		if !*inbound.Stream {
+			logger.DebugCF("agent", "configured streaming not used", map[string]any{
+				"agent_id": ts.agent.ID,
+				"channel":  ts.channel,
+				"model":    exec.activeModel,
+				"reason":   "request_streaming_disabled",
+			})
+			return false
+		}
+	} else if exec.activeModelConfig == nil || !exec.activeModelConfig.Streaming.Enabled {
 		modelName := ""
 		modelStreaming := false
 		if exec.activeModelConfig != nil {
@@ -351,7 +368,10 @@ func (p *Pipeline) channelStreamingConfig(channelName string) (config.StreamingC
 	if ch == nil {
 		return config.StreamingConfig{}, false
 	}
-	decoded, err := ch.GetDecoded()
+	// GetDecoded lazily caches the result on the channel. Keep the shared
+	// config read-only while the Gateway serves concurrent requests.
+	local := *ch
+	decoded, err := local.GetDecoded()
 	if err != nil {
 		logger.WarnCF("agent", "channel streaming config decode failed", map[string]any{
 			"channel": channelName,
@@ -363,6 +383,9 @@ func (p *Pipeline) channelStreamingConfig(channelName string) (config.StreamingC
 }
 
 func streamingConfigFromDecodedSettings(decoded any) (config.StreamingConfig, bool) {
+	if provider, ok := decoded.(config.StreamingSettings); ok {
+		return provider.StreamingConfig(), true
+	}
 	value := reflect.ValueOf(decoded)
 	if !value.IsValid() {
 		return config.StreamingConfig{}, false

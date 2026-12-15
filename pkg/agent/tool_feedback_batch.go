@@ -44,7 +44,7 @@ func (b *toolFeedbackBatch) publish(
 	toolArgs map[string]any,
 	messages []providers.Message,
 ) {
-	if !shouldPublishToolFeedback(b.al.GetConfig(), b.ts) || b.ts.channel == "pico" {
+	if !shouldPublishToolFeedback(b.al.GetConfig(), b.ts) || b.al.supportsActivity(b.ts.channel) {
 		return
 	}
 	if b.compact && b.sent {
@@ -90,11 +90,8 @@ func (b *toolFeedbackBatch) publish(
 // channelCannotEditMessages reports whether channel is a known channel without
 // message editing, where every tool feedback shows up as a new chat message.
 func (al *AgentLoop) channelCannotEditMessages(channel string) bool {
-	if al.channelManager == nil || channel == "" {
-		return false
-	}
-	ch, ok := al.channelManager.GetChannel(channel)
-	if !ok || ch == nil {
+	ch := al.channel(channel)
+	if ch == nil {
 		return false
 	}
 	_, canEdit := ch.(channels.MessageEditor)

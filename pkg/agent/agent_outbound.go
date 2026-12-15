@@ -16,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/redact"
 	"github.com/sipeed/picoclaw/pkg/session"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -124,11 +125,11 @@ func (al *AgentLoop) RecordDelivered(ctx context.Context, producerKey, channel, 
 			ChatType: chatType,
 			SenderID: chatID,
 		}}
-		route, agent, err := al.resolveMessageRoute(msg)
-		if err != nil {
+		target := al.viewFor(ctx).resolve(msg)
+		if target == nil {
 			return
 		}
-		key := al.allocateRouteSession(route, msg).SessionKey
+		key, agent := target.allocation.SessionKey, target.agent
 		if key == producerKey {
 			return
 		}
@@ -243,11 +244,12 @@ func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, conten
 // back to the bus, where only a hand-off failure can be observed.
 func (al *AgentLoop) sendOutbound(ctx context.Context, msg bus.OutboundMessage) error {
 	msg = bus.NormalizeOutboundMessage(msg)
-	if al.channelManager != nil && msg.Channel != "" && !constants.IsInternalChannel(msg.Channel) {
+	if manager := al.getChannelManager(); manager != nil && msg.Channel != "" &&
+		!constants.IsInternalChannel(msg.Channel) {
 		// The bus applies redaction on PublishOutbound; keep the synchronous
 		// path from bypassing that boundary.
 		msg.Content = redact.Content(msg.Content)
-		return al.channelManager.SendMessage(ctx, msg)
+		return manager.SendMessage(ctx, msg)
 	}
 	return al.bus.PublishOutbound(ctx, msg)
 }
@@ -288,9 +290,14 @@ func (al *AgentLoop) deliverResponse(
 
 	alreadySentToSameChat := false
 	if !opts.skipMessageToolSuppression {
-		defaultAgent := al.GetRegistry().GetDefaultAgent()
-		if defaultAgent != nil {
-			if tool, ok := defaultAgent.Tools.Get("message"); ok {
+		targetAgent := al.agentForSession(sessionKey)
+		if targetAgent == nil {
+			if registry := al.GetRegistry(); registry != nil {
+				targetAgent = registry.GetDefaultAgent()
+			}
+		}
+		if targetAgent != nil && targetAgent.Tools != nil {
+			if tool, ok := targetAgent.Tools.Get("message"); ok {
 				if mt, ok := tool.(*integrationtools.MessageTool); ok {
 					alreadySentToSameChat = mt.HasSentTo(sessionKey, channel, chatID)
 				}
@@ -299,9 +306,9 @@ func (al *AgentLoop) deliverResponse(
 	}
 
 	if alreadySentToSameChat {
-		if al.channelManager != nil && channel != "" && chatID != "" {
+		if manager := al.getChannelManager(); manager != nil && channel != "" && chatID != "" {
 			dismissCtx, dismissCancel := context.WithTimeout(ctx, 5*time.Second)
-			al.channelManager.DismissToolFeedback(
+			manager.DismissToolFeedback(
 				dismissCtx,
 				channel,
 				chatID,
@@ -324,7 +331,9 @@ func (al *AgentLoop) deliverResponse(
 		Usage:      usage,
 	}
 	if sessionKey != "" {
-		msg.ContextUsage, _ = al.currentContextUsage(al.agentForSession(sessionKey), sessionKey)
+		options, _ := al.turnOptions(ctx, processOptions{})
+		access := toolsForRequest(al.sessionAgent(ctx, sessionKey), options.TurnProfile, inbound, options.NoHistory)
+		msg.ContextUsage, _ = al.currentContextUsage(access, sessionKey)
 	}
 	markFinalOutbound(&msg)
 
@@ -374,7 +383,7 @@ func (al *AgentLoop) latestAssistantUsage(
 	if sessionKey == "" || strings.TrimSpace(response) == "" {
 		return nil
 	}
-	agent := al.agentForSession(sessionKey)
+	agent := al.sessionAgent(ctx, sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return nil
 	}
@@ -397,18 +406,15 @@ func (al *AgentLoop) latestAssistantUsage(
 }
 
 func (al *AgentLoop) targetReasoningChannelID(channelName string) (chatID string) {
-	if al.channelManager == nil {
-		return ""
-	}
-	if ch, ok := al.channelManager.GetChannel(channelName); ok {
+	if ch := al.channel(channelName); ch != nil {
 		return ch.ReasoningChannelID()
 	}
 	return ""
 }
 
-func (al *AgentLoop) publishPicoReasoning(
+func (al *AgentLoop) publishReasoningActivity(
 	ctx context.Context,
-	reasoningContent, chatID, sessionKey, modelName string,
+	reasoningContent, channel, chatID, sessionKey, modelName, recordID string,
 ) {
 	if reasoningContent == "" || chatID == "" {
 		return
@@ -427,8 +433,9 @@ func (al *AgentLoop) publishPicoReasoning(
 	}
 
 	if err := al.bus.PublishOutbound(pubCtx, bus.OutboundMessage{
+		HistoryID: transcript.PartID(recordID, "thought"),
 		Context: bus.InboundContext{
-			Channel: "pico",
+			Channel: channel,
 			ChatID:  chatID,
 			Raw:     raw,
 		},
@@ -437,41 +444,40 @@ func (al *AgentLoop) publishPicoReasoning(
 	}); err != nil {
 		if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
 			errors.Is(err, bus.ErrBusClosed) {
-			logger.DebugCF("agent", "Pico reasoning publish skipped (timeout/cancel)", map[string]any{
-				"channel": "pico",
+			logger.DebugCF("agent", "Reasoning publish skipped (timeout/cancel)", map[string]any{
+				"channel": channel,
 				"error":   err.Error(),
 			})
 		} else {
-			logger.WarnCF("agent", "Failed to publish pico reasoning (best-effort)", map[string]any{
-				"channel": "pico",
+			logger.WarnCF("agent", "Failed to publish reasoning (best-effort)", map[string]any{
+				"channel": channel,
 				"error":   err.Error(),
 			})
 		}
 	}
 }
 
-func (al *AgentLoop) publishPicoToolCallInterim(
+func (al *AgentLoop) publishToolCallInterim(
 	ctx context.Context,
 	ts *turnState,
-	modelName string,
-	reasoningContent string,
-	content string,
-	toolCalls []providers.ToolCall,
+	record transcript.Entry,
+	batchID string,
 ) {
 	if ts == nil || ts.chatID == "" || al == nil || al.bus == nil {
 		return
 	}
 
-	if strings.TrimSpace(reasoningContent) != "" {
+	if strings.TrimSpace(record.ReasoningContent) != "" {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
 		err := al.bus.PublishOutbound(
 			pubCtx,
 			outboundMessageForTurnWithOptions(
 				ts,
-				reasoningContent,
+				record.ReasoningContent,
 				outboundTurnMessageOptions{
+					historyID: transcript.PartID(record.ID, "thought"),
 					kind:      messageKindThought,
-					modelName: modelName,
+					modelName: record.ModelName,
 				},
 			),
 		)
@@ -479,7 +485,7 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, context.Canceled) &&
 			!errors.Is(err, bus.ErrBusClosed) {
-			logger.WarnCF("agent", "Failed to publish pico reasoning", map[string]any{
+			logger.WarnCF("agent", "Failed to publish reasoning", map[string]any{
 				"channel": ts.channel,
 				"chat_id": ts.chatID,
 				"error":   err.Error(),
@@ -487,30 +493,31 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		}
 	}
 
-	if !ts.opts.AllowInterimPicoPublish {
+	if !ts.opts.AllowInterimPublish {
 		return
 	}
 
 	visibleToolCalls := utils.BuildVisibleToolCalls(
-		toolCalls,
+		record.ToolCalls,
 		al.GetConfig().Agents.Defaults.GetToolFeedbackMaxArgsLength(),
 	)
 	duplicateToolCallContent := len(visibleToolCalls) > 0 &&
-		utils.ToolCallExplanationDuplicatesContent(content, toolCalls)
+		transcript.ToolCallExplanationDuplicatesContent(record.Content, record.ToolCalls)
 
-	if strings.TrimSpace(content) != "" && !duplicateToolCallContent {
+	if strings.TrimSpace(record.Content) != "" && !duplicateToolCallContent {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
 		err := al.bus.PublishOutbound(
 			pubCtx,
-			outboundMessageForTurnWithOptions(ts, content, outboundTurnMessageOptions{
-				modelName: modelName,
+			outboundMessageForTurnWithOptions(ts, record.Content, outboundTurnMessageOptions{
+				historyID: record.ID,
+				modelName: record.ModelName,
 			}),
 		)
 		pubCancel()
 		if err != nil && !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, context.Canceled) &&
 			!errors.Is(err, bus.ErrBusClosed) {
-			logger.WarnCF("agent", "Failed to publish pico interim assistant content", map[string]any{
+			logger.WarnCF("agent", "Failed to publish interim assistant content", map[string]any{
 				"channel": ts.channel,
 				"chat_id": ts.chatID,
 				"error":   err.Error(),
@@ -522,14 +529,15 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		return
 	}
 
-	msg, err := buildPicoToolCallsMessage(
+	msg, err := buildToolCallsMessage(
 		outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
-			modelName: modelName,
+			historyID: batchID,
+			modelName: record.ModelName,
 		}),
 		visibleToolCalls,
 	)
 	if err != nil {
-		logger.WarnCF("agent", "Failed to serialize pico tool calls", map[string]any{
+		logger.WarnCF("agent", "Failed to serialize tool calls", map[string]any{
 			"channel": ts.channel,
 			"chat_id": ts.chatID,
 			"error":   err.Error(),
@@ -541,7 +549,7 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, bus.ErrBusClosed) {
-		logger.WarnCF("agent", "Failed to publish pico tool calls", map[string]any{
+		logger.WarnCF("agent", "Failed to publish tool calls", map[string]any{
 			"channel": ts.channel,
 			"chat_id": ts.chatID,
 			"error":   err.Error(),
@@ -549,47 +557,32 @@ func (al *AgentLoop) publishPicoToolCallInterim(
 	}
 }
 
-func (al *AgentLoop) publishPicoToolResult(
+// Partial snapshots and terminal results share a call ID. Only a partial
+// output can be dropped without a warning when a client disconnects.
+func (al *AgentLoop) publishToolResult(
 	ctx context.Context,
 	ts *turnState,
-	toolCallID, output string,
+	batchID, toolCallID, output, state string,
 ) {
-	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, false)
-}
-
-// publishPicoLiveToolResult publishes a partial output snapshot. Unlike the
-// final result, a missing UI connection is expected (the user may have closed
-// the tab) and must not log a warning for every snapshot.
-func (al *AgentLoop) publishPicoLiveToolResult(
-	ctx context.Context,
-	ts *turnState,
-	toolCallID, output string,
-) {
-	al.publishPicoToolResultWithOptions(ctx, ts, toolCallID, output, true)
-}
-
-func (al *AgentLoop) publishPicoToolResultWithOptions(
-	ctx context.Context,
-	ts *turnState,
-	toolCallID, output string,
-	live bool,
-) {
-	if al == nil || al.bus == nil || ts == nil || ts.channel != "pico" ||
-		!ts.opts.AllowInterimPicoPublish || strings.TrimSpace(toolCallID) == "" {
+	if al == nil || al.bus == nil || ts == nil || !al.supportsActivity(ts.channel) ||
+		!ts.opts.AllowInterimPublish || strings.TrimSpace(toolCallID) == "" {
 		return
 	}
 
-	msg := buildPicoToolResultMessage(
+	msg := buildToolResultMessage(
 		outboundMessageForTurn(ts, ""),
 		toolCallID,
-		output,
+		output, state,
 	)
+	if batchID != "" {
+		msg.Context.Raw[bus.ToolBatchIDKey] = batchID
+	}
 	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
 		!errors.Is(err, bus.ErrBusClosed) &&
-		!(live && errors.Is(err, channels.ErrSendFailed)) {
-		logger.WarnCF("agent", "Failed to publish pico tool result", map[string]any{
+		!(state == "run" && errors.Is(err, channels.ErrSendFailed)) {
+		logger.WarnCF("agent", "Failed to publish tool result", map[string]any{
 			"channel":      ts.channel,
 			"chat_id":      ts.chatID,
 			"tool_call_id": toolCallID,

@@ -7,7 +7,7 @@ import (
 
 // newOutstandingFixture registers a child turn and a still-running grandchild,
 // mirroring the production shape: the grandchild keeps a parent pointer to the
-// child, and every turn is keyed in activeTurnStates by its own handle.
+// child, and every turn is keyed in the scheduler by its own handle.
 func newOutstandingFixture(t *testing.T) (*AgentLoop, *turnState, *turnState) {
 	t.Helper()
 
@@ -34,11 +34,11 @@ func newOutstandingFixture(t *testing.T) (*AgentLoop, *turnState, *turnState) {
 		startedAt:       time.Now(),
 	}
 
-	al.activeTurnStates.Store(child.childID, child)
-	al.activeTurnStates.Store(grandchild.childID, grandchild)
+	al.setTestTurn(child.childID, child)
+	al.setTestTurn(grandchild.childID, grandchild)
 	t.Cleanup(func() {
-		al.activeTurnStates.Delete(child.childID)
-		al.activeTurnStates.Delete(grandchild.childID)
+		al.setTestTurn(child.childID, nil)
+		al.setTestTurn(grandchild.childID, nil)
 	})
 	return al, child, grandchild
 }
@@ -51,7 +51,7 @@ func TestCollectOutstandingWorkDescendantAfterChildTurnEnd(t *testing.T) {
 	al, child, _ := newOutstandingFixture(t)
 
 	// This is what runTurn's deferred cleanup does when the child answers.
-	al.clearActiveTurn(child)
+	al.releaseTurn(child.sessionKey, child, nil)
 
 	out := al.collectOutstandingWork("subturn-1")
 	if len(out) != 1 {
@@ -81,7 +81,7 @@ func TestCollectOutstandingWorkSkipsSelf(t *testing.T) {
 // not reported as outstanding.
 func TestCollectOutstandingWorkSkipsFinishedDescendant(t *testing.T) {
 	al, child, grandchild := newOutstandingFixture(t)
-	al.clearActiveTurn(child)
+	al.releaseTurn(child.sessionKey, child, nil)
 	grandchild.isFinished.Store(true)
 
 	if out := al.collectOutstandingWork("subturn-1"); len(out) != 0 {
@@ -93,7 +93,7 @@ func TestCollectOutstandingWorkSkipsFinishedDescendant(t *testing.T) {
 // the direct child and that the result is ordered by start time.
 func TestCollectOutstandingWorkDeepDescendants(t *testing.T) {
 	al, child, grandchild := newOutstandingFixture(t)
-	al.clearActiveTurn(child)
+	al.releaseTurn(child.sessionKey, child, nil)
 
 	great := &turnState{
 		turnID:          "main-turn-4",
@@ -106,8 +106,8 @@ func TestCollectOutstandingWorkDeepDescendants(t *testing.T) {
 		goal:            "compile the report",
 		startedAt:       grandchild.startedAt.Add(time.Second),
 	}
-	al.activeTurnStates.Store(great.childID, great)
-	t.Cleanup(func() { al.activeTurnStates.Delete(great.childID) })
+	al.setTestTurn(great.childID, great)
+	t.Cleanup(func() { al.setTestTurn(great.childID, nil) })
 
 	out := al.collectOutstandingWork("subturn-1")
 	if len(out) != 2 {
@@ -131,8 +131,8 @@ func TestCollectOutstandingWorkIgnoresUnrelatedTurns(t *testing.T) {
 		goal:       "other conversation",
 		startedAt:  time.Now(),
 	}
-	al.activeTurnStates.Store(unrelated.childID, unrelated)
-	t.Cleanup(func() { al.activeTurnStates.Delete(unrelated.childID) })
+	al.setTestTurn(unrelated.childID, unrelated)
+	t.Cleanup(func() { al.setTestTurn(unrelated.childID, nil) })
 
 	out := al.collectOutstandingWork("subturn-1")
 	if len(out) != 1 || out[0].ID != "subturn-2" {

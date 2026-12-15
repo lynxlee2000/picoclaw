@@ -31,13 +31,9 @@ type ToolRegistry struct {
 	workspace            string
 	maxInlineResultRunes int
 
-	// defsMu guards the provider-defs memo. Conversions rebuild every tool's
-	// schema map, and the agent loop asks for the defs several times per
-	// turn, so they are cached until the registry version changes.
-	defsMu         sync.Mutex
-	defsCache      []providers.ToolDefinition
-	defsCacheVer   uint64
-	defsCacheValid bool
+	// Schema visibility and client requirements must be read at the same
+	// version. Each immutable snapshot is published by one atomic store.
+	catalog atomic.Pointer[ProviderCatalog]
 }
 
 type mediaStoreAware interface {
@@ -50,8 +46,6 @@ func NewToolRegistry() *ToolRegistry {
 	}
 }
 
-// RegisterUnique is the external-capability registration boundary. Unlike
-// Register it never replaces an existing tool. A filtered tool returns false.
 // storeEntryLocked stores an entry under name and applies the registry-wide
 // media store. Callers own the lock and decide the duplicate policy.
 func (r *ToolRegistry) storeEntryLocked(name string, tool toolshared.Tool, isCore bool) {
@@ -62,6 +56,7 @@ func (r *ToolRegistry) storeEntryLocked(name string, tool toolshared.Tool, isCor
 	r.version.Add(1)
 }
 
+// RegisterUnique never replaces an existing tool. A filtered tool returns false.
 func (r *ToolRegistry) RegisterUnique(tool toolshared.Tool, hidden bool) (bool, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -91,6 +86,7 @@ func (r *ToolRegistry) UnregisterOwned(tool toolshared.Tool) {
 func (r *ToolRegistry) SetAllowlist(names []string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.version.Add(1)
 
 	if names == nil {
 		r.allowlist = nil
@@ -546,55 +542,44 @@ func (r *ToolRegistry) sortedToolNames() []string {
 	return names
 }
 
-// ToProviderDefs converts tool definitions to provider-compatible format.
-// This is the format expected by LLM provider APIs.
-//
-// The result is memoized per registry version: the conversion walks every
-// visible tool and rebuilds its schema map. Callers must treat the returned
-// slice and its nested maps as read-only (consumers already filter by
-// copying or clone the schema before transforming it).
+// ProviderCatalog is an immutable registry snapshot. Client requirements
+// also apply to tools that are callable by exact name before discovery.
+type ProviderCatalog struct {
+	version     uint64
+	definitions []providers.ToolDefinition
+	clients     map[string]toolshared.ClientTool
+}
+
+func (c ProviderCatalog) ClientTool(name string) toolshared.ClientTool { return c.clients[name] }
+
+// Definitions and the nested schema maps are shared and must be read-only.
+func (c ProviderCatalog) Definitions() []providers.ToolDefinition { return c.definitions }
+
 func (r *ToolRegistry) ToProviderDefs() []providers.ToolDefinition {
-	if defs, ok := r.cachedProviderDefs(); ok {
-		return defs
-	}
+	return r.ProviderCatalog().Definitions()
+}
 
-	// Build under the registry lock so the captured version and the tool
-	// state used to build the defs always match.
+// ProviderCatalog reuses the converted definitions until the registry changes.
+func (r *ToolRegistry) ProviderCatalog() ProviderCatalog {
+	if previous := r.catalog.Load(); previous != nil && previous.version == r.version.Load() {
+		return *previous
+	}
 	r.mu.RLock()
-	version := r.version.Load()
-	defs := r.buildProviderDefsLocked()
-	r.mu.RUnlock()
-
-	r.defsMu.Lock()
-	r.defsCache = defs
-	r.defsCacheVer = version
-	r.defsCacheValid = true
-	r.defsMu.Unlock()
-
-	return defs
-}
-
-func (r *ToolRegistry) cachedProviderDefs() ([]providers.ToolDefinition, bool) {
-	r.defsMu.Lock()
-	defer r.defsMu.Unlock()
-	if r.defsCacheValid && r.defsCacheVer == r.version.Load() {
-		return r.defsCache, true
-	}
-	return nil, false
-}
-
-// buildProviderDefsLocked converts the visible tools to provider definitions.
-// The caller must hold r.mu for reading.
-func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
+	defer r.mu.RUnlock()
+	catalog := ProviderCatalog{version: r.version.Load()}
 	sorted := r.sortedToolNames()
 	definitions := make([]providers.ToolDefinition, 0, len(sorted))
 	for _, name := range sorted {
 		entry := r.tools[name]
-
-		if !entry.IsCore && entry.TTL <= 0 {
+		if client, ok := entry.Tool.(toolshared.ClientTool); ok {
+			if catalog.clients == nil {
+				catalog.clients = make(map[string]toolshared.ClientTool)
+			}
+			catalog.clients[name] = client
+		}
+		if !r.toolAllowedLocked(name) || !entry.IsCore && entry.TTL <= 0 {
 			continue
 		}
-
 		schema := toolshared.ToolToSchema(entry.Tool)
 
 		// Safely extract nested values with type checks
@@ -620,7 +605,9 @@ func (r *ToolRegistry) buildProviderDefsLocked() []providers.ToolDefinition {
 			PromptSource: metadata.Source,
 		})
 	}
-	return definitions
+	catalog.definitions = definitions
+	r.catalog.Store(&catalog)
+	return catalog
 }
 
 func promptMetadataForTool(tool toolshared.Tool) toolshared.PromptMetadata {

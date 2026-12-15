@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	cliprovider "github.com/sipeed/picoclaw/pkg/providers/cli"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // CallLLM performs an LLM call with fallback support, hook invocation, and retry logic.
@@ -47,26 +49,13 @@ func (p *Pipeline) CallLLM(
 
 	// PreLLM: graceful terminal handling
 	exec.gracefulTerminal, _ = ts.gracefulInterruptRequested()
-	exec.providerToolDefs = ts.agent.Tools.ToProviderDefs()
-	exec.providerToolDefs = filterToolsByTurnProfile(exec.providerToolDefs, ts.profile)
+	access := ts.toolAccess()
+	exec.providerToolDefs = access.definitions()
 
 	// Native web search support
-	webSearchEnabled := al.GetConfig().Tools.IsToolEnabled("web") && turnProfileToolAllowed(ts.profile, "web_search")
-	exec.useNativeSearch = webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
-		func() bool {
-			if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
-				return ns.SupportsNativeSearch()
-			}
-			return false
-		}()
+	exec.useNativeSearch = access.nativeSearch(p.Cfg, exec.activeProvider)
 	if exec.useNativeSearch {
-		filtered := make([]providers.ToolDefinition, 0, len(exec.providerToolDefs))
-		for _, td := range exec.providerToolDefs {
-			if td.Function.Name != "web_search" {
-				filtered = append(filtered, td)
-			}
-		}
-		exec.providerToolDefs = filtered
+		exec.providerToolDefs = filterClientWebSearch(exec.providerToolDefs)
 	}
 
 	exec.callMessages = exec.messages
@@ -113,7 +102,7 @@ func (p *Pipeline) CallLLM(
 				prevModel := exec.llmModel
 				exec.llmModel = llmReq.Model
 				exec.callMessages = llmReq.Messages
-				exec.providerToolDefs = filterToolsByTurnProfile(llmReq.Tools, ts.profile)
+				exec.providerToolDefs = access.filter(llmReq.Tools)
 				exec.llmOpts = llmReq.Options
 				if strings.TrimSpace(exec.llmModel) != "" && exec.llmModel != prevModel {
 					if err := p.applyBeforeLLMModelRewrite(ts, exec); err != nil {
@@ -138,17 +127,11 @@ func (p *Pipeline) CallLLM(
 	// whenever the active provider changes after the request was built.
 	refreshNativeSearch := func() {
 		wasNative := exec.useNativeSearch
-		exec.useNativeSearch = webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
-			func() bool {
-				if ns, ok := exec.activeProvider.(providers.NativeSearchCapable); ok {
-					return ns.SupportsNativeSearch()
-				}
-				return false
-			}()
+		exec.useNativeSearch = access.nativeSearch(p.Cfg, exec.activeProvider)
 		if wasNative && !exec.useNativeSearch && !exec.gracefulTerminal {
 			exec.providerToolDefs = restoreToolDefinition(
 				exec.providerToolDefs,
-				filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile),
+				access.definitions(),
 				"web_search",
 			)
 		}
@@ -179,6 +162,10 @@ func (p *Pipeline) CallLLM(
 	// The full-log payload walks the whole conversation and tool set, so only
 	// build it when DEBUG is actually enabled.
 	if logger.IsDebugEnabled() {
+		systemPromptLen := 0
+		if len(exec.callMessages) > 0 {
+			systemPromptLen = len(exec.callMessages[0].Content)
+		}
 		logger.DebugCF("agent", "LLM request",
 			map[string]any{
 				"agent_id":          ts.agent.ID,
@@ -188,7 +175,7 @@ func (p *Pipeline) CallLLM(
 				"tools_count":       len(exec.providerToolDefs),
 				"max_tokens":        maxTokens,
 				"temperature":       temperature,
-				"system_prompt_len": len(exec.callMessages[0].Content),
+				"system_prompt_len": systemPromptLen,
 			})
 		logger.DebugCF("agent", "Full LLM request",
 			map[string]any{
@@ -215,9 +202,6 @@ func (p *Pipeline) CallLLM(
 			providerCancel()
 			ts.clearProviderCancel(providerCancel)
 		}()
-
-		al.activeRequestsInc()
-		defer al.activeRequestsDec()
 
 		// Honor the configured per-model RPM limit even when there is only one
 		// candidate. For multi-candidate configs the fallback chain acquires a
@@ -272,13 +256,7 @@ func (p *Pipeline) CallLLM(
 			callOpts := shallowCloneLLMOptions(exec.llmOpts)
 			delete(callOpts, "thinking_level")
 			candidateTools := toolDefsForCall
-			candidateNativeSearch := webSearchEnabled && al.GetConfig().Tools.Web.PreferNative &&
-				func() bool {
-					if ns, ok := candidateProvider.(providers.NativeSearchCapable); ok {
-						return ns.SupportsNativeSearch()
-					}
-					return false
-				}()
+			candidateNativeSearch := access.nativeSearch(p.Cfg, candidateProvider)
 			if candidateNativeSearch {
 				candidateTools = filterClientWebSearch(candidateTools)
 				callOpts["native_search"] = true
@@ -287,7 +265,7 @@ func (p *Pipeline) CallLLM(
 				if exec.useNativeSearch {
 					candidateTools = restoreToolDefinition(
 						candidateTools,
-						filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile),
+						access.definitions(),
 						"web_search",
 					)
 				}
@@ -373,7 +351,7 @@ func (p *Pipeline) CallLLM(
 				)
 			}
 			if fbErr != nil {
-				al.publishPicoModelFailover(
+				al.publishModelFailover(
 					turnCtx,
 					ts,
 					exec.activeCandidates,
@@ -391,7 +369,7 @@ func (p *Pipeline) CallLLM(
 				return nil, fbErr
 			}
 			if len(fbResult.Attempts) > 0 {
-				al.publishPicoModelFailover(
+				al.publishModelFailover(
 					turnCtx,
 					ts,
 					exec.activeCandidates,
@@ -421,8 +399,20 @@ func (p *Pipeline) CallLLM(
 			}
 			return fbResult.Response, nil
 		}
+		// Single-candidate path shares the same implicit timeout, reasoning
+		// suppression, and active tool budget policy as fallback candidates.
+		if exec.activeModelConfig != nil {
+			exec.suppressReasoning = shouldSuppressReasoningFor(thinkingSettingsFromModelConfig(exec.activeModelConfig))
+			exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
+		}
+		callCtx := providerCtx
+		if callTimeout := ts.implicitCallTimeout(exec.activeModelConfig); callTimeout > 0 {
+			var cancel context.CancelFunc
+			callCtx, cancel = context.WithTimeout(providerCtx, callTimeout)
+			defer cancel()
+		}
 		return chatWithDuration(
-			providerCtx, exec.activeProvider, messagesForCall, toolDefsForCall, exec.llmModel, exec.llmOpts,
+			callCtx, exec.activeProvider, messagesForCall, toolDefsForCall, exec.llmModel, exec.llmOpts,
 		)
 	}
 
@@ -490,8 +480,10 @@ func (p *Pipeline) CallLLM(
 				strings.Contains(errMsg, "maximum context length") ||
 				strings.Contains(errMsg, "token limit") ||
 				strings.Contains(errMsg, "too many tokens") ||
-				strings.Contains(errMsg, "max_tokens") ||
-				strings.Contains(errMsg, "invalidparameter") ||
+				(strings.Contains(errMsg, "max_tokens") &&
+					(strings.Contains(errMsg, "context") || strings.Contains(errMsg, "exceed") || strings.Contains(errMsg, "limit"))) ||
+				(strings.Contains(errMsg, "invalidparameter") &&
+					(strings.Contains(errMsg, "token") || strings.Contains(errMsg, "length") || strings.Contains(errMsg, "context") || strings.Contains(errMsg, "exceed"))) ||
 				strings.Contains(errMsg, "prompt is too long") ||
 				strings.Contains(errMsg, "request too large"))
 
@@ -522,6 +514,7 @@ func (p *Pipeline) CallLLM(
 				if sleepErr := sleepWithContext(turnCtx, backoff); sleepErr != nil {
 					if ts.hardAbortRequested() {
 						_ = ts.requestHardAbort()
+						exec.abortedByHardAbort = true
 						return ControlBreak, nil
 					}
 					err = sleepErr
@@ -557,7 +550,8 @@ func (p *Pipeline) CallLLM(
 					))
 				}
 
-				if compactErr := p.ContextManager.Compact(ctx, &CompactRequest{
+				if compactErr := p.ContextManager.Compact(turnCtx, &CompactRequest{
+					tools:              ts.toolAccess(),
 					SessionKey:         ts.sessionKey,
 					Reason:             ContextCompressReasonRetry,
 					Budget:             exec.activePromptBudget(),
@@ -574,7 +568,7 @@ func (p *Pipeline) CallLLM(
 				// The retry compacts and trims the prompt, so earlier read
 				// results may no longer be visible.
 				forgetSeenReads(ts.agent, ts.sessionKey)
-				rebuilt := p.reassembleActiveTurn(ctx, ts, exec, skillContextTriggerContextRetryRebuild)
+				rebuilt := p.reassembleActiveTurn(turnCtx, ts, exec, skillContextTriggerContextRetryRebuild)
 				stableHistory, protectedTurnTail, buildMessages := rebuilt.stable, rebuilt.protected, rebuilt.build
 				originalHistoryCount := len(exec.history)
 				trimProvider := exec.activeProvider
@@ -743,26 +737,34 @@ func (p *Pipeline) CallLLM(
 		exec.response.ReasoningDetails = nil
 	}
 	reasoningContent := responseReasoningContent(exec.response)
-	shouldPublishPicoToolCallInterim := ts.channel == "pico" && len(exec.response.ToolCalls) > 0
-	if shouldPublishPicoToolCallInterim {
-		// Pico tool-call turns publish their reasoning/content/tool summary as a
-		// structured sequence after the tool-call payload is normalized below.
-	} else if ts.channel == "pico" {
+	structured := al.supportsActivity(ts.channel)
+	// Tool-call turns publish their reasoning, content and normalized calls
+	// together after assembling the stored entry below.
+	publishInterim := structured && len(exec.response.ToolCalls) > 0
+	if structured && !publishInterim {
 		if exec.streamingPublisher != nil && exec.streamingPublisher.ReasoningPublished() {
 			if err := exec.streamingPublisher.FinalizeReasoning(turnCtx, reasoningContent); err != nil {
-				logger.WarnCF("agent", "Failed to finalize streamed pico reasoning", map[string]any{
+				logger.WarnCF("agent", "Failed to finalize streamed reasoning", map[string]any{
 					"channel": ts.channel,
 					"chat_id": ts.chatID,
 					"error":   err.Error(),
 				})
 			}
 		} else {
-			// Publish pico thoughts before the turn context is canceled at return time.
+			// Publish thoughts before the turn context is canceled at return time.
 			// The async variant can race with turn teardown and intermittently drop the
 			// thought message in CI even though the LLM produced reasoning content.
-			al.publishPicoReasoning(turnCtx, reasoningContent, ts.chatID, ts.sessionKey, exec.llmModelName)
+			al.publishReasoningActivity(
+				turnCtx,
+				reasoningContent,
+				ts.channel,
+				ts.chatID,
+				ts.sessionKey,
+				exec.llmModelName,
+				ts.opts.Dispatch.ReplyRecordID(),
+			)
 		}
-	} else {
+	} else if !structured {
 		go al.handleReasoning(
 			turnCtx,
 			reasoningContent,
@@ -830,10 +832,10 @@ func (p *Pipeline) CallLLM(
 	// No-tool-call path: steering check and direct response
 	if len(exec.response.ToolCalls) == 0 || exec.gracefulTerminal {
 		responseContent := exec.response.Content
-		if responseContent == "" && exec.response.ReasoningContent != "" && ts.channel != "pico" {
+		if responseContent == "" && exec.response.ReasoningContent != "" && !structured {
 			responseContent = exec.response.ReasoningContent
 		}
-		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+		if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			logger.InfoCF("agent", "Steering arrived after direct LLM response; continuing turn",
 				map[string]any{
@@ -856,7 +858,12 @@ func (p *Pipeline) CallLLM(
 						"iteration": iteration,
 						"results":   len(msgs),
 					})
-				exec.pendingMessages = append(exec.pendingMessages, msgs...)
+				for _, msg := range msgs {
+					exec.pendingMessages = append(
+						exec.pendingMessages,
+						turnInput{Entry: transcript.Entry{Message: msg}},
+					)
+				}
 				return ControlContinue, nil
 			}
 		}
@@ -928,25 +935,17 @@ func (p *Pipeline) CallLLM(
 			ThoughtSignature: thoughtSignature,
 		})
 	}
-	exec.messages = append(exec.messages, assistantMsg)
-	if !ts.opts.NoHistory {
-		warnSessionStoreError(
-			ts.sessionKey,
-			"add full message",
-			ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, assistantMsg),
-		)
-		ts.recordPersistedMessage(assistantMsg)
-		ts.ingestMessage(turnCtx, al, assistantMsg)
+	entry := transcript.Entry{Message: assistantMsg, Split: p.Cfg.Agents.Defaults.SplitOnMarker}
+	if publishInterim {
+		entry.ID = rand.Text()
 	}
-	if shouldPublishPicoToolCallInterim {
-		al.publishPicoToolCallInterim(
-			turnCtx,
-			ts,
-			exec.llmModelName,
-			reasoningContent,
-			exec.response.Content,
-			assistantMsg.ToolCalls,
-		)
+	exec.toolBatchID = transcript.PartID(entry.ID, "tools")
+	exec.messages = append(exec.messages, assistantMsg)
+	if err := ts.appendEntry(turnCtx, al, entry); err != nil {
+		return ControlBreak, err
+	}
+	if publishInterim {
+		al.publishToolCallInterim(turnCtx, ts, entry, exec.toolBatchID)
 	}
 
 	return ControlToolLoop, nil

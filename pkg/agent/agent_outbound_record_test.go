@@ -96,7 +96,7 @@ func TestRecordDelivered_SkipsChatWithoutConversation(t *testing.T) {
 func TestRecordDelivered_SkipsConversationWithRunningTurn(t *testing.T) {
 	al, _ := newRecordTestLoop(t)
 	agent, key := seedChatSession(t, al, "telegram", "123", "direct")
-	al.activeTurnStates.Store(key, &turnState{})
+	al.setTestTurn(key, &turnState{})
 
 	al.RecordDelivered(context.Background(), "agent:cron-job-1", "telegram", "123", "mid-turn")
 

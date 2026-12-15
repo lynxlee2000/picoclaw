@@ -6,8 +6,10 @@ import (
 	"io"
 	"maps"
 	"reflect"
+	"slices"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
@@ -156,10 +158,11 @@ func (r *ToolCallHookRequest) Clone() *ToolCallHookRequest {
 }
 
 type ToolApprovalRequest struct {
-	Meta      HookMeta       `json:"meta"`
-	Context   *TurnContext   `json:"context,omitempty"`
-	Tool      string         `json:"tool"`
-	Arguments map[string]any `json:"arguments,omitempty"`
+	ToolCallID string         `json:"tool_call_id,omitempty"`
+	Meta       HookMeta       `json:"meta"`
+	Context    *TurnContext   `json:"context,omitempty"`
+	Tool       string         `json:"tool"`
+	Arguments  map[string]any `json:"arguments,omitempty"`
 }
 
 func (r *ToolApprovalRequest) Clone() *ToolApprovalRequest {
@@ -196,9 +199,9 @@ func (r *ToolResultHookResponse) Clone() *ToolResultHookResponse {
 
 type HookManager struct {
 	runtimeEvents      runtimeevents.EventChannel
-	observerTimeout    time.Duration
-	interceptorTimeout time.Duration
-	approvalTimeout    time.Duration
+	observerTimeout    atomic.Int64
+	interceptorTimeout atomic.Int64
+	approvalTimeout    atomic.Int64
 
 	mu      sync.RWMutex
 	hooks   map[string]HookRegistration
@@ -211,13 +214,13 @@ type HookManager struct {
 
 func NewHookManager(runtimeEvents runtimeevents.EventChannel) *HookManager {
 	hm := &HookManager{
-		runtimeEvents:      runtimeEvents,
-		observerTimeout:    defaultHookObserverTimeout,
-		interceptorTimeout: defaultHookInterceptorTimeout,
-		approvalTimeout:    defaultHookApprovalTimeout,
-		hooks:              make(map[string]HookRegistration),
-		runtimeDone:        make(chan struct{}),
+		runtimeEvents: runtimeEvents,
+		hooks:         make(map[string]HookRegistration),
+		runtimeDone:   make(chan struct{}),
 	}
+	hm.observerTimeout.Store(int64(defaultHookObserverTimeout))
+	hm.interceptorTimeout.Store(int64(defaultHookInterceptorTimeout))
+	hm.approvalTimeout.Store(int64(defaultHookApprovalTimeout))
 
 	if runtimeEvents != nil {
 		sub, ch, err := runtimeEvents.SubscribeChan(context.Background(), runtimeevents.SubscribeOptions{
@@ -263,14 +266,35 @@ func (hm *HookManager) ConfigureTimeouts(observer, interceptor, approval time.Du
 		return
 	}
 	if observer > 0 {
-		hm.observerTimeout = observer
+		hm.observerTimeout.Store(int64(observer))
 	}
 	if interceptor > 0 {
-		hm.interceptorTimeout = interceptor
+		hm.interceptorTimeout.Store(int64(interceptor))
 	}
 	if approval > 0 {
-		hm.approvalTimeout = approval
+		hm.approvalTimeout.Store(int64(approval))
 	}
+}
+
+func (hm *HookManager) getObserverTimeout() time.Duration {
+	if d := time.Duration(hm.observerTimeout.Load()); d > 0 {
+		return d
+	}
+	return defaultHookObserverTimeout
+}
+
+func (hm *HookManager) getInterceptorTimeout() time.Duration {
+	if d := time.Duration(hm.interceptorTimeout.Load()); d > 0 {
+		return d
+	}
+	return defaultHookInterceptorTimeout
+}
+
+func (hm *HookManager) getApprovalTimeout() time.Duration {
+	if d := time.Duration(hm.approvalTimeout.Load()); d > 0 {
+		return d
+	}
+	return defaultHookApprovalTimeout
 }
 
 func (hm *HookManager) Mount(reg HookRegistration) error {
@@ -709,7 +733,7 @@ func (hm *HookManager) runRuntimeObserver(
 	timeout time.Duration,
 ) {
 	if timeout <= 0 {
-		timeout = hm.observerTimeout
+		timeout = hm.getObserverTimeout()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
@@ -745,7 +769,7 @@ func (hm *HookManager) callBeforeLLM(
 ) (*LLMHookRequest, HookDecision, bool) {
 	return runInterceptorHook(
 		parent,
-		hm.interceptorTimeout,
+		hm.getInterceptorTimeout(),
 		name,
 		"before_llm",
 		func(ctx context.Context) (*LLMHookRequest, HookDecision, error) {
@@ -762,7 +786,7 @@ func (hm *HookManager) callAfterLLM(
 ) (*LLMHookResponse, HookDecision, bool) {
 	return runInterceptorHook(
 		parent,
-		hm.interceptorTimeout,
+		hm.getInterceptorTimeout(),
 		name,
 		"after_llm",
 		func(ctx context.Context) (*LLMHookResponse, HookDecision, error) {
@@ -779,7 +803,7 @@ func (hm *HookManager) callBeforeTool(
 ) (*ToolCallHookRequest, HookDecision, bool) {
 	return runInterceptorHook(
 		parent,
-		hm.interceptorTimeout,
+		hm.getInterceptorTimeout(),
 		name,
 		"before_tool",
 		func(ctx context.Context) (*ToolCallHookRequest, HookDecision, error) {
@@ -796,7 +820,7 @@ func (hm *HookManager) callAfterTool(
 ) (*ToolResultHookResponse, HookDecision, bool) {
 	return runInterceptorHook(
 		parent,
-		hm.interceptorTimeout,
+		hm.getInterceptorTimeout(),
 		name,
 		"after_tool",
 		func(ctx context.Context) (*ToolResultHookResponse, HookDecision, error) {
@@ -817,7 +841,7 @@ func (hm *HookManager) callApproveTool(
 	approver ToolApprover,
 	req *ToolApprovalRequest,
 ) (ApprovalDecision, bool) {
-	timeout := hm.approvalTimeout
+	timeout := hm.getApprovalTimeout()
 	if o, ok := approver.(approvalTimeoutOverrider); ok {
 		if d := o.ApprovalTimeout(); d > 0 {
 			timeout = d
@@ -938,6 +962,7 @@ func cloneProviderMessages(messages []providers.Message) []providers.Message {
 	cloned := make([]providers.Message, len(messages))
 	for i, msg := range messages {
 		cloned[i] = msg
+		cloned[i].Attachments = slices.Clone(msg.Attachments)
 		if len(msg.Media) > 0 {
 			cloned[i].Media = append([]string(nil), msg.Media...)
 		}

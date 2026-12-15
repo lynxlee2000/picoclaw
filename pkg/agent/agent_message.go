@@ -5,9 +5,11 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -15,24 +17,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
-
-func (al *AgentLoop) buildContinuationTarget(msg bus.InboundMessage) (*continuationTarget, error) {
-	if msg.Channel == "system" {
-		return nil, nil
-	}
-
-	route, _, err := al.resolveMessageRoute(msg)
-	if err != nil {
-		return nil, err
-	}
-	allocation := al.allocateRouteSession(route, msg)
-
-	return &continuationTarget{
-		SessionKey: resolveScopeKey(allocation.SessionKey, effectiveSessionKey(msg)),
-		Channel:    msg.Channel,
-		ChatID:     msg.ChatID,
-	}, nil
-}
 
 func (al *AgentLoop) ProcessDirect(
 	ctx context.Context,
@@ -72,6 +56,7 @@ func (al *AgentLoop) ProcessDirectWithChannel(
 	return al.processMessage(ctx, msg)
 }
 
+// ProcessHeartbeat runs an independent request without session history.
 func (al *AgentLoop) ProcessHeartbeat(
 	ctx context.Context,
 	content, channel, chatID string,
@@ -84,7 +69,12 @@ func (al *AgentLoop) ProcessHeartbeat(
 		al.warnMCPInitFailure(err)
 	}
 
-	agent := al.GetRegistry().GetDefaultAgent()
+	ctx, release, err := al.requests.enter(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	agent := runtimeFrom(ctx).agent("")
 	if agent == nil {
 		return "", fmt.Errorf("no default agent for heartbeat")
 	}
@@ -115,8 +105,6 @@ func (al *AgentLoop) prepareInboundMessageForAgent(
 	ctx context.Context,
 	msg bus.InboundMessage,
 ) bus.InboundMessage {
-	msg = bus.NormalizeInboundMessage(msg)
-
 	hasAudioAnnotation := audioAnnotationRe.MatchString(msg.Content)
 	if al.hasAudioInput(msg) {
 		if msg.Context.Raw == nil {
@@ -133,20 +121,61 @@ func (al *AgentLoop) prepareInboundMessageForAgent(
 	// same annotation was present, also when transcription could not run or
 	// failed, so an audio message always produces visible feedback instead of
 	// appearing silently lost.
-	if (hadAudio || hasAudioAnnotation) && al.channelManager != nil {
-		al.channelManager.SendPlaceholder(ctx, msg.Channel, msg.ChatID)
+	if manager := al.getChannelManager(); (hadAudio || hasAudioAnnotation) && manager != nil {
+		manager.SendPlaceholder(ctx, msg.Channel, msg.ChatID)
 	}
 
 	return msg
 }
 
-func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage) (string, error) {
-	msg = al.prepareInboundMessageForAgent(ctx, msg)
-	msg.SessionKey = effectiveSessionKey(msg)
+// messageRoute is resolved once, before scheduling or media preparation.
+// A delayed worker never resolves a second session from newer config.
+type messageRoute struct {
+	agent      *AgentInstance
+	route      routing.ResolvedRoute
+	allocation session.Allocation
+}
 
+func (v *runtimeView) resolve(msg bus.InboundMessage) *messageRoute {
+	if msg.Channel == "system" {
+		return nil
+	}
+	inbound := normalizedInboundContext(msg)
+	route := v.registry.ResolveRoute(inbound)
+	agent := v.agent(route.AgentID)
+	if agent == nil {
+		return nil
+	}
+	allocation := allocateSession(v.registry.cfg, route, msg)
+	return &messageRoute{agent, route, allocation}
+}
+
+func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage) (string, error) {
+	ctx, release, err := al.requests.enter(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	msg = bus.NormalizeInboundMessage(msg)
+	target := runtimeFrom(ctx).resolve(msg)
+	if target != nil {
+		if claimed, err := al.claimInput(ctx, target.allocation.SessionKey, target.agent, msg); err != nil || !claimed {
+			return "", err
+		}
+	}
+	return al.processPreparedMessage(ctx, al.prepareInboundMessageForAgent(ctx, msg), target)
+}
+
+func (al *AgentLoop) processPreparedMessage(
+	ctx context.Context,
+	msg bus.InboundMessage,
+	target *messageRoute,
+) (string, error) {
 	// Add message preview to log (show full content for error messages)
 	var logContent string
-	if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
+	if msg.Context.Interaction != nil {
+		logContent = "[card interaction]"
+	} else if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
 		logContent = msg.Content // Full content for errors
 	} else {
 		logContent = utils.Truncate(msg.Content, 80)
@@ -167,17 +196,11 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		return al.processSystemMessage(ctx, msg)
 	}
 
-	route, agent, routeErr := al.resolveMessageRoute(msg)
-	if routeErr != nil {
-		return "", routeErr
+	if target == nil {
+		return "", fmt.Errorf("no agent available for route")
 	}
-
-	allocation := al.allocateRouteSession(route, msg)
-
-	// Resolve session key from the route allocation, while preserving explicit
-	// agent-scoped keys supplied by the caller.
-	scopeKey := resolveScopeKey(allocation.SessionKey, msg.SessionKey)
-	sessionKey := scopeKey
+	agent, route, allocation := target.agent, target.route, target.allocation
+	sessionKey := allocation.SessionKey
 
 	// Reset message-tool state for this round so we don't skip publishing due to a previous round.
 	if tool, ok := agent.Tools.Get("message"); ok {
@@ -189,7 +212,7 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 	logger.InfoCF("agent", "Routed message",
 		map[string]any{
 			"agent_id":           agent.ID,
-			"scope_key":          scopeKey,
+			"scope_key":          sessionKey,
 			"session_key":        sessionKey,
 			"matched_by":         route.MatchedBy,
 			"route_agent":        route.AgentID,
@@ -205,17 +228,18 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 			RouteResult:    cloneResolvedRoute(&route),
 			SessionScope:   session.CloneScope(&allocation.Scope),
 			UserMessage:    msg.Content,
-			Media:          append([]string(nil), msg.Media...),
+			Media:          slices.Clone(msg.Media),
+			Attachments:    slices.Clone(msg.Attachments),
 		},
-		SenderDisplayName:       msg.Sender.DisplayName,
-		DefaultResponse:         defaultResponse,
-		EnableSummary:           true,
-		SendResponse:            false,
-		AllowInterimPicoPublish: true,
-		JoinSubTurns:            msg.Channel == "cli",
+		SenderDisplayName:   msg.Sender.DisplayName,
+		DefaultResponse:     defaultResponse,
+		EnableSummary:       true,
+		SendResponse:        false,
+		AllowInterimPublish: true,
+		JoinSubTurns:        msg.Channel == "cli",
 	}
 	var err error
-	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
+	opts, err = al.turnOptions(ctx, opts)
 	if err != nil {
 		return "", err
 	}
@@ -256,31 +280,20 @@ func (al *AgentLoop) processMessage(ctx context.Context, msg bus.InboundMessage)
 		return notice, nil
 	}
 
-	return al.runAgentLoop(ctx, agent, opts)
+	return al.runPreparedTurn(ctx, agent, opts)
 }
 
-func (al *AgentLoop) resolveMessageRoute(msg bus.InboundMessage) (routing.ResolvedRoute, *AgentInstance, error) {
-	registry := al.GetRegistry()
-	inboundCtx := normalizedInboundContext(msg)
-	route := registry.ResolveRoute(inboundCtx)
-
-	agent, ok := registry.GetAgent(route.AgentID)
-	if !ok {
-		agent = registry.GetDefaultAgent()
-	}
-	if agent == nil {
-		return routing.ResolvedRoute{}, nil, fmt.Errorf("no agent available for route (agent_id=%s)", route.AgentID)
-	}
-
-	return route, agent, nil
-}
-
-func (al *AgentLoop) allocateRouteSession(route routing.ResolvedRoute, msg bus.InboundMessage) session.Allocation {
-	return session.AllocateRouteSession(session.AllocationInput{
-		AgentID:       route.AgentID,
-		Context:       normalizedInboundContext(msg),
-		SessionPolicy: route.SessionPolicy,
+func allocateSession(cfg *config.Config, route routing.ResolvedRoute, msg bus.InboundMessage) session.Allocation {
+	inbound := normalizedInboundContext(msg)
+	allocation := session.AllocateRouteSession(session.AllocationInput{
+		AgentID: route.AgentID, Context: inbound, SessionPolicy: route.SessionPolicy,
 	})
+	if cfg != nil {
+		allocation.Scope.SetTransport(cfg.Channels.TypeOf(inbound.Channel))
+	}
+	key := effectiveSessionKey(cfg, inbound, msg.SessionKey)
+	allocation.SessionKey = resolveScopeKey(allocation.SessionKey, key)
+	return allocation
 }
 
 // systemOrigin splits the "channel:chat_id" a system producer puts in ChatID.
@@ -333,8 +346,13 @@ func (al *AgentLoop) processSystemMessage(
 		return "", nil
 	}
 
-	// Use default agent for system messages
-	agent := al.GetRegistry().GetDefaultAgent()
+	ctx, release, err := al.requests.enter(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer release()
+	view := runtimeFrom(ctx)
+	agent := view.agent("")
 	if agent == nil {
 		return "", fmt.Errorf("no default agent for system message")
 	}
@@ -344,7 +362,7 @@ func (al *AgentLoop) processSystemMessage(
 	// main session when the event has no originating conversation (heartbeat,
 	// legacy producers, external system events).
 	if agentID := strings.TrimSpace(msg.AgentID); agentID != "" {
-		if originAgent, ok := al.GetRegistry().GetAgent(agentID); ok {
+		if originAgent, ok := view.agents[routing.NormalizeAgentID(agentID)]; ok {
 			agent = originAgent
 		}
 	}
@@ -352,7 +370,7 @@ func (al *AgentLoop) processSystemMessage(
 	if !session.IsExplicitSessionKey(sessionKey) {
 		sessionKey = session.BuildMainSessionKey(agent.ID)
 	} else if originAgentID := session.ResolveAgentID(agent.Sessions, sessionKey); originAgentID != "" {
-		if originAgent, ok := al.GetRegistry().GetAgent(originAgentID); ok {
+		if originAgent, ok := view.agents[routing.NormalizeAgentID(originAgentID)]; ok {
 			agent = originAgent
 		}
 	}
@@ -375,4 +393,13 @@ func (al *AgentLoop) processSystemMessage(
 		EnableSummary:   false,
 		SendResponse:    true,
 	})
+}
+
+func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMessage) {
+	if manager := al.getChannelManager(); manager != nil {
+		defer manager.InvokeTypingStop(msg.Channel, msg.ChatID)
+	}
+
+	response, err := al.processMessage(ctx, msg)
+	al.publishResponseOrError(ctx, &msg.Context, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
 }

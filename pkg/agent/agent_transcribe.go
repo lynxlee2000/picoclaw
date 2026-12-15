@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"regexp"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -11,6 +12,9 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
+var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
+
+// transcribeAudioInMessage resolves audio references and replaces their annotations in input order.
 func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.InboundMessage) (bus.InboundMessage, bool) {
 	transcriber, store := al.transcriptionRuntime()
 	if transcriber == nil || store == nil || len(msg.Media) == 0 {
@@ -73,6 +77,7 @@ func (al *AgentLoop) transcribeAudioInMessage(ctx context.Context, msg bus.Inbou
 	return msg, true
 }
 
+// sendTranscriptionFeedback runs synchronously before the placeholder.
 func (al *AgentLoop) sendTranscriptionFeedback(
 	ctx context.Context,
 	channel, chatID, messageID string,
@@ -81,7 +86,8 @@ func (al *AgentLoop) sendTranscriptionFeedback(
 	if !al.GetConfig().Voice.EchoTranscription {
 		return
 	}
-	if al.channelManager == nil {
+	manager := al.getChannelManager()
+	if manager == nil {
 		return
 	}
 
@@ -99,7 +105,7 @@ func (al *AgentLoop) sendTranscriptionFeedback(
 		feedbackMsg = "No voice detected in the audio"
 	}
 
-	err := al.channelManager.SendMessage(ctx, bus.OutboundMessage{
+	err := manager.SendMessage(ctx, bus.OutboundMessage{
 		Context:          bus.NewOutboundContext(channel, chatID, messageID),
 		Content:          feedbackMsg,
 		ReplyToMessageID: messageID,

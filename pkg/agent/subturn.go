@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
+	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/transcript"
@@ -185,11 +186,19 @@ func (s *AgentLoopSpawner) WaitForSubTurnSlot(ctx context.Context) (func(), erro
 		return func() {}, nil
 	}
 
+	// An acknowledged asynchronous child must keep its parent's view
+	// even if the parent returns before the child goroutine starts.
+	reserve := func() func() {
+		s.al.requests.retain(ctx)
+		release := parentTS.releaseSubTurnSlotOnce()
+		return sync.OnceFunc(func() { release(); s.al.requests.release(ctx) })
+	}
+
 	// A free slot wins over a canceled parent context: the tool call was
 	// already accepted by the model, so an acknowledged spawn still starts.
 	select {
 	case parentTS.concurrencySem <- struct{}{}:
-		return parentTS.releaseSubTurnSlotOnce(), nil
+		return reserve(), nil
 	default:
 	}
 
@@ -198,7 +207,7 @@ func (s *AgentLoopSpawner) WaitForSubTurnSlot(ctx context.Context) (func(), erro
 	defer cancel()
 	select {
 	case parentTS.concurrencySem <- struct{}{}:
-		return parentTS.releaseSubTurnSlotOnce(), nil
+		return reserve(), nil
 	case <-timeoutCtx.Done():
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
@@ -330,6 +339,15 @@ func spawnSubTurn(
 		childID = al.generateSubTurnID()
 	}
 
+	// A child can outlive its parent. Keep its providers through result
+	// delivery, including the gaps between successive model calls.
+	childCtx, admitted := al.requests.acquire(childCtx, runtimeFrom(ctx))
+	if !admitted {
+		return nil, context.Canceled
+	}
+	defer al.requests.release(childCtx)
+	view := runtimeFrom(childCtx)
+
 	// Resolve the agent instance for the child turn.
 	// When TargetAgentID is set, look up that agent from the registry so the
 	// child runs with the target's workspace, model, tools, and system prompt.
@@ -337,14 +355,14 @@ func spawnSubTurn(
 	var baseAgent *AgentInstance
 	if cfg.TargetAgentID != "" {
 		var ok bool
-		baseAgent, ok = al.GetRegistry().GetAgent(cfg.TargetAgentID)
+		baseAgent, ok = view.agents[routing.NormalizeAgentID(cfg.TargetAgentID)]
 		if !ok {
 			return nil, fmt.Errorf("target agent %q not found in registry", cfg.TargetAgentID)
 		}
 	} else {
 		baseAgent = parentTS.agent
 		if baseAgent == nil {
-			baseAgent = al.GetRegistry().GetDefaultAgent()
+			baseAgent = view.agent("")
 		}
 	}
 	if baseAgent == nil {
@@ -434,8 +452,7 @@ func spawnSubTurn(
 	childTS.parentTurnState = parentTS
 	childTS.pendingResults = make(chan *toolshared.ToolResult, subTurnPendingResultsBuffer)
 	childTS.concurrencySem = make(chan struct{}, rtCfg.maxConcurrent)
-	childTS.al = al                  // back-ref for hard abort cascade
-	childTS.session = ephemeralStore // same store as agent.Sessions
+	childTS.al = al // back-ref for hard abort cascade
 
 	// Token budget initialization/inheritance
 	if parentTS.tokenBudget != nil {
@@ -467,8 +484,10 @@ func spawnSubTurn(
 	}
 
 	// Register child turn state so GetAllActiveTurns/Subagents can find it
-	al.activeTurnStates.Store(childID, childTS)
-	defer al.activeTurnStates.Delete(childID)
+	if !al.registerActiveTurn(childCtx, childTS) {
+		return nil, ErrSessionBusy
+	}
+	defer al.releaseTurn(childID, childTS, nil)
 
 	// 4. Establish parent-child relationship (thread-safe)
 	parentTS.mu.Lock()
@@ -560,7 +579,7 @@ func spawnSubTurn(
 	}()
 
 	// 7. Execute sub-turn via the real agent loop.
-	pipeline := NewPipeline(al)
+	pipeline := al.pipelineFor(childCtx)
 	turnRes, turnErr := al.runTurn(childCtx, childTS, pipeline)
 	finalStatus = turnRes.status
 
@@ -606,8 +625,8 @@ func spawnSubTurn(
 	}
 
 	spillSubTurnResult(childTS.workspace, childID, result, cfg.Outcome)
-	if childTS.session != nil && len(turnRes.messages) > 0 {
-		if storeErr := childTS.session.SetHistory(
+	if len(turnRes.messages) > 0 {
+		if storeErr := ephemeralStore.SetHistory(
 			context.Background(),
 			childID,
 			nonSystemMessages(turnRes.messages),

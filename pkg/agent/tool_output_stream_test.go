@@ -131,14 +131,24 @@ func TestPicoToolCallStreamsLiveOutput(t *testing.T) {
 	}
 
 	var contents []string
+	var batchID string
 	for {
 		select {
 		case outbound := <-msgBus.OutboundChan():
+			if outbound.Context.Raw[metadataKeyMessageKind] == messageKindToolCalls {
+				batchID = outbound.HistoryID
+			}
 			if outbound.Context.Raw[metadataKeyMessageKind] != messageKindToolResult {
 				continue
 			}
+			if batchID == "" || outbound.Context.Raw[bus.ToolBatchIDKey] != batchID {
+				t.Fatalf("result references %q, want %q", outbound.Context.Raw[bus.ToolBatchIDKey], batchID)
+			}
 			if got := outbound.Context.Raw[metadataKeyToolCallID]; got != "call-live" {
 				t.Fatalf("tool_call_id = %q, want call-live", got)
+			}
+			if partial := outbound.Context.Raw[bus.ToolResultStateKey] == "run"; partial != (outbound.Content == "live tool output") {
+				t.Fatalf("wrong partial flag for %q", outbound.Content)
 			}
 			contents = append(contents, outbound.Content)
 		default:

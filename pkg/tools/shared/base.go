@@ -3,7 +3,7 @@ package toolshared
 import (
 	"context"
 
-	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/bus"
 )
 
 // Tool is the interface that all tools must implement.
@@ -26,6 +26,23 @@ type PromptMetadata struct {
 	Layer  string
 	Slot   string
 	Source string
+}
+
+// ClientTool is available only to a top-level turn whose client declares
+// the required capability. Its guidance is scoped to that same request.
+type ClientTool interface {
+	Tool
+	Capability() bus.ClientCapability
+	ClientGuidance(interaction bool) string
+}
+
+func WithInteraction(ctx context.Context, event bus.Interaction) context.Context {
+	return context.WithValue(ctx, ctxKeyInteraction, event)
+}
+
+func Interaction(ctx context.Context) bus.Interaction {
+	event, _ := ctx.Value(ctxKeyInteraction).(bus.Interaction)
+	return event
 }
 
 type PromptMetadataProvider interface {
@@ -58,6 +75,7 @@ type ByteRangeReader interface {
 type toolCtxKey struct{ name string }
 
 var (
+	ctxKeyInteraction      = &toolCtxKey{"interaction"}
 	ctxKeyChannel          = &toolCtxKey{"channel"}
 	ctxKeyChatID           = &toolCtxKey{"chatID"}
 	ctxKeyMessageID        = &toolCtxKey{"messageID"}
@@ -95,11 +113,11 @@ func WithToolInboundContext(
 func WithToolSessionContext(
 	ctx context.Context,
 	agentID, sessionKey string,
-	scope *session.SessionScope,
+	scope *bus.OutboundScope,
 ) context.Context {
 	ctx = context.WithValue(ctx, ctxKeyAgentID, agentID)
 	ctx = context.WithValue(ctx, ctxKeySessionKey, sessionKey)
-	ctx = context.WithValue(ctx, ctxKeySessionScope, session.CloneScope(scope))
+	ctx = context.WithValue(ctx, ctxKeySessionScope, scope.Clone())
 	return ctx
 }
 
@@ -149,12 +167,12 @@ func ToolSessionKey(ctx context.Context) string {
 }
 
 // ToolSessionScope extracts the active turn's structured session scope from ctx.
-func ToolSessionScope(ctx context.Context) *session.SessionScope {
-	scope, ok := ctx.Value(ctxKeySessionScope).(*session.SessionScope)
+func ToolSessionScope(ctx context.Context) *bus.OutboundScope {
+	scope, ok := ctx.Value(ctxKeySessionScope).(*bus.OutboundScope)
 	if !ok {
 		return nil
 	}
-	return session.CloneScope(scope)
+	return scope.Clone()
 }
 
 // AsyncCallback is a function type that async tools use to notify completion.

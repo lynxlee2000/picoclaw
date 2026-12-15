@@ -14,14 +14,16 @@ import (
 // reading Sessions directly would keep reporting the pre-compaction size.
 // Falls back to the session store when assembly fails.
 func (al *AgentLoop) currentContextUsage(
-	agent *AgentInstance,
+	access toolAccess,
 	sessionKey string,
 ) (*bus.ContextUsage, int) {
+	agent := access.agent
 	if agent == nil || agent.Sessions == nil {
 		return nil, 0
 	}
 	if al != nil && al.contextManager != nil {
 		assembled, err := al.contextManager.Assemble(context.Background(), &AssembleRequest{
+			tools:      access,
 			SessionKey: sessionKey,
 			Budget:     agent.ContextWindow,
 			MaxTokens:  agent.MaxTokens,
@@ -30,12 +32,12 @@ func (al *AgentLoop) currentContextUsage(
 		case err != nil:
 			warnSessionStoreError(sessionKey, "assemble context usage", err)
 		case assembled != nil:
-			return contextUsageFromMessages(agent, assembled.History, assembled.Summary), len(assembled.History)
+			return contextUsageFromMessages(access, assembled.History, assembled.Summary), len(assembled.History)
 		}
 	}
 
 	history, summary := readSessionContext(agent, sessionKey)
-	return contextUsageFromMessages(agent, history, summary), len(history)
+	return contextUsageFromMessages(access, history, summary), len(history)
 }
 
 // readSessionContext reads the raw history and summary. This is a best-effort
@@ -55,14 +57,32 @@ func readSessionContext(agent *AgentInstance, sessionKey string) ([]providers.Me
 	return history, summary
 }
 
+// promptReserve is shared by assembly, compaction and usage reporting.
+// Requests outside a turn have no client capabilities. An explicit /use
+// skill is turn-local, so this stable envelope excludes active skills.
+func (access toolAccess) promptReserve(agent *AgentInstance, summary string) int {
+	if agent == nil {
+		return 0
+	}
+	if access.agent == nil || access.agent.ID != agent.ID {
+		access = defaultToolAccess(agent)
+	}
+	reserve := EstimateToolDefsTokens(access.definitions())
+	if agent.ContextBuilder != nil {
+		reserve += agent.ContextBuilder.EstimateSystemTokens(summary, nil)
+	}
+	return reserve
+}
+
 // contextUsageFromMessages estimates usage for a concrete prompt context.
 // summary must be the summary BuildMessages will inject, which is why assembled
 // contexts pass the ContextManager's summary instead of the session store's.
 func contextUsageFromMessages(
-	agent *AgentInstance,
+	access toolAccess,
 	history []providers.Message,
 	summary string,
 ) *bus.ContextUsage {
+	agent := access.agent
 	if agent == nil {
 		return nil
 	}
@@ -76,25 +96,7 @@ func contextUsageFromMessages(
 		historyTokens += estimateMessageTokensForProvider(agent.Provider, m)
 	}
 
-	// System message tokens: uses EstimateSystemTokens which mirrors
-	// the full system message composition in BuildMessages (static prompt,
-	// dynamic context, active skills, summary with wrapping prefix).
-	systemTokens := 0
-	if agent.ContextBuilder != nil {
-		// Pass nil for active skills: skills are only injected when the user
-		// explicitly activates them via /use, which is rare. Using nil matches
-		// the common case and avoids over-counting all installed skills.
-		systemTokens = agent.ContextBuilder.EstimateSystemTokens(summary, nil)
-	}
-
-	// Tool definition tokens
-	toolTokens := 0
-	if agent.Tools != nil {
-		toolTokens = EstimateToolDefsTokens(agent.Tools.ToProviderDefs())
-	}
-
-	// Used = history + system (includes summary) + tools
-	usedTokens := historyTokens + systemTokens + toolTokens
+	usedTokens := historyTokens + access.promptReserve(agent, summary)
 
 	return newContextUsage(
 		contextWindow,

@@ -163,11 +163,11 @@ func TestSteeringQueueReturnsSenderForContinuation(t *testing.T) {
 		t.Fatalf("push system: %v", err)
 	}
 
-	msgs, sender := sq.dequeueScopeWithFallbackSender("session")
+	msgs := sq.dequeueScope("session")
 	if len(msgs) != 3 {
 		t.Fatalf("dequeued messages = %d, want 3", len(msgs))
 	}
-	if sender != "sender-2" {
+	if sender := msgs.origin().SenderID; sender != "sender-2" {
 		t.Fatalf("continuation sender = %q, want sender-2", sender)
 	}
 }

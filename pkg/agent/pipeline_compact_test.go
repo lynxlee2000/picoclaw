@@ -107,7 +107,7 @@ func newMidTurnAgentLoop(t *testing.T, provider providers.LLMProvider, toolSize 
 func setThresholdAbove(t *testing.T, agent *AgentInstance, sessionKey string, headroom int) {
 	t.Helper()
 	hist, summ := readSessionContext(agent, sessionKey)
-	usage := contextUsageFromMessages(agent, hist, summ)
+	usage := contextUsageFromMessages(defaultToolAccess(agent), hist, summ)
 	if usage == nil {
 		t.Fatal("expected context usage")
 	}
@@ -438,7 +438,7 @@ func TestSplitToolRounds_KeepsToolResultsWithTheirCall(t *testing.T) {
 func TestRefreshRestorePoint_FollowsCompactedHistoryLength(t *testing.T) {
 	_, agent, ts, turn := activeTurnFixture(t, 1)
 	// Earlier history was compacted down to one message since the turn started.
-	ts.initialHistoryLength = 6
+	ts.captureRestorePoint(make([]providers.Message, 6), "")
 	if err := agent.Sessions.SetHistory(
 		context.Background(),
 		"active-turn",
@@ -447,9 +447,11 @@ func TestRefreshRestorePoint_FollowsCompactedHistoryLength(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	ts.refreshRestorePointFromSession(agent)
+	if err := ts.refreshRestorePointFromSession(agent); err != nil {
+		t.Fatal(err)
+	}
 
-	if got := ts.initialHistoryLen(); got != 1 {
+	if got := len(ts.restorePointHistory); got != 1 {
 		t.Fatalf(
 			"initial history length = %d, want 1 so a hard abort rolls back to the compacted history",
 			got,
@@ -610,8 +612,10 @@ func TestLegacyCompact_Threshold_PruneKeepsTurnRecordInStep(t *testing.T) {
 	) {
 		t.Fatalf("turn record matches %d messages of the session, want all %d", matched, len(turn))
 	}
-	ts.refreshRestorePointFromSession(agent)
-	if n := ts.initialHistoryLen(); n != 0 {
+	if err := ts.refreshRestorePointFromSession(agent); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(ts.restorePointHistory); n != 0 {
 		t.Fatalf("restore point = %d messages, want 0 so a rollback drops the whole turn", n)
 	}
 }
@@ -640,7 +644,9 @@ func TestLegacyCompact_Threshold_RollbackRestoresSummaryBeforeTurn(t *testing.T)
 		t.Fatalf("summary = %q, want the turn's middle folded in", summary)
 	}
 	// What CompactBeforeLLM does after every compaction.
-	ts.refreshRestorePointFromSession(agent)
+	if err := ts.refreshRestorePointFromSession(agent); err != nil {
+		t.Fatal(err)
+	}
 
 	if err := ts.restoreSession(agent); err != nil {
 		t.Fatalf("restoreSession: %v", err)

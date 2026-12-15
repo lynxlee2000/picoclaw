@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -39,9 +40,7 @@ func cloneMessagesForArchive(history []providers.Message) []providers.Message {
 		if msg.Media != nil {
 			out[i].Media = append([]string(nil), msg.Media...)
 		}
-		if msg.Attachments != nil {
-			out[i].Attachments = append([]providers.Attachment(nil), msg.Attachments...)
-		}
+		out[i].Attachments = slices.Clone(msg.Attachments)
 		if msg.SystemParts != nil {
 			blocks := make([]providers.ContentBlock, len(msg.SystemParts))
 			copy(blocks, msg.SystemParts)

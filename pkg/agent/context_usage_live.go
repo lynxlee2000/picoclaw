@@ -43,7 +43,7 @@ func (al *AgentLoop) notifyContextUsageForTarget(
 	channel, chatID string,
 	usage *bus.ContextUsage,
 ) {
-	if al == nil || al.channelManager == nil || usage == nil {
+	if al == nil || usage == nil {
 		return
 	}
 	channel = strings.TrimSpace(channel)
@@ -51,11 +51,7 @@ func (al *AgentLoop) notifyContextUsageForTarget(
 	if channel == "" || chatID == "" {
 		return
 	}
-	ch, ok := al.channelManager.GetChannel(channel)
-	if !ok || ch == nil {
-		return
-	}
-	capable, ok := ch.(channels.ContextUsageCapable)
+	capable, ok := al.channel(channel).(channels.ContextUsageCapable)
 	if !ok {
 		return
 	}

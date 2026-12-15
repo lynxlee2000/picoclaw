@@ -4,65 +4,185 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"time"
+	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/identity"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 var ErrSessionBusy = errors.New("session has an active turn")
 
-func (al *AgentLoop) PicoSession(id string) (string, json.RawMessage, error) {
-	msg := bus.NormalizeInboundMessage(bus.InboundMessage{
-		Context: bus.InboundContext{Channel: "pico", ChatID: "pico:" + id, ChatType: "direct", SenderID: "pico-user"},
-		Sender:  bus.SenderInfo{Platform: "pico", PlatformID: "pico-user", CanonicalID: identity.BuildCanonicalID("pico", "pico-user")},
-	})
-	route, _, err := al.resolveMessageRoute(msg)
+func (al *AgentLoop) resolveSession(
+	ctx context.Context,
+	msg bus.InboundMessage,
+) (*AgentInstance, session.Allocation, error) {
+	msg = bus.NormalizeInboundMessage(msg)
+	msg.SessionKey = ""
+	target := al.viewFor(ctx).resolve(msg)
+	if target == nil {
+		return nil, session.Allocation{}, errors.New("no agent available for route")
+	}
+	return target.agent, target.allocation, nil
+}
+
+func (al *AgentLoop) SessionFor(msg bus.InboundMessage) (string, json.RawMessage, error) {
+	_, allocation, err := al.resolveSession(context.Background(), msg)
 	if err != nil {
 		return "", nil, err
 	}
-	allocation := al.allocateRouteSession(route, msg)
 	scope, err := json.Marshal(allocation.Scope)
 	return allocation.SessionKey, scope, err
 }
 
-// HardAbortAndWait waits for the turn to stop writing before returning.
-func (al *AgentLoop) HardAbortAndWait(ctx context.Context, key string) error {
-	ts := al.getActiveTurnState(key)
-	if ts == nil {
-		return nil
+// RequestSeen lets the transport discard a replay before materializing
+// attachments or validating a card that the first request already changed.
+func (al *AgentLoop) RequestSeen(ctx context.Context, msg bus.InboundMessage) (bool, error) {
+	ctx, release, err := al.requests.enter(ctx)
+	if err != nil {
+		return false, err
 	}
-	if err := al.HardAbort(key); err != nil {
-		return err
+	defer release()
+	a, allocation, err := al.resolveSession(ctx, msg)
+	if err != nil {
+		return false, err
 	}
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for al.getActiveTurnState(key) == ts {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-ticker.C:
-		}
+	store, err := al.requestStore(ctx, a, msg)
+	if err != nil || store == nil {
+		return false, err
 	}
-	return nil
+	return store.RequestSeen(ctx, allocation.SessionKey, msg.Context.UserRecordID)
 }
 
-func (al *AgentLoop) DeleteSession(ctx context.Context, store *session.JSONLBackend, key string, force bool) error {
-	if force {
-		if err := al.HardAbortAndWait(ctx, key); err != nil {
-			return err
+func (al *AgentLoop) requestStore(ctx context.Context, a *AgentInstance, msg bus.InboundMessage) (session.RequestStore, error) {
+	if msg.Context.UserRecordID == "" || a == nil {
+		return nil, nil
+	}
+	opts, err := al.turnOptions(ctx, processOptions{})
+	if err != nil || opts.NoHistory {
+		return nil, err
+	}
+	store, _ := a.Sessions.(session.RequestStore)
+	return store, nil
+}
+
+// Only a worker that owns the session may start side effects. The socket's
+// preflight can race a second connection or a channel restart.
+func (al *AgentLoop) claimInput(ctx context.Context, key string, a *AgentInstance, msg bus.InboundMessage) (bool, error) {
+	store, err := al.requestStore(ctx, a, msg)
+	if err != nil || store == nil {
+		return err == nil, err
+	}
+	return store.ClaimRequest(ctx, key, msg.Context.UserRecordID)
+}
+
+// PresentSession resolves the same session as inbound chat before committing
+// one delivery. The channel never selects a filesystem name or another agent.
+func (al *AgentLoop) PresentSession(
+	ctx context.Context,
+	msg bus.InboundMessage,
+	out *transcript.Output,
+) (transcript.Commit, error) {
+	ctx, release, err := al.requests.enter(ctx)
+	if err != nil {
+		return transcript.Commit{}, err
+	}
+	defer release()
+	opts, err := al.turnOptions(ctx, processOptions{})
+	if err != nil {
+		return transcript.Commit{}, err
+	}
+	if ts := turnStateFromContext(ctx); opts.NoHistory || ts != nil && ts.opts.NoHistory {
+		if out == nil {
+			return transcript.Commit{}, nil
+		}
+		return transcript.Commit{}, errors.New("session presentation requires history")
+	}
+	agent, allocation, err := al.resolveSession(ctx, msg)
+	if err != nil {
+		return transcript.Commit{}, err
+	}
+	store, ok := agent.Sessions.(session.PresentationStore)
+	if !ok {
+		return transcript.Commit{}, errors.New("session presentation unavailable")
+	}
+	scope, err := json.Marshal(allocation.Scope)
+	if err != nil {
+		return transcript.Commit{}, err
+	}
+	return store.Present(ctx, allocation.SessionKey, scope, out)
+}
+
+func (al *AgentLoop) refreshSessionView(ctx context.Context, channel, chatID string) {
+	if view, ok := al.channel(channel).(channels.SessionViewCapable); ok && chatID != "" {
+		view.RefreshSessionView(ctx, chatID)
+	}
+}
+
+func (al *AgentLoop) withIdleSession(ctx context.Context, key string, force bool, fn func() error) error {
+	_, err := al.controlSession(ctx, key, force, fn)
+	return err
+}
+
+// HardAbortAndWait waits for the turn to stop writing before returning.
+func (al *AgentLoop) HardAbortAndWait(ctx context.Context, key string) error {
+	return al.withIdleSession(ctx, key, true, func() error { return nil })
+}
+
+type sessionDeleter interface {
+	GetSessionScope(key string) *session.SessionScope
+	DeleteSession(key string) error
+}
+
+func (al *AgentLoop) clearSessionEphemeralState(agent *AgentInstance, key string) {
+	trimmed := strings.TrimSpace(key)
+	if trimmed == "" {
+		return
+	}
+	al.voiceModes.Delete(trimmed)
+	al.pendingSkills.Delete(trimmed)
+	if agent == nil {
+		agent = al.agentForSession(trimmed)
+	}
+	if agent == nil {
+		return
+	}
+	al.clearSessionModelOverride(sessionModelKey{agentID: agent.ID, sessionKey: trimmed})
+	al.clearUsageAnchor(agent.ID, trimmed)
+	forgetSeenReads(agent, trimmed)
+	if agent.Tools != nil {
+		if tool, ok := agent.Tools.Get("todo"); ok {
+			if clearable, ok := tool.(interface{ ClearSession(agentID, sessionKey string) }); ok {
+				clearable.ClearSession(agent.ID, trimmed)
+			}
+		}
+		if tool, ok := agent.Tools.Get("exec"); ok {
+			if clearable, ok := tool.(interface{ ClearSession(agentID, sessionKey string) }); ok {
+				clearable.ClearSession(agent.ID, trimmed)
+			}
 		}
 	}
-	claim := &turnState{turnID: makePendingTurnID(key, al.turnSeq.Add(1)), phase: TurnPhaseSetup}
-	if _, exists := al.activeTurnStates.LoadOrStore(key, claim); exists {
-		return ErrSessionBusy
+	if agent.ContextBuilder != nil {
+		agent.ContextBuilder.ForgetMemorySnapshot(trimmed)
 	}
-	defer al.activeTurnStates.CompareAndDelete(key, claim)
-	if al.contextManager != nil {
-		if err := al.contextManager.Clear(ctx, key); err != nil {
+}
+
+func (al *AgentLoop) DeleteSession(ctx context.Context, store sessionDeleter, key string, force bool) error {
+	return al.withIdleSession(ctx, key, force, func() error {
+		scope := store.GetSessionScope(key)
+		if al.contextManager != nil {
+			if err := al.contextManager.Clear(ctx, key); err != nil {
+				return err
+			}
+		}
+		if err := store.DeleteSession(key); err != nil {
 			return err
 		}
-	}
-	return store.DeleteSession(key)
+		al.clearSessionEphemeralState(nil, key)
+		if scope != nil {
+			al.refreshSessionView(ctx, scope.Channel, scope.ChatID())
+		}
+		return nil
+	})
 }

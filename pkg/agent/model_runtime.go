@@ -187,8 +187,7 @@ func createProviderWithFactory(
 	return provider, nil
 }
 
-// setOn copies the runtime onto an agent. The caller must hold the agent's
-// model lock or own the agent exclusively.
+// setOn initializes an unpublished instance. Published model state is immutable.
 func (r *modelRuntime) setOn(agent *AgentInstance) {
 	if r == nil || agent == nil {
 		return
@@ -211,12 +210,7 @@ func (r *modelRuntime) closeProviders() {
 	if r == nil {
 		return
 	}
-	providersToClose := make([]providers.LLMProvider, 0, 1+len(r.candidateProviders))
-	providersToClose = append(providersToClose, r.provider)
-	for _, provider := range r.candidateProviders {
-		providersToClose = append(providersToClose, provider)
-	}
-	closeUniqueStatefulProviders(providersToClose...)
+	modelProviders(r.provider, r.candidateProviders).close()
 }
 
 // preserveExtraCandidateProviders keeps the image, light and compaction model

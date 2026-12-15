@@ -831,8 +831,8 @@ func TestEvolutionBridge_TurnEndUsesPayloadWorkspace(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		if err := bridge.Close(); err != nil {
-			t.Error(err)
+		if closeErr := bridge.Close(); closeErr != nil {
+			t.Error(closeErr)
 		}
 	})
 
@@ -875,8 +875,8 @@ func TestEvolutionBridge_TurnEndUsesExplicitAttemptTrail(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
-		if err := bridge.Close(); err != nil {
-			t.Error(err)
+		if closeErr := bridge.Close(); closeErr != nil {
+			t.Error(closeErr)
 		}
 	})
 

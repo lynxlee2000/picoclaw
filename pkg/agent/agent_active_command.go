@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -14,6 +15,18 @@ import (
 )
 
 const activeTurnCommandTimeout = 30 * time.Second
+
+func (al *AgentLoop) isReadOnlyCommand(msg bus.InboundMessage) bool {
+	if al.cmdRegistry == nil || msg.Channel == "system" || msg.Context.Interaction != nil {
+		return false
+	}
+	name, ok := commands.CommandName(msg.Content)
+	if !ok {
+		return false
+	}
+	def, found := al.cmdRegistry.Lookup(name)
+	return found && def.ReadOnly
+}
 
 // tryHandleActiveTurnCommand executes registered read-only commands without
 // interrupting the turn that currently owns the session. Mutating commands are
@@ -54,7 +67,9 @@ func (al *AgentLoop) tryHandleActiveTurnCommand(
 		return true
 	}
 
-	go al.runActiveTurnCommand(ctx, msg, sessionKey, agentID)
+	al.requests.run(ctx, func(job context.Context) {
+		al.runActiveTurnCommand(job, msg, sessionKey, agentID)
+	})
 	return true
 }
 
@@ -63,10 +78,7 @@ func (al *AgentLoop) runActiveTurnCommand(
 	msg bus.InboundMessage,
 	sessionKey, agentID string,
 ) {
-	agent, ok := al.GetRegistry().GetAgent(agentID)
-	if !ok || agent == nil {
-		agent = al.GetRegistry().GetDefaultAgent()
-	}
+	agent := al.viewFor(ctx).agent(agentID)
 	if agent == nil {
 		al.publishActiveTurnCommandReply(
 			ctx,
@@ -82,12 +94,13 @@ func (al *AgentLoop) runActiveTurnCommand(
 			SessionKey:     sessionKey,
 			InboundContext: cloneInboundContext(&msg.Context),
 			UserMessage:    msg.Content,
-			Media:          append([]string(nil), msg.Media...),
+			Media:          slices.Clone(msg.Media),
+			Attachments:    slices.Clone(msg.Attachments),
 		},
-		SenderDisplayName:       msg.Sender.DisplayName,
-		EnableSummary:           false,
-		SendResponse:            false,
-		AllowInterimPicoPublish: false,
+		SenderDisplayName:   msg.Sender.DisplayName,
+		EnableSummary:       false,
+		SendResponse:        false,
+		AllowInterimPublish: false,
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, activeTurnCommandTimeout)

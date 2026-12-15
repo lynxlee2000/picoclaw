@@ -64,14 +64,11 @@ func (al *AgentLoop) collectOutstandingWork(childID string) []tools.SubTurnOutst
 // pointer to the finished child.
 func (al *AgentLoop) descendantTurns(childID string) []ActiveTurnInfo {
 	var descendants []ActiveTurnInfo
-	al.activeTurnStates.Range(func(_, value any) bool {
-		ts, ok := value.(*turnState)
-		if !ok || ts.isFinished.Load() || !descendsFrom(ts, childID) {
-			return true
+	for _, ts := range al.scheduler.activeTurns() {
+		if !ts.isFinished.Load() && descendsFrom(ts, childID) {
+			descendants = append(descendants, ts.snapshot())
 		}
-		descendants = append(descendants, ts.snapshot())
-		return true
-	})
+	}
 	return descendants
 }
 

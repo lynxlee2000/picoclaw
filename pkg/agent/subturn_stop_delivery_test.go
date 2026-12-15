@@ -60,12 +60,11 @@ func TestStoppedSubagentDoesNotQueueCanceledFollowUp(t *testing.T) {
 		agentID:        "main",
 		depth:          0,
 		agent:          al.registry.GetDefaultAgent(),
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, 3),
 	}
-	al.activeTurnStates.Store(parent.sessionKey, parent)
-	t.Cleanup(func() { al.activeTurnStates.Delete(parent.sessionKey) })
+	al.setTestTurn(parent.sessionKey, parent)
+	t.Cleanup(func() { al.setTestTurn(parent.sessionKey, nil) })
 
 	childID := al.generateSubTurnID()
 	outcome := &tools.SubTurnOutcome{ChildID: childID}
@@ -87,7 +86,7 @@ func TestStoppedSubagentDoesNotQueueCanceledFollowUp(t *testing.T) {
 	}
 	deadline := time.Now().Add(3 * time.Second)
 	for {
-		if _, ok := al.activeTurnStates.Load(childID); ok {
+		if al.getActiveTurnState(childID) != nil {
 			break
 		}
 		if time.Now().After(deadline) {

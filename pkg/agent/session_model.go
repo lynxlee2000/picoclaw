@@ -3,7 +3,6 @@ package agent
 import (
 	"fmt"
 	"strings"
-	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
@@ -70,12 +69,7 @@ func (o *sessionModelOverride) apply(agent *AgentInstance) *AgentInstance {
 	if o == nil || agent == nil {
 		return agent
 	}
-	modelMu := agent.modelStateMutex()
-	modelMu.RLock()
 	clone := *agent
-	modelMu.RUnlock()
-
-	clone.modelMu = &sync.RWMutex{}
 	o.modelRuntime.setOn(&clone)
 	// An explicit session model must not be replaced by light-model routing.
 	clone.Router = nil
@@ -135,9 +129,6 @@ func agentModelName(agent *AgentInstance) string {
 	if agent == nil {
 		return ""
 	}
-	modelMu := agent.modelStateMutex()
-	modelMu.RLock()
-	defer modelMu.RUnlock()
 	return agent.Model
 }
 

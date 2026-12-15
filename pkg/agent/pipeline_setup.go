@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // SetupTurn extracts the one-time initialization phase, returning a
@@ -17,6 +18,8 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	cfg := p.Cfg
 	mediaOpts := mediaResolveOptionsFor(cfg)
 
+	// Only the stored journal captured by newTurnState can serve as a rollback
+	// point. The prompt may contain just a subset of that history.
 	var history []providers.Message
 	var summary string
 	if ts.opts.NoHistory {
@@ -25,6 +28,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		}
 	} else {
 		if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
+			tools:      ts.toolAccess(),
 			SessionKey: ts.sessionKey,
 			Budget:     ts.agent.ContextWindow,
 			MaxTokens:  ts.agent.MaxTokens,
@@ -36,25 +40,28 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		}
 	}
 	summary = p.al.augmentSummaryWithSubagents(ts.sessionKey, summary)
-	ts.captureRestorePoint(history, summary)
 
 	contextualSkills := ts.activeSkills
 	if ts.agent.ContextBuilder != nil {
 		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
 	}
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, contextualSkills)
-	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, ts.userMessage, ts.media, cfg)
+	rootMsg := userPromptMessage(ts.userMessage, ts.media)
+	rootMsg.Attachments = ts.opts.Dispatch.Attachments
+	current := userMessageForModel(rootMsg)
+	hasInput := strings.TrimSpace(current.Content) != "" || len(current.Media) > 0
+	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, current.Content, current.Media, cfg)
 	initialPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
 	messages := ts.agent.ContextBuilder.BuildMessagesFromPrompt(initialPromptReq)
 	currentTurnStart := len(messages)
-	if strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0 {
+	if hasInput {
 		currentTurnStart = len(messages) - 1
 	}
 
 	messages = resolveMediaRefsWithOptions(messages, p.MediaStore, mediaOpts, currentTurnStart)
 
 	if !ts.opts.NoHistory {
-		toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
+		toolDefs := ts.providerTools()
 		if isOverContextBudgetForProvider(
 			ts.agent.Provider,
 			ts.agent.ContextWindow,
@@ -65,6 +72,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			logger.WarnCF("agent", "Proactive compression: context budget exceeded before LLM call",
 				map[string]any{"session_key": ts.sessionKey})
 			if err := p.ContextManager.Compact(ctx, &CompactRequest{
+				tools:      ts.toolAccess(),
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonProactive,
 				Budget:     usableContextTokens(ts.agent),
@@ -77,8 +85,9 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 				p.invalidateUsageAnchor(ts)
 			}
 			forgetSeenReads(ts.agent, ts.sessionKey)
-			ts.refreshRestorePointFromSession(ts.agent)
+			warnSessionStoreError(ts.sessionKey, "refresh rollback point", ts.refreshRestorePointFromSession(ts.agent))
 			if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
+				tools:      ts.toolAccess(),
 				SessionKey: ts.sessionKey,
 				Budget:     ts.agent.ContextWindow,
 				MaxTokens:  ts.agent.MaxTokens,
@@ -99,14 +108,14 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 						ts,
 						trimmedHistory,
 						summary,
-						ts.userMessage,
-						ts.media,
+						current.Content,
+						current.Media,
 						cfg,
 					)
 					rebuildPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
 					rebuilt := ts.agent.ContextBuilder.BuildMessagesFromPrompt(rebuildPromptReq)
 					rebuiltCurrentTurnStart := len(rebuilt)
-					if strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0 {
+					if hasInput {
 						rebuiltCurrentTurnStart = len(rebuilt) - 1
 					}
 					return resolveMediaRefsWithOptions(rebuilt, p.MediaStore, mediaOpts, rebuiltCurrentTurnStart)
@@ -136,17 +145,18 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		}
 	}
 
-	if !ts.opts.NoHistory && (strings.TrimSpace(ts.userMessage) != "" || len(ts.media) > 0) {
-		rootMsg := userPromptMessage(ts.userMessage, ts.media)
-		if len(rootMsg.Media) > 0 {
-			warnSessionStoreError(ts.sessionKey, "add full message",
-				ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, rootMsg))
-		} else {
-			warnSessionStoreError(ts.sessionKey, "add message",
-				ts.agent.Sessions.AddMessage(ctx, ts.sessionKey, rootMsg.Role, rootMsg.Content))
+	if !ts.opts.NoHistory && hasInput {
+		entry := transcript.Entry{
+			Message:   rootMsg,
+			ID:        ts.opts.Dispatch.UserRecordID(),
+			ModelOnly: ts.opts.Dispatch.Interaction() != nil,
 		}
-		ts.recordPersistedMessage(rootMsg)
-		ts.ingestMessage(ctx, p.al, rootMsg)
+		if err := ts.appendEntry(ctx, p.al, entry); err != nil {
+			return nil, err
+		}
+		if !entry.ModelOnly && len(history) == 0 && summary == "" {
+			p.al.startSessionTitle(ctx, ts, rootMsg)
+		}
 	}
 
 	// Model routing scores the turn against the assembled session history
@@ -158,7 +168,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		ts.agent,
 		ts.userMessage,
 		history,
-		len(ts.media) > 0,
+		ts.opts.Dispatch.HasMedia(),
 	)
 	activeProvider := ts.agent.Provider
 	if usedLight && ts.agent.LightProvider != nil {

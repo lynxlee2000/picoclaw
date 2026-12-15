@@ -30,14 +30,13 @@ func newControlFixture(t *testing.T) (*AgentLoop, *turnState, *turnState) {
 		depth:           1,
 		parentTurnID:    "main-turn-1",
 		parentTurnState: root,
-		session:         newEphemeralSession(),
 		al:              al,
 	}
-	al.activeTurnStates.Store(root.sessionKey, root)
-	al.activeTurnStates.Store(child.childID, child)
+	al.setTestTurn(root.sessionKey, root)
+	al.setTestTurn(child.childID, child)
 	t.Cleanup(func() {
-		al.activeTurnStates.Delete(root.sessionKey)
-		al.activeTurnStates.Delete(child.childID)
+		al.setTestTurn(root.sessionKey, nil)
+		al.setTestTurn(child.childID, nil)
 	})
 	return al, root, child
 }
@@ -67,7 +66,7 @@ func TestSubagentControllerSteer(t *testing.T) {
 	if got := al.pendingSteeringCountForScope("subturn-1"); got != 1 {
 		t.Fatalf("pending steering = %d, want 1", got)
 	}
-	messages := al.dequeueSteeringMessagesForScope("subturn-1")
+	messages := al.scheduler.dequeueScope("subturn-1")
 	if len(messages) != 1 || !strings.Contains(messages[0].Content, "focus on pricing") {
 		t.Fatalf("steering messages = %+v", messages)
 	}

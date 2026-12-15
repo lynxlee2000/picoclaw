@@ -401,6 +401,77 @@ func TestConfiguredStreamingEligibilityGates(t *testing.T) {
 	}
 }
 
+func TestRequestStreamingOverridesModelOnlyForThisTurn(t *testing.T) {
+	for _, modelDefault := range []bool{true, false} {
+		cfg := newConfiguredStreamingTestConfig(t, true, modelDefault, nil)
+		msgBus := bus.NewMessageBus()
+		msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: &recordingStreamer{}})
+		provider := &configuredStreamingProvider{}
+		al := NewAgentLoop(cfg, msgBus, provider)
+		on, off := true, false
+		for i, preference := range []*bool{&on, &off, nil, &off, &on, nil} {
+			want := modelDefault
+			if preference != nil {
+				want = *preference
+			}
+			beforeStream, beforeChat := provider.streamCalls, provider.chatCalls
+			_, err := al.processMessage(t.Context(), bus.InboundMessage{
+				Context: bus.InboundContext{
+					Channel:  "pico",
+					ChatID:   "pico:one",
+					SenderID: "pico-user",
+					Stream:   preference,
+				},
+				Content: "hello",
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			streamed, complete := provider.streamCalls-beforeStream, provider.chatCalls-beforeChat
+			if streamed+complete != 1 || (streamed == 1) != want || cfg.ModelList[0].Streaming.Enabled != modelDefault {
+				t.Fatalf(
+					"request %d, model default=%v: stream calls=%d, chat calls=%d, want stream=%v",
+					i,
+					modelDefault,
+					streamed,
+					complete,
+					want,
+				)
+			}
+		}
+	}
+}
+
+func TestRequestStreamingRespectsDeliveryGates(t *testing.T) {
+	for _, tc := range []struct {
+		name             string
+		channel, visible bool
+		fallbacks        []string
+	}{
+		{name: "disabled channel", visible: true},
+		{name: "internal turn", channel: true},
+		{name: "model fallback", channel: true, visible: true, fallbacks: []string{"fallback-model"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := newConfiguredStreamingTestConfig(t, tc.channel, false, tc.fallbacks)
+			msgBus := bus.NewMessageBus()
+			msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: &recordingStreamer{}})
+			provider := &configuredStreamingProvider{}
+			al := NewAgentLoop(cfg, msgBus, provider)
+			opts := configuredStreamingProcessOptions("pico")
+			opts.AllowInterimPublish = tc.visible
+			stream := true
+			opts.Dispatch.InboundContext.Stream = &stream
+			if _, err := al.runAgentLoop(t.Context(), al.GetRegistry().GetDefaultAgent(), opts); err != nil {
+				t.Fatal(err)
+			}
+			if provider.chatCalls != 1 || provider.streamCalls != 0 {
+				t.Fatalf("chat=%d stream=%d", provider.chatCalls, provider.streamCalls)
+			}
+		})
+	}
+}
+
 func TestConfiguredStreamingPreChunkFailureFallsBackToChat(t *testing.T) {
 	cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
 	msgBus := bus.NewMessageBus()
@@ -515,7 +586,7 @@ func TestConfiguredStreamingDisabledForInternalTurnWithoutUserVisibleOutput(t *t
 	al := NewAgentLoop(cfg, msgBus, provider)
 	opts := configuredStreamingProcessOptions("pico")
 	opts.SendResponse = false
-	opts.AllowInterimPicoPublish = false
+	opts.AllowInterimPublish = false
 
 	got, err := al.runAgentLoop(context.Background(), al.GetRegistry().GetDefaultAgent(), opts)
 	if err != nil {
@@ -1336,11 +1407,11 @@ func configuredStreamingProcessOptions(channel string) processOptions {
 				ChatID:  "session-1",
 			},
 		},
-		DefaultResponse:         defaultResponse,
-		EnableSummary:           false,
-		SendResponse:            false,
-		AllowInterimPicoPublish: true,
-		NoHistory:               true,
+		DefaultResponse:     defaultResponse,
+		EnableSummary:       false,
+		SendResponse:        false,
+		AllowInterimPublish: true,
+		NoHistory:           true,
 	}
 }
 

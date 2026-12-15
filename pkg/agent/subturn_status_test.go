@@ -33,10 +33,10 @@ func TestSubagentStatusProviderListsLiveChildren(t *testing.T) {
 		userMessage:     "Context:\nthe parent is auditing\n\nGoal:\ninspect the logs",
 		startedAt:       started,
 	}
-	al.activeTurnStates.Store(root.sessionKey, root)
-	al.activeTurnStates.Store("subturn-1", child)
-	defer al.activeTurnStates.Delete(root.sessionKey)
-	defer al.activeTurnStates.Delete("subturn-1")
+	al.setTestTurn(root.sessionKey, root)
+	al.setTestTurn("subturn-1", child)
+	defer al.setTestTurn(root.sessionKey, nil)
+	defer al.setTestTurn("subturn-1", nil)
 
 	provider := newSubagentStatusProvider(al)
 	got := provider.ListSubagents("session-1")
@@ -76,8 +76,8 @@ func TestSubagentStatusProviderSkipsRootAndOtherSessions(t *testing.T) {
 		sessionKey: "session-1",
 		agentID:    "main",
 	}
-	al.activeTurnStates.Store(root.sessionKey, root)
-	defer al.activeTurnStates.Delete(root.sessionKey)
+	al.setTestTurn(root.sessionKey, root)
+	defer al.setTestTurn(root.sessionKey, nil)
 
 	provider := newSubagentStatusProvider(al)
 	if got := provider.ListSubagents("session-1"); len(got) != 0 {

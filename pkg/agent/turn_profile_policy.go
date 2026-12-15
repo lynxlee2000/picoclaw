@@ -1,25 +1,29 @@
 package agent
 
 import (
+	"context"
+	"slices"
 	"strings"
 
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
-func resolveTurnProfileOptions(cfg *config.Config, opts processOptions) (processOptions, error) {
-	if cfg == nil {
+func (al *AgentLoop) turnOptions(ctx context.Context, opts processOptions) (processOptions, error) {
+	view := al.viewFor(ctx)
+	if view == nil {
 		return opts, nil
 	}
-	profile, ok, err := cfg.Agents.Defaults.ResolveTurnProfile()
-	if err != nil {
-		return opts, err
+	registry := view.registry
+	if registry.profileErr != nil {
+		return opts, registry.profileErr
 	}
-	if !ok {
-		return opts, nil
+	if registry.profile.Enabled {
+		opts.TurnProfile = registry.profile
 	}
-	opts.TurnProfile = profile
-	if profile.HistoryMode == config.TurnProfileModeOff {
+	if opts.TurnProfile.HistoryMode == config.TurnProfileModeOff {
 		opts.NoHistory = true
 		opts.EnableSummary = false
 	}
@@ -38,33 +42,103 @@ func turnProfileCustomSkills(profile config.EffectiveTurnProfile) bool {
 	return profile.Enabled && profile.SkillsMode == config.TurnProfileModeCustom
 }
 
-func turnProfileHasCallableTools(
-	profile config.EffectiveTurnProfile,
-	defs []providers.ToolDefinition,
-) bool {
-	if !profile.Enabled {
-		return true
-	}
-	return len(filterToolsByTurnProfile(defs, profile)) > 0
+// toolAccess is the request's view of the shared registry. Use the same
+// policy for prompts, hook output, execution and context accounting.
+type toolAccess struct {
+	agent        *AgentInstance
+	catalog      tools.ProviderCatalog
+	allowed      map[string]struct{} // nil allows all, an empty set disables tools
+	capabilities bus.ClientCapability
 }
 
-func turnProfileToolAllowed(profile config.EffectiveTurnProfile, name string) bool {
-	if !profile.Enabled {
-		return true
+func defaultToolAccess(agent *AgentInstance) toolAccess {
+	access := toolAccess{agent: agent}
+	if agent != nil && agent.Tools != nil {
+		access.catalog = agent.Tools.ProviderCatalog()
 	}
-	switch profile.ToolsMode {
-	case config.TurnProfileModeOff:
-		return false
-	case config.TurnProfileModeCustom:
-		allowed := cleanAllowedSet(profile.AllowedTools)
-		if len(allowed) == 0 {
-			return false
+	return access
+}
+
+func toolsForRequest(
+	agent *AgentInstance,
+	profile config.EffectiveTurnProfile,
+	inbound *bus.InboundContext,
+	noHistory bool,
+) toolAccess {
+	access := defaultToolAccess(agent)
+	if profile.Enabled {
+		switch profile.ToolsMode {
+		case config.TurnProfileModeOff:
+			access.allowed = map[string]struct{}{}
+		case config.TurnProfileModeCustom:
+			access.allowed = cleanAllowedSet(profile.AllowedTools)
 		}
-		_, ok := allowed[strings.ToLower(strings.TrimSpace(name))]
-		return ok
-	default:
-		return true
 	}
+	if inbound != nil {
+		access.capabilities = inbound.Capabilities
+		if noHistory || profile.HistoryMode == config.TurnProfileModeOff {
+			access.capabilities &^= bus.NativeCards
+		}
+	}
+	return access
+}
+
+func (ts *turnState) toolAccess() toolAccess {
+	inbound := ts.opts.Dispatch.InboundContext
+	if ts.depth != 0 {
+		inbound = nil
+	}
+	return toolsForRequest(ts.agent, ts.profile, inbound, ts.opts.NoHistory)
+}
+
+func (ts *turnState) providerTools() []providers.ToolDefinition {
+	return ts.toolAccess().definitions()
+}
+
+func (v toolAccess) definitions() []providers.ToolDefinition {
+	return v.filter(v.catalog.Definitions())
+}
+
+// denial is shared by provider definitions, hook rewrites and execution.
+func (v toolAccess) denial(name string) string {
+	if v.allowed != nil {
+		if _, ok := v.allowed[strings.ToLower(strings.TrimSpace(name))]; !ok {
+			return "not allowed by the active turn profile"
+		}
+	}
+	if tool := v.catalog.ClientTool(name); tool != nil {
+		if required := tool.Capability(); v.capabilities&required != required {
+			return "not supported by the client in this turn"
+		}
+	}
+	return ""
+}
+
+// Return the immutable registry slice unchanged unless a tool is excluded.
+func (v toolAccess) filter(defs []providers.ToolDefinition) []providers.ToolDefinition {
+	if v.allowed != nil && len(v.allowed) == 0 {
+		return nil
+	}
+	first := slices.IndexFunc(defs, func(d providers.ToolDefinition) bool { return v.denial(d.Function.Name) != "" })
+	if first < 0 {
+		return defs
+	}
+	visible := make([]providers.ToolDefinition, first, len(defs)-1)
+	copy(visible, defs[:first])
+	for _, def := range defs[first+1:] {
+		if v.denial(def.Function.Name) == "" {
+			visible = append(visible, def)
+		}
+	}
+	return visible
+}
+
+func (v toolAccess) nativeSearch(cfg *config.Config, provider providers.LLMProvider) bool {
+	if cfg == nil || !cfg.Tools.IsToolEnabled("web") || !cfg.Tools.Web.PreferNative || v.denial("web_search") != "" {
+		return false
+	}
+	native, ok := provider.(providers.NativeSearchCapable)
+	return ok && native.SupportsNativeSearch()
 }
 
 func toolUseSystemPromptRule() string {
@@ -88,37 +162,7 @@ func filterNamesByTurnProfile(names []string, allowed []string) []string {
 	return out
 }
 
-func filterToolsByTurnProfile(
-	defs []providers.ToolDefinition,
-	profile config.EffectiveTurnProfile,
-) []providers.ToolDefinition {
-	if !profile.Enabled {
-		return defs
-	}
-	switch profile.ToolsMode {
-	case config.TurnProfileModeOff:
-		return nil
-	case config.TurnProfileModeCustom:
-		allowed := cleanAllowedSet(profile.AllowedTools)
-		if len(allowed) == 0 {
-			return nil
-		}
-		filtered := make([]providers.ToolDefinition, 0, len(defs))
-		for _, def := range defs {
-			if _, ok := allowed[strings.ToLower(strings.TrimSpace(def.Function.Name))]; ok {
-				filtered = append(filtered, def)
-			}
-		}
-		return filtered
-	default:
-		return defs
-	}
-}
-
 func cleanAllowedSet(values []string) map[string]struct{} {
-	if len(values) == 0 {
-		return nil
-	}
 	out := make(map[string]struct{}, len(values))
 	for _, value := range values {
 		value = strings.ToLower(strings.TrimSpace(value))

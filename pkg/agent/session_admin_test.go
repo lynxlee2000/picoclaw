@@ -89,7 +89,8 @@ func TestExecApprovalTimeoutRacesWithResolution(t *testing.T) {
 	for event := range delivered {
 		if event.Kind == events.KindAgentApprovalResolved {
 			resolutions++
-			if payload, ok := event.Payload.(map[string]string); !ok || payload["status"] != "expired" || payload["token"] != token {
+			payload, ok := event.Payload.(map[string]string)
+			if !ok || payload["status"] != "expired" || payload["token"] != token {
 				t.Errorf("unexpected resolution payload: %+v", event.Payload)
 			}
 		}

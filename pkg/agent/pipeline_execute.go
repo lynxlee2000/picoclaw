@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -105,12 +106,13 @@ func (p *Pipeline) ExecuteTools(
 	ts *turnState,
 	exec *turnExecution,
 	iteration int,
-) ToolControl {
+) (ToolControl, error) {
 	al := p.al
 	normalizedToolCalls := exec.normalizedToolCalls
 
 	ts.setPhase(TurnPhaseTools)
 	batch := &toolBatch{
+		id:        exec.toolBatchID,
 		al:        al,
 		ctx:       ctx,
 		turnCtx:   turnCtx,
@@ -122,7 +124,7 @@ func (p *Pipeline) ExecuteTools(
 		feedback:  newToolFeedbackBatch(al, ts, exec),
 	}
 
-	maxParallel := al.GetConfig().Agents.Defaults.MaxParallelToolCalls
+	maxParallel := p.Cfg.Agents.Defaults.MaxParallelToolCalls
 	segments := planToolBatch(ts, normalizedToolCalls, maxParallel)
 
 toolLoop:
@@ -132,21 +134,23 @@ toolLoop:
 			step = batch.runParallel(seg.Calls, maxParallel)
 		} else {
 			for _, i := range seg.Calls {
-				if step = batch.runOne(i); step != toolStepContinue {
+				if step = batch.runOne(i); step != toolStepContinue || batch.writeErr != nil {
 					break
 				}
 			}
 		}
+		if batch.writeErr != nil {
+			return ToolControlBreak, batch.writeErr
+		}
 		switch step {
 		case toolStepBreak:
-			return ToolControlBreak
+			return ToolControlBreak, nil
 		case toolStepStop:
 			break toolLoop
 		}
 	}
 
 	messages := batch.messages
-	handledAttachments := batch.handledAttachments
 	loopDetectionStatus := batch.loopStatus
 	loopDetectionCount := batch.loopCount
 	loopDetectionTool := batch.loopTool
@@ -156,7 +160,7 @@ toolLoop:
 		// takes precedence over loop termination: the user asked for a change
 		// of direction, so let the model react to it. The loop guard still
 		// applies on the next iteration if the model keeps repeating the call.
-		if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+		if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
 			logger.InfoCF("agent", "Steering arrived during critical loop detection; continuing turn",
 				map[string]any{
 					"agent_id":       ts.agent.ID,
@@ -164,7 +168,7 @@ toolLoop:
 				})
 			exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
 			exec.allResponsesHandled = false
-			return ToolControlContinue
+			return ToolControlContinue, nil
 		}
 		logger.WarnCF("agent", "Critical repeated tool-call loop detected; stopping turn",
 			map[string]any{
@@ -187,7 +191,7 @@ toolLoop:
 		default:
 			exec.finalContent = loopDetectionResponse
 		}
-		return ToolControlBreak
+		return ToolControlBreak, nil
 	}
 	if loopDetectionStatus == loopStatusWarning {
 		warningText := fmt.Sprintf(
@@ -221,11 +225,11 @@ toolLoop:
 				"allResponsesHandled": exec.allResponsesHandled,
 			})
 		exec.allResponsesHandled = false
-		return ToolControlContinue
+		return ToolControlContinue, nil
 	}
 
 	// Poll for newly arrived steering
-	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+	if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
 		logger.InfoCF("agent", "Steering arrived after tool delivery; continuing turn",
 			map[string]any{
 				"agent_id":       ts.agent.ID,
@@ -233,7 +237,7 @@ toolLoop:
 			})
 		exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
 		exec.allResponsesHandled = false
-		return ToolControlContinue
+		return ToolControlContinue, nil
 	}
 
 	// No pending steering: finalize or break depending on allResponsesHandled
@@ -243,29 +247,22 @@ toolLoop:
 			Role:        "assistant",
 			Content:     handledToolResponseSummary,
 			ModelName:   exec.llmModelName,
-			Attachments: append([]providers.Attachment(nil), handledAttachments...),
+			Attachments: exec.handledAttachments,
 			Usage:       ts.GetTurnUsage(),
 		}
 		if !ts.opts.NoHistory {
-			warnSessionStoreError(
-				ts.sessionKey,
-				"add full message",
-				ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, summaryMsg),
-			)
-			ts.recordPersistedMessage(summaryMsg)
-			ts.ingestMessage(turnCtx, al, summaryMsg)
+			if err := ts.appendEntry(turnCtx, al, transcript.Entry{Message: summaryMsg, ModelOnly: true}); err != nil {
+				return ToolControlBreak, err
+			}
 			if err := ts.agent.Sessions.Save(ctx, ts.sessionKey); err != nil {
-				logger.WarnCF("agent", "Failed to save session after tool delivery",
-					map[string]any{
-						"agent_id": ts.agent.ID,
-						"error":    err.Error(),
-					})
+				return ToolControlBreak, err
 			}
 		}
 		if !ts.opts.NoHistory && ts.opts.EnableSummary {
 			// Sized to the agent's own window, like the post-turn compaction in
 			// Finalize: the session outlives the model that served this turn.
 			al.contextManager.Compact(turnCtx, &CompactRequest{
+				tools:      ts.toolAccess(),
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
 				Budget:     usableContextTokens(ts.agent),
@@ -274,8 +271,8 @@ toolLoop:
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		ts.setFinalContent("")
-		if al.channelManager != nil && ts.channel != "" {
-			al.channelManager.DismissToolFeedback(ctx, ts.channel, ts.chatID, ts.opts.Dispatch.InboundContext)
+		if manager := al.getChannelManager(); manager != nil && ts.channel != "" {
+			manager.DismissToolFeedback(ctx, ts.channel, ts.chatID, ts.opts.Dispatch.InboundContext)
 		}
 		logger.InfoCF("agent", "Tool output satisfied delivery; ending turn without follow-up LLM",
 			map[string]any{
@@ -283,7 +280,7 @@ toolLoop:
 				"iteration":  iteration,
 				"tool_count": len(normalizedToolCalls),
 			})
-		return ToolControlBreak
+		return ToolControlBreak, nil
 	}
 
 	// allResponsesHandled=false and no pending steering: continue so coordinator
@@ -293,5 +290,5 @@ toolLoop:
 	// Discovery TTL is intentionally NOT ticked here: it advances once per
 	// conversational turn in runTurn, so a tool discovered in this turn stays
 	// callable across the remaining tool-loop iterations of the same turn.
-	return ToolControlContinue
+	return ToolControlContinue, nil
 }

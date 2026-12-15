@@ -161,8 +161,6 @@ func TestA2AChannelThroughRealAgentLoop(t *testing.T) {
 		t.Fatal("model call was not interrupted by CancelTask")
 	}
 	require.Eventually(t, func() bool { // let the aborted turn settle
-		n := 0
-		al.activeTurnStates.Range(func(_, _ any) bool { n++; return true })
-		return n == 0
+		return len(al.scheduler.activeTurns()) == 0
 	}, 5*time.Second, 20*time.Millisecond)
 }

@@ -68,6 +68,10 @@ func TestModelCommandAppliesRuntimeLimits(t *testing.T) {
 		t.Fatalf("SwitchModel() error = %v", err)
 	}
 
+	if fixture.agent.Model != "base-model" {
+		t.Fatalf("switch overwrote the previous model: %q", fixture.agent.Model)
+	}
+	fixture.agent = fixture.loop.GetRegistry().GetDefaultAgent()
 	if fixture.agent.Model != "alt-model" {
 		t.Fatalf("agent.Model = %q, want alt-model", fixture.agent.Model)
 	}
@@ -138,6 +142,7 @@ func TestModelCommandPreservesImageAndLightProviders(t *testing.T) {
 		t.Fatalf("SwitchModel() error = %v", err)
 	}
 
+	fixture.agent = fixture.loop.GetRegistry().GetDefaultAgent()
 	if got := fixture.agent.CandidateProviders[candidateProviderKey(imageCandidate)]; got != imageProvider {
 		t.Fatalf("image provider = %T, want the existing instance", got)
 	}

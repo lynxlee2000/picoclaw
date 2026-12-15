@@ -9,7 +9,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -66,10 +65,9 @@ type AgentLoop struct {
 	plugins        pluginRuntime
 	evolution      *evolutionBridge
 	hookRuntime    hookRuntime
-	steering       *steeringQueue
+	scheduler      sessionScheduler
 	pendingSkills  sync.Map
 	voiceModes     sync.Map
-	pendingStops   sync.Map
 
 	sessionModelsMu sync.Mutex
 	sessionModels   map[sessionModelKey]*sessionModelOverride
@@ -79,24 +77,16 @@ type AgentLoop struct {
 	pendingExecApprovals sync.Map
 	mu                   sync.RWMutex
 	reloadMu             sync.Mutex
-	retiredProviders     []providers.LLMProvider
 
 	// workerSem limits concurrent turn processing workers.
 	workerSem chan struct{}
 
-	// activeTurnStates tracks active turns per session to prevent duplicates.
-	activeTurnStates sync.Map
-	subTurnCounter   atomic.Int64
-	recentSubTurns   *subagentRecentStore
+	subTurnCounter atomic.Int64
+	recentSubTurns *subagentRecentStore
 
 	turnSeq atomic.Uint64
 
-	// activeReqMu/activeReqCond/activeReqCount replace sync.WaitGroup to
-	// avoid the "WaitGroup is reused before previous Wait has returned" panic
-	// that occurs when Add(1) races with a goroutine-launched Wait().
-	activeReqMu    sync.Mutex
-	activeReqCond  *sync.Cond
-	activeReqCount int
+	requests requestGroup
 
 	reloadFunc func() error
 
@@ -109,12 +99,12 @@ type processOptions struct {
 	SenderDisplayName        string          // Current sender display name for dynamic context
 	ForcedSkills             []string        // Skills explicitly requested for this message
 	TurnProfile              config.EffectiveTurnProfile
-	SystemPromptOverride     string              // Override the default system prompt (Used by SubTurns)
-	InitialSteeringMessages  []providers.Message // Steering messages from refactor/agent
+	SystemPromptOverride     string // Override the default system prompt (Used by SubTurns)
+	InitialSteeringMessages  steeringBatch
 	DefaultResponse          string              // Response when LLM returns empty
 	EnableSummary            bool                // Whether to trigger summarization
 	SendResponse             bool                // Whether to send response via bus
-	AllowInterimPicoPublish  bool                // Whether pico tool-call interim text can be published when SendResponse is false
+	AllowInterimPublish      bool                // Whether tool-call interim text can be published when SendResponse is false
 	SuppressToolFeedback     bool                // Whether to suppress inline tool feedback messages
 	SuppressSubagentGuidance bool                // Whether to omit the "when to delegate" prompt block (leaf sub-turns)
 	NoHistory                bool                // If true, don't load session history (for heartbeat)
@@ -122,12 +112,6 @@ type processOptions struct {
 	SeedHistory              []providers.Message // Optional history used when NoHistory is set (SubTurn continuation)
 	SkipInitialSteeringPoll  bool                // If true, skip the steering poll at loop start (used by Continue)
 	JoinSubTurns             bool                // Root turn waits for spawned children before answering (CLI)
-}
-
-type continuationTarget struct {
-	SessionKey string
-	Channel    string
-	ChatID     string
 }
 
 const (
@@ -139,20 +123,19 @@ const (
 	loopFailureResponse        = "I stopped because the same tool kept failing without progress. Try refining the request or adjusting `loop_detection` in config.json."
 	handledToolResponseSummary = "Requested output delivered via tool attachment."
 	sessionKeyAgentPrefix      = "agent:"
-	pendingTurnPrefix          = "pending-"
 	providerReloadGracePeriod  = 30 * time.Second
-	metadataKeyMessageKind     = "message_kind"
+	metadataKeyMessageKind     = bus.MessageKindKey
 	metadataKeyToolCalls       = "tool_calls"
 	metadataKeyToolCallID      = "tool_call_id"
 	metadataKeyModelFailover   = "model_failover"
 	metadataKeyOutboundKind    = "outbound_kind"
-	messageKindThought         = "thought"
-	messageKindToolFeedback    = "tool_feedback"
-	messageKindToolCalls       = "tool_calls"
-	messageKindToolResult      = "tool_result"
-	messageKindApproval        = "approval"
-	messageKindApprovalNotice  = "approval_notice"
-	messageKindModelFailover   = "model_failover"
+	messageKindThought         = bus.KindThought
+	messageKindToolFeedback    = bus.KindToolFeedback
+	messageKindToolCalls       = bus.KindToolCalls
+	messageKindToolResult      = bus.KindToolResult
+	messageKindApproval        = bus.KindApproval
+	messageKindApprovalNotice  = bus.KindApprovalNotice
+	messageKindModelFailover   = bus.KindModelFailover
 	outboundKindFinal          = "final"
 	metadataKeyApprovalToken   = "approval_token"
 	metadataKeyApprovalCommand = "approval_command"
@@ -209,8 +192,6 @@ func isTruncatedFinishReason(reason string) bool {
 	return reason == "length" || reason == "truncated"
 }
 
-// registerSharedTools registers tools that are shared across all agents (web, message, spawn).
-
 func (al *AgentLoop) Run(ctx context.Context) error {
 	al.running.Store(true)
 	al.startPlugins()
@@ -223,223 +204,16 @@ func (al *AgentLoop) Run(ctx context.Context) error {
 		al.warnMCPInitFailure(err)
 	}
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-al.stopCh:
-			return nil
-		case msg, ok := <-al.bus.InboundChan():
-			if !ok {
-				return nil
-			}
-
-			// Approval replies must be consumed before steering and routing:
-			// the turn that asked is still blocked inside the approval hook.
-			if al.tryHandleExecApproval(ctx, msg) {
-				continue
-			}
-
-			// Resolve the session key for this message
-			sessionKey, agentID, ok := al.resolveSteeringTarget(msg)
-			if !ok {
-				// Non-routable message (e.g., system) — process immediately.
-				// Note: system messages are processed in the main goroutine,
-				// so they block the receive loop but guarantee session serialization.
-				al.processMessageSync(ctx, msg)
-				continue
-			}
-
-			// Atomically claim the session key with a unique placeholder sentinel
-			// to prevent a TOCTOU race where multiple messages for the same session
-			// pass the Load check before either registers.
-			// The placeholder ensures GetActiveTurnBySession() never returns nil
-			// during turn setup. Each placeholder has a unique turnID to prevent
-			// cross-worker cleanup issues.
-			placeholder := &turnState{
-				turnID: makePendingTurnID(sessionKey, al.turnSeq.Add(1)),
-				phase:  TurnPhaseSetup,
-			}
-			if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
-				if msg.Channel == "system" {
-					// Producer text is not a command or a media upload: it
-					// joins the running turn as-is.
-					al.enqueueSystemSteering(msg, sessionKey, agentID)
-					continue
-				}
-
-				if al.tryHandleStopCommand(ctx, msg, sessionKey) {
-					continue
-				}
-
-				msg = al.prepareInboundMessageForAgent(ctx, msg)
-
-				// Slash commands must not be injected as plain steering text.
-				if al.tryHandleActiveTurnCommand(ctx, msg, sessionKey, agentID) {
-					continue
-				}
-
-				// Custom prompt commands become expanded steering text so the
-				// running turn sees the prompt template, not the slash syntax.
-				var customReply string
-				msg.Content, customReply = al.expandCustomCommandContent(msg.Content, agentID)
-				if customReply != "" {
-					al.publishActiveTurnCommandReply(ctx, msg, sessionKey, customReply)
-					continue
-				}
-
-				// A running turn cannot be interrupted by the pre-turn budget
-				// check in processMessage, so enforce the sender's budget before
-				// admitting more work into its steering queue.
-				if msg.Channel != "system" {
-					if notice, exceeded := al.tokenBudgetBlockedNotice(
-						sessionKey,
-						msg.Channel,
-						msg.SenderID,
-					); notice != "" {
-						meta := HookMeta{
-							AgentID:    agentID,
-							SessionKey: sessionKey,
-							Source:     "token_budget",
-							turnContext: newTurnContext(
-								&msg.Context,
-								nil,
-								nil,
-							),
-						}
-						al.emitTokenBudgetExceeded(meta, exceeded)
-						al.publishActiveTurnCommandReply(ctx, msg, sessionKey, notice)
-						continue
-					}
-				}
-
-				// Another turn is already active (or reserved) for this session — enqueue
-				if err := al.enqueueSteeringMessageFrom(sessionKey, agentID, providers.Message{
-					Role:    "user",
-					Content: msg.Content,
-					Media:   append([]string(nil), msg.Media...),
-				}, msg.SenderID); err != nil {
-					logger.WarnCF("agent", "Failed to enqueue steering message",
-						map[string]any{
-							"error":       err.Error(),
-							"channel":     msg.Channel,
-							"chat_id":     msg.ChatID,
-							"session_key": sessionKey,
-						})
-				}
-				continue
-			}
-
-			// Session claimed — spawn a worker goroutine that acquires a semaphore
-			// slot. The goroutine is spawned immediately so the main loop keeps
-			// draining the inbound channel. The goroutine blocks on the semaphore.
-			go func(m bus.InboundMessage, ph *turnState) {
-				var releaseSession bool
-				// Acquire semaphore slot (blocks if at capacity)
-				select {
-				case al.workerSem <- struct{}{}:
-					// Got slot, start worker
-				case <-ctx.Done():
-					// Context canceled while waiting for a slot — clean up the
-					// placeholder to prevent session-level deadlock.
-					al.releaseSessionTurnState(sessionKey, nil)
-					return
-				}
-
-				// Safety-net cleanup: if the placeholder was never replaced by a real
-				// turnState (e.g., error before runTurn), delete it here. When runTurn
-				// completes normally, clearActiveTurn deletes the real turnState and
-				// this becomes a no-op (the key is already gone).
-				defer func() {
-					if releaseSession {
-						// Conditional delete: only remove the entry if it still points
-						// to our placeholder. A new message may have claimed the slot
-						// between the panic and this defer.
-						if actual, ok := al.activeTurnStates.Load(sessionKey); ok {
-							if ts, ok := actual.(*turnState); ok && ts == ph {
-								al.releaseSessionTurnState(sessionKey, ts)
-							}
-						}
-						return
-					}
-					if actual, ok := al.activeTurnStates.Load(sessionKey); ok {
-						if ts, ok := actual.(*turnState); ok && strings.HasPrefix(ts.turnID, pendingTurnPrefix) {
-							// Placeholder still present — runTurn never replaced it.
-							al.releaseSessionTurnState(sessionKey, ts)
-						}
-					}
-				}()
-
-				defer func() {
-					if r := recover(); r != nil {
-						releaseSession = true
-						logger.RecoverPanicNoExit(r)
-						logger.ErrorCF("agent", "Worker goroutine panicked",
-							map[string]any{
-								"session_key": sessionKey,
-								"channel":     m.Channel,
-								"chat_id":     m.ChatID,
-								"panic":       fmt.Sprintf("%v", r),
-							})
-						// The turn died without producing a reply. Tell the user
-						// instead of leaving the chat waiting on a silent failure.
-						al.publishTurnFailureNotice(ctx, m.Channel, m.ChatID, sessionKey, panicNoticeMessage)
-					}
-				}()
-				defer func() { <-al.workerSem }() // Release slot
-
-				if al.channelManager != nil {
-					defer al.channelManager.InvokeTypingStop(m.Channel, m.ChatID)
-				}
-
-				if al.takePendingStop(sessionKey) {
-					al.releaseSessionTurnState(sessionKey, nil)
-					target := &continuationTarget{
-						SessionKey: sessionKey,
-						Channel:    m.Channel,
-						ChatID:     m.ChatID,
-					}
-					continued, continueErr := al.drainQueuedSteeringContinuations(ctx, target)
-					if continueErr != nil {
-						al.maybePublishError(ctx, m.Channel, m.ChatID, sessionKey, continueErr)
-						return
-					}
-					if continued != "" {
-						al.PublishResponseForInbound(
-							ctx,
-							&m.Context,
-							target.Channel,
-							target.ChatID,
-							target.SessionKey,
-							continued,
-						)
-					}
-					return
-				}
-
-				// Inbound media is intentionally left to the media-store TTL
-				// cleaner. Releasing the per-message scope here deleted files
-				// that later turns still reference from session history, so a
-				// follow-up could not reload the image with load_image.
-				al.runTurnWithSteering(ctx, m)
-			}(msg, placeholder)
-		}
-	}
+	al.receiveTurns(ctx)
+	return nil
 }
-
-// processMessageSync processes a message synchronously (for non-routable/system messages).
-
-// runTurnWithSteering runs a complete turn for a message and drains its steering queue.
-
-// maybePublishError publishes an error response unless the error is context.Canceled.
-// Returns true if processing should continue (non-cancellation error or no error),
-// false if context was canceled and the caller should return.
-
-// publishResponseOrError publishes the response, or an error message if processing failed.
 
 func (al *AgentLoop) Stop() {
 	al.running.Store(false)
 	al.stopOnce.Do(func() {
+		if al.requests.cancel != nil {
+			al.requests.cancel()
+		}
 		if al.stopCh != nil {
 			close(al.stopCh)
 		}
@@ -448,6 +222,9 @@ func (al *AgentLoop) Stop() {
 
 // Close releases resources held by agent session stores. Call after Stop.
 func (al *AgentLoop) Close() {
+	al.Stop()
+	al.scheduler.drain(true)
+	al.requests.wait(context.Background(), 0)
 	al.reloadMu.Lock()
 	defer al.reloadMu.Unlock()
 	al.tokenBudget.Flush()
@@ -474,8 +251,6 @@ func (al *AgentLoop) Close() {
 	}
 
 	al.GetRegistry().Close()
-	closeUniqueStatefulProviders(al.retiredProviders...)
-	al.retiredProviders = nil
 	if al.hooks != nil {
 		al.hooks.Close()
 	}
@@ -498,10 +273,6 @@ func (al *AgentLoop) Close() {
 		}
 	}
 }
-
-// MountHook registers an in-process hook on the agent loop.
-
-// UnmountHook removes a previously registered in-process hook.
 
 type turnEventScope struct {
 	agentID    string
@@ -555,13 +326,22 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 		return fmt.Errorf("registry creation failed")
 	}
 
-	// Check context again before proceeding
+	installed := false
+	defer func() {
+		if !installed {
+			registry.discard(al.GetRegistry(), provider)
+		}
+	}()
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("context canceled after registry creation: %w", err)
 	}
 
-	// Ensure shared tools are re-registered on the new registry
+	// Ensure shared tools are re-registered on the new registry and bound to the
+	// active media store before the registry becomes visible to live turns.
 	registerSharedTools(al, cfg, al.bus, registry, provider)
+	if s := al.getMediaStore(); s != nil {
+		bindRegistryMediaStore(registry, s)
+	}
 
 	newEvolution, evolutionErr := newEvolutionBridge(registry, cfg, provider)
 	if evolutionErr != nil {
@@ -583,31 +363,38 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 					map[string]any{"error": closeErr.Error()})
 			}
 		}
-		registry.Close()
 		return fmt.Errorf("reinitialize hooks: %w", err)
 	}
 	newHooks = nil
 	configureHookManagerFromConfig(al.hooks, cfg)
 
-	// Atomically swap the config and registry under write lock
-	// This ensures readers see a consistent pair
+	newTranscriber := asr.DetectTranscriber(cfg)
+
+	// Atomically swap the config, registry, and transcriber under write lock
+	// so readers see a single consistent runtime generation (e.g. switching
+	// voice.provider to "local" disables cloud ASR immediately).
 	al.mu.Lock()
-	oldRegistry := al.registry
+	al.registry.mu.Lock()
+	al.registry.retired = true
+	al.registry.mu.Unlock()
+	activeTurns := al.scheduler.runningCompletions()
 	oldEvolution := al.evolution
 
 	// Store new values
 	al.cfg = cfg
 	al.registry = registry
+	al.transcriber = newTranscriber
+	installed = true
 	al.evolution = newEvolution
 
 	// Also update fallback chain with new config; rebuild rate limiter registry.
 	al.fallback = providers.NewFallbackChain(providers.NewCooldownTracker(), newRateLimiterRegistry(registry))
-
+	unused := registry.install(&al.requests, al.fallback)
 	al.mu.Unlock()
 	// The reloaded config is live: swap the exact-masking set with it, so a
 	// rotated key is masked and a retired one is dropped.
 	redact.SetSecrets(cfg.SensitiveValues())
-	if runtimeContext, ok := al.contextManager.(interface{ registerTools(*AgentLoop) }); ok {
+	if runtimeContext, ok := al.contextManager.(interface{ registerTools(loop *AgentLoop) }); ok {
 		runtimeContext.registerTools(al)
 	}
 	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
@@ -667,15 +454,8 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	}
 	al.startPlugins()
 
-	// Close old provider after releasing the lock
-	// This prevents blocking readers while closing
-	if oldProvider, ok := extractProvider(oldRegistry); ok {
-		if stateful, ok := oldProvider.(providers.StatefulProvider); ok {
-			if fmt.Sprintf("%T:%p", stateful, stateful) != fmt.Sprintf("%T:%p", provider, provider) {
-				al.closeReloadedProvider(ctx, stateful)
-			}
-		}
-	}
+	unused.close()
+	waitForTurns(ctx, activeTurns)
 
 	logger.InfoCF("agent", "Provider and config reloaded successfully",
 		map[string]any{
@@ -685,36 +465,6 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	return nil
 }
 
-// GetRegistry returns the current registry (thread-safe)
-
-// GetConfig returns the current config (thread-safe)
-
-// SetMediaStore injects a MediaStore for media lifecycle management.
-
-// SetTranscriber injects a voice transcriber for agent-level audio transcription.
-
-// SetReloadFunc sets the callback function for triggering config reload.
-
-var audioAnnotationRe = regexp.MustCompile(`\[(voice|audio)(?::[^\]]*)?\]`)
-
-// transcribeAudioInMessage resolves audio media refs, transcribes them, and
-// replaces audio annotations in msg.Content with the transcribed text.
-// Returns the (possibly modified) message and true if audio was transcribed.
-
-// sendTranscriptionFeedback sends feedback to the user with the result of
-// audio transcription if the option is enabled. It uses Manager.SendMessage
-// which executes synchronously (rate limiting, splitting, retry) so that
-// ordering with the subsequent placeholder is guaranteed.
-
-// inferMediaType determines the media type ("image", "audio", "video", "file")
-// from a filename and MIME content type.
-
-// RecordLastChannel records the last active channel for this workspace.
-// This uses the atomic state save mechanism to prevent data loss on crash.
-
-// ProcessHeartbeat processes a heartbeat request without session history.
-// Each heartbeat is independent and doesn't accumulate context.
-
 // runAgentLoop remains the top-level shell that starts a turn and publishes
 // any post-turn work. runTurn owns the full turn lifecycle.
 func (al *AgentLoop) runAgentLoop(
@@ -722,18 +472,26 @@ func (al *AgentLoop) runAgentLoop(
 	agent *AgentInstance,
 	opts processOptions,
 ) (string, error) {
-	al.activeRequestsInc()
-	defer al.activeRequestsDec()
-	var err error
-	opts, err = resolveTurnProfileOptions(al.GetConfig(), opts)
+	ctx, release, err := al.requests.enter(ctx)
 	if err != nil {
 		return "", err
 	}
+	defer release()
+	opts, err = al.turnOptions(ctx, opts)
+	if err != nil {
+		return "", err
+	}
+	return al.runPreparedTurn(ctx, agent, opts)
+}
+
+// Command dispatch has already resolved the policy for a routed message.
+func (al *AgentLoop) runPreparedTurn(ctx context.Context, agent *AgentInstance, opts processOptions) (string, error) {
 	if agent != nil && opts.Dispatch.SessionKey != "" {
 		if override := al.acquireSessionModelOverride(sessionModelKey{
 			agentID: agent.ID, sessionKey: opts.Dispatch.SessionKey,
 		}); override != nil {
-			defer al.releaseSessionModelOverride(override)
+			ctx = al.requests.withModel(ctx, func() { al.releaseSessionModelOverride(override) })
+			defer al.requests.release(ctx)
 			agent = override.apply(agent)
 		}
 	}
@@ -752,13 +510,6 @@ func (al *AgentLoop) runAgentLoop(
 		}
 	}
 
-	ensureSessionMetadata(
-		agent.Sessions,
-		opts.Dispatch.SessionKey,
-		opts.Dispatch.SessionScope,
-		opts.Dispatch.SessionAliases,
-	)
-
 	turnScope := al.newTurnEventScope(
 		agent.ID,
 		opts.Dispatch.SessionKey,
@@ -776,7 +527,7 @@ func (al *AgentLoop) runAgentLoop(
 	ts.al = al
 	ts.joinSubTurns = opts.JoinSubTurns
 
-	pipeline := NewPipeline(al)
+	pipeline := al.pipelineFor(ctx)
 	result, err := al.runTurn(ctx, ts, pipeline)
 	if err != nil {
 		return "", err
@@ -801,7 +552,7 @@ func (al *AgentLoop) runAgentLoop(
 			opts.Dispatch.SessionKey,
 			opts.Dispatch.SessionScope,
 		)
-		contextUsage, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+		contextUsage, _ := al.currentContextUsage(ts.toolAccess(), opts.Dispatch.SessionKey)
 		msg := bus.OutboundMessage{
 			Context: outboundContextFromInbound(
 				opts.Dispatch.InboundContext,

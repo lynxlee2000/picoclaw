@@ -8,6 +8,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // Finalize handles turn finalization, either:
@@ -29,7 +30,7 @@ func (p *Pipeline) Finalize(
 	// But still check for hard abort - if requested, abort the turn.
 	if exec.allResponsesHandled {
 		if ts.hardAbortRequested() {
-			return al.abortTurn(ts)
+			return turnResult{status: TurnEndStatusAborted}, nil
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		return turnResult{
@@ -48,15 +49,14 @@ func (p *Pipeline) Finalize(
 			Content:          finalContent,
 			ModelName:        exec.llmModelName,
 			ReasoningContent: responseReasoningContent(exec.response),
+			Attachments:      exec.handledAttachments,
 			Usage:            ts.GetTurnUsage(),
 		}
-		warnSessionStoreError(
-			ts.sessionKey,
-			"add full message",
-			ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, finalMsg),
-		)
-		ts.recordPersistedMessage(finalMsg)
-		ts.ingestMessage(turnCtx, al, finalMsg)
+		entry := transcript.Entry{Message: finalMsg, ID: ts.opts.Dispatch.ReplyRecordID(), Split: p.Cfg.Agents.Defaults.SplitOnMarker}
+		if err := ts.appendEntry(turnCtx, al, entry); err != nil {
+			cancelConfiguredStreamingLLM(turnCtx, exec)
+			return turnResult{status: TurnEndStatusError}, err
+		}
 		if err := ts.agent.Sessions.Save(ctx, ts.sessionKey); err != nil {
 			al.emitEvent(
 				runtimeevents.KindAgentError,
@@ -78,6 +78,7 @@ func (p *Pipeline) Finalize(
 		al.contextManager.Compact(
 			turnCtx,
 			&CompactRequest{
+				tools:      ts.toolAccess(),
 				SessionKey: ts.sessionKey,
 				Reason:     ContextCompressReasonSummarize,
 				Budget:     usableContextTokens(ts.agent),
@@ -86,12 +87,12 @@ func (p *Pipeline) Finalize(
 		forgetSeenReads(ts.agent, ts.sessionKey)
 	}
 
-	contextUsage, _ := al.currentContextUsage(ts.agent, ts.sessionKey)
+	contextUsage, _ := al.currentContextUsage(ts.toolAccess(), ts.sessionKey)
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
-	// If streaming never became visible, keep the legacy Pico interim publish path
+	// If streaming never became visible, use the interim publish path
 	// so the final answer is still delivered outside normal SendResponse.
 	if ((streamErr != nil && !isConfiguredStreamingVisibleError(streamErr)) || exec.streamingFallback) &&
-		!ts.opts.SendResponse && ts.opts.AllowInterimPicoPublish && finalContent != "" {
+		!ts.opts.SendResponse && ts.opts.AllowInterimPublish && finalContent != "" {
 		msg := outboundMessageForTurnWithOptions(ts, finalContent, outboundTurnMessageOptions{
 			modelName: exec.llmModelName,
 		})

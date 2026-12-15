@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"errors"
-	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -273,16 +272,14 @@ func TestReloadProviderAndConfigWaitsForInFlightRequestsBeforeClosingOldProvider
 }
 
 func TestWaitForActiveRequestsHonorsContextCancellation(t *testing.T) {
-	al := &AgentLoop{}
-	al.activeReqCond = sync.NewCond(&al.activeReqMu)
-	al.activeRequestsInc()
-	defer al.activeRequestsDec()
-
-	ctx, cancel := context.WithCancel(context.Background())
+	group := newRequestGroup()
+	defer group.cancel()
+	root, _ := group.acquire(t.Context(), nil)
+	defer group.release(root)
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-
-	if al.waitForActiveRequests(ctx, time.Second) {
-		t.Fatal("waitForActiveRequests() = true, want false on canceled context")
+	if group.wait(ctx, time.Second) {
+		t.Fatal("canceled wait reported an idle group")
 	}
 }
 

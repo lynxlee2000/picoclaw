@@ -119,7 +119,7 @@ func TestRunTurn_HardCapKeepsConsumedSteeringQueued(t *testing.T) {
 	if got := al.pendingSteeringCountForScope(ts.sessionKey); got != 2 {
 		t.Fatalf("queued steering after hard cap = %d, want 2 (calls=%d)", got, wantCalls)
 	}
-	queued := al.dequeueSteeringMessagesForScope(ts.sessionKey)
+	queued := al.scheduler.dequeueScope(ts.sessionKey)
 	if want := fmt.Sprintf("keep going %d", wantCalls); len(queued) != 1 || queued[0].Content != want {
 		t.Fatalf("requeued steering = %#v, want content %q", queued, want)
 	}

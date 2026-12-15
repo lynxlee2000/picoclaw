@@ -696,7 +696,7 @@ func TestPublishPicoReasoningIncludesSessionKey(t *testing.T) {
 	defer cleanup()
 	_ = provider
 
-	al.publishPicoReasoning(context.Background(), "reasoning", "pico-chat", "session-1", "")
+	al.publishReasoningActivity(context.Background(), "reasoning", "pico", "pico-chat", "session-1", "", "reply")
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -1135,6 +1135,63 @@ func TestProcessMessage_UseCommandLoadsRequestedSkill(t *testing.T) {
 	lastMessage := provider.lastMessages[len(provider.lastMessages)-1]
 	if lastMessage.Role != "user" || lastMessage.Content != "explain how to list files" {
 		t.Fatalf("last provider message = %+v, want rewritten user message", lastMessage)
+	}
+}
+
+func TestProcessMessage_UseMultipleSkills(t *testing.T) {
+	workspace := t.TempDir()
+	for _, name := range []string{"review", "summarize"} {
+		dir := filepath.Join(workspace, "skills", name)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte("Instructions for "+name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := &config.Config{Agents: config.AgentsConfig{Defaults: config.AgentDefaults{
+		Workspace: workspace, ModelName: "test-model", MaxTokens: 4096, MaxToolIterations: 10,
+	}}}
+	provider := &recordingProvider{}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), provider)
+	send := func(content string) string {
+		t.Helper()
+		reply, err := al.processMessage(t.Context(), testInboundMessage(bus.InboundMessage{
+			Channel: "pico", SenderID: "pico-user", ChatID: "pico:multi", Content: content,
+		}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return reply
+	}
+	const body = "Inspect this:\n\n    a  b\n    c"
+	if got := send("/use review,SUMMARIZE,review " + body); got != "Mock response" {
+		t.Fatalf("inline selection: %s", got)
+	}
+	msgs := provider.lastMessages
+	if len(msgs) == 0 || msgs[len(msgs)-1].Content != body {
+		t.Fatal("user message lost its original formatting")
+	}
+	system := msgs[0].Content
+	first, second := strings.Index(system, "### Skill: review"), strings.Index(system, "### Skill: summarize")
+	if first < 0 || second <= first || strings.Count(system, "### Skill: review") != 1 {
+		t.Fatal("the model did not receive both skills once in selection order")
+	}
+	agent := al.GetRegistry().GetDefaultAgent()
+	opts := &processOptions{Dispatch: DispatchRequest{SessionKey: "pico:pending"}}
+	al.applyExplicitSkillCommand("/use summarize,review", agent, opts)
+	for _, invalid := range []string{"/use review,missing", "/use review,,summarize", "/use missing,review body"} {
+		if _, handled, reply := al.applyExplicitSkillCommand(
+			invalid,
+			agent,
+			opts,
+		); !handled || reply == "" ||
+			len(opts.ForcedSkills) != 0 {
+			t.Fatalf("partial selection accepted: %s", invalid)
+		}
+	}
+	if got := al.takePendingSkills(opts.Dispatch.SessionKey); !slices.Equal(got, []string{"summarize", "review"}) {
+		t.Fatalf("pending selection was replaced or reordered: %v", got)
 	}
 }
 
@@ -6872,11 +6929,11 @@ func TestRunAgentLoop_PicoSkipsInterimPublishWhenNotAllowed(t *testing.T) {
 				ChatID:  "session-1",
 			},
 		},
-		DefaultResponse:         defaultResponse,
-		EnableSummary:           false,
-		SendResponse:            false,
-		AllowInterimPicoPublish: false,
-		SuppressToolFeedback:    true,
+		DefaultResponse:      defaultResponse,
+		EnableSummary:        false,
+		SendResponse:         false,
+		AllowInterimPublish:  false,
+		SuppressToolFeedback: true,
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop() error = %v", err)
@@ -7819,10 +7876,10 @@ func (p *overflowProvider) GetDefaultModel() string {
 func TestProcessMessage_ContextOverflowRecovery(t *testing.T) {
 	al, cfg, _, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
-	_ = cfg
-
 	provider := &overflowProvider{}
-	al.registry = NewAgentRegistry(al.cfg, provider)
+	if err := al.ReloadProviderAndConfig(t.Context(), provider, cfg); err != nil {
+		t.Fatal(err)
+	}
 
 	sessionKey := "agent:main:test-session"
 	agent := al.GetRegistry().GetDefaultAgent()
@@ -7860,10 +7917,10 @@ func TestProcessMessage_ContextOverflowRecovery(t *testing.T) {
 func TestProcessMessage_ContextOverflow_AnthropicStyle(t *testing.T) {
 	al, cfg, _, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
-	_ = cfg
-
 	provider := &overflowProvider{}
-	al.registry = NewAgentRegistry(al.cfg, provider)
+	if err := al.ReloadProviderAndConfig(t.Context(), provider, cfg); err != nil {
+		t.Fatal(err)
+	}
 
 	recoveryMsg := "error: status 400: context_window_exceeded"
 

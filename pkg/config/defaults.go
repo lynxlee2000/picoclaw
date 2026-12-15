@@ -494,6 +494,9 @@ func DefaultConfig() *Config {
 				},
 			},
 			Reaction: ToolConfig{},
+			RenderUI: ToolConfig{
+				Enabled: true,
+			},
 			ReadFile: ReadFileToolConfig{
 				Enabled:         true,
 				Mode:            ReadFileModeAuto,

@@ -381,7 +381,7 @@ func TestMessageTool_Execute_PropagatesTurnSessionMetadata(t *testing.T) {
 	tool := NewMessageTool()
 
 	var gotAgentID, gotSessionKey string
-	var gotScope *session.SessionScope
+	var gotScope *bus.OutboundScope
 	tool.SetSendCallback(func(
 		ctx context.Context,
 		channel, chatID, content, replyToMessageID string,
@@ -394,7 +394,7 @@ func TestMessageTool_Execute_PropagatesTurnSessionMetadata(t *testing.T) {
 	})
 
 	ctx := toolshared.WithToolContext(context.Background(), "test-channel", "test-chat-id")
-	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_tool", &session.SessionScope{
+	ctx = toolshared.WithToolSessionContext(ctx, "main", "sk_v1_tool", &bus.OutboundScope{
 		Version:    session.ScopeVersionV1,
 		AgentID:    "main",
 		Channel:    "telegram",

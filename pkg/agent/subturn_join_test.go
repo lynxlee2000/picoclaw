@@ -207,14 +207,12 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 		t.Fatal("boss did not start both children before the parent ended")
 	}
 	bossActive := func() bool {
-		found := false
-		al.activeTurnStates.Range(func(_, v any) bool {
-			if ts, ok := v.(*turnState); ok && ts.agentID == "boss" {
-				found = true
+		for _, ts := range al.scheduler.activeTurns() {
+			if ts.agentID == "boss" {
+				return true
 			}
-			return true
-		})
-		return found
+		}
+		return false
 	}
 	if !bossActive() {
 		t.Fatal("boss ended while its children were still blocked")
@@ -300,17 +298,13 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 	var sessionKey string
 	deadline := time.Now().Add(5 * time.Second)
 	for time.Now().Before(deadline) {
-		n := 0
-		al.activeTurnStates.Range(func(_, v any) bool {
-			if ts, ok := v.(*turnState); ok {
-				n++
-				if ts.depth == 0 {
-					sessionKey = ts.sessionKey
-				}
+		active := al.scheduler.activeTurns()
+		for _, ts := range active {
+			if ts.depth == 0 {
+				sessionKey = ts.sessionKey
 			}
-			return true
-		})
-		if n >= 4 { // root + boss + 2 slow
+		}
+		if len(active) >= 4 { // root + boss + 2 slow
 			break
 		}
 		time.Sleep(5 * time.Millisecond)

@@ -39,7 +39,7 @@ func TestCronSessionKeyFromPicoChat(t *testing.T) {
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := effectiveSessionKey(testInboundMessage(tc.msg)); got != tc.want {
+			if got := effectiveSessionKey(nil, normalizedInboundContext(tc.msg), tc.msg.SessionKey); got != tc.want {
 				t.Fatalf("effectiveSessionKey() = %q, want %q", got, tc.want)
 			}
 		})

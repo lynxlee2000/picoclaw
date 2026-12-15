@@ -9,7 +9,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-func buildPicoToolCallsMessage(
+func buildToolCallsMessage(
 	msg bus.OutboundMessage,
 	visibleToolCalls []utils.VisibleToolCall,
 ) (bus.OutboundMessage, error) {
@@ -25,9 +25,16 @@ func buildPicoToolCallsMessage(
 	return msg, nil
 }
 
-func buildPicoToolResultMessage(
+func toolOutcome(failed bool) string {
+	if failed {
+		return "failed"
+	}
+	return "done"
+}
+
+func buildToolResultMessage(
 	msg bus.OutboundMessage,
-	toolCallID, output string,
+	toolCallID, output, state string,
 ) bus.OutboundMessage {
 	msg.Content = output
 	if msg.Context.Raw == nil {
@@ -35,6 +42,7 @@ func buildPicoToolResultMessage(
 	}
 	msg.Context.Raw[metadataKeyMessageKind] = messageKindToolResult
 	msg.Context.Raw[metadataKeyToolCallID] = toolCallID
+	msg.Context.Raw[bus.ToolResultStateKey] = state
 	return msg
 }
 

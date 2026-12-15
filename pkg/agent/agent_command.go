@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
+	"unicode"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
@@ -15,8 +17,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/plugins"
-	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
@@ -237,12 +237,18 @@ func (al *AgentLoop) applyExplicitSkillCommand(
 		return true, true, commandsUnavailableSkillMessage()
 	}
 
-	parts := strings.Fields(strings.TrimSpace(raw))
-	if len(parts) < 2 {
+	raw = strings.TrimSpace(raw)
+	end := strings.IndexFunc(raw, unicode.IsSpace)
+	if end < 0 {
 		return true, true, buildUseCommandHelp(agent)
 	}
 
-	arg := strings.TrimSpace(parts[1])
+	// Only the first argument is a skill list. Keep whitespace within the
+	// actual message (including Markdown lists and fenced code) intact.
+	arg, message := strings.TrimSpace(raw[end:]), ""
+	if i := strings.IndexFunc(arg, unicode.IsSpace); i >= 0 {
+		arg, message = arg[:i], strings.TrimSpace(arg[i:])
+	}
 	if strings.EqualFold(arg, "clear") || strings.EqualFold(arg, "off") {
 		if opts != nil {
 			al.clearPendingSkills(opts.Dispatch.SessionKey)
@@ -250,29 +256,42 @@ func (al *AgentLoop) applyExplicitSkillCommand(
 		return true, true, "Cleared pending skill override."
 	}
 
-	skillName, ok := agent.ContextBuilder.ResolveSkillName(arg)
-	if !ok {
-		return true, true, fmt.Sprintf("Unknown skill: %s\nUse /list skills to see installed skills.", arg)
+	// Resolve the entire selection against one catalog snapshot before
+	// changing this turn or the session's pending selection.
+	available := agent.ContextBuilder.ListSkillNames()
+	var selected []string
+	for name := range strings.SplitSeq(arg, ",") {
+		if name == "" {
+			return true, true, buildUseCommandHelp(agent)
+		}
+		i := slices.IndexFunc(available, func(installed string) bool { return strings.EqualFold(installed, name) })
+		if i < 0 {
+			return true, true, fmt.Sprintf("Unknown skill: %s\nUse /list skills to see installed skills.", name)
+		}
+		if !slices.Contains(selected, available[i]) {
+			selected = append(selected, available[i])
+		}
 	}
 
-	if len(parts) < 3 {
+	if message == "" && (opts == nil || !opts.Dispatch.HasMedia()) {
 		if opts == nil || strings.TrimSpace(opts.Dispatch.SessionKey) == "" {
 			return true, true, commandsUnavailableSkillMessage()
 		}
-		al.setPendingSkills(opts.Dispatch.SessionKey, []string{skillName})
+		al.setPendingSkills(opts.Dispatch.SessionKey, selected)
+		if len(selected) > 1 {
+			return true, true, fmt.Sprintf(
+				"Skills %s are armed for your next message. Use /use clear to cancel.",
+				strings.Join(selected, ", "),
+			)
+		}
 		return true, true, fmt.Sprintf(
 			"Skill %q is armed for your next message. Send your next prompt normally, or use /use clear to cancel.",
-			skillName,
+			selected[0],
 		)
 	}
 
-	message := strings.TrimSpace(strings.Join(parts[2:], " "))
-	if message == "" {
-		return true, true, buildUseCommandHelp(agent)
-	}
-
 	if opts != nil {
-		opts.ForcedSkills = append(opts.ForcedSkills, skillName)
+		opts.ForcedSkills = append(opts.ForcedSkills, selected...)
 		opts.Dispatch.UserMessage = message
 	}
 
@@ -285,8 +304,8 @@ func (al *AgentLoop) buildCommandsRuntime(
 	opts *processOptions,
 	channel string,
 ) *commands.Runtime {
-	registry := al.GetRegistry()
-	cfg := al.GetConfig()
+	registry := al.viewFor(ctx).registry
+	cfg := registry.cfg
 	rt := &commands.Runtime{
 		Config:       cfg,
 		VoiceMode:    al.voiceMode(opts.Dispatch.SessionKey),
@@ -409,10 +428,11 @@ func (al *AgentLoop) buildCommandsRuntime(
 			return toolInfos, nil
 		},
 		GetEnabledChannels: func() []string {
-			if al.channelManager == nil {
+			manager := al.getChannelManager()
+			if manager == nil {
 				return nil
 			}
-			return al.channelManager.GetEnabledChannels()
+			return manager.GetEnabledChannels()
 		},
 		ListPlugins: func(ctx context.Context) []commands.PluginInfo {
 			if cfg == nil {
@@ -458,10 +478,11 @@ func (al *AgentLoop) buildCommandsRuntime(
 			return turns
 		},
 		SwitchChannel: func(value string) error {
-			if al.channelManager == nil {
+			manager := al.getChannelManager()
+			if manager == nil {
 				return fmt.Errorf("channel manager not initialized")
 			}
-			if _, exists := al.channelManager.GetChannel(value); !exists && value != "cli" {
+			if _, exists := manager.GetChannel(value); !exists && value != "cli" {
 				return fmt.Errorf("channel '%s' not found or not enabled", value)
 			}
 			return nil
@@ -487,14 +508,12 @@ func (al *AgentLoop) buildCommandsRuntime(
 		}
 		return bridge.TriggerLearn(workspace, focus)
 	}
-	if agent != nil && agent.ContextBuilder != nil {
-		rt.ListSkillNames = agent.ContextBuilder.ListSkillNames
-	}
 	rt.ReloadConfig = func() error {
-		if al.reloadFunc == nil {
+		fn := al.getReloadFunc()
+		if fn == nil {
 			return fmt.Errorf("reload not configured")
 		}
-		return al.reloadFunc()
+		return fn()
 	}
 	if agent != nil {
 		if agent.ContextBuilder != nil {
@@ -510,16 +529,10 @@ func (al *AgentLoop) buildCommandsRuntime(
 				return override.model,
 					resolvedCandidateProvider(override.candidates, cfg.Agents.Defaults.Provider)
 			}
-			modelMu := agent.modelStateMutex()
-			modelMu.RLock()
-			defer modelMu.RUnlock()
 			return agent.Model, resolvedCandidateProvider(agent.Candidates, cfg.Agents.Defaults.Provider)
 		}
 		rt.SwitchModel = func(value string) (string, error) {
 			value = strings.TrimSpace(value)
-			modelMu := agent.modelStateMutex()
-			modelMu.Lock()
-			defer modelMu.Unlock()
 			if !modelListContains(cfg, value) {
 				return "", fmt.Errorf("model %q not found in model_list or providers", value)
 			}
@@ -533,22 +546,10 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err != nil {
 				return "", err
 			}
-			preserveExtraCandidateProviders(agent, next)
-
-			oldModel := agent.Model
-			previousProviders := make(map[string]providers.LLMProvider, len(agent.CandidateProviders)+1)
-			for key, provider := range agent.CandidateProviders {
-				previousProviders[key] = provider
+			oldModel, err := registry.swapModel(agent, next)
+			if err != nil {
+				return "", err
 			}
-			previousProviders["previous-primary"] = agent.Provider
-			next.setOn(agent)
-
-			closeUnreferencedStatefulProviders(
-				previousProviders,
-				next.candidateProviders,
-				next.provider,
-				agent.LightProvider,
-			)
 			// An explicit /model wins over a model the session selected through
 			// the self tool.
 			al.clearSessionModelOverride(sessionModelID)
@@ -571,20 +572,11 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if err := al.contextManager.Clear(ctx, opts.Dispatch.SessionKey); err != nil {
 				return err
 			}
-			al.clearSessionModelOverride(sessionModelID)
-			al.clearUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
-			forgetSeenReads(agent, opts.Dispatch.SessionKey)
-			if tool, ok := agent.Tools.Get("todo"); ok {
-				if todo, ok := tool.(*tools.TodoTool); ok {
-					todo.ClearSession(agent.ID, opts.Dispatch.SessionKey)
-				}
+			if ch, ok := al.channel(opts.Dispatch.Channel()).(channels.SessionClearCapable); ok {
+				ch.NotifySessionCleared(opts.Dispatch.ChatID(), opts.Dispatch.MessageID())
 			}
-			if tool, ok := agent.Tools.Get("exec"); ok {
-				if execTool, ok := tool.(*tools.ExecTool); ok {
-					execTool.ClearSession(agent.ID, opts.Dispatch.SessionKey)
-				}
-			}
-			agent.ContextBuilder.ForgetMemorySnapshot(opts.Dispatch.SessionKey)
+			al.refreshSessionView(ctx, opts.Dispatch.Channel(), opts.Dispatch.ChatID())
+			al.clearSessionEphemeralState(agent, opts.Dispatch.SessionKey)
 			return nil
 		}
 
@@ -605,7 +597,8 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			before, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			access := toolsForRequest(agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
+			before, _ := al.currentContextUsage(access, opts.Dispatch.SessionKey)
 			outcome := &commands.CompactOutcome{}
 			defer func() {
 				state := channels.CompactionStateIdle
@@ -618,6 +611,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				outcome.TokensBefore = before.HistoryTokens
 			}
 			err := al.contextManager.Compact(ctx, &CompactRequest{
+				tools:              access,
 				SessionKey:         opts.Dispatch.SessionKey,
 				Reason:             ContextCompressReasonManual,
 				Budget:             usableContextTokens(agent),
@@ -630,7 +624,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				al.invalidateUsageAnchor(agent.ID, opts.Dispatch.SessionKey)
 			}
 			forgetSeenReads(agent, opts.Dispatch.SessionKey)
-			after, _ := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			after, _ := al.currentContextUsage(access, opts.Dispatch.SessionKey)
 			if after != nil {
 				outcome.TokensAfter = after.HistoryTokens
 			}
@@ -653,7 +647,8 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if opts == nil || agent.Sessions == nil {
 				return nil
 			}
-			contextUsage, messageCount := al.currentContextUsage(agent, opts.Dispatch.SessionKey)
+			access := toolsForRequest(agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
+			contextUsage, messageCount := al.currentContextUsage(access, opts.Dispatch.SessionKey)
 			if contextUsage == nil {
 				return nil
 			}

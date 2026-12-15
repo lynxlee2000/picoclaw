@@ -8,7 +8,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,7 +15,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/seahorse"
 	"github.com/sipeed/picoclaw/pkg/tools"
 )
 
@@ -367,63 +365,6 @@ func TestCalibrateHeuristicTokens(t *testing.T) {
 	}
 	if got := calibrateHeuristicTokens(0, 3); got != 0 {
 		t.Fatalf("calibrateHeuristicTokens(0, 3) = %d, want 0", got)
-	}
-}
-
-// Seahorse reports stored-context size in heuristic units. The anchor's
-// real/heuristic ratio must be applied so code-heavy sessions stop
-// undercounting, both in /context and in compaction triggers.
-func TestSeahorseContextTokensUsesUsageCalibration(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace: t.TempDir(),
-				ModelName: "test-model",
-			},
-		},
-	}
-	al := NewAgentLoop(cfg, bus.NewMessageBus(), usageAnchorTestProvider{})
-	defer al.Close()
-	agent := al.registry.GetDefaultAgent()
-
-	engine, err := seahorse.NewEngine(
-		seahorse.Config{DBPath: filepath.Join(t.TempDir(), "sessions", "seahorse.db")},
-		nil,
-	)
-	if err != nil {
-		t.Fatalf("seahorse.NewEngine: %v", err)
-	}
-	mgr := &seahorseContextManager{engine: engine, sessions: agent.Sessions, al: al}
-	t.Cleanup(func() { _ = mgr.Close() })
-
-	ctx := context.Background()
-	sessionKey := "agent:" + agent.ID + ":calibration"
-	if err = mgr.Ingest(ctx, &IngestRequest{
-		SessionKey: sessionKey,
-		Message:    providers.Message{Role: "user", Content: strings.Repeat("x", 200)},
-	}); err != nil {
-		t.Fatalf("Ingest: %v", err)
-	}
-	raw, err := engine.ContextTokens(ctx, sessionKey)
-	if err != nil {
-		t.Fatalf("engine.ContextTokens: %v", err)
-	}
-	if raw <= 0 {
-		t.Fatal("expected a positive heuristic context size")
-	}
-
-	// 250 real tokens over 100 heuristic tokens: a 2.5x session.
-	al.usageAnchors.record(
-		usageAnchorKey{agentID: agent.ID, sessionKey: sessionKey},
-		usageAnchor{promptTokens: 300, overheadTokens: 50, historyTokens: 100},
-	)
-
-	got, err := mgr.ContextTokens(ctx, sessionKey)
-	if err != nil {
-		t.Fatalf("ContextTokens: %v", err)
-	}
-	if want := calibrateHeuristicTokens(raw, 2.5); got != want {
-		t.Fatalf("calibrated ContextTokens = %d, want %d (raw %d at 2.5x)", got, want, raw)
 	}
 }
 

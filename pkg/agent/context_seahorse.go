@@ -48,10 +48,13 @@ func newSeahorseContextManager(al *AgentLoop) (ContextManager, error) {
 	dbPath := agent.Workspace + "/sessions/seahorse.db"
 
 	completeFn := func(ctx context.Context, prompt string, opts seahorse.CompleteOptions) (string, error) {
-		al.activeRequestsInc()
-		defer al.activeRequestsDec()
-		cfg, registry := al.configAndRegistry()
-		instance := registry.GetDefaultAgent()
+		ctx, release, err := al.requests.enter(ctx)
+		if err != nil {
+			return "", err
+		}
+		defer release()
+		v := runtimeFrom(ctx)
+		cfg, instance := v.registry.cfg, v.agent("")
 		if instance == nil {
 			return "", fmt.Errorf("no default agent available for compaction")
 		}
@@ -123,12 +126,25 @@ func (m *seahorseContextManager) registerTools(al *AgentLoop) {
 // skipped altogether: removing only the seahorse side would not shrink the
 // history (the next startup bootstrap re-imports it from the JSONL files) and
 // would throw away the retrieval context of the sessions concerned.
+func (m *seahorseContextManager) defaultSessions() session.SessionStore {
+	if m.al != nil {
+		if registry := m.al.GetRegistry(); registry != nil {
+			if agent := registry.GetDefaultAgent(); agent != nil && agent.Sessions != nil {
+				return agent.Sessions
+			}
+		}
+	}
+	return m.sessions
+}
+
 func (m *seahorseContextManager) pruneStores() (stores []pruner.Store, ok bool) {
 	ok = true
+	seen := make(map[session.SessionStore]bool)
 	add := func(store session.SessionStore) {
-		if store == nil {
+		if store == nil || seen[store] {
 			return
 		}
+		seen[store] = true
 		ps := asPruneStore(store)
 		if ps == nil {
 			ok = false
@@ -136,7 +152,6 @@ func (m *seahorseContextManager) pruneStores() (stores []pruner.Store, ok bool) 
 		}
 		stores = append(stores, ps)
 	}
-	add(m.sessions)
 	if m.al != nil {
 		if registry := m.al.GetRegistry(); registry != nil {
 			ids := registry.ListAgentIDs()
@@ -147,6 +162,8 @@ func (m *seahorseContextManager) pruneStores() (stores []pruner.Store, ok bool) 
 				}
 			}
 		}
+	} else {
+		add(m.sessions)
 	}
 	if !ok {
 		m.warnUnprunable.Do(func() {
@@ -193,9 +210,19 @@ func (m *seahorseContextManager) startPruneLoop(cfg config.SessionPruneConfig, i
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
-				if stores, ok := m.pruneStores(); ok {
-					pruner.Run(ctx, m.engine, stores, cfg)
+				runCtx := ctx
+				release := func() {}
+				if m.al != nil {
+					var err error
+					runCtx, release, err = m.al.requests.enter(ctx)
+					if err != nil {
+						return
+					}
 				}
+				if stores, ok := m.pruneStores(); ok {
+					pruner.Run(runCtx, m.engine, stores, cfg)
+				}
+				release()
 			}
 		}
 	}()
@@ -256,25 +283,6 @@ func providerToCompleteFnWithOptions(
 		}
 		return resp.Content, nil
 	}
-}
-
-// staticPromptReserveFor estimates the prompt envelope (system prompt and tool
-// definitions) that is added around assembled history. Keeping this out of the
-// history budget prevents an assembly that is within budget only until the
-// system prompt is prepended.
-func (m *seahorseContextManager) staticPromptReserveFor(agent *AgentInstance) int {
-	if m == nil || agent == nil {
-		return 0
-	}
-	reserve := 0
-	if agent.Tools != nil {
-		reserve += EstimateToolDefsTokens(agent.Tools.ToProviderDefs())
-	}
-	if agent.ContextBuilder != nil {
-		// Active skills are deliberately omitted: this is the stable envelope.
-		reserve += agent.ContextBuilder.EstimateSystemTokens("", nil)
-	}
-	return reserve
 }
 
 // sessionAgent resolves the agent that owns a session once, so callers that
@@ -343,7 +351,10 @@ func (m *seahorseContextManager) Assemble(ctx context.Context, req *AssembleRequ
 	// Seahorse budgets are in heuristic token units, while the window and the
 	// output reserve are real tokens. Convert first, then subtract the static
 	// prompt envelope (itself a heuristic estimate).
-	agent := m.sessionAgent(req.SessionKey)
+	agent := req.tools.agent
+	if agent == nil {
+		agent = m.sessionAgent(req.SessionKey)
+	}
 	effectiveBudget := scaleHeuristicBudget(
 		historyBudget,
 		m.tokenCalibrationFor(agent, req.SessionKey),
@@ -352,7 +363,7 @@ func (m *seahorseContextManager) Assemble(ctx context.Context, req *AssembleRequ
 	// The assembly budget is for history only. Subtract the static system
 	// prompt and tool definitions here so the assembler does not fill the
 	// entire window with history and leave no room for the prompt envelope.
-	if reserve := m.staticPromptReserveFor(agent); reserve > 0 {
+	if reserve := req.tools.promptReserve(agent, ""); reserve > 0 {
 		effectiveBudget -= reserve
 		if effectiveBudget < 1 {
 			effectiveBudget = 1
@@ -384,13 +395,17 @@ func (m *seahorseContextManager) Assemble(ctx context.Context, req *AssembleRequ
 // must use the same history-only budget or it will settle above what assembly
 // can actually keep. Real-token budgets are converted to seahorse's heuristic
 // units with the session's observed calibration.
-func (m *seahorseContextManager) compactBudget(sessionKey string, budget int) int {
+func (m *seahorseContextManager) compactBudget(req *CompactRequest) int {
+	sessionKey, budget := req.SessionKey, req.Budget
 	if budget <= 0 {
 		return budget
 	}
-	agent := m.sessionAgent(sessionKey)
+	agent := req.tools.agent
+	if agent == nil {
+		agent = m.sessionAgent(sessionKey)
+	}
 	budget = scaleHeuristicBudget(budget, m.tokenCalibrationFor(agent, sessionKey))
-	if reserve := m.staticPromptReserveFor(agent); reserve > 0 && reserve < budget {
+	if reserve := req.tools.promptReserve(agent, ""); reserve > 0 && reserve < budget {
 		budget -= reserve
 		if budget < 1 {
 			budget = 1
@@ -440,7 +455,7 @@ func (m *seahorseContextManager) Compact(ctx context.Context, req *CompactReques
 			m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, state)
 		}()
 	}
-	budget := m.compactBudget(req.SessionKey, req.Budget)
+	budget := m.compactBudget(req)
 	if req.Outcome != nil {
 		req.Outcome.Target = budget
 	}
@@ -550,18 +565,18 @@ func (m *seahorseContextManager) Ingest(ctx context.Context, req *IngestRequest)
 		return nil
 	}
 
-	msg := providerToSeahorseMessageWithProvider(m.providerForSession(req.SessionKey), req.Message)
+	msg := providerToSeahorseMessageWithProvider(m.providerForSession(ctx, req.SessionKey), req.Message)
 	_, err := m.engine.Ingest(ctx, req.SessionKey, []seahorse.Message{msg})
 	return err
 }
 
 // providerForSession resolves the provider that will send the session's next
 // prompt, so seahorse token counts match what the provider actually receives.
-func (m *seahorseContextManager) providerForSession(sessionKey string) providers.LLMProvider {
+func (m *seahorseContextManager) providerForSession(ctx context.Context, sessionKey string) providers.LLMProvider {
 	if m == nil || m.al == nil {
 		return nil
 	}
-	if agent := m.al.agentForSession(sessionKey); agent != nil {
+	if agent := m.al.sessionAgent(ctx, sessionKey); agent != nil {
 		return agent.Provider
 	}
 	return nil
@@ -569,32 +584,30 @@ func (m *seahorseContextManager) providerForSession(sessionKey string) providers
 
 // Clear removes all stored context for a session (seahorse DB + JSONL).
 func (m *seahorseContextManager) Clear(ctx context.Context, sessionKey string) error {
-	if err := m.engine.ClearSession(ctx, sessionKey); err != nil {
-		return err
-	}
 	// The session may belong to a routed (non-default) agent whose JSONL
 	// store differs from the bootstrap store, so clear the owner's store.
-	sessions := m.sessions
+	sessions := m.defaultSessions()
 	if m.al != nil {
-		if agent := m.al.agentForSession(sessionKey); agent != nil && agent.Sessions != nil {
+		if agent := m.al.sessionAgent(ctx, sessionKey); agent != nil && agent.Sessions != nil {
 			sessions = agent.Sessions
 		}
 	}
 	if sessions != nil {
-		warnSessionStoreError(sessionKey, "set history", sessions.SetHistory(ctx, sessionKey, []providers.Message{}))
-		warnSessionStoreError(sessionKey, "set summary", sessions.SetSummary(ctx, sessionKey, ""))
-		return sessions.Save(ctx, sessionKey)
+		if err := replaceSession(ctx, sessions, sessionKey, nil, ""); err != nil {
+			return err
+		}
 	}
-	return nil
+	return m.engine.ClearSession(ctx, sessionKey)
 }
 
 // bootstrapSession reconciles JSONL session history into seahorse SQLite.
 func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKey string) {
-	if m.sessions == nil {
+	sessions := m.defaultSessions()
+	if sessions == nil {
 		return
 	}
 
-	history, err := m.sessions.GetHistory(ctx, sessionKey)
+	history, err := sessions.GetHistory(ctx, sessionKey)
 	if err != nil {
 		// Do not treat a read failure as an empty history: that would delete
 		// SQLite state while the canonical JSONL may still exist.
@@ -602,21 +615,18 @@ func (m *seahorseContextManager) bootstrapSession(ctx context.Context, sessionKe
 		return
 	}
 
-	// Convert provider messages to seahorse messages. An empty history is
-	// passed through on purpose: Bootstrap treats it as a cleared session and
-	// invalidates stale SQLite rows.
-	provider := m.providerForSession(sessionKey)
-	msgs := make([]seahorse.Message, len(history))
-	for i, h := range history {
-		msgs[i] = providerToSeahorseMessageWithProvider(provider, h)
+	if err := m.Reconcile(ctx, sessionKey, history); err != nil {
+		logger.WarnCF("seahorse", "bootstrap", map[string]any{"session": sessionKey, "error": err.Error()})
 	}
+}
 
-	if err := m.engine.Bootstrap(ctx, sessionKey, msgs); err != nil {
-		logger.WarnCF("seahorse", "bootstrap", map[string]any{
-			"session": sessionKey,
-			"error":   err.Error(),
-		})
+func (m *seahorseContextManager) Reconcile(ctx context.Context, sessionKey string, history []providers.Message) error {
+	provider := m.providerForSession(ctx, sessionKey)
+	msgs := make([]seahorse.Message, len(history))
+	for i, msg := range history {
+		msgs[i] = providerToSeahorseMessageWithProvider(provider, msg)
 	}
+	return m.engine.Bootstrap(ctx, sessionKey, msgs)
 }
 
 // providerToSeahorseMessageWithProvider counts only what the provider will
@@ -628,6 +638,7 @@ func providerToSeahorseMessageWithProvider(
 	provider providers.LLMProvider,
 	msg protocoltypes.Message,
 ) seahorse.Message {
+	msg = userMessageForModel(msg)
 	result := seahorse.Message{
 		Role:             msg.Role,
 		Content:          msg.Content,
@@ -639,10 +650,18 @@ func providerToSeahorseMessageWithProvider(
 
 	// Convert ToolCalls → MessageParts
 	for _, tc := range msg.ToolCalls {
+		name := tc.Name
+		arguments := ""
+		if tc.Function != nil {
+			if tc.Function.Name != "" {
+				name = tc.Function.Name
+			}
+			arguments = tc.Function.Arguments
+		}
 		part := seahorse.MessagePart{
 			Type:       "tool_use",
-			Name:       tc.Function.Name,
-			Arguments:  tc.Function.Arguments,
+			Name:       name,
+			Arguments:  arguments,
 			ToolCallID: tc.ID,
 		}
 		result.Parts = append(result.Parts, part)

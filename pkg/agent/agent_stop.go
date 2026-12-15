@@ -14,43 +14,45 @@ func (al *AgentLoop) tryHandleStopCommand(
 	msg bus.InboundMessage,
 	sessionKey string,
 ) bool {
-	cmdName, ok := commands.CommandName(msg.Content)
-	if !ok || cmdName != "stop" {
+	reply, handled := al.matchStopCommand(msg, sessionKey)
+	if !handled {
 		return false
 	}
+	al.deliverStopCommandReply(ctx, msg, sessionKey, reply)
+	return true
+}
+
+func (al *AgentLoop) matchStopCommand(msg bus.InboundMessage, sessionKey string) (string, bool) {
+	cmdName, ok := commands.CommandName(msg.Content)
+	if !ok || cmdName != "stop" {
+		return "", false
+	}
 	if !al.commandsEnabledForChannel(msg.Channel) {
-		al.publishActiveTurnCommandReply(ctx, msg, sessionKey, commandsDisabledReply)
-		return true
+		return commandsDisabledReply, true
 	}
 
 	result, err := al.stopActiveTurnForSession(sessionKey)
-
-	// This function is only called when loaded=true (another turn already
-	// claimed this session). If stopActiveTurnForSession found a pending
-	// placeholder but didn't stop it, that placeholder belongs to the other
-	// message's worker which hasn't started yet — arm a pending stop so the
-	// worker will bail when it checks before running.
-	if err == nil && !result.Stopped {
-		if ts := al.getActiveTurnState(sessionKey); ts != nil {
-			snap := ts.snapshot()
-			if strings.HasPrefix(snap.TurnID, pendingTurnPrefix) {
-				al.markPendingStop(sessionKey)
-				result.Stopped = true
-			}
-		}
-	}
-
 	reply := commands.FormatStopReply(result)
 	if err != nil {
 		reply = "Failed to stop task: " + err.Error()
 	}
-
-	if al.channelManager != nil {
-		al.channelManager.InvokeTypingStop(msg.Channel, msg.ChatID)
-	}
 	al.resetMessageToolRound(sessionKey)
+	return reply, true
+}
+
+func (al *AgentLoop) deliverStopCommandReply(
+	ctx context.Context,
+	msg bus.InboundMessage,
+	sessionKey, reply string,
+) {
+	if !al.commandsEnabledForChannel(msg.Channel) {
+		al.publishActiveTurnCommandReply(ctx, msg, sessionKey, reply)
+		return
+	}
+	if manager := al.getChannelManager(); manager != nil {
+		manager.InvokeTypingStop(msg.Channel, msg.ChatID)
+	}
 	al.PublishResponseForInbound(ctx, &msg.Context, msg.Channel, msg.ChatID, sessionKey, reply)
-	return true
 }
 
 func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopResult, error) {
@@ -59,39 +61,52 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 		return commands.StopResult{}, fmt.Errorf("session key is required")
 	}
 
-	result := commands.StopResult{}
-	cleared := al.clearSteeringMessagesForScope(sessionKey)
-	killedMoved := al.killMovedExecSessions(sessionKey)
-	al.clearPendingSkills(sessionKey)
+	return al.controlSession(context.Background(), sessionKey, true, nil)
+}
 
-	ts := al.getActiveTurnState(sessionKey)
-	if ts == nil {
-		result.Stopped = cleared > 0 || killedMoved > 0
-		return result, nil
+// A command requests cancellation and returns immediately. Administrative
+// operations additionally wait for the owner and run while admission is closed.
+// Both detach exactly the inputs present when cancellation was requested.
+func (al *AgentLoop) controlSession(
+	ctx context.Context,
+	key string,
+	force bool,
+	fn func() error,
+) (commands.StopResult, error) {
+	var result commands.StopResult
+	if err := ctx.Err(); err != nil {
+		return result, err
 	}
-
-	snap := ts.snapshot()
-	result.TaskName = snap.UserMessage
-
-	if strings.HasPrefix(snap.TurnID, pendingTurnPrefix) {
-		// A pending placeholder means this session is either idle (our own
-		// placeholder from the /stop command) or another message is queued but
-		// hasn't started yet. In both cases, we don't arm a pending stop here;
-		// the caller (tryHandleStopCommand) handles the "another message queued"
-		// case explicitly, since it knows loaded=true.
-		return result, nil
+	control, err := al.scheduler.pause(key, force)
+	if err != nil {
+		return result, err
 	}
-
-	if err := al.HardAbort(sessionKey); err != nil {
-		if al.getActiveTurnState(sessionKey) == nil {
-			result.Stopped = cleared > 0
-			return result, nil
+	defer al.scheduler.resume(key)
+	if force {
+		result.Stopped = control.busy
+		if ts := control.active; ts != nil {
+			result.TaskName = ts.snapshot().UserMessage
+			ts.abort()
 		}
-		return commands.StopResult{}, err
+		if control.worker != nil {
+			control.worker.cancel()
+		}
+		for _, req := range control.waiting {
+			al.retireRequest(req.msg)
+			al.requests.release(req.ctx)
+		}
+		if al.killMovedExecSessions(key) > 0 {
+			result.Stopped = true
+		}
+		al.clearPendingSkills(key)
 	}
-
-	result.Stopped = true
-	return result, nil
+	if fn == nil {
+		return result, nil
+	}
+	if err = control.wait(ctx); err != nil {
+		return result, err
+	}
+	return result, fn()
 }
 
 // killMovedExecSessions stops foreground exec commands that were moved to a
@@ -122,34 +137,39 @@ func (al *AgentLoop) killMovedExecSessions(sessionKey string) int {
 	return killer.KillMovedSessionsForSession(sessionKey)
 }
 
-func (al *AgentLoop) markPendingStop(sessionKey string) {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
-		return
-	}
-	al.pendingStops.Store(sessionKey, struct{}{})
-}
-
-func (al *AgentLoop) takePendingStop(sessionKey string) bool {
-	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
-		return false
-	}
-	_, ok := al.pendingStops.LoadAndDelete(sessionKey)
-	return ok
-}
-
 func (al *AgentLoop) resetMessageToolRound(sessionKey string) {
 	if strings.TrimSpace(sessionKey) == "" {
 		return
 	}
-	if registry := al.GetRegistry(); registry != nil {
-		if agent := registry.GetDefaultAgent(); agent != nil {
-			if tool, ok := agent.Tools.Get("message"); ok {
-				if resetter, ok := tool.(interface{ ResetSentInRound(sessionKey string) }); ok {
-					resetter.ResetSentInRound(sessionKey)
-				}
-			}
+	agent := al.agentForSession(sessionKey)
+	if agent == nil {
+		if registry := al.GetRegistry(); registry != nil {
+			agent = registry.GetDefaultAgent()
 		}
 	}
+	if agent == nil || agent.Tools == nil {
+		return
+	}
+	if tool, ok := agent.Tools.Get("message"); ok {
+		if resetter, ok := tool.(interface{ ResetSentInRound(sessionKey string) }); ok {
+			resetter.ResetSentInRound(sessionKey)
+		}
+	}
+}
+
+// HardAbort signals a running turn and its descendants. The turn restores
+// its own session once its last write has finished. Call HardAbortAndWait
+// when the caller also needs to observe completed rollback.
+func (al *AgentLoop) HardAbort(key string) error {
+	ts := al.getActiveTurnState(key)
+	if ts == nil {
+		return fmt.Errorf("no active turn state found for session %s", key)
+	}
+	ts.abort()
+	return nil
+}
+
+func (ts *turnState) abort() {
+	ts.requestHardAbort()
+	ts.Finish(true)
 }

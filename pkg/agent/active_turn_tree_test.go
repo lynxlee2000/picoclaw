@@ -22,17 +22,17 @@ func TestGetActiveTurnTree(t *testing.T) {
 	al := NewAgentLoop(cfg, nil, &simpleMockProviderAPI{response: "ok"})
 
 	sessionKey := "tree-session"
-	al.activeTurnStates.Store(sessionKey, &turnState{
+	al.setTestTurn(sessionKey, &turnState{
 		turnID:       "root",
 		childTurnIDs: []string{"child-1", "child-2"},
 	})
-	al.activeTurnStates.Store("child-1", &turnState{
+	al.setTestTurn("child-1", &turnState{
 		turnID:       "child-1",
 		parentTurnID: "root",
 		depth:        1,
 		childTurnIDs: []string{"grandchild"},
 	})
-	al.activeTurnStates.Store("grandchild", &turnState{
+	al.setTestTurn("grandchild", &turnState{
 		turnID:       "grandchild",
 		parentTurnID: "child-1",
 		depth:        2,
@@ -40,7 +40,7 @@ func TestGetActiveTurnTree(t *testing.T) {
 	// "child-2" is intentionally not registered: it already finished.
 	defer func() {
 		for _, key := range []string{sessionKey, "child-1", "grandchild"} {
-			al.activeTurnStates.Delete(key)
+			al.setTestTurn(key, nil)
 		}
 	}()
 
@@ -70,17 +70,17 @@ func TestListActiveTurns(t *testing.T) {
 	al := NewAgentLoop(cfg, nil, &simpleMockProviderAPI{response: "ok"})
 
 	base := time.Now().Add(-time.Minute)
-	al.activeTurnStates.Store("session", &turnState{
+	al.setTestTurn("session", &turnState{
 		turnID:    "root",
 		startedAt: base,
 	})
-	al.activeTurnStates.Store("child-2", &turnState{
+	al.setTestTurn("child-2", &turnState{
 		turnID:       "child-2",
 		parentTurnID: "root",
 		depth:        1,
 		startedAt:    base.Add(2 * time.Second),
 	})
-	al.activeTurnStates.Store("child-1", &turnState{
+	al.setTestTurn("child-1", &turnState{
 		turnID:       "child-1",
 		parentTurnID: "root",
 		depth:        1,
@@ -88,7 +88,7 @@ func TestListActiveTurns(t *testing.T) {
 	})
 	defer func() {
 		for _, key := range []string{"session", "child-1", "child-2"} {
-			al.activeTurnStates.Delete(key)
+			al.setTestTurn(key, nil)
 		}
 	}()
 
@@ -125,21 +125,21 @@ func TestGetActiveTurnTree_AttachesOrphanedAsyncChildren(t *testing.T) {
 
 	sessionKey := "orphan-session"
 	finished := &turnState{turnID: "finished", sessionKey: sessionKey, childTurnIDs: []string{"async-child"}}
-	al.activeTurnStates.Store(sessionKey, &turnState{turnID: "current", sessionKey: sessionKey})
-	al.activeTurnStates.Store("async-child", &turnState{
+	al.setTestTurn(sessionKey, &turnState{turnID: "current", sessionKey: sessionKey})
+	al.setTestTurn("async-child", &turnState{
 		turnID:          "async-child",
 		parentTurnID:    "finished",
 		parentTurnState: finished,
 		depth:           1,
 	})
-	al.activeTurnStates.Store("other-child", &turnState{
+	al.setTestTurn("other-child", &turnState{
 		turnID:          "other-child",
 		parentTurnState: &turnState{turnID: "x", sessionKey: "another-session"},
 		depth:           1,
 	})
 	defer func() {
 		for _, key := range []string{sessionKey, "async-child", "other-child"} {
-			al.activeTurnStates.Delete(key)
+			al.setTestTurn(key, nil)
 		}
 	}()
 

@@ -4,19 +4,24 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -60,7 +65,7 @@ type preparedCall struct {
 	denyHint      string                 // preparedDenied: what would unblock the action
 	hookResult    *toolshared.ToolResult // preparedRespond
 	execCtx       context.Context        // preparedRun
-	outputRelay   *toolOutputStreamRelay // preparedRun, pico only
+	outputRelay   *toolOutputStreamRelay // preparedRun, structured activity only
 	asyncCallback toolshared.AsyncCallback
 
 	result   *toolshared.ToolResult // set by run
@@ -74,6 +79,8 @@ type preparedCall struct {
 // turn goroutine in call order, so history, loop detection and events do not
 // depend on completion order.
 type toolBatch struct {
+	writeErr  error
+	id        string // stable across partial, terminal and asynchronous results
 	al        *AgentLoop
 	ctx       context.Context
 	turnCtx   context.Context
@@ -82,10 +89,9 @@ type toolBatch struct {
 	iteration int
 	calls     []providers.ToolCall
 
-	messages           []providers.Message
-	handledAttachments []providers.Attachment
-	feedback           *toolFeedbackBatch
-	toolMessages       int // tool messages appended so far; the last one carries the budget notice
+	messages     []providers.Message
+	feedback     *toolFeedbackBatch
+	toolMessages int // tool messages appended so far; the last one carries the budget notice
 
 	loopStatus     loopStatus
 	loopCount      int
@@ -143,7 +149,7 @@ func (b *toolBatch) persistSkippedToolCall(tc providers.ToolCall, reason, messag
 		Role:       "tool",
 		Content:    message,
 		ToolCallID: tc.ID,
-	}, false)
+	}, tc.Name, "stopped")
 }
 
 // abandon closes call i when the turn ends before it is finished (hard abort
@@ -163,27 +169,18 @@ func (b *toolBatch) skipRemainingForLoop(start int) {
 }
 
 // appendToolMessage adds msg to the turn and, unless the turn is history-less,
-// to the session store. ingest also hands it to the context manager.
-func (b *toolBatch) appendToolMessage(msg providers.Message, ingest bool) {
-	if msg.Role == "tool" {
-		b.al.publishPicoToolResult(b.turnCtx, b.ts, msg.ToolCallID, msg.Content)
+// to the shared journal. The serial batch driver propagates the first failure.
+func (b *toolBatch) appendToolMessage(msg providers.Message, name, state string) {
+	if transcript.ToolVisible(name) {
+		b.al.publishToolResult(b.turnCtx, b.ts, b.id, msg.ToolCallID, msg.Content, state)
 	}
 	b.toolMessages++
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
 	}
 	b.messages = append(b.messages, msg)
-	if b.ts.opts.NoHistory {
-		return
-	}
-	warnSessionStoreError(
-		b.ts.sessionKey,
-		"add full message",
-		b.ts.agent.Sessions.AddFullMessage(b.ctx, b.ts.sessionKey, msg),
-	)
-	b.ts.recordPersistedMessage(msg)
-	if ingest {
-		b.ts.ingestMessage(b.turnCtx, b.al, msg)
+	if b.writeErr == nil {
+		b.writeErr = b.ts.appendEntry(b.turnCtx, b.al, transcript.Entry{Message: msg, ToolState: state})
 	}
 }
 
@@ -215,16 +212,13 @@ func (b *toolBatch) runBudgetNotice() string {
 	return "\n\n" + runBudgetNotice
 }
 
-// denyByProfile marks pc denied when the active turn profile forbids the tool.
-func (b *toolBatch) denyByProfile(pc *preparedCall) bool {
-	if turnProfileToolAllowed(b.ts.profile, pc.name) {
+// denyUnavailable runs before hooks and again after any tool rewrite.
+func (b *toolBatch) denyUnavailable(pc *preparedCall) bool {
+	reason := b.ts.toolAccess().denial(pc.name)
+	if reason == "" {
 		return false
 	}
-	b.deny(
-		pc,
-		fmt.Sprintf("Tool %q is not allowed by the active turn profile.", pc.name),
-		profileDeniedHint,
-	)
+	b.deny(pc, fmt.Sprintf("Tool %q is %s.", pc.name, reason), profileDeniedHint)
 	return true
 }
 
@@ -247,7 +241,7 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	tc := b.calls[i]
 	pc := &preparedCall{index: i, tc: tc, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
 
-	if b.denyByProfile(pc) {
+	if b.denyUnavailable(pc) {
 		return pc, toolStepContinue
 	}
 
@@ -294,12 +288,16 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}
 	}
 
+	if pc.name != tc.Name && b.denyUnavailable(pc) {
+		return pc, toolStepContinue
+	}
 	if al.hooks != nil {
 		approval := al.hooks.ApproveTool(b.turnCtx, &ToolApprovalRequest{
-			Meta:      ts.eventMeta("runTurn", "turn.tool.approve"),
-			Context:   cloneTurnContext(ts.turnCtx),
-			Tool:      pc.name,
-			Arguments: pc.args,
+			ToolCallID: pc.tc.ID,
+			Meta:       ts.eventMeta("runTurn", "turn.tool.approve"),
+			Context:    cloneTurnContext(ts.turnCtx),
+			Tool:       pc.name,
+			Arguments:  pc.args,
 		})
 		if !approval.Approved {
 			b.deny(
@@ -311,9 +309,6 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		}
 	}
 
-	if b.denyByProfile(pc) {
-		return pc, toolStepContinue
-	}
 	if refusal := ts.loopCapRefusal(pc.name); refusal != "" {
 		b.deny(pc, refusal, loopCapDeniedHint)
 		return pc, toolStepContinue
@@ -346,28 +341,29 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		ts.opts.Dispatch.MessageID(),
 		ts.opts.Dispatch.ReplyToMessageID(),
 	)
+	if event := ts.opts.Dispatch.Interaction(); ts.depth == 0 && event != nil {
+		pc.execCtx = toolshared.WithInteraction(pc.execCtx, *event)
+	}
 	pc.execCtx = toolshared.WithToolSessionContext(
 		pc.execCtx,
 		ts.agent.ID,
 		ts.sessionKey,
-		ts.opts.Dispatch.SessionScope,
+		(*bus.OutboundScope)(ts.opts.Dispatch.SessionScope),
 	)
 	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
-	if ts.channel == "pico" && ts.opts.AllowInterimPicoPublish && strings.TrimSpace(pc.tc.ID) != "" {
-		toolCallID := pc.tc.ID
+	if al.supportsActivity(ts.channel) && ts.opts.AllowInterimPublish && strings.TrimSpace(pc.tc.ID) != "" {
+		toolCallID, batchID := pc.tc.ID, b.id
 		pc.outputRelay = newToolOutputStreamRelay(func(text string) {
 			if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
 				text = al.GetConfig().FilterSensitiveData(text)
 			}
-			al.publishPicoLiveToolResult(context.Background(), ts, toolCallID, text)
+			al.publishToolResult(context.Background(), ts, batchID, toolCallID, text, "run")
 		}, toolOutputStreamInterval)
 		pc.execCtx = toolshared.WithToolOutputStreamer(pc.execCtx, pc.outputRelay.attach)
 	}
-	if b.al.steering != nil {
-		pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
-			return b.al.steering.readyScope(ts.sessionKey)
-		})
-	}
+	pc.execCtx = toolshared.WithSteerSignal(pc.execCtx, func() <-chan struct{} {
+		return b.al.scheduler.readyScope(ts.sessionKey)
+	})
 	if ts.parentTurnState != nil || ts.joinSubTurns {
 		// SubTurns and CLI root turns join their async children before
 		// finishing; other root turns keep the fire-and-forget follow-up.
@@ -416,7 +412,7 @@ func (b *toolBatch) announceHookRespond(pc *preparedCall) {
 
 func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncCallback {
 	al, ts := b.al, b.ts
-	iteration := b.iteration
+	iteration, batchID := b.iteration, b.id
 	return func(_ context.Context, result *toolshared.ToolResult) {
 		if !result.Silent && result.ForUser != "" {
 			outCtx, outCancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -430,7 +426,7 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 		}
 
 		content = al.GetConfig().FilterSensitiveData(content)
-		al.publishPicoToolResult(context.Background(), ts, toolCallID, content)
+		al.publishToolResult(context.Background(), ts, batchID, toolCallID, content, toolOutcome(result.IsError))
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
 			map[string]any{
@@ -690,7 +686,7 @@ func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
 // pending it persists every later call as skipped and reports true.
 func (b *toolBatch) checkpoint(i int) bool {
 	al, ts, exec := b.al, b.ts, b.exec
-	if steerMsgs := al.dequeueSteeringMessagesForScope(ts.sessionKey); len(steerMsgs) > 0 {
+	if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
 		exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
 	}
 
@@ -728,12 +724,8 @@ func (b *toolBatch) checkpoint(i int) bool {
 				content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 				msg := subTurnResultPromptMessage(content)
 				b.messages = append(b.messages, msg)
-				if !ts.opts.NoHistory {
-					warnSessionStoreError(
-						ts.sessionKey,
-						"add full message",
-						ts.agent.Sessions.AddFullMessage(b.ctx, ts.sessionKey, msg),
-					)
+				if b.writeErr == nil {
+					b.writeErr = ts.appendEntry(b.turnCtx, al, transcript.Entry{Message: msg})
 				}
 			}
 		default:
@@ -769,7 +761,7 @@ func (b *toolBatch) finishDenied(pc *preparedCall) bool {
 		Role:       "tool",
 		Content:    pc.denyContent + deniedToolNotice(pc.name, pc.denyHint),
 		ToolCallID: pc.tc.ID,
-	}, false)
+	}, pc.tc.Name, "denied")
 	return b.recordDeniedCall(pc)
 }
 
@@ -805,10 +797,54 @@ func (b *toolBatch) outboundMediaMessage(refs []string) bus.OutboundMediaMessage
 	}
 }
 
-// canDeliverMedia reports whether handled media goes straight to the channel
-// manager instead of through the bus.
-func (b *toolBatch) canDeliverMedia() bool {
-	return b.al.channelManager != nil && b.ts.channel != "" && !constants.IsInternalChannel(b.ts.channel)
+// mediaManager returns the destination for direct delivery. Internal
+// channels and hosts without a manager route handled media through the bus.
+func (b *toolBatch) mediaManager() interfaces.ChannelManager {
+	if b.ts.channel == "" || constants.IsInternalChannel(b.ts.channel) {
+		return nil
+	}
+	return b.al.getChannelManager()
+}
+
+// Both hooks and regular tools commit media at delivery time. A later
+// steering input or another tool may keep the model running for many turns.
+func (b *toolBatch) deliverHandledMedia(result *toolshared.ToolResult) *toolshared.ToolResult {
+	if len(result.Media) == 0 || !result.ResponseHandled {
+		return result
+	}
+	out := b.outboundMediaMessage(result.Media)
+	manager := b.mediaManager()
+	if manager == nil {
+		if b.al.bus != nil {
+			b.al.bus.PublishOutboundMedia(b.ctx, out)
+			result.ResponseHandled = false
+		}
+		return result
+	}
+	out.HistoryID = rand.Text()
+	if err := manager.SendMedia(b.ctx, out); err != nil {
+		return toolshared.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
+	}
+	if b.ts.opts.NoHistory || b.writeErr != nil {
+		return result
+	}
+	files := make([]providers.Attachment, len(out.Parts))
+	for i, part := range out.Parts {
+		files[i] = providers.Attachment{Ref: part.Ref, Filename: part.Filename, ContentType: part.ContentType, Type: part.Type}
+	}
+	store, ok := b.ts.agent.Sessions.(session.PresentationStore)
+	if !ok || !channels.SessionCapabilitiesFor(b.al.GetConfig(), b.ts.channel).Attachments {
+		// Legacy transports store attachments on the assistant summary.
+		b.exec.handledAttachments = append(b.exec.handledAttachments, files...)
+		return result
+	}
+	_, err := store.Present(b.turnCtx, b.ts.sessionKey, nil, &transcript.Output{
+		ID: out.HistoryID, CreatedAt: time.Now().UTC(), Attachments: files,
+	})
+	if err != nil {
+		b.writeErr = fmt.Errorf("%w: record media delivery: %w", errSessionWrite, err)
+	}
+	return result
 }
 
 // finishRespond completes a call that a BeforeTool hook answered. It reports a
@@ -832,31 +868,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 		})
 	}
 
-	if len(hookResult.Media) > 0 && hookResult.ResponseHandled {
-		outboundMedia := b.outboundMediaMessage(hookResult.Media)
-		if b.canDeliverMedia() {
-			if err := al.channelManager.SendMedia(b.ctx, outboundMedia); err != nil {
-				logger.WarnCF("agent", "Failed to deliver hook media",
-					map[string]any{
-						"agent_id": ts.agent.ID,
-						"tool":     toolName,
-						"channel":  ts.channel,
-						"chat_id":  ts.chatID,
-						"error":    err.Error(),
-					})
-				hookResult.IsError = true
-				hookResult.ForLLM = fmt.Sprintf("failed to deliver attachment: %v", err)
-			} else {
-				b.handledAttachments = append(
-					b.handledAttachments,
-					buildProviderAttachments(al.getMediaStore(), hookResult.Media)...,
-				)
-			}
-		} else if al.bus != nil {
-			al.bus.PublishOutboundMedia(b.ctx, outboundMedia)
-			hookResult.ResponseHandled = false
-		}
-	}
+	hookResult = b.deliverHandledMedia(hookResult)
 
 	if !hookResult.ResponseHandled {
 		exec.allResponsesHandled = false
@@ -905,7 +917,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
 
-	b.appendToolMessage(toolResultMsg, true)
+	b.appendToolMessage(toolResultMsg, pc.tc.Name, toolOutcome(hookResult.IsError))
 	return b.recordLoopCall(toolName, toolArgs, contentForLLM, hookResult.IsError)
 }
 
@@ -966,30 +978,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	ts.agent.Tools.SpillLargeResultWithLimit(toolResult, toolName, b.exec.toolResultBudgetRunes)
 	b.spillForTurnBudgetIfNeeded(toolResult, toolName)
 
-	if len(toolResult.Media) > 0 && toolResult.ResponseHandled {
-		outboundMedia := b.outboundMediaMessage(toolResult.Media)
-		if b.canDeliverMedia() {
-			if err := al.channelManager.SendMedia(b.ctx, outboundMedia); err != nil {
-				logger.WarnCF("agent", "Failed to deliver handled tool media",
-					map[string]any{
-						"agent_id": ts.agent.ID,
-						"tool":     toolName,
-						"channel":  ts.channel,
-						"chat_id":  ts.chatID,
-						"error":    err.Error(),
-					})
-				toolResult = toolshared.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
-			} else {
-				b.handledAttachments = append(
-					b.handledAttachments,
-					buildProviderAttachments(al.getMediaStore(), toolResult.Media)...,
-				)
-			}
-		} else if al.bus != nil {
-			al.bus.PublishOutboundMedia(b.ctx, outboundMedia)
-			toolResult.ResponseHandled = false
-		}
-	}
+	toolResult = b.deliverHandledMedia(toolResult)
 
 	if len(toolResult.Media) > 0 && !toolResult.ResponseHandled {
 		toolResult.ArtifactTags = appendArtifactTags(
@@ -1042,7 +1031,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolErrorSummary(toolResult),
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
-	b.appendToolMessage(toolResultMsg, true)
+	b.appendToolMessage(toolResultMsg, pc.tc.Name, toolOutcome(toolResult.IsError))
 	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, contentForLLM, toolResult.IsError)
 }
 

@@ -10,9 +10,11 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels/pico"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type turnProfileCaptureProvider struct {
@@ -141,6 +143,13 @@ func TestTurnProfile_HistoryOffSuppressesHistoryAndPersistence(t *testing.T) {
 	provider := &turnProfileCaptureProvider{}
 	al := newTurnProfileAgentLoop(t, cfg, provider)
 	agent := al.GetRegistry().GetDefaultAgent()
+	if _, err := al.PresentSession(
+		t.Context(),
+		pico.SessionMessage("room", ""),
+		&transcript.Output{Text: "private"},
+	); err == nil {
+		t.Fatal("presentation bypassed history policy")
+	}
 	sessionKey := "agent:default:test-history-off"
 	ts := time.Date(2025, 1, 1, 0, 0, 0, 0, time.UTC)
 	initialHistory := []providers.Message{

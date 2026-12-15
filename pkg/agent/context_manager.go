@@ -3,9 +3,12 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // ContextManager manages conversation context via a pluggable strategy.
@@ -29,11 +32,32 @@ type ContextManager interface {
 	Clear(ctx context.Context, sessionKey string) error
 }
 
+// A context engine backed by independent storage must reconcile its
+// projection whenever a rollback replaces the canonical history.
+type contextProjection interface {
+	Reconcile(ctx context.Context, key string, history []providers.Message) error
+}
+
+func replaceSession(
+	ctx context.Context,
+	store session.SessionStore,
+	key string,
+	history []providers.Message,
+	summary string,
+) error {
+	edit := transcript.HistoryEdit{Replace: true, Messages: history}
+	if err := session.CommitHistory(ctx, store, key, "", summary, edit); err != nil {
+		return fmt.Errorf("restore session history: %w", err)
+	}
+	return store.Save(ctx, key)
+}
+
 // AssembleRequest is the input to Assemble.
 type AssembleRequest struct {
-	SessionKey string // session identifier
-	Budget     int    // context window in tokens
-	MaxTokens  int    // max response tokens
+	tools      toolAccess // exact tool catalog and permissions used to budget this prompt
+	SessionKey string     // session identifier
+	Budget     int        // context window in tokens
+	MaxTokens  int        // max response tokens
 }
 
 // AssembleResponse is the output of Assemble.
@@ -44,6 +68,7 @@ type AssembleResponse struct {
 
 // CompactRequest is the input to Compact.
 type CompactRequest struct {
+	tools      toolAccess            // exact tool catalog and permissions used to budget this prompt
 	SessionKey string                // session identifier
 	Reason     ContextCompressReason // proactive_budget | llm_retry | summarize | manual
 	Budget     int                   // context window budget (used for retry aggressive compaction)

@@ -14,7 +14,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/seahorse"
 )
 
 // overloadProvider fails with errs in order, then answers "summary".
@@ -199,31 +198,5 @@ func TestLegacySummarizer_RetriesOverloadedUpstream(t *testing.T) {
 	}
 	if summary, _ := agent.Sessions.GetSummary(context.Background(), "overload"); summary != "summary" {
 		t.Fatalf("summary = %q, want the model's summary and not the fallback", summary)
-	}
-}
-
-func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
-	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
-		return providerToCompleteFnWithOptions(
-			p,
-			"m",
-			retry,
-			nil,
-		)(
-			context.Background(),
-			"summarize",
-			seahorse.CompleteOptions{},
-		)
-	}
-
-	p := &overloadProvider{errs: []error{httpStatusError(503)}}
-	got, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
-	if err != nil || got != "summary" || p.calls != 2 {
-		t.Fatalf("got %q, err %v after %d calls; want the summary after one retry", got, err, p.calls)
-	}
-
-	p = &overloadProvider{errs: []error{httpStatusError(503)}}
-	if _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
-		t.Fatalf("without retries the first failure must surface (err=%v, calls=%d)", err, p.calls)
 	}
 }

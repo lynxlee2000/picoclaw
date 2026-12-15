@@ -138,7 +138,7 @@ func TestPublishPicoModelFailoverPublishesOncePerTurn(t *testing.T) {
 		Reason: providers.FailoverAuth,
 	}}
 
-	al.publishPicoModelFailover(
+	al.publishModelFailover(
 		context.Background(),
 		ts,
 		candidates,
@@ -165,7 +165,7 @@ func TestPublishPicoModelFailoverPublishesOncePerTurn(t *testing.T) {
 		t.Fatalf("payload = %#v, want failures", decoded)
 	}
 
-	al.publishPicoModelFailover(
+	al.publishModelFailover(
 		context.Background(),
 		ts,
 		candidates,
@@ -196,7 +196,7 @@ func TestPublishPicoModelFailoverSkipsOtherChannels(t *testing.T) {
 		chatID:     "chat-1",
 		sessionKey: "test-session",
 	}
-	al.publishPicoModelFailover(
+	al.publishModelFailover(
 		context.Background(),
 		ts,
 		nil,

@@ -29,10 +29,10 @@ func TestSubagentRosterBlockRunningAndIdle(t *testing.T) {
 		goal:            "live research",
 		startedAt:       time.Now().Add(-10 * time.Second),
 	}
-	al.activeTurnStates.Store(root.sessionKey, root)
-	al.activeTurnStates.Store(child.childID, child)
-	defer al.activeTurnStates.Delete(root.sessionKey)
-	defer al.activeTurnStates.Delete(child.childID)
+	al.setTestTurn(root.sessionKey, root)
+	al.setTestTurn(child.childID, child)
+	defer al.setTestTurn(root.sessionKey, nil)
+	defer al.setTestTurn(child.childID, nil)
 
 	al.recentSubTurns.remember("session-1", &recentSubTurn{
 		childID:       "subturn-idle",

@@ -26,7 +26,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 		return
 	}
 
-	toolDefs := filterToolsByTurnProfile(ts.agent.Tools.ToProviderDefs(), ts.profile)
+	toolDefs := ts.providerTools()
 	provider := exec.activeProvider
 	if provider == nil {
 		provider = ts.agent.Provider
@@ -100,6 +100,7 @@ func (p *Pipeline) CompactBeforeLLM(ctx context.Context, ts *turnState, exec *tu
 				"pass":          pass + 1,
 			})
 		if err := p.ContextManager.Compact(ctx, &CompactRequest{
+			tools:              ts.toolAccess(),
 			SessionKey:         ts.sessionKey,
 			Reason:             ContextCompressReasonThreshold,
 			Budget:             exec.activePromptBudget(),
@@ -193,9 +194,10 @@ func (p *Pipeline) reassembleActiveTurn(
 	exec *turnExecution,
 	trigger string,
 ) activeTurnPrompt {
-	ts.refreshRestorePointFromSession(ts.agent)
+	warnSessionStoreError(ts.sessionKey, "refresh rollback point", ts.refreshRestorePointFromSession(ts.agent))
 	assembled := true
 	if asmResp, asmErr := p.ContextManager.Assemble(ctx, &AssembleRequest{
+		tools:      ts.toolAccess(),
 		SessionKey: ts.sessionKey,
 		Budget:     exec.contextWindow,
 		MaxTokens:  exec.maxTokens,

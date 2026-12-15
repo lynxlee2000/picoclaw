@@ -6,8 +6,10 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
+	"github.com/sipeed/picoclaw/pkg/audio/asr"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
@@ -69,7 +71,10 @@ func TestVoiceModeSendsAudioForFinalChatResponse(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			al.runTurnWithSteering(context.Background(), msg)
+			al.acceptRequest(t.Context(), msg)
+			if w := al.sessionOwner(sessionKey); w != nil {
+				<-w.done
+			}
 
 			select {
 			case got := <-msgBus.OutboundChan():
@@ -119,4 +124,63 @@ func TestVoiceModeConcurrentWithProviderReload(t *testing.T) {
 		}
 	}
 	<-done
+}
+
+type spyCloudTranscriber struct {
+	calls atomic.Int32
+}
+
+func (*spyCloudTranscriber) Name() string { return "spy-cloud" }
+
+func (s *spyCloudTranscriber) Transcribe(context.Context, string) (*asr.TranscriptionResponse, error) {
+	s.calls.Add(1)
+	return &asr.TranscriptionResponse{Text: "cloud text"}, nil
+}
+
+func TestReloadProviderAndConfig_AtomicallyDisablesCloudTranscriberOnLocalMode(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), &mockProvider{})
+	t.Cleanup(al.Close)
+
+	store := media.NewFileMediaStore()
+	al.SetMediaStore(store)
+	spy := &spyCloudTranscriber{}
+	al.SetTranscriber(spy)
+
+	audioPath := filepath.Join(t.TempDir(), "note.ogg")
+	if err := os.WriteFile(audioPath, []byte("ogg-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := store.Store(audioPath, media.MediaMeta{
+		Filename:    "note.ogg",
+		ContentType: "audio/ogg",
+	}, "incoming")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	localCfg := config.DefaultConfig()
+	localCfg.Agents.Defaults.Workspace = cfg.Agents.Defaults.Workspace
+	localCfg.Voice.Provider = "local"
+	if err := al.ReloadProviderAndConfig(context.Background(), &mockProvider{}, localCfg); err != nil {
+		t.Fatalf("ReloadProviderAndConfig() error = %v", err)
+	}
+
+	if got := al.Transcriber(); got != nil {
+		t.Fatalf("Transcriber() after switching to local = %v, want nil", got)
+	}
+	msg := bus.InboundMessage{
+		Channel: "telegram",
+		ChatID:  "chat-1",
+		Content: "[voice]",
+		Media:   []string{ref},
+	}
+	_, transcribed := al.transcribeAudioInMessage(context.Background(), msg)
+	if transcribed {
+		t.Fatal("transcribeAudioInMessage transcribed audio after switching to local provider")
+	}
+	if spy.calls.Load() != 0 {
+		t.Fatalf("cloud transcriber was called %d times after switching to local", spy.calls.Load())
+	}
 }

@@ -1,9 +1,9 @@
-package utils
+package transcript
 
 import (
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	providers "github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
 func TestToolCallExplanationDuplicatesContent(t *testing.T) {

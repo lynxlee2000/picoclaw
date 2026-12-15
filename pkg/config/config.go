@@ -855,9 +855,11 @@ type AgentDefaults struct {
 
 // AuxiliaryModels sends background LLM work to a dedicated model_list entry
 // instead of the agent's own model. Each slot holds a model_name; empty keeps
-// the agent's own model. The entry's own settings (api_base, request_timeout,
+// the agent's own model for compaction and vision. The entry's own settings (api_base, request_timeout,
 // extra_body, thinking_level, max_tokens, ...) apply to that work.
 type AuxiliaryModels struct {
+	// Title selects a naming model for channels that support session titles. Empty keeps the preview.
+	Title string `json:"title,omitempty"`
 	// Compaction summarizes old conversation history when the context is compacted.
 	Compaction string `json:"compaction,omitempty"`
 	// Vision handles turns that carry images. It takes precedence over
@@ -2053,6 +2055,7 @@ type ToolsConfig struct {
 	LoadVideo           LoadVideoToolConfig     `json:"load_video"             yaml:"-"`
 	Message             MessageToolsConfig      `json:"message"                yaml:"-"`
 	Reaction            ToolConfig              `json:"reaction"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_REACTION_"`
+	RenderUI            ToolConfig              `json:"render_ui"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_RENDER_UI_"`
 	ReadFile            ReadFileToolConfig      `json:"read_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_READ_FILE_"`
 	SearchFiles         ToolConfig              `json:"search_files"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEARCH_FILES_"`
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`

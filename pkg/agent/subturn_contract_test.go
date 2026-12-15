@@ -74,7 +74,6 @@ func newContractParent(t *testing.T, al *AgentLoop) *turnState {
 		sessionKey:     "session-contract",
 		depth:          0,
 		agent:          agent,
-		session:        newEphemeralSession(),
 		pendingResults: make(chan *toolshared.ToolResult, 4),
 		concurrencySem: make(chan struct{}, 3),
 	}

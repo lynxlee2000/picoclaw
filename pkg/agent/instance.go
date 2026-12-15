@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -28,7 +27,6 @@ import (
 // AgentInstance represents a fully configured agent with its own workspace,
 // session manager, context builder, and tool registry.
 type AgentInstance struct {
-	modelMu                 *sync.RWMutex
 	ID                      string
 	Name                    string
 	Model                   string
@@ -64,6 +62,7 @@ type AgentInstance struct {
 	// CompactionCandidates is the resolved auxiliary.compaction model; empty
 	// means summarization runs on the agent's own model.
 	CompactionCandidates []providers.FallbackCandidate
+	titleTarget          auxTarget
 
 	// Protection configures the legacy context manager's head/tail policy. It
 	// is resolved from agents.defaults at construction time.
@@ -84,8 +83,6 @@ type AgentInstance struct {
 	// provider/model keys remain available for callers without a config identity.
 	CandidateProviders map[string]providers.LLMProvider
 }
-
-var fallbackAgentModelMu sync.RWMutex
 
 type unavailableLLMProvider struct {
 	model string
@@ -234,7 +231,7 @@ func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaul
 		// one intentional exception: attachment processing through exec needs
 		// access to files that live outside the workspace.
 		execAllowPaths := append([]*regexp.Regexp(nil), allowWritePaths...)
-		execAllowPaths = append(execAllowPaths, regexp.MustCompile(mediaTempDirPattern()))
+		execAllowPaths = append(execAllowPaths, mediaDirPattern(media.TempDir()))
 		execTool, err := tools.NewExecToolWithConfig(workspace, restrict, cfg, execAllowPaths)
 		if err != nil {
 			logger.ErrorCF("agent", "Failed to initialize exec tool; continuing without exec",
@@ -394,7 +391,6 @@ func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaul
 	}
 
 	agent := &AgentInstance{
-		modelMu:               &sync.RWMutex{},
 		ID:                    agentID,
 		Name:                  agentName,
 		Fallbacks:             fallbacks,
@@ -415,6 +411,7 @@ func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaul
 		MCPServerAllowlist:    agentMCPServerAllowlist,
 		ImageCandidates:       imageCandidates,
 		CompactionCandidates:  compactionCandidates,
+		titleTarget:           newTitleTarget(cfg, defaults, workspace),
 		Router:                router,
 		LightCandidates:       lightCandidates,
 		LightProvider:         lightProvider,
@@ -727,59 +724,25 @@ func buildAllowReadPatterns(cfg *config.Config) []*regexp.Regexp {
 	}
 
 	compiled := compilePatterns(configured)
-	mediaDirPattern := regexp.MustCompile(mediaTempDirPattern())
-	for _, pattern := range compiled {
-		if pattern.String() == mediaDirPattern.String() {
-			return compiled
-		}
-	}
-
-	return append(compiled, mediaDirPattern)
+	// Only the payload directory is readable. The private ref index is its sibling.
+	return append(compiled,
+		mediaDirPattern(media.TempDir()),
+		mediaDirPattern(filepath.Join(config.GetHome(), "media", "files")),
+	)
 }
 
-func mediaTempDirPattern() string {
+func mediaDirPattern(dir string) *regexp.Regexp {
 	sep := regexp.QuoteMeta(string(os.PathSeparator))
-	return "^" + regexp.QuoteMeta(filepath.Clean(media.TempDir())) + "(?:" + sep + "|$)"
+	return regexp.MustCompile("^" + regexp.QuoteMeta(filepath.Clean(dir)) + "(?:" + sep + "|$)")
 }
 
 // Close releases resources held by the agent's providers and session store.
 func (a *AgentInstance) Close() error {
-	modelMu := a.modelStateMutex()
-	modelMu.Lock()
-	defer modelMu.Unlock()
-	providerList := make([]providers.LLMProvider, 0, 2+len(a.CandidateProviders))
-	providerList = append(providerList, a.Provider, a.LightProvider)
-	for _, provider := range a.CandidateProviders {
-		providerList = append(providerList, provider)
-	}
-	closeUniqueStatefulProviders(providerList...)
+	a.modelProviders().close()
 	if a.Sessions != nil {
 		return a.Sessions.Close()
 	}
 	return nil
-}
-
-func (a *AgentInstance) modelStateMutex() *sync.RWMutex {
-	if a.modelMu == nil {
-		return &fallbackAgentModelMu
-	}
-	return a.modelMu
-}
-
-func closeUniqueStatefulProviders(providerList ...providers.LLMProvider) {
-	seen := make(map[string]struct{})
-	for _, provider := range providerList {
-		stateful, ok := provider.(providers.StatefulProvider)
-		if !ok || stateful == nil {
-			continue
-		}
-		key := fmt.Sprintf("%T:%p", stateful, stateful)
-		if _, exists := seen[key]; exists {
-			continue
-		}
-		seen[key] = struct{}{}
-		stateful.Close()
-	}
 }
 
 // copyInitializedCandidateProviders fills destination with the provider
@@ -814,33 +777,6 @@ func copyInitializedCandidateProviders(
 	}
 }
 
-func closeUnreferencedStatefulProviders(
-	previous map[string]providers.LLMProvider,
-	current map[string]providers.LLMProvider,
-	retained ...providers.LLMProvider,
-) {
-	retainedKeys := make(map[string]struct{}, len(current)+len(retained))
-	for _, provider := range current {
-		retainedKeys[fmt.Sprintf("%T:%p", provider, provider)] = struct{}{}
-	}
-	for _, provider := range retained {
-		retainedKeys[fmt.Sprintf("%T:%p", provider, provider)] = struct{}{}
-	}
-
-	removed := make([]providers.LLMProvider, 0, len(previous))
-	for _, provider := range previous {
-		if _, exists := retainedKeys[fmt.Sprintf("%T:%p", provider, provider)]; !exists {
-			removed = append(removed, provider)
-		}
-	}
-	closeUniqueStatefulProviders(removed...)
-}
-
-// initSessionStore creates the session persistence backend.
-// It uses the JSONL store and auto-migrates legacy JSON sessions. There is no
-// fallback backend: if the store cannot be created or the migration fails,
-// history cannot be persisted safely, so the caller must abort startup instead
-// of running on a partial or legacy store.
 func sessionStoreKey(workspace string) string {
 	if path, err := filepath.EvalSymlinks(workspace); err == nil {
 		workspace = path
@@ -851,6 +787,11 @@ func sessionStoreKey(workspace string) string {
 	return filepath.Clean(workspace)
 }
 
+// initSessionStore creates the session persistence backend.
+// It uses the JSONL store and auto-migrates legacy JSON sessions. There is no
+// fallback backend: if the store cannot be created or the migration fails,
+// history cannot be persisted safely, so the caller must abort startup instead
+// of running on a partial or legacy store.
 func initSessionStore(dir string, durableWrites bool) (session.SessionStore, error) {
 	store, err := memory.NewJSONLStore(dir, memory.WithDurableWrites(durableWrites))
 	if err != nil {

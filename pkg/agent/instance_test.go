@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	fstools "github.com/sipeed/picoclaw/pkg/tools/fs"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -418,6 +419,28 @@ func TestNewAgentInstance_PreservesConfigIdentityForExplicitProviderModelRef(t *
 	}
 	if candidate.RPM != 7 {
 		t.Fatalf("RPM = %d, want 7", candidate.RPM)
+	}
+}
+
+func TestGeneratedMediaReadableWithoutIndex(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(config.EnvHome, home)
+	store, err := media.OpenFileMediaStore(filepath.Join(home, "media"), media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workspace := t.TempDir()
+	patterns := buildAllowReadPatterns(config.DefaultConfig())
+	image := filepath.Join(media.GeneratedDir(store), "image.png")
+	if err := os.WriteFile(image, []byte("image"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fstools.ValidateReadablePathWithAllowPaths(image, workspace, true, patterns); err != nil {
+		t.Fatal(err)
+	}
+	index := filepath.Join(home, "media", "refs")
+	if _, err := fstools.ValidateReadablePathWithAllowPaths(index, workspace, true, patterns); err == nil {
+		t.Fatal("private media index must stay outside the read allowlist")
 	}
 }
 

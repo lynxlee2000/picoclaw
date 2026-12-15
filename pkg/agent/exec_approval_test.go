@@ -617,3 +617,22 @@ func TestExecUnknownApprovalRunsOnlyAfterConfirmation(t *testing.T) {
 		}
 	}
 }
+
+type unreachableApprovalManager struct {
+	*execApprovalTestManager
+}
+
+func (unreachableApprovalManager) SendMessage(context.Context, bus.OutboundMessage) error {
+	return bus.ErrBusClosed
+}
+
+func TestExecApprovalDeliveryFailureRetiresRequest(t *testing.T) {
+	al, manager, origin, cleanup := newExecApprovalTestLoop(t)
+	defer cleanup()
+	al.channelManager = unreachableApprovalManager{manager}
+	hook := &execUnknownCommandApprovalHook{agent: al}
+	decision, err := hook.ask(t.Context(), execApprovalRequest(origin, "echo test"), "echo test", "check delivery")
+	if decision.Approved || err != bus.ErrBusClosed || len(al.ListPendingApprovals()) != 0 {
+		t.Fatalf("decision = %+v, error = %v, pending = %d", decision, err, len(al.ListPendingApprovals()))
+	}
+}

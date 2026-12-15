@@ -182,7 +182,7 @@ func resolveMediaRefsWithOptions(
 
 			dataURL, ok := encoded[localPath]
 			if !ok {
-				dataURL = encodeImageToDataURL(localPath, mime, info, opts)
+				dataURL = encodeImageToDataURLWithStore(store, ref, localPath, mime, info, opts)
 				encoded[localPath] = dataURL
 			}
 			if dataURL == "" {
@@ -219,9 +219,36 @@ func resolveMediaRefsWithOptions(
 // downscales under opts.maxSize is still inlined. Returns empty string if the
 // payload exceeds opts.maxSize or encoding fails.
 func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaResolveOptions) string {
+	return encodeImageToDataURLWithStore(nil, "", localPath, mime, info, opts)
+}
+
+func encodeImageToDataURLWithStore(
+	store media.MediaStore,
+	ref, localPath, mime string,
+	info os.FileInfo,
+	opts mediaResolveOptions,
+) string {
 	if dataURL, ok := downscaleToDataURL(localPath, mime, opts); ok {
 		return dataURL
 	}
+
+	var (
+		f   *os.File
+		err error
+	)
+	if opener, ok := store.(media.MediaOpener); ok && ref != "" {
+		f, info, _, err = opener.Open(ref)
+	} else {
+		f, err = os.Open(localPath)
+	}
+	if err != nil {
+		logger.WarnCF("agent", "Failed to open media file", map[string]any{
+			"path":  localPath,
+			"error": err.Error(),
+		})
+		return ""
+	}
+	defer f.Close()
 
 	if info.Size() > int64(opts.maxSize) {
 		logger.WarnCF("agent", "Media file too large, skipping", map[string]any{
@@ -231,16 +258,6 @@ func encodeImageToDataURL(localPath, mime string, info os.FileInfo, opts mediaRe
 		})
 		return ""
 	}
-
-	f, err := os.Open(localPath)
-	if err != nil {
-		logger.WarnCF("agent", "Failed to open media file", map[string]any{
-			"path":  localPath,
-			"error": err.Error(),
-		})
-		return ""
-	}
-	defer f.Close()
 
 	prefix := "data:" + mime + ";base64,"
 	encodedLen := base64.StdEncoding.EncodedLen(int(info.Size()))
@@ -316,25 +333,6 @@ func appendArtifactTags(existing, added []string) []string {
 		merged = append(merged, tag)
 	}
 	return merged
-}
-
-func buildProviderAttachments(store media.MediaStore, refs []string) []providers.Attachment {
-	if store == nil || len(refs) == 0 {
-		return nil
-	}
-
-	attachments := make([]providers.Attachment, 0, len(refs))
-	for _, ref := range refs {
-		attachment := providers.Attachment{Ref: ref}
-		if _, meta, err := store.ResolveWithMeta(ref); err == nil {
-			attachment.Filename = meta.Filename
-			attachment.ContentType = meta.ContentType
-			attachment.Type = inferMediaType(meta.Filename, meta.ContentType)
-		}
-		attachments = append(attachments, attachment)
-	}
-
-	return attachments
 }
 
 // detectMIME determines the MIME type from metadata or magic-bytes detection.

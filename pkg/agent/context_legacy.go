@@ -13,6 +13,8 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 const (
@@ -312,7 +314,10 @@ func (m *legacyContextManager) Assemble(ctx context.Context, req *AssembleReques
 	// isOverContextBudget + forceCompression.
 	// Assemble the history of the agent that owns the session, like Compact and
 	// Clear do, so routed agents do not fall back to the default agent's store.
-	agent := m.al.agentForSession(req.SessionKey)
+	agent := req.tools.agent
+	if agent == nil {
+		agent = m.al.sessionAgent(ctx, req.SessionKey)
+	}
 	if agent == nil {
 		return &AssembleResponse{}, nil
 	}
@@ -342,7 +347,10 @@ func (m *legacyContextManager) Compact(ctx context.Context, req *CompactRequest)
 			m.al.notifyCompactionStateFromCtx(ctx, req.SessionKey, state)
 		}()
 	}
-	agent := m.al.agentForSession(req.SessionKey)
+	agent := req.tools.agent
+	if agent == nil {
+		agent = m.al.sessionAgent(ctx, req.SessionKey)
+	}
 	if req.Reason == ContextCompressReasonThreshold {
 		// A new turn changes what compaction can summarize; drop the previous
 		// turn's verdict before consulting the throttle.
@@ -492,14 +500,15 @@ func (m *legacyContextManager) Ingest(_ context.Context, _ *IngestRequest) error
 func (m *legacyContextManager) Clear(ctx context.Context, sessionKey string) error {
 	// Routed (non-default) agents keep history in their own session store,
 	// so resolve the owning agent instead of assuming the default one.
-	agent := m.al.agentForSession(sessionKey)
+	agent := m.al.sessionAgent(ctx, sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return fmt.Errorf("sessions not initialized")
 	}
+	if err := replaceSession(ctx, agent.Sessions, sessionKey, nil, ""); err != nil {
+		return err
+	}
 	m.resetCompactionHealth(agent, sessionKey)
-	warnSessionStoreError(sessionKey, "set history", agent.Sessions.SetHistory(ctx, sessionKey, []providers.Message{}))
-	warnSessionStoreError(sessionKey, "set summary", agent.Sessions.SetSummary(ctx, sessionKey, ""))
-	return agent.Sessions.Save(ctx, sessionKey)
+	return nil
 }
 
 // historyLimitForTurn returns the end of the history region eligible for
@@ -584,7 +593,14 @@ func (m *legacyContextManager) pruneSessionToolResults(
 		// (and the hard-abort restore point) would shrink to the unpruned tail.
 		ts.replacePersistedMessages(history[len(history)-activeLen:])
 	}
-	warnSessionStoreError(sessionKey, "set history", agent.Sessions.SetHistory(ctx, sessionKey, history))
+	if err := agent.Sessions.EditHistory(
+		ctx,
+		sessionKey,
+		transcript.HistoryEdit{SourceCount: len(history), Messages: history},
+	); err != nil {
+		warnSessionStoreError(sessionKey, "prune tool results", err)
+		return 0, false
+	}
 	warnSessionStoreError(sessionKey, "save", agent.Sessions.Save(ctx, sessionKey))
 	return len(history), true
 }
@@ -628,7 +644,7 @@ func (m *legacyContextManager) forceCompression(
 	sessionKey string,
 	protection *ContextProtection,
 ) (compressionResult, bool) {
-	agent := m.al.agentForSession(sessionKey)
+	agent := m.al.sessionAgent(ctx, sessionKey)
 	if agent == nil || agent.Sessions == nil {
 		return compressionResult{}, false
 	}
@@ -762,11 +778,14 @@ func (m *legacyContextManager) forceCompressionLocked(
 	}
 
 	var keptHistory []providers.Message
+	cutStart, cutEnd := 0, mid
 	keptHead := false
 	if mid <= 0 {
+		cutEnd = len(history)
 		for i := len(history) - 1; i >= 0; i-- {
 			if history[i].Role == "user" {
 				keptHistory = []providers.Message{history[i]}
+				cutEnd = i
 				break
 			}
 		}
@@ -776,6 +795,7 @@ func (m *legacyContextManager) forceCompressionLocked(
 		// when there is no room for a middle.
 		keptHistory = keepHeadAndTail(history, historyProtection.headEnd, mid)
 		keptHead = historyProtection.headEnd > 0
+		cutStart = historyProtection.headEnd
 	} else {
 		keptHistory = history[mid:]
 	}
@@ -812,32 +832,8 @@ func (m *legacyContextManager) forceCompressionLocked(
 		compressionNote = existingSummary + "\n\n" + compressionNote
 	}
 
-	// Persist the pointer before dropping the messages it points at. Without
-	// this note the model cannot find the archive, so a failed write keeps the
-	// transcript.
-	if err := agent.Sessions.SetSummary(ctx, sessionKey, compressionNote); err != nil {
-		warnSessionStoreError(sessionKey, "set summary", err)
-		return compressionResult{}, false
-	}
-	if ctx.Err() != nil {
-		// The summary was written but the caller is gone: undo the note and keep
-		// the transcript.
-		warnSessionStoreError(
-			sessionKey,
-			"restore summary",
-			agent.Sessions.SetSummary(context.WithoutCancel(ctx), sessionKey, existingSummary),
-		)
-		return compressionResult{}, false
-	}
-	if err := agent.Sessions.SetHistory(ctx, sessionKey, keptHistory); err != nil {
-		warnSessionStoreError(sessionKey, "set history", err)
-		// A summary that announces a drop must not outlive a failed history
-		// write.
-		warnSessionStoreError(
-			sessionKey,
-			"restore summary",
-			agent.Sessions.SetSummary(context.WithoutCancel(ctx), sessionKey, existingSummary),
-		)
+	edit := transcript.HistoryEdit{SourceCount: len(history), Start: cutStart, End: cutEnd, Messages: keptHistory}
+	if !saveSummarizedHistory(ctx, agent, sessionKey, existingSummary, compressionNote, edit) {
 		return compressionResult{}, false
 	}
 	warnSessionStoreError(sessionKey, "save", agent.Sessions.Save(ctx, sessionKey))
@@ -855,6 +851,19 @@ func (m *legacyContextManager) forceCompressionLocked(
 	result.Fallback = true
 	result.ArchivedPath = archivedPath
 	return result, true
+}
+
+// Never leave a new summary in front of the old messages if the source
+// changed between assembly and persistence.
+func saveSummarizedHistory(
+	ctx context.Context,
+	agent *AgentInstance,
+	key, previous, summary string,
+	edit transcript.HistoryEdit,
+) bool {
+	err := session.CommitHistory(ctx, agent.Sessions, key, previous, summary, edit)
+	warnSessionStoreError(key, "commit summarized history", err)
+	return err == nil
 }
 
 // summarizeSession summarizes the middle between the protected head and tail,
@@ -901,12 +910,12 @@ func (m *legacyContextManager) summarizeSession(
 	// of what happened. turnTranscript renders them, labels tool results by
 	// name, and clips one oversized payload so the summarizer prompt stays
 	// bounded.
-	transcript := m.turnTranscript(toSummarize)
-	if len(transcript) == 0 {
+	text := m.turnTranscript(toSummarize)
+	if len(text) == 0 {
 		return false
 	}
 
-	finalSummary := m.summarizeTranscript(ctx, agent, transcript, summary, focus)
+	finalSummary := m.summarizeTranscript(ctx, agent, text, summary, focus)
 
 	// A canceled caller (hard abort) must not turn a half-finished summarization
 	// into a degraded summary that replaces the real history.
@@ -931,12 +940,15 @@ func (m *legacyContextManager) summarizeSession(
 		}
 		keepCount := len(keptHistory)
 
-		warnSessionStoreError(sessionKey, "set summary", agent.Sessions.SetSummary(ctx, sessionKey, finalSummary))
-		warnSessionStoreError(
-			sessionKey,
-			"set history",
-			agent.Sessions.SetHistory(ctx, sessionKey, keptHistory),
-		)
+		edit := transcript.HistoryEdit{
+			SourceCount: len(current),
+			Start:       protection.headEnd,
+			End:         safeCut,
+			Messages:    keptHistory,
+		}
+		if !saveSummarizedHistory(ctx, agent, sessionKey, summary, finalSummary, edit) {
+			return false
+		}
 		warnSessionStoreError(sessionKey, "save", agent.Sessions.Save(ctx, sessionKey))
 		m.al.emitEvent(
 			runtimeevents.KindAgentSessionSummarize,
@@ -963,6 +975,12 @@ func (m *legacyContextManager) retryLLMCall(
 	maxRetries int,
 	maxTokens int,
 ) (*providers.LLMResponse, error) {
+	ctx, release, admissionErr := m.al.requests.enter(ctx)
+	if admissionErr != nil {
+		return nil, admissionErr
+	}
+	defer release()
+
 	const llmTemperature = 0.3
 
 	if maxTokens <= 0 {
@@ -990,19 +1008,15 @@ func (m *legacyContextManager) retryLLMCall(
 	target.applyThinking(opts, agent.ID)
 
 	for attempt := 0; attempt < maxRetries; attempt++ {
-		m.al.activeRequestsInc()
-		resp, err = func() (*providers.LLMResponse, error) {
-			defer m.al.activeRequestsDec()
-			return chatRetryingTransient(
-				ctx,
-				target.provider,
-				[]providers.Message{{Role: "user", Content: prompt}},
-				nil,
-				target.model,
-				opts,
-				llmRetryFromConfig(m.al.GetConfig()),
-			)
-		}()
+		resp, err = chatRetryingTransient(
+			ctx,
+			target.provider,
+			[]providers.Message{{Role: "user", Content: prompt}},
+			nil,
+			target.model,
+			opts,
+			llmRetryFromConfig(m.al.GetConfig()),
+		)
 
 		if err == nil && resp != nil && resp.Content != "" {
 			return resp, nil

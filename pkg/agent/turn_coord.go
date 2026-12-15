@@ -4,12 +4,14 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 func (al *AgentLoop) runTurn(
@@ -17,11 +19,6 @@ func (al *AgentLoop) runTurn(
 	ts *turnState,
 	pipeline *Pipeline,
 ) (result turnResult, err error) {
-	if ts != nil && ts.agent != nil {
-		modelMu := ts.agent.modelStateMutex()
-		modelMu.RLock()
-		defer modelMu.RUnlock()
-	}
 	turnCtx, turnCancel := context.WithCancel(ctx)
 	defer turnCancel()
 	ts.setTurnCancel(turnCancel)
@@ -36,11 +33,17 @@ func (al *AgentLoop) runTurn(
 	turnCtx = withTurnState(turnCtx, ts)
 	turnCtx = WithAgentLoop(turnCtx, al)
 
-	al.registerActiveTurn(ts)
-	defer al.clearActiveTurn(ts)
+	if !al.registerActiveTurn(ctx, ts) {
+		return turnResult{}, ErrSessionBusy
+	}
+	defer func() { al.releaseTurn(ts.sessionKey, ts, err) }()
 
-	if al.takePendingStop(ts.sessionKey) {
-		_ = ts.requestHardAbort()
+	if !ts.opts.NoHistory && ts.agent.Sessions != nil {
+		dispatch := ts.opts.Dispatch
+		ensureSessionMetadata(ts.agent.Sessions, ts.sessionKey, dispatch.SessionScope, dispatch.SessionAliases)
+		if err = ts.refreshRestorePointFromSession(ts.agent); err != nil {
+			return turnResult{}, err
+		}
 	}
 
 	var exec *turnExecution
@@ -55,6 +58,19 @@ func (al *AgentLoop) runTurn(
 
 	turnStatus := TurnEndStatusCompleted
 	defer func() {
+		// Cancellation can surface as a setup, provider or finalization error.
+		// Restore once on the turn goroutine, after its last session write.
+		if turnStatus == TurnEndStatusAborted || ts.hardAbortRequested() {
+			turnStatus = TurnEndStatusAborted
+			result, err = al.abortTurn(ts)
+		} else if errors.Is(err, errSessionWrite) {
+			turnStatus = TurnEndStatusError
+			if len(ts.persistedMessagesSnapshot()) > 0 {
+				_, restoreErr := al.abortTurn(ts)
+				err = errors.Join(err, restoreErr)
+			}
+		}
+
 		// A SubTurn (and a CLI root turn) never ends before its async children,
 		// whatever the exit path (iteration cap, loop guard, hook abort, ...).
 		if ts.parentTurnState != nil || ts.joinSubTurns {
@@ -107,7 +123,7 @@ func (al *AgentLoop) runTurn(
 
 	if ts.hardAbortRequested() {
 		turnStatus = TurnEndStatusAborted
-		return al.abortTurn(ts)
+		return turnResult{}, nil
 	}
 
 	al.emitEvent(
@@ -151,7 +167,7 @@ func (al *AgentLoop) runTurn(
 		}()) {
 		if ts.hardAbortRequested() {
 			turnStatus = TurnEndStatusAborted
-			return al.abortTurn(ts)
+			return turnResult{}, nil
 		}
 
 		iteration := ts.currentIteration() + 1
@@ -159,21 +175,13 @@ func (al *AgentLoop) runTurn(
 		ts.setPhase(TurnPhaseRunning)
 
 		if iteration > 1 {
-			// For subsequent iterations, read from exec.pendingMessages which
-			// is where ExecuteTools (or initial poll) deposits steering.
-			// We do NOT call dequeueSteeringMessagesForScope here because
-			// steering was already consumed from al.steering by ExecuteTools.
-			//
-			// Assign instead of appending: after every LLM call the local
-			// pendingMessages is already synced from exec.pendingMessages
-			// (see the CallLLM return handling below), so appending here would
-			// duplicate messages that arrived via the post-response poll.
+			// The previous tool or model step already dequeued this batch.
 			if len(exec.pendingMessages) > 0 {
 				pendingMessages = exec.pendingMessages
 				exec.pendingMessages = nil
 			}
 		} else if !ts.opts.SkipInitialSteeringPoll {
-			if steerMsgs := al.dequeueSteeringMessagesForScopeWithFallback(ts.sessionKey); len(steerMsgs) > 0 {
+			if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
 				pendingMessages = append(pendingMessages, steerMsgs...)
 			}
 		}
@@ -202,7 +210,7 @@ func (al *AgentLoop) runTurn(
 				if ok && result != nil && result.ForLLM != "" {
 					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
-					pendingMessages = append(pendingMessages, msg)
+					pendingMessages = append(pendingMessages, turnInput{Entry: transcript.Entry{Message: msg}})
 				}
 			default:
 				// No results available
@@ -211,16 +219,21 @@ func (al *AgentLoop) runTurn(
 
 		// Inject pending steering messages
 		if len(pendingMessages) > 0 {
-			resolvedPending := resolveMediaRefsWithOptions(pendingMessages, al.getMediaStore(), mediaOpts, 0)
+			pending := make([]providers.Message, len(pendingMessages))
+			for i, e := range pendingMessages {
+				pending[i] = e.Message
+			}
+			resolvedPending := resolveMediaRefsWithOptions(pending, al.getMediaStore(), mediaOpts, 0)
 			totalContentLen := 0
+			var messageIDs []string
 			for i, pm := range pendingMessages {
-				messages = append(messages, resolvedPending[i])
+				if pm.origin != nil && pm.origin.MessageID != "" {
+					messageIDs = append(messageIDs, pm.origin.MessageID)
+				}
+				messages = append(messages, userMessageForModel(resolvedPending[i]))
 				totalContentLen += len(pm.Content)
-				if !ts.opts.NoHistory {
-					warnSessionStoreError(ts.sessionKey, "add full message",
-						ts.agent.Sessions.AddFullMessage(ctx, ts.sessionKey, pm))
-					ts.recordPersistedMessage(pm)
-					ts.ingestMessage(turnCtx, al, pm)
+				if err = ts.appendEntry(turnCtx, al, pm.Entry); err != nil {
+					return turnResult{}, err
 				}
 				logger.InfoCF("agent", "Injected steering message into context",
 					map[string]any{
@@ -234,12 +247,12 @@ func (al *AgentLoop) runTurn(
 				runtimeevents.KindAgentSteeringInjected,
 				ts.eventMeta("runTurn", "turn.steering.injected"),
 				SteeringInjectedPayload{
+					MessageIDs:      messageIDs,
 					Count:           len(pendingMessages),
 					TotalContentLen: totalContentLen,
 				},
 			)
-			// Clear exec.pendingMessages after injection so InitialSteeringMessages
-			// are not re-injected on subsequent iterations (Issue 2 fix).
+			// A batch is injected once, including on a continuation turn.
 			exec.pendingMessages = nil
 		}
 		// Always sync messages into exec.messages so CallLLM sees the updated state
@@ -271,10 +284,10 @@ func (al *AgentLoop) runTurn(
 		case ControlContinue:
 			continue
 		case ControlBreak:
-			// Hard abort: delegate to abortTurn (sets TurnEndStatusAborted)
+			// Stop before finalization on hard abort.
 			if exec.abortedByHardAbort {
 				turnStatus = TurnEndStatusAborted
-				return al.abortTurn(ts)
+				return turnResult{}, nil
 			}
 			// Hook abort (HookActionAbortTurn): sets TurnEndStatusError, returns error
 			if exec.abortedByHook {
@@ -294,7 +307,10 @@ func (al *AgentLoop) runTurn(
 			return result, finalizeErr
 		case ControlToolLoop:
 			// Execute tools via Pipeline
-			toolCtrl := pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
+			toolCtrl, toolErr := pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
+			if toolErr != nil {
+				return turnResult{}, toolErr
+			}
 			switch toolCtrl {
 			case ToolControlContinue:
 				// Re-read exec.messages since ExecuteTools may have updated it
@@ -302,10 +318,10 @@ func (al *AgentLoop) runTurn(
 				messages = exec.messages
 				continue
 			case ToolControlBreak:
-				// Hard abort: delegate to abortTurn (sets TurnEndStatusAborted)
+				// Stop before finalization on hard abort.
 				if exec.abortedByHardAbort {
 					turnStatus = TurnEndStatusAborted
-					return al.abortTurn(ts)
+					return turnResult{}, nil
 				}
 				// Hook abort (HookActionAbortTurn): sets TurnEndStatusError, returns error
 				if exec.abortedByHook {
@@ -357,20 +373,15 @@ func (al *AgentLoop) runTurn(
 		}
 	}
 
+	if ts.hardAbortRequested() {
+		turnStatus = TurnEndStatusAborted
+		return turnResult{}, nil
+	}
 	// The hard cap can end the turn with steering already pulled off the
 	// queue. Hand it back so the post-turn continuation still delivers it.
 	if ts.parentTurnState == nil {
-		al.requeueSteeringMessagesForScopeFrom(
-			ts.sessionKey,
-			exec.pendingMessages,
-			ts.opts.Dispatch.SenderID(),
-		)
+		al.scheduler.requeue(ts.sessionKey, exec.pendingMessages)
 		exec.pendingMessages = nil
-	}
-
-	if ts.hardAbortRequested() {
-		turnStatus = TurnEndStatusAborted
-		return al.abortTurn(ts)
 	}
 
 	if finalContent == "" {
@@ -384,7 +395,7 @@ func (al *AgentLoop) runTurn(
 	// Check hard abort before finalizing (may have been set during tool execution)
 	if ts.hardAbortRequested() {
 		turnStatus = TurnEndStatusAborted
-		return al.abortTurn(ts)
+		return turnResult{}, nil
 	}
 
 	result, err = pipeline.Finalize(ctx, turnCtx, ts, exec, turnStatus, finalContent)
@@ -407,6 +418,11 @@ func (al *AgentLoop) abortTurn(ts *turnState) (turnResult, error) {
 				},
 			)
 			return turnResult{}, err
+		}
+		// The turn context has already been canceled. Publish the restored
+		// view only after storage has committed the rollback.
+		if ts.depth == 0 {
+			al.refreshSessionView(context.Background(), ts.channel, ts.chatID)
 		}
 	}
 	return turnResult{status: TurnEndStatusAborted}, nil

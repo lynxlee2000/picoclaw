@@ -12,6 +12,7 @@ import (
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/textutil"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 const (
@@ -100,8 +101,15 @@ func (m *legacyContextManager) summarizeActiveTurn(
 	ts.pinRestoreSummary(summary)
 	kept := append(append([]providers.Message(nil), active[:head]...), flattenRounds(rounds[cut:])...)
 	newHistory := append(append([]providers.Message(nil), history[:start]...), kept...)
-	warnSessionStoreError(sessionKey, "set summary", agent.Sessions.SetSummary(ctx, sessionKey, finalSummary))
-	warnSessionStoreError(sessionKey, "set history", agent.Sessions.SetHistory(ctx, sessionKey, newHistory))
+	edit := transcript.HistoryEdit{
+		SourceCount: len(history),
+		Start:       start + head,
+		End:         start + head + len(middle),
+		Messages:    newHistory,
+	}
+	if !saveSummarizedHistory(ctx, agent, sessionKey, summary, finalSummary, edit) {
+		return false
+	}
 	warnSessionStoreError(sessionKey, "save", agent.Sessions.Save(ctx, sessionKey))
 	ts.replacePersistedMessages(kept)
 

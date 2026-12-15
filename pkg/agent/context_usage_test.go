@@ -25,7 +25,7 @@ func TestCurrentContextUsage_LegacyReflectsManualCompaction(t *testing.T) {
 		t.Fatalf("SetHistory: %v", err)
 	}
 
-	before, beforeCount := al.currentContextUsage(agent, sessionKey)
+	before, beforeCount := al.currentContextUsage(defaultToolAccess(agent), sessionKey)
 	if before == nil {
 		t.Fatal("expected usage before compaction")
 	}
@@ -41,7 +41,7 @@ func TestCurrentContextUsage_LegacyReflectsManualCompaction(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	after, afterCount := al.currentContextUsage(agent, sessionKey)
+	after, afterCount := al.currentContextUsage(defaultToolAccess(agent), sessionKey)
 	if after == nil {
 		t.Fatal("expected usage after compaction")
 	}
@@ -76,7 +76,7 @@ func TestCurrentContextUsage_FallsBackToSessionStore(t *testing.T) {
 	}
 	al.contextManager = &failingAssembleContextManager{}
 
-	usage, count := al.currentContextUsage(agent, sessionKey)
+	usage, count := al.currentContextUsage(defaultToolAccess(agent), sessionKey)
 	if usage == nil {
 		t.Fatal("expected usage from the session store fallback")
 	}

@@ -3,15 +3,17 @@ package agent
 import (
 	"context"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
-	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // SteeringMode controls how queued steering messages are dequeued.
@@ -22,11 +24,8 @@ const (
 	SteeringOneAtATime SteeringMode = "one-at-a-time"
 	// SteeringAll drains the entire queue in a single poll.
 	SteeringAll SteeringMode = "all"
-	// MaxQueueSize number of possible messages in the Steering Queue
+	// MaxQueueSize bounds admitted inputs, including preparation and whole requests.
 	MaxQueueSize = 10
-	// manualSteeringScope is the legacy fallback queue used when no active
-	// turn/session scope is available.
-	manualSteeringScope = "__manual__"
 )
 
 // parseSteeringMode normalizes a config string into a SteeringMode.
@@ -39,208 +38,186 @@ func parseSteeringMode(s string) SteeringMode {
 	}
 }
 
-// steeringEntry is a queued steering message plus the sender identity that
-// admitted it. The identity is carried through to continuation turns so a
-// sender cannot escape the daily token budget by writing while a turn is
-// already running.
-type steeringEntry struct {
-	message  providers.Message
-	senderID string
+// A prepared input keeps transport identity until it is either injected into
+// a turn or starts a continuation. Only Entry crosses the storage boundary.
+type turnInput struct {
+	transcript.Entry
+	origin *bus.InboundContext
 }
 
-// steeringQueue is a thread-safe queue of user messages that can be injected
-// into a running agent loop to interrupt it between tool calls.
-type steeringQueue struct {
-	mu     sync.Mutex
-	queues map[string][]steeringEntry
-	// waiters holds one channel per scope that a blocking tool is watching. A
-	// push closes and drops it, so an idle queue costs nothing.
-	waiters map[string]chan struct{}
-	mode    SteeringMode
-}
+type steeringBatch []turnInput
 
-func newSteeringQueue(mode SteeringMode) *steeringQueue {
-	return &steeringQueue{
-		queues:  make(map[string][]steeringEntry),
-		waiters: make(map[string]chan struct{}),
-		mode:    mode,
+// The last user input owns a combined reply and its token budget. System
+// notices can join a batch without replacing its destination.
+func (batch steeringBatch) origin() *bus.InboundContext {
+	for i := len(batch) - 1; i >= 0; i-- {
+		if origin := batch[i].origin; origin != nil {
+			return origin
+		}
 	}
+	return nil
 }
 
-// closedSignal is the shared channel handed out when a message is already queued.
+type steeringEntry struct {
+	pending *steeringWork
+	input   turnInput
+}
+
+// Pending entries reserve their position before transcription starts. Only a
+// prepared prefix can be read, so later text can never pass a slow recording.
+type steeringWork struct {
+	msg     bus.InboundMessage
+	agentID string
+}
+
 var closedSignal = func() chan struct{} {
 	c := make(chan struct{})
 	close(c)
 	return c
 }()
 
-// readyScope returns a channel closed once the scope holds a queued message:
-// closed already if it holds one now.
-func (sq *steeringQueue) readyScope(scope string) <-chan struct{} {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
+func (slot *sessionSlot) full() bool { return len(slot.queue)+len(slot.waiting) >= MaxQueueSize }
 
-	scope = normalizeSteeringScope(scope)
-	if len(sq.queues[scope]) > 0 {
-		return closedSignal
-	}
-	ch := sq.waiters[scope]
-	if ch == nil {
-		ch = make(chan struct{})
-		sq.waiters[scope] = ch
-	}
-	return ch
+func (slot *sessionSlot) readable() bool {
+	return slot != nil && len(slot.queue) > 0 && slot.queue[0].pending == nil
 }
 
-func normalizeSteeringScope(scope string) string {
-	scope = strings.TrimSpace(scope)
-	if scope == "" {
-		return manualSteeringScope
+func (slot *sessionSlot) signalReady() {
+	if slot.ready != nil && slot.readable() {
+		close(slot.ready)
+		slot.ready = nil
 	}
-	return scope
 }
 
-// pushScope enqueues a steering message for the provided scope.
-func (sq *steeringQueue) pushScope(scope string, msg providers.Message) error {
-	return sq.pushScopeFrom(scope, msg, "")
-}
-
-// pushScopeFrom enqueues a steering message together with the sender identity
-// that admitted it.
-func (sq *steeringQueue) pushScopeFrom(scope string, msg providers.Message, senderID string) error {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	scope = normalizeSteeringScope(scope)
-	queue := sq.queues[scope]
-	if len(queue) >= MaxQueueSize {
-		return fmt.Errorf("steering queue is full")
+// The preparer is the sole writer of an entry's contents. Other operations
+// can remove its reservation (for example, when a stop arrives during ASR).
+func (s *sessionScheduler) nextPreparation(key string, w *sessionWorker) *steeringEntry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w.phase != workerStopped && w.ctx.Err() == nil {
+		for _, entry := range s.sessions[key].queue {
+			if entry.pending != nil {
+				return entry
+			}
+		}
 	}
-	sq.queues[scope] = append(queue, steeringEntry{message: msg, senderID: senderID})
-	if ch, ok := sq.waiters[scope]; ok {
-		close(ch)
-		delete(sq.waiters, scope)
-	}
+	close(w.preparing)
+	w.preparing = nil
 	return nil
 }
 
-// requeueScopeFrom puts already-dequeued messages back at the front of the
-// scope's queue, ahead of anything queued since, charging them to senderID if
-// they run as a continuation. They were admitted once, so the size cap is not
-// applied again.
-func (sq *steeringQueue) requeueScopeFrom(scope string, msgs []providers.Message, senderID string) {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
+func (s *sessionScheduler) finishPreparation(
+	key string,
+	w *sessionWorker,
+	entry *steeringEntry,
+	input turnInput,
+	accepted bool,
+) int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.sessions[key]
+	i := slices.Index(slot.queue, entry)
+	if i < 0 {
+		return 0
+	}
+	if !accepted || w.ctx.Err() != nil || w.phase == workerStopped {
+		slot.queue = slices.Delete(slot.queue, i, i+1)
+		slot.signalReady()
+		return 0
+	}
+	entry.pending = nil
+	entry.input = input
+	slot.signalReady()
+	return len(slot.queue)
+}
 
-	scope = normalizeSteeringScope(scope)
-	existing := sq.queues[scope]
-	entries := make([]steeringEntry, 0, len(msgs)+len(existing))
+func (s *sessionScheduler) readyScope(key string) <-chan struct{} {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.slotLocked(key)
+	if slot.readable() {
+		return closedSignal
+	}
+	if slot.ready == nil {
+		slot.ready = make(chan struct{})
+	}
+	return slot.ready
+}
+
+func (s *sessionScheduler) pushEntry(key string, msg transcript.Entry, senderID string) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return 0, ErrSessionBusy
+	}
+	slot := s.slotLocked(key)
+	if slot.blocked || slot.worker != nil && slot.worker.phase == workerStopped {
+		return 0, ErrSessionBusy
+	}
+	if slot.full() {
+		return 0, fmt.Errorf("steering queue is full")
+	}
+	input := turnInput{Entry: msg}
+	if senderID != "" {
+		input.origin = &bus.InboundContext{SenderID: senderID}
+	}
+	slot.queue = append(slot.queue, &steeringEntry{input: input})
+	slot.signalReady()
+	return len(slot.queue), nil
+}
+
+// The iteration cap may return inputs that were already admitted. They keep
+// their earlier position, unless this run was stopped in the meantime.
+func (s *sessionScheduler) requeue(key string, msgs steeringBatch) {
+	if len(msgs) == 0 {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	slot := s.slotLocked(key)
+	if s.closed || slot.blocked || slot.worker != nil && slot.worker.phase == workerStopped {
+		return
+	}
+	entries := make([]*steeringEntry, 0, len(msgs)+len(slot.queue))
 	for _, msg := range msgs {
-		entries = append(entries, steeringEntry{message: msg, senderID: senderID})
+		entries = append(entries, &steeringEntry{input: msg})
 	}
-	entries = append(entries, existing...)
-	sq.queues[scope] = entries
+	slot.queue = append(entries, slot.queue...)
+	slot.signalReady()
 }
 
-// dequeueScope removes and returns pending steering messages for the provided
-// scope according to the configured mode.
-func (sq *steeringQueue) dequeueScope(scope string) []providers.Message {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	return steeringMessages(sq.dequeueLocked(normalizeSteeringScope(scope)))
-}
-
-// dequeueScopeWithFallback drains the scoped queue first and falls back to the
-// legacy manual scope for backwards compatibility.
-func (sq *steeringQueue) dequeueScopeWithFallback(scope string) []providers.Message {
-	msgs, _ := sq.dequeueScopeWithFallbackSender(scope)
-	return msgs
-}
-
-// dequeueScopeWithFallbackSender is dequeueScopeWithFallback that also returns
-// the sender identity to charge for the dequeued batch. When a batch mixes
-// senders (a shared group chat), the most recently admitted sender is used.
-func (sq *steeringQueue) dequeueScopeWithFallbackSender(scope string) ([]providers.Message, string) {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	scope = strings.TrimSpace(scope)
-	if scope != "" {
-		if entries := sq.dequeueLocked(scope); len(entries) > 0 {
-			return steeringMessages(entries), steeringSender(entries)
-		}
-	}
-
-	entries := sq.dequeueLocked(manualSteeringScope)
-	return steeringMessages(entries), steeringSender(entries)
-}
-
-func (sq *steeringQueue) dequeueLocked(scope string) []steeringEntry {
-	queue := sq.queues[scope]
-	if len(queue) == 0 {
-		return nil
-	}
-
-	switch sq.mode {
-	case SteeringAll:
-		entries := append([]steeringEntry(nil), queue...)
-		delete(sq.queues, scope)
-		return entries
-	default:
-		entry := queue[0]
-		queue[0] = steeringEntry{} // Clear reference for GC
-		queue = queue[1:]
-		if len(queue) == 0 {
-			delete(sq.queues, scope)
-		} else {
-			sq.queues[scope] = queue
-		}
-		return []steeringEntry{entry}
-	}
-}
-
-// steeringMessages extracts the provider messages from queue entries.
-func steeringMessages(entries []steeringEntry) []providers.Message {
+func (s *sessionScheduler) dequeueScope(key string) steeringBatch {
+	s.mu.Lock()
+	entries := s.dequeueLocked(key)
+	s.mu.Unlock()
 	if len(entries) == 0 {
 		return nil
 	}
-	msgs := make([]providers.Message, len(entries))
+	batch := make(steeringBatch, len(entries))
 	for i, entry := range entries {
-		msgs[i] = entry.message
+		batch[i] = entry.input
 	}
-	return msgs
+	return batch
 }
 
-// steeringSender returns the sender identity to charge for a dequeued batch.
-// Later messages win so a sender cannot append a system message (empty
-// identity) to escape the budget.
-func steeringSender(entries []steeringEntry) string {
-	for i := len(entries) - 1; i >= 0; i-- {
-		if entries[i].senderID != "" {
-			return entries[i].senderID
+func (s *sessionScheduler) dequeueLocked(key string) []*steeringEntry {
+	slot := s.sessions[key]
+	if !slot.readable() {
+		return nil
+	}
+	n := 1
+	if s.mode == SteeringAll {
+		for n < len(slot.queue) && slot.queue[n].pending == nil {
+			n++
 		}
 	}
-	return ""
-}
-
-// lenScope returns the number of queued messages for a specific scope.
-func (sq *steeringQueue) lenScope(scope string) int {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-	return len(sq.queues[normalizeSteeringScope(scope)])
-}
-
-func (sq *steeringQueue) clearScope(scope string) int {
-	sq.mu.Lock()
-	defer sq.mu.Unlock()
-
-	scope = normalizeSteeringScope(scope)
-	count := len(sq.queues[scope])
-	if count > 0 {
-		delete(sq.queues, scope)
+	entries := slot.queue[:n:n]
+	slot.queue = slot.queue[n:]
+	if len(slot.queue) == 0 {
+		slot.queue = nil
+		s.pruneLocked(key, slot)
 	}
-	return count
+	return entries
 }
 
 func (al *AgentLoop) enqueueSteeringMessage(scope, agentID string, msg providers.Message) error {
@@ -250,43 +227,38 @@ func (al *AgentLoop) enqueueSteeringMessage(scope, agentID string, msg providers
 // enqueueSteeringMessageFrom enqueues a message together with the sender that
 // will be charged if it runs as a continuation turn.
 func (al *AgentLoop) enqueueSteeringMessageFrom(scope, agentID string, msg providers.Message, senderID string) error {
-	if al.steering == nil {
-		return fmt.Errorf("steering queue is not initialized")
+	if strings.TrimSpace(scope) == "" {
+		return fmt.Errorf("session key is required for steering")
 	}
-
-	msg = steeringPromptMessage(msg)
-	if err := al.steering.pushScopeFrom(scope, msg, senderID); err != nil {
-		logger.WarnCF("agent", "Failed to enqueue steering message", map[string]any{
-			"error": err.Error(),
-			"role":  msg.Role,
-			"scope": normalizeSteeringScope(scope),
-		})
+	entry := transcript.Entry{Message: steeringPromptMessage(msg)}
+	depth, err := al.scheduler.pushEntry(scope, entry, senderID)
+	if err != nil {
 		return err
 	}
+	al.reportSteering(scope, agentID, entry, depth)
+	return nil
+}
 
-	queueDepth := al.steering.lenScope(scope)
+func (al *AgentLoop) reportSteering(scope, agentID string, msg transcript.Entry, queueDepth int) {
 	logger.DebugCF("agent", "Steering message enqueued", map[string]any{
 		"role":        msg.Role,
 		"content_len": len(msg.Content),
 		"media_count": len(msg.Media),
 		"queue_len":   queueDepth,
-		"scope":       normalizeSteeringScope(scope),
+		"scope":       scope,
 	})
 
 	meta := HookMeta{
 		Source:    "Steer",
 		TracePath: "turn.interrupt.received",
 	}
-	if ts := al.getAnyActiveTurnState(); ts != nil {
+	if ts := al.getActiveTurnState(scope); ts != nil {
 		meta = ts.eventMeta("Steer", "turn.interrupt.received")
 	} else {
 		if strings.TrimSpace(agentID) != "" {
 			meta.AgentID = agentID
 		}
-		normalizedScope := normalizeSteeringScope(scope)
-		if normalizedScope != manualSteeringScope {
-			meta.SessionKey = normalizedScope
-		}
+		meta.SessionKey = scope
 		if meta.AgentID == "" {
 			if registry := al.GetRegistry(); registry != nil {
 				if agent := registry.GetDefaultAgent(); agent != nil {
@@ -306,114 +278,35 @@ func (al *AgentLoop) enqueueSteeringMessageFrom(scope, agentID string, msg provi
 			QueueDepth: queueDepth,
 		},
 	)
-
-	return nil
 }
 
-func (al *AgentLoop) dequeueSteeringMessagesForScope(scope string) []providers.Message {
-	if al.steering == nil {
+func (al *AgentLoop) agentForSession(key string) *AgentInstance {
+	return al.sessionAgent(context.Background(), key)
+}
+
+func (al *AgentLoop) sessionAgent(ctx context.Context, key string) *AgentInstance {
+	if ctx != nil {
+		if ts := turnStateFromContext(ctx); ts != nil && ts.sessionKey == key && ts.agent != nil {
+			return ts.agent
+		}
+	}
+	v := al.viewFor(ctx)
+	if v == nil {
 		return nil
 	}
-	return al.steering.dequeueScope(scope)
-}
-
-func (al *AgentLoop) dequeueSteeringMessagesForScopeWithFallback(scope string) []providers.Message {
-	if al.steering == nil {
-		return nil
+	if len(v.agents) == 1 {
+		return v.agents[v.defaultID]
 	}
-	return al.steering.dequeueScopeWithFallback(scope)
-}
-
-// dequeueSteeringMessagesForScopeWithFallbackSender drains the queue like
-// dequeueSteeringMessagesForScopeWithFallback and also reports the sender to
-// charge for the resulting continuation turn.
-func (al *AgentLoop) dequeueSteeringMessagesForScopeWithFallbackSender(
-	scope string,
-) ([]providers.Message, string) {
-	if al.steering == nil {
-		return nil, ""
-	}
-	return al.steering.dequeueScopeWithFallbackSender(scope)
-}
-
-func (al *AgentLoop) requeueSteeringMessagesForScopeFrom(
-	scope string,
-	msgs []providers.Message,
-	senderID string,
-) {
-	if al.steering == nil || len(msgs) == 0 {
-		return
-	}
-	al.steering.requeueScopeFrom(scope, msgs, senderID)
-}
-
-func (al *AgentLoop) pendingSteeringCountForScope(scope string) int {
-	if al.steering == nil {
-		return 0
-	}
-	return al.steering.lenScope(scope)
-}
-
-func (al *AgentLoop) clearSteeringMessagesForScope(scope string) int {
-	if al.steering == nil {
-		return 0
-	}
-	return al.steering.clearScope(scope)
-}
-
-func (al *AgentLoop) continueWithSteeringMessages(
-	ctx context.Context,
-	agent *AgentInstance,
-	sessionKey, channel, chatID string,
-	scope *session.SessionScope,
-	senderID string,
-	steeringMsgs []providers.Message,
-) (string, error) {
-	dispatch := DispatchRequest{
-		SessionKey:   sessionKey,
-		SessionScope: session.CloneScope(scope),
-	}
-	if channel != "" || chatID != "" || senderID != "" {
-		dispatch.InboundContext = &bus.InboundContext{
-			Channel:  channel,
-			ChatID:   chatID,
-			ChatType: inferChatTypeFromSessionScope(scope),
-			SenderID: senderID,
+	for _, id := range slices.Sorted(maps.Keys(v.agents)) {
+		instance := v.agents[id]
+		owner := session.ResolveAgentID(instance.Sessions, key)
+		if owner != "" {
+			if resolved := v.agents[routing.NormalizeAgentID(owner)]; resolved != nil {
+				return resolved
+			}
 		}
 	}
-	return al.runAgentLoop(ctx, agent, processOptions{
-		Dispatch:                dispatch,
-		DefaultResponse:         defaultResponse,
-		EnableSummary:           true,
-		SendResponse:            false,
-		InitialSteeringMessages: steeringMsgs,
-		SkipInitialSteeringPoll: true,
-	})
-}
-
-func (al *AgentLoop) agentForSession(sessionKey string) *AgentInstance {
-	registry := al.GetRegistry()
-	if registry == nil {
-		return nil
-	}
-
-	agentIDs := registry.ListAgentIDs()
-	sort.Strings(agentIDs)
-	for _, agentID := range agentIDs {
-		agent, ok := registry.GetAgent(agentID)
-		if !ok || agent == nil {
-			continue
-		}
-		resolvedAgentID := session.ResolveAgentID(agent.Sessions, sessionKey)
-		if resolvedAgentID == "" {
-			continue
-		}
-		if scopedAgent, ok := registry.GetAgent(resolvedAgentID); ok {
-			return scopedAgent
-		}
-	}
-
-	return registry.GetDefaultAgent()
+	return v.agents[v.defaultID]
 }
 
 // Continue resumes an idle agent by dequeuing any pending steering messages
@@ -423,72 +316,67 @@ func (al *AgentLoop) agentForSession(sessionKey string) *AgentInstance {
 //
 // If no steering messages are pending, it returns an empty string.
 func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID string) (string, error) {
-	// Claim the session with a unique placeholder to prevent a TOCTOU race where two
-	// concurrent Continue calls for the same session both pass the active-turn
-	// check and create parallel turns. The placeholder is replaced by the real
-	// turnState inside continueWithSteeringMessages → runAgentLoop → registerActiveTurn.
-	placeholder := &turnState{
-		turnID: "pending-continue-" + sessionKey + "-" + fmt.Sprintf("%d", al.turnSeq.Add(1)),
-		phase:  TurnPhaseSetup,
+	w := al.scheduler.claimContinuation(ctx, sessionKey)
+	if w == nil {
+		return "", ErrSessionBusy
 	}
-	if _, loaded := al.activeTurnStates.LoadOrStore(sessionKey, placeholder); loaded {
-		if active := al.GetActiveTurnBySession(sessionKey); active != nil {
-			return "", fmt.Errorf("turn %s is still active for session %q", active.TurnID, sessionKey)
-		}
-		// Another Continue just claimed the slot; let it handle the steering.
-		return "", nil
-	}
-
-	if err := al.ensureHooksInitialized(ctx); err != nil {
-		al.activeTurnStates.Delete(sessionKey)
+	defer al.finishSession(sessionKey, w)
+	ctx, release, err := al.requests.enter(w.turnContext())
+	if err != nil {
 		return "", err
 	}
-	if err := al.ensureMCPInitialized(ctx); err != nil {
+	defer release()
+	if err = al.ensureHooksInitialized(ctx); err != nil {
+		return "", err
+	}
+	if err = al.ensureMCPInitialized(ctx); err != nil {
 		al.warnMCPInitFailure(err)
 	}
 
-	steeringMsgs, senderID := al.dequeueSteeringMessagesForScopeWithFallbackSender(sessionKey)
-	if len(steeringMsgs) == 0 {
-		al.activeTurnStates.Delete(sessionKey)
-		return "", nil
-	}
+	reply, err := al.continueSession(ctx, sessionKey, channel, chatID)
+	return reply.content, err
+}
 
-	agent := al.agentForSession(sessionKey)
+func (al *AgentLoop) continueSession(ctx context.Context, sessionKey, channel, chatID string) (sessionReply, error) {
+	batch := al.scheduler.dequeueScope(sessionKey)
+	if len(batch) == 0 {
+		return sessionReply{}, nil
+	}
+	agent := al.sessionAgent(ctx, sessionKey)
 	if agent == nil {
-		al.activeTurnStates.Delete(sessionKey)
-		return "", fmt.Errorf("no agent available for session %q", sessionKey)
+		return sessionReply{}, fmt.Errorf("no agent available for session %q", sessionKey)
 	}
-
 	var scope *session.SessionScope
-	if metaStore, ok := agent.Sessions.(session.MetadataAwareSessionStore); ok {
-		scope = metaStore.GetSessionScope(sessionKey)
+	if store, ok := agent.Sessions.(session.MetadataAwareSessionStore); ok {
+		scope = store.GetSessionScope(sessionKey)
+	}
+	origin := batch.origin()
+	inbound := bus.InboundContext{Channel: channel, ChatID: chatID, ChatType: inferChatTypeFromSessionScope(scope)}
+	if origin != nil {
+		inbound = origin.Clone()
+		if inbound.Channel == "" {
+			inbound.Channel = channel
+		}
+		if inbound.ChatID == "" {
+			inbound.ChatID = chatID
+		}
+		if inbound.ChatType == "" {
+			inbound.ChatType = inferChatTypeFromSessionScope(scope)
+		}
+	}
+	dispatch := DispatchRequest{
+		SessionKey:     sessionKey,
+		SessionScope:   session.CloneScope(scope),
+		InboundContext: &inbound,
 	}
 
-	// Continuation turns skip processMessage, so enforce the daily budgets here
-	// with the sender admitted by the queue. Without this check a queued
-	// message could spend tokens after the sender budget was exhausted.
-	if notice, exceeded := al.tokenBudgetBlockedNotice(sessionKey, channel, senderID); notice != "" {
-		meta := HookMeta{
-			AgentID:    agent.ID,
-			SessionKey: sessionKey,
-			Source:     "token_budget",
-			turnContext: newTurnContext(
-				&bus.InboundContext{Channel: channel, ChatID: chatID, SenderID: senderID},
-				nil,
-				scope,
-			),
-		}
-		al.emitTokenBudgetExceeded(meta, exceeded)
-		// The queue is drained as a batch; clear the remainder so the drain
-		// loop does not retry the same blocked batch forever.
-		if dropped := al.clearSteeringMessagesForScope(sessionKey); dropped > 0 {
-			logger.WarnCF("agent", "Dropped steering messages after token budget block", map[string]any{
-				"session_key": sessionKey,
-				"dropped":     dropped,
-			})
-		}
-		al.activeTurnStates.Delete(sessionKey)
-		return notice, nil
+	// The sender's budget may have changed while this input was waiting.
+	if notice, exceeded := al.tokenBudgetBlockedNotice(sessionKey, inbound.Channel, inbound.SenderID); notice != "" {
+		al.emitTokenBudgetExceeded(HookMeta{
+			AgentID: agent.ID, SessionKey: sessionKey, Source: "token_budget",
+			turnContext: newTurnContext(&inbound, nil, scope),
+		}, exceeded)
+		return sessionReply{content: notice, origin: &inbound}, nil
 	}
 
 	if tool, ok := agent.Tools.Get("message"); ok {
@@ -496,64 +384,10 @@ func (al *AgentLoop) Continue(ctx context.Context, sessionKey, channel, chatID s
 			resetter.ResetSentInRound(sessionKey)
 		}
 	}
-
-	return al.continueWithSteeringMessages(ctx, agent, sessionKey, channel, chatID, scope, senderID, steeringMsgs)
-}
-
-// ====================== Hard Abort ======================
-
-// HardAbort immediately cancels the running agent loop for the given session,
-// cascading the cancellation to all child SubTurns. This is a destructive operation
-// that terminates execution without waiting for graceful cleanup.
-//
-// Use this when the user explicitly requests immediate termination (e.g., "stop now", "abort").
-// For graceful interruption that allows the agent to finish the current tool and summarize,
-// use enqueueSteeringMessage with a session scope instead.
-func (al *AgentLoop) HardAbort(sessionKey string) error {
-	tsInterface, ok := al.activeTurnStates.Load(sessionKey)
-	if !ok {
-		return fmt.Errorf("no active turn state found for session %s", sessionKey)
-	}
-
-	ts, ok := tsInterface.(*turnState)
-	if !ok {
-		return fmt.Errorf("invalid turn state type for session %s", sessionKey)
-	}
-
-	if strings.HasPrefix(ts.turnID, "pending-") {
-		return fmt.Errorf("turn is still initializing for session %s", sessionKey)
-	}
-
-	logger.InfoCF("agent", "Hard abort triggered", map[string]any{
-		"session_key":            sessionKey,
-		"turn_id":                ts.turnID,
-		"depth":                  ts.depth,
-		"initial_history_length": ts.initialHistoryLen(),
+	content, err := al.runAgentLoop(ctx, agent, processOptions{
+		Dispatch: dispatch, DefaultResponse: defaultResponse, EnableSummary: true,
+		AllowInterimPublish:     origin != nil && origin.Channel != "",
+		InitialSteeringMessages: batch, SkipInitialSteeringPoll: true,
 	})
-
-	// Cancel the active provider/tool turn contexts immediately so long-running
-	// execution stops as soon as possible on the root turn.
-	_ = ts.requestHardAbort()
-
-	// IMPORTANT: Trigger cascading cancellation FIRST to stop all child SubTurns
-	// from adding more messages to the session. This prevents race conditions
-	// where rollback happens while children are still writing.
-	// Use isHardAbort=true for hard abort to immediately cancel all children.
-	ts.Finish(true)
-
-	// Roll back session history to the state before the turn started.
-	if ts.session != nil {
-		// HardAbort has no context of its own; the rollback only touches the
-		// local session store, so a background context is used.
-		history, err := ts.session.GetHistory(context.Background(), sessionKey)
-		if err != nil {
-			return fmt.Errorf("hard abort: get history: %w", err)
-		}
-		if initialLen := ts.initialHistoryLen(); initialLen < len(history) {
-			warnSessionStoreError(sessionKey, "set history",
-				ts.session.SetHistory(context.Background(), sessionKey, history[:initialLen]))
-		}
-	}
-
-	return nil
+	return sessionReply{content: content, origin: &inbound}, err
 }

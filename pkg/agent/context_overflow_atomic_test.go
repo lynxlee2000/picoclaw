@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // cancelOnSummaryReadStore cancels the recovery context on the n-th summary
@@ -125,7 +126,7 @@ func (s *historyFailingStore) SetSummary(ctx context.Context, key, summary strin
 	return s.SessionStore.SetSummary(ctx, key, summary)
 }
 
-func (s *historyFailingStore) SetHistory(context.Context, string, []providers.Message) error {
+func (s *historyFailingStore) EditHistory(context.Context, string, transcript.HistoryEdit) error {
 	return s.err
 }
 

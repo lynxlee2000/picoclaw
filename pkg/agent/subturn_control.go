@@ -30,10 +30,7 @@ func (c *subagentController) StopSubagent(sessionKey, childID string) error {
 	// follow-up would be a duplicate. Mark the child before HardAbort so the
 	// asynchronous delivery path drops its result. The recent roster still
 	// records the canceled outcome.
-	var child *turnState
-	if value, ok := c.al.activeTurnStates.Load(childID); ok {
-		child, _ = value.(*turnState)
-	}
+	child := c.al.getActiveTurnState(childID)
 	if child != nil {
 		child.suppressResultDelivery.Store(true)
 	}

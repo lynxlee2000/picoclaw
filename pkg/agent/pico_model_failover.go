@@ -37,10 +37,10 @@ type modelFailoverFailure struct {
 	DurationMS  int64  `json:"duration_ms,omitempty"`
 }
 
-// publishPicoModelFailover reports a failed model candidate in the Web UI
+// publishModelFailover reports a failed model candidate in the Web UI
 // activity panel. Other channels keep their existing behavior: they already
 // receive the final answer or the turn failure notice.
-func (al *AgentLoop) publishPicoModelFailover(
+func (al *AgentLoop) publishModelFailover(
 	ctx context.Context,
 	ts *turnState,
 	candidates []providers.FallbackCandidate,
@@ -51,7 +51,7 @@ func (al *AgentLoop) publishPicoModelFailover(
 	if al == nil || al.bus == nil || ts == nil {
 		return
 	}
-	if !strings.EqualFold(strings.TrimSpace(ts.channel), "pico") || strings.TrimSpace(ts.chatID) == "" {
+	if !al.supportsActivity(ts.channel) || strings.TrimSpace(ts.chatID) == "" {
 		return
 	}
 

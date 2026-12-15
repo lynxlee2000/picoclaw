@@ -1109,7 +1109,9 @@ func TestRunTurn_SteeringMessageInjection(t *testing.T) {
 		Role:    "user",
 		Content: "Steering message",
 	}
-	_ = steerForTest(al, steeringMsg)
+	if err := al.enqueueSteeringMessage(ts.sessionKey, agent.ID, steeringMsg); err != nil {
+		t.Fatal(err)
+	}
 
 	result, err := al.runTurn(context.Background(), ts, pipeline)
 	if err != nil {

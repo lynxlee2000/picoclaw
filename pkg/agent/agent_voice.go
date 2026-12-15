@@ -38,6 +38,10 @@ func (al *AgentLoop) setVoiceMode(sessionKey, mode string) error {
 	if mode != "off" && al.currentTTSProvider() == nil {
 		return fmt.Errorf("TTS unavailable: enable tools.send_tts and configure a TTS model")
 	}
+	if mode == "off" {
+		al.voiceModes.Delete(sessionKey)
+		return nil
+	}
 	al.voiceModes.Store(sessionKey, mode)
 	return nil
 }
@@ -53,23 +57,28 @@ func (al *AgentLoop) sendVoiceResponseIfEnabled(
 		return
 	}
 	provider := al.currentTTSProvider()
-	if provider == nil || al.getMediaStore() == nil || al.bus == nil {
+	mediaStore := al.getMediaStore()
+	if provider == nil || mediaStore == nil || al.bus == nil {
 		logger.WarnCF("voice-tts", "Cannot synthesize response: TTS runtime is not ready", nil)
 		return
 	}
 
 	channel, chatID := opts.Dispatch.Channel(), opts.Dispatch.ChatID()
-	ref, err := tts.SynthesizeAndStore(ctx, provider, al.getMediaStore(), text, "", channel, chatID)
+	ref, err := tts.SynthesizeAndStore(ctx, provider, mediaStore, text, "", channel, chatID)
 	if err != nil {
 		logger.WarnCF("voice-tts", "Failed to synthesize response", map[string]any{"error": err.Error()})
 		return
 	}
 
 	part := bus.MediaPart{Ref: ref}
-	if _, meta, resolveErr := al.getMediaStore().ResolveWithMeta(ref); resolveErr == nil {
+	if _, meta, resolveErr := mediaStore.ResolveWithMeta(ref); resolveErr == nil {
 		part.Filename = meta.Filename
 		part.ContentType = meta.ContentType
 		part.Type = inferMediaType(meta.Filename, meta.ContentType)
+	}
+	agentID := ""
+	if agent != nil {
+		agentID = agent.ID
 	}
 	outbound := bus.OutboundMediaMessage{
 		Channel: channel,
@@ -80,13 +89,13 @@ func (al *AgentLoop) sendVoiceResponseIfEnabled(
 			chatID,
 			opts.Dispatch.ReplyToMessageID(),
 		),
-		AgentID:    agent.ID,
+		AgentID:    agentID,
 		SessionKey: opts.Dispatch.SessionKey,
 		Scope:      outboundScopeFromSessionScope(opts.Dispatch.SessionScope),
 		Parts:      []bus.MediaPart{part},
 	}
-	if al.channelManager != nil && channel != "" && !constants.IsInternalChannel(channel) {
-		err = al.channelManager.SendMedia(ctx, outbound)
+	if manager := al.getChannelManager(); manager != nil && channel != "" && !constants.IsInternalChannel(channel) {
+		err = manager.SendMedia(ctx, outbound)
 	} else {
 		err = al.bus.PublishOutboundMedia(ctx, outbound)
 	}
@@ -99,11 +108,12 @@ func (al *AgentLoop) hasAudioInput(msg bus.InboundMessage) bool {
 	if audioAnnotationRe.MatchString(msg.Content) {
 		return true
 	}
-	if al.getMediaStore() == nil {
+	mediaStore := al.getMediaStore()
+	if mediaStore == nil {
 		return false
 	}
 	for _, ref := range msg.Media {
-		_, meta, err := al.getMediaStore().ResolveWithMeta(ref)
+		_, meta, err := mediaStore.ResolveWithMeta(ref)
 		if err == nil && utils.IsAudioFile(meta.Filename, meta.ContentType) {
 			return true
 		}

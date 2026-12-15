@@ -3,6 +3,8 @@
 package agent
 
 import (
+	"context"
+
 	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
@@ -20,7 +22,6 @@ type Pipeline struct {
 	Fallback       *providers.FallbackChain
 	ChannelManager interfaces.ChannelManager
 	MediaStore     media.MediaStore
-	Steering       any // TODO: *Steering
 	al             *AgentLoop
 }
 
@@ -36,7 +37,14 @@ func NewPipeline(al *AgentLoop) *Pipeline {
 		Fallback:       al.fallback,
 		ChannelManager: al.channelManager,
 		MediaStore:     al.mediaStore,
-		Steering:       al.steering,
 		al:             al,
 	}
+}
+
+func (al *AgentLoop) pipelineFor(ctx context.Context) *Pipeline {
+	p := NewPipeline(al)
+	if view := runtimeFrom(ctx); view != nil {
+		p.Cfg, p.Fallback = view.registry.cfg, view.fallback
+	}
+	return p
 }

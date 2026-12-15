@@ -190,7 +190,7 @@ func (al *AgentLoop) rememberRecentSubTurn(
 		return
 	}
 
-	session, _ := childTS.session.(*ephemeralSessionStore)
+	session, _ := childTS.agent.Sessions.(*ephemeralSessionStore)
 	entry := &recentSubTurn{
 		childID:   childTS.childID,
 		agentID:   childTS.agentID,

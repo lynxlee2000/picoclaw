@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/commands"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -46,25 +47,7 @@ func outboundContextFromInbound(
 }
 
 func outboundScopeFromSessionScope(scope *session.SessionScope) *bus.OutboundScope {
-	if scope == nil {
-		return nil
-	}
-	outboundScope := &bus.OutboundScope{
-		Version: scope.Version,
-		AgentID: scope.AgentID,
-		Channel: scope.Channel,
-		Account: scope.Account,
-	}
-	if len(scope.Dimensions) > 0 {
-		outboundScope.Dimensions = append([]string(nil), scope.Dimensions...)
-	}
-	if len(scope.Values) > 0 {
-		outboundScope.Values = make(map[string]string, len(scope.Values))
-		for key, value := range scope.Values {
-			outboundScope.Values[key] = value
-		}
-	}
-	return outboundScope
+	return (*bus.OutboundScope)(scope).Clone()
 }
 
 func outboundTurnMetadata(
@@ -100,9 +83,11 @@ func markFinalOutbound(msg *bus.OutboundMessage) {
 		msg.Context.Raw = make(map[string]string, 1)
 	}
 	msg.Context.Raw[metadataKeyOutboundKind] = outboundKindFinal
+	msg.HistoryID = msg.Context.ReplyRecordID
 }
 
 type outboundTurnMessageOptions struct {
+	historyID string
 	kind      string
 	modelName string
 	raw       map[string]string
@@ -114,6 +99,7 @@ func outboundMessageForTurnWithOptions(
 	opts outboundTurnMessageOptions,
 ) bus.OutboundMessage {
 	msg := outboundMessageForTurn(ts, content)
+	msg.HistoryID = opts.historyID
 	trimmedKind := strings.TrimSpace(opts.kind)
 	trimmedModelName := strings.TrimSpace(opts.modelName)
 	rawCount := len(opts.raw)
@@ -254,24 +240,14 @@ func normalizedInboundContext(msg bus.InboundMessage) bus.InboundContext {
 	return bus.NormalizeInboundMessage(msg).Context
 }
 
-const (
-	cronSessionKeyPrefix = "agent:cron-"
-	// picoCronChatPrefix is the pico chat ID of a "[cron]" WebUI entry: the web
-	// backend lists a cron session under its key with ":" replaced by "_".
-	picoCronChatPrefix = "pico:agent_cron-"
-)
+const cronSessionKeyPrefix = "agent:cron-"
 
-// effectiveSessionKey returns the explicit session key of msg. A pico chat
-// opened from a "[cron]" WebUI entry maps back to that cron run's session, so
-// the conversation continues in place instead of forking into a new session
-// that shares the entry's pico ID and stays hidden behind the cron one.
-func effectiveSessionKey(msg bus.InboundMessage) string {
-	if msg.SessionKey != "" {
-		return msg.SessionKey
+func effectiveSessionKey(cfg *config.Config, inbound bus.InboundContext, explicit string) string {
+	if explicit != "" {
+		return explicit
 	}
-	inbound := normalizedInboundContext(msg)
-	if inbound.Channel == "pico" && strings.HasPrefix(inbound.ChatID, picoCronChatPrefix) {
-		return cronSessionKeyPrefix + strings.TrimPrefix(inbound.ChatID, picoCronChatPrefix)
+	if resume := channels.SessionCapabilitiesFor(cfg, inbound.Channel).ResumeKey; resume != nil {
+		return resume(inbound.ChatID)
 	}
 	return ""
 }
@@ -325,8 +301,8 @@ func ensureSessionMetadata(store session.SessionStore, key string, scope *sessio
 }
 
 // warnSessionStoreError logs a failed session store operation and lets the
-// caller continue with its previous flow. Write failures are not fatal to a
-// turn, but silently dropping them hides persistence problems.
+// caller continue when a best-effort operation fails. Turn journal writes
+// return their errors to the coordinator instead.
 func warnSessionStoreError(sessionKey, operation string, err error) {
 	if err == nil {
 		return
@@ -499,86 +475,6 @@ func modelAliasFromCandidateIdentityKey(identityKey string) string {
 	return strings.TrimSpace(strings.TrimPrefix(identityKey, prefix))
 }
 
-// activeRequestsInc atomically increments the active request count.
-func (al *AgentLoop) activeRequestsInc() {
-	al.activeReqMu.Lock()
-	al.activeReqCount++
-	al.activeReqMu.Unlock()
-}
-
-// activeRequestsDec atomically decrements the active request count
-// and wakes any goroutine blocked in waitForActiveRequests when the
-// count reaches zero.
-func (al *AgentLoop) activeRequestsDec() {
-	al.activeReqMu.Lock()
-	al.activeReqCount--
-	if al.activeReqCount == 0 {
-		al.activeReqCond.Broadcast()
-	}
-	al.activeReqMu.Unlock()
-}
-
-func (al *AgentLoop) waitForActiveRequests(ctx context.Context, timeout time.Duration) bool {
-	al.activeReqMu.Lock()
-	if al.activeReqCount == 0 {
-		al.activeReqMu.Unlock()
-		return true
-	}
-
-	// Wake blocked Wait() callers on timeout or context cancellation.
-	var timedOut bool
-	if timeout > 0 {
-		time.AfterFunc(timeout, func() {
-			al.activeReqMu.Lock()
-			timedOut = true
-			al.activeReqCond.Broadcast()
-			al.activeReqMu.Unlock()
-		})
-	}
-	go func() {
-		<-ctx.Done()
-		al.activeReqMu.Lock()
-		al.activeReqCond.Broadcast()
-		al.activeReqMu.Unlock()
-	}()
-
-	for al.activeReqCount > 0 && !timedOut && ctx.Err() == nil {
-		al.activeReqCond.Wait()
-	}
-	result := al.activeReqCount == 0
-	al.activeReqMu.Unlock()
-	return result
-}
-
-func (al *AgentLoop) closeReloadedProvider(ctx context.Context, provider providers.StatefulProvider) {
-	al.retiredProviders = append(al.retiredProviders, provider)
-	waitCtx := ctx
-	if waitCtx == nil {
-		waitCtx = context.Background()
-	}
-
-	drained := al.waitForActiveRequests(waitCtx, providerReloadGracePeriod)
-	if !drained {
-		fields := map[string]any{"grace_period": providerReloadGracePeriod.String()}
-		if err := waitCtx.Err(); err != nil {
-			fields["error"] = err.Error()
-			logger.WarnCF("agent", "Provider reload interrupted while waiting for in-flight requests", fields)
-		} else {
-			logger.WarnCF("agent", "Provider reload grace period expired with in-flight requests still running", fields)
-		}
-		return
-	}
-
-	closeUniqueStatefulProviders(al.retiredProviders...)
-	al.retiredProviders = nil
-}
-
-// makePendingTurnID generates a unique turn ID for placeholder turns.
-// Format: "pending-{sessionKey}-{sequence}"
-func makePendingTurnID(sessionKey string, seq uint64) string {
-	return pendingTurnPrefix + sessionKey + "-" + fmt.Sprintf("%d", seq)
-}
-
 func commandsUnavailableSkillMessage() string {
 	return "Skill selection is unavailable in the current context."
 }
@@ -594,7 +490,7 @@ func buildUseCommandHelp(agent *AgentInstance) string {
 	}
 
 	return fmt.Sprintf(
-		"Usage: /use <skill> [message]\n\nInstalled Skills:\n- %s\n\nUse /use <skill> to apply a skill to your next message, or /use <skill> <message> to force it immediately.",
+		"Usage: /use <skill> [message]\n\nInstalled Skills:\n- %s\n\nSeparate skill names with commas, as in /use review,summarize. Include a message to apply the selection immediately, or send it separately to apply it to your next message.",
 		strings.Join(names, "\n- "),
 	)
 }
@@ -617,16 +513,4 @@ func filterClientWebSearch(tools []providers.ToolDefinition) []providers.ToolDef
 		result = append(result, t)
 	}
 	return result
-}
-
-func extractProvider(registry *AgentRegistry) (providers.LLMProvider, bool) {
-	if registry == nil {
-		return nil, false
-	}
-	// Get any agent to access the provider
-	defaultAgent := registry.GetDefaultAgent()
-	if defaultAgent == nil {
-		return nil, false
-	}
-	return defaultAgent.Provider, true
 }

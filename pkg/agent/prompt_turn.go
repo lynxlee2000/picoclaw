@@ -1,7 +1,9 @@
 package agent
 
 import (
+	"encoding/json"
 	"fmt"
+	"path/filepath"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -31,10 +33,15 @@ func promptBuildRequestForTurn(
 
 		SuppressSubagentGuidance: ts.opts.SuppressSubagentGuidance,
 	}
+	access := ts.toolAccess()
+	var definitions []providers.ToolDefinition
+	if ts.profile.Enabled || access.capabilities != 0 {
+		definitions = access.definitions()
+	}
 	hasCallableTools := true
 	if ts.profile.Enabled {
-		hasCallableTools = turnProfileHasCallableTools(ts.profile, ts.agent.Tools.ToProviderDefs()) ||
-			turnProfileNativeSearchCallable(cfg, ts.profile, ts.agent)
+		hasCallableTools = len(definitions) > 0 ||
+			ts.agent != nil && access.nativeSearch(cfg, ts.agent.Provider)
 	}
 	if turnProfileSystemPromptOff(ts.profile) {
 		req.SuppressDefaultSystemPrompt = true
@@ -53,25 +60,24 @@ func promptBuildRequestForTurn(
 	if ts.profile.Enabled && ts.profile.ToolsMode == config.TurnProfileModeCustom {
 		req.AllowedTools = append([]string(nil), ts.profile.AllowedTools...)
 	}
+	// Client-specific guidance must not enter the shared system prompt cache.
+	if !req.SuppressDefaultSystemPrompt && access.capabilities != 0 {
+		for _, definition := range definitions {
+			tool := access.catalog.ClientTool(definition.Function.Name)
+			if tool == nil {
+				continue
+			}
+			policy := tool.ClientGuidance(ts.opts.Dispatch.Interaction() != nil)
+			if policy == "" {
+				continue
+			}
+			req.Overlays = append(req.Overlays, PromptPart{
+				ID: "context.output_policy." + tool.Name(), Layer: PromptLayerContext, Slot: PromptSlotOutput,
+				Source: PromptSource{ID: PromptSourceOutputPolicy}, Content: policy, Cache: PromptCacheNone,
+			})
+		}
+	}
 	return req
-}
-
-func turnProfileNativeSearchCallable(
-	cfg *config.Config,
-	profile config.EffectiveTurnProfile,
-	agent *AgentInstance,
-) bool {
-	if cfg == nil || agent == nil {
-		return false
-	}
-	if !cfg.Tools.IsToolEnabled("web") || !cfg.Tools.Web.PreferNative {
-		return false
-	}
-	if !turnProfileToolAllowed(profile, "web_search") {
-		return false
-	}
-	nativeProvider, ok := agent.Provider.(providers.NativeSearchCapable)
-	return ok && nativeProvider.SupportsNativeSearch()
 }
 
 func promptOverlaysForOptions(opts processOptions) []PromptPart {
@@ -137,6 +143,34 @@ func promptMessageWithDefaultMetadata(
 		return msg
 	}
 	return promptMessageWithMetadata(msg, layer, slot, source)
+}
+
+// userMessageForModel projects durable uploads into the text understood by
+// the model. The original body and references stay separate in the transcript.
+func userMessageForModel(msg providers.Message) providers.Message {
+	if msg.Role != "user" || msg.Attachments == nil {
+		return msg
+	}
+	type upload struct {
+		Filename string `json:"filename"`
+		Path     string `json:"path"`
+		Type     string `json:"type"`
+	}
+	var uploads []upload
+	for _, file := range msg.Attachments {
+		if filepath.IsAbs(file.Ref) {
+			uploads = append(uploads, upload{Filename: file.Filename, Path: file.Ref, Type: file.Type})
+		}
+	}
+	if len(msg.Attachments) == 0 {
+		msg.Attachments = nil
+	}
+	if len(uploads) > 0 {
+		encoded, _ := json.Marshal(uploads)
+		msg.Content += "\n\n<uploaded_files>\n" + string(encoded) + "\n</uploaded_files>"
+		msg.Attachments = nil
+	}
+	return msg
 }
 
 func userPromptMessage(content string, media []string) providers.Message {

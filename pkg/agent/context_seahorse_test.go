@@ -1,3 +1,5 @@
+//go:build !no_seahorse && !mipsle && !netbsd && !(freebsd && arm)
+
 package agent
 
 import (
@@ -1129,7 +1131,7 @@ func TestSeahorseSteeringMessageIngested(t *testing.T) {
 	}
 
 	// Inject a steering message
-	steerErr := steerForTest(al, providers.Message{
+	steerErr := al.enqueueSteeringMessage(sessionKey, defaultAgent.ID, providers.Message{
 		Role:    "user",
 		Content: "steering message content",
 	})
@@ -1782,7 +1784,7 @@ func TestSeahorseContextUsage_ReflectsManualCompaction(t *testing.T) {
 		}
 	}
 
-	before, beforeCount := al.currentContextUsage(agent, sessionKey)
+	before, beforeCount := al.currentContextUsage(defaultToolAccess(agent), sessionKey)
 	if before == nil {
 		t.Fatal("expected usage before compaction")
 	}
@@ -1798,7 +1800,7 @@ func TestSeahorseContextUsage_ReflectsManualCompaction(t *testing.T) {
 		t.Fatalf("Compact: %v", err)
 	}
 
-	after, afterCount := al.currentContextUsage(agent, sessionKey)
+	after, afterCount := al.currentContextUsage(defaultToolAccess(agent), sessionKey)
 	if after == nil {
 		t.Fatal("expected usage after compaction")
 	}
@@ -1868,5 +1870,158 @@ func TestSeahorseAssemble_IgnoredSession(t *testing.T) {
 			len(resp.History),
 			resp.Summary,
 		)
+	}
+}
+
+func TestProviderToCompleteFnWithOptions_MergesExtraOptions(t *testing.T) {
+	rec := &auxRecorder{}
+	complete := providerToCompleteFnWithOptions(rec, "m", llmRetry{}, map[string]any{"thinking_level": "off"})
+
+	if _, err := complete(context.Background(), "summarize", seahorse.CompleteOptions{MaxTokens: 512}); err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+
+	if got := rec.opts[0]["thinking_level"]; got != "off" {
+		t.Errorf("thinking_level = %v, want off", got)
+	}
+	if got := rec.opts[0]["max_tokens"]; got != 512 {
+		t.Errorf("max_tokens = %v, want seahorse's own 512", got)
+	}
+}
+
+func TestSeahorseCompleteFn_RetriesOverloadedUpstream(t *testing.T) {
+	complete := func(p providers.LLMProvider, retry llmRetry) (string, error) {
+		return providerToCompleteFnWithOptions(
+			p,
+			"m",
+			retry,
+			nil,
+		)(
+			context.Background(),
+			"summarize",
+			seahorse.CompleteOptions{},
+		)
+	}
+
+	p := &overloadProvider{errs: []error{httpStatusError(503)}}
+	got, err := complete(p, llmRetry{max: 2, backoff: time.Millisecond})
+	if err != nil || got != "summary" || p.calls != 2 {
+		t.Fatalf("got %q, err %v after %d calls; want the summary after one retry", got, err, p.calls)
+	}
+
+	p = &overloadProvider{errs: []error{httpStatusError(503)}}
+	if _, err := complete(p, llmRetry{}); err == nil || p.calls != 1 {
+		t.Fatalf("without retries the first failure must surface (err=%v, calls=%d)", err, p.calls)
+	}
+}
+
+// Seahorse reports stored-context size in heuristic units. The anchor's
+// real/heuristic ratio must be applied so code-heavy sessions stop
+// undercounting, both in /context and in compaction triggers.
+func TestSeahorseContextTokensUsesUsageCalibration(t *testing.T) {
+	cfg := &config.Config{
+		Agents: config.AgentsConfig{
+			Defaults: config.AgentDefaults{
+				Workspace: t.TempDir(),
+				ModelName: "test-model",
+			},
+		},
+	}
+	al := NewAgentLoop(cfg, bus.NewMessageBus(), usageAnchorTestProvider{})
+	defer al.Close()
+	agent := al.registry.GetDefaultAgent()
+
+	engine, err := seahorse.NewEngine(
+		seahorse.Config{DBPath: filepath.Join(t.TempDir(), "sessions", "seahorse.db")},
+		nil,
+	)
+	if err != nil {
+		t.Fatalf("seahorse.NewEngine: %v", err)
+	}
+	mgr := &seahorseContextManager{engine: engine, sessions: agent.Sessions, al: al}
+	t.Cleanup(func() { _ = mgr.Close() })
+
+	ctx := context.Background()
+	sessionKey := "agent:" + agent.ID + ":calibration"
+	if err = mgr.Ingest(ctx, &IngestRequest{
+		SessionKey: sessionKey,
+		Message:    providers.Message{Role: "user", Content: strings.Repeat("x", 200)},
+	}); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+	raw, err := engine.ContextTokens(ctx, sessionKey)
+	if err != nil {
+		t.Fatalf("engine.ContextTokens: %v", err)
+	}
+	if raw <= 0 {
+		t.Fatal("expected a positive heuristic context size")
+	}
+
+	// 250 real tokens over 100 heuristic tokens: a 2.5x session.
+	al.usageAnchors.record(
+		usageAnchorKey{agentID: agent.ID, sessionKey: sessionKey},
+		usageAnchor{promptTokens: 300, overheadTokens: 50, historyTokens: 100},
+	)
+
+	got, err := mgr.ContextTokens(ctx, sessionKey)
+	if err != nil {
+		t.Fatalf("ContextTokens: %v", err)
+	}
+	if want := calibrateHeuristicTokens(raw, 2.5); got != want {
+		t.Fatalf("calibrated ContextTokens = %d, want %d (raw %d at 2.5x)", got, want, raw)
+	}
+}
+
+func TestContextEnginesRestoreHistoryAfterHardAbort(t *testing.T) {
+	for _, cm := range []string{"legacy", "seahorse"} {
+		t.Run(cm, func(t *testing.T) {
+			cfg := auxTestConfig(t, config.AuxiliaryModels{})
+			cfg.Agents.Defaults.ContextManager = cm
+			p := &blockingDirectProvider{firstStarted: make(chan struct{}), finalResp: "second"}
+			al := NewAgentLoop(cfg, bus.NewMessageBus(), p)
+			defer al.Close()
+			a := al.GetRegistry().GetDefaultAgent()
+			ctx, cancel := context.WithTimeout(t.Context(), 6*time.Second)
+			defer cancel()
+			opt := makeTestProcessOpts("aborted-room")
+			opt.Dispatch.UserMessage = "UNFINISHED_INPUT_UNIQUE_413"
+			end := make(chan error, 1)
+			go func() { _, err := al.runAgentLoop(ctx, a, opt); end <- err }()
+			select {
+			case <-p.firstStarted:
+			case <-ctx.Done():
+				t.Fatal("provider not reached")
+			}
+			if err := al.HardAbortAndWait(ctx, "aborted-room"); err != nil {
+				t.Fatal(err)
+			}
+			if callErr := <-end; callErr != nil {
+				t.Fatal(callErr)
+			}
+			msgs, err := a.Sessions.GetHistory(ctx, "aborted-room")
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := makeTestProcessOpts("aborted-room")
+			next.Dispatch.UserMessage = "second question"
+			_, err = al.runAgentLoop(ctx, a, next)
+			if err != nil {
+				t.Fatal(err)
+			}
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			stale := false
+			for _, m := range p.secondCallMessages {
+				if strings.Contains(m.Content, "UNFINISHED_INPUT_UNIQUE_413") {
+					stale = true
+				}
+			}
+			if len(msgs) != 0 || p.calls != 2 {
+				t.Fatalf("unexpected journal length %d, calls %d", len(msgs), p.calls)
+			}
+			if stale {
+				t.Error("aborted content in second prompt")
+			}
+		})
 	}
 }

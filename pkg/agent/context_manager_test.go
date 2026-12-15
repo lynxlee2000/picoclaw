@@ -1336,7 +1336,7 @@ func TestComputeContextUsage_SummarizeAtIsPercentOfUsableWindow(t *testing.T) {
 	al := newSummarizeThresholdAgentLoop(t, 8000)
 	agent := al.registry.GetDefaultAgent()
 	historyUsage, summaryUsage := readSessionContext(agent, "session-usage")
-	usage := contextUsageFromMessages(agent, historyUsage, summaryUsage)
+	usage := contextUsageFromMessages(defaultToolAccess(agent), historyUsage, summaryUsage)
 	if usage == nil {
 		t.Fatal("expected usage")
 	}
@@ -1890,8 +1890,8 @@ func TestLegacyCompact_EmitsRunningAndCompletedState(t *testing.T) {
 		channel:    "pico",
 		chatID:     "pico:session-compaction-state",
 	}
-	al.activeTurnStates.Store(ts.sessionKey, ts)
-	defer al.activeTurnStates.Delete(ts.sessionKey)
+	al.setTestTurn(ts.sessionKey, ts)
+	defer al.setTestTurn(ts.sessionKey, nil)
 
 	if err := al.contextManager.Compact(context.Background(), &CompactRequest{
 		SessionKey: ts.sessionKey,
@@ -1932,8 +1932,8 @@ func TestLegacyCompact_PublishesFeedbackWhenToolFeedbackEnabled(t *testing.T) {
 		channel:    "telegram",
 		chatID:     "chat-1",
 	}
-	al.activeTurnStates.Store("session-feedback", ts)
-	defer al.activeTurnStates.Delete("session-feedback")
+	al.setTestTurn("session-feedback", ts)
+	defer al.setTestTurn("session-feedback", nil)
 
 	if err := al.contextManager.Compact(context.Background(), &CompactRequest{
 		SessionKey: "session-feedback",

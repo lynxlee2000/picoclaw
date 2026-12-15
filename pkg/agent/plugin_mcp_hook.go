@@ -133,7 +133,7 @@ func (h *pluginMCPHook) call(
 	defer cancel()
 	args := expandHookArguments(h.spec.MCP.Arguments, variables)
 	args = redactHookArguments(args, h.cfg, h.tool)
-	toolCallID, structured := h.publishPicoToolCall(ctx, args, event)
+	toolCallID, structured := h.publishToolCall(ctx, args, event)
 	if !structured {
 		h.publishToolFeedback(ctx, args, variables, event)
 	}
@@ -151,7 +151,7 @@ func (h *pluginMCPHook) call(
 				output = "MCP tool returned an error"
 			}
 		}
-		h.publishPicoToolResult(ctx, event, toolCallID, output)
+		h.publishToolResult(ctx, event, toolCallID, output, toolOutcome(result == nil || result.IsError))
 	}
 	if result == nil {
 		return nil, fmt.Errorf("MCP tool returned no result")
@@ -225,15 +225,15 @@ func (h *pluginMCPHook) publishToolActivity(ctx context.Context, msg bus.Outboun
 	}
 }
 
-// Plugin hooks run outside the model tool loop. Mirror the normal Pico
+// Plugin hooks run outside the model tool loop. Mirror the normal
 // tool_calls/tool_result protocol so they render as standard tool cards.
-func (h *pluginMCPHook) publishPicoToolCall(
+func (h *pluginMCPHook) publishToolCall(
 	ctx context.Context,
 	args map[string]any,
 	event *runtimeevents.Event,
 ) (string, bool) {
 	msg, ok := h.toolActivityMessage(ctx, event)
-	if !ok || !strings.EqualFold(strings.TrimSpace(msg.Channel), "pico") {
+	if !ok || !h.al.supportsActivity(msg.Channel) {
 		return "", false
 	}
 
@@ -247,9 +247,9 @@ func (h *pluginMCPHook) publishPicoToolCall(
 		}},
 		h.cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength(),
 	)
-	msg, err := buildPicoToolCallsMessage(msg, visibleToolCalls)
+	msg, err := buildToolCallsMessage(msg, visibleToolCalls)
 	if err != nil {
-		logger.WarnCF("plugins", "Failed to serialize pico MCP hook tool call", map[string]any{
+		logger.WarnCF("plugins", "Failed to serialize MCP hook tool call", map[string]any{
 			"plugin": h.pluginID, "hook": h.spec.Name, "error": err.Error(),
 		})
 		return "", false
@@ -258,16 +258,16 @@ func (h *pluginMCPHook) publishPicoToolCall(
 	return toolCallID, true
 }
 
-func (h *pluginMCPHook) publishPicoToolResult(
+func (h *pluginMCPHook) publishToolResult(
 	ctx context.Context,
 	event *runtimeevents.Event,
-	toolCallID, output string,
+	toolCallID, output, state string,
 ) {
 	msg, ok := h.toolActivityMessage(ctx, event)
-	if !ok || !strings.EqualFold(strings.TrimSpace(msg.Channel), "pico") {
+	if !ok || !h.al.supportsActivity(msg.Channel) {
 		return
 	}
-	msg = buildPicoToolResultMessage(msg, toolCallID, output)
+	msg = buildToolResultMessage(msg, toolCallID, output, state)
 	h.publishToolActivity(ctx, msg)
 }
 
@@ -284,7 +284,7 @@ func (h *pluginMCPHook) publishToolFeedback(
 
 	userMessage, _ := variables["user_message"].(string)
 	explanation := ""
-	if !strings.EqualFold(strings.TrimSpace(msg.Channel), "pico") &&
+	if !h.al.supportsActivity(msg.Channel) &&
 		strings.TrimSpace(userMessage) != "" {
 		explanation = utils.ToolFeedbackContinuationHint + ": " + h.clean(userMessage)
 	}

@@ -14,6 +14,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/channels/pico"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/controlapi/sessionview"
 	"github.com/sipeed/picoclaw/pkg/events"
@@ -91,10 +92,15 @@ func (s *server) mountSessions(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/sessions/{id}/usage", s.sessionUsage)
 	mux.HandleFunc("POST /v1/sessions/{id}/fork", s.forkSession)
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", s.stopSession)
+	mux.HandleFunc("POST "+protocol.StopChatRoute, s.stopSession)
 	mux.HandleFunc("DELETE /v1/sessions/{id}", s.deleteSession)
 }
 
 func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
+	if chatID := r.URL.Query().Get(protocol.ChatIDQuery); chatID != "" {
+		s.picoSession(w, r, chatID)
+		return
+	}
 	limit := pageSize(r, 100, 500)
 	query := r.URL.Query().Get("q")
 	items := make([]protocol.SessionSummary, 0)
@@ -116,6 +122,45 @@ func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
 	}
 	slices.SortStableFunc(items, func(a, b protocol.SessionSummary) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
 	respond(w, http.StatusOK, items[:min(limit, len(items))])
+}
+
+// Lookups and control commands use the same routing identity as an incoming
+// chat, even before a new conversation has written its first message.
+func (s *server) chatKey(w http.ResponseWriter, chatID string) (string, bool) {
+	if chatID == "" || chatID == "*" || len(chatID) > 256 || strings.TrimSpace(chatID) != chatID {
+		s.problemDetail(w, http.StatusBadRequest, "invalid_pico_chat_id", "Invalid Pico chat ID.")
+		return "", false
+	}
+	key, _, err := s.options.Agent.SessionFor(pico.ConfiguredSessionMessage(s.options.Agent.GetConfig(), chatID))
+	if err != nil {
+		s.sessionError(w, err)
+		return "", false
+	}
+	return key, true
+}
+
+func (s *server) picoSession(w http.ResponseWriter, r *http.Request, chatID string) {
+	key, ok := s.chatKey(w, chatID)
+	if !ok {
+		return
+	}
+	b, canonical, err := s.findSession(r.Context(), key)
+	if errors.Is(err, os.ErrNotExist) {
+		respond(w, http.StatusOK, []protocol.SessionSummary{})
+		return
+	}
+	if err != nil {
+		s.sessionError(w, err)
+		return
+	}
+	meta, err := b.JSONLStore().GetSessionMeta(r.Context(), canonical)
+	if err != nil {
+		s.sessionError(w, err)
+		return
+	}
+	item := s.sessionSummary(meta)
+	item.ChatID = chatID
+	respond(w, http.StatusOK, []protocol.SessionSummary{item})
 }
 
 func (s *server) sessionError(w http.ResponseWriter, err error) {
@@ -197,6 +242,20 @@ func (s *server) sessionUsage(w http.ResponseWriter, r *http.Request) {
 	respond(w, http.StatusOK, result)
 }
 
+func (s *server) backendForScope(rawScope json.RawMessage) *session.JSONLBackend {
+	var parsed session.SessionScope
+	if err := json.Unmarshal(rawScope, &parsed); err != nil || parsed.AgentID == "" {
+		return nil
+	}
+	registry := s.options.Agent.GetRegistry()
+	if instance, ok := registry.GetAgent(parsed.AgentID); ok && instance != nil {
+		if backend, ok := instance.Sessions.(*session.JSONLBackend); ok && backend.JSONLStore() != nil {
+			return backend
+		}
+	}
+	return nil
+}
+
 func (s *server) forkSession(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		AtIndex *int   `json:"at_index"`
@@ -219,17 +278,23 @@ func (s *server) forkSession(w http.ResponseWriter, r *http.Request) {
 		at = *request.AtIndex
 	}
 	chatID := strings.ToLower(rand.Text())
-	newKey, scope, err := s.options.Agent.PicoSession(chatID)
+	newKey, scope, err := s.options.Agent.SessionFor(pico.ConfiguredSessionMessage(s.options.Agent.GetConfig(), chatID))
 	if err != nil {
 		s.sessionError(w, err)
 		return
 	}
-	if err := b.JSONLStore().ForkSession(r.Context(), key, at, newKey, request.Title, scope); err != nil {
-		s.sessionError(w, err)
+	dest := s.backendForScope(scope)
+	if dest == nil {
+		dest = b
+	}
+	if forkErr := b.JSONLStore().ForkSessionTo(
+		r.Context(), dest.JSONLStore(), key, at, newKey, request.Title, scope,
+	); forkErr != nil {
+		s.sessionError(w, forkErr)
 		return
 	}
 	s.publish(events.KindControlSessionUpdated, map[string]string{"key": newKey})
-	meta, err := b.JSONLStore().GetSessionMeta(r.Context(), newKey)
+	meta, err := dest.JSONLStore().GetSessionMeta(r.Context(), newKey)
 	if err != nil {
 		s.sessionError(w, err)
 		return
@@ -241,6 +306,13 @@ func (s *server) forkSession(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) stopSession(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("id")
+	if key == "" {
+		var ok bool
+		key, ok = s.chatKey(w, r.URL.Query().Get(protocol.ChatIDQuery))
+		if !ok {
+			return
+		}
+	}
 	if _, canonical, err := s.findSession(r.Context(), key); err == nil {
 		key = canonical
 	} else if !errors.Is(err, os.ErrNotExist) {

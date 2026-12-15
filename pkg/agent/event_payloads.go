@@ -158,6 +158,7 @@ type ToolExecSkippedPayload struct {
 
 // SteeringInjectedPayload describes steering messages appended before the next LLM call.
 type SteeringInjectedPayload struct {
+	MessageIDs      []string
 	Count           int
 	TotalContentLen int
 }

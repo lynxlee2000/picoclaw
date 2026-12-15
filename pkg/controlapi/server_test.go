@@ -487,7 +487,7 @@ func TestControlSessionAliasStopAndForceDelete(t *testing.T) {
 			options := controlOptions(t, provider, nil)
 			cp := registerControlTest(t, options)
 			al := options.Agent
-			key, scope, err := al.PicoSession("active")
+			key, scope, err := al.SessionFor(pico.SessionMessage("active", ""))
 			if err != nil {
 				t.Fatal(err)
 			}
