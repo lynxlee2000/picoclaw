@@ -84,7 +84,10 @@ func TestPingPongReadTimeout(t *testing.T) {
 		disconnected <- err
 	}))
 	defer server.Close()
-	raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	raw, res, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if res != nil {
+		_ = res.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -139,13 +142,16 @@ func TestSlowConsumerReceivesPolicyClose(t *testing.T) {
 		kicked <- conn.Send([]byte("overflow"))
 	}))
 	defer server.Close()
-	raw, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	raw, res, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http"), nil)
+	if res != nil {
+		_ = res.Body.Close()
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer raw.Close()
 	select {
-	case err := <-kicked:
+	case err = <-kicked:
 		if !errors.Is(err, net.ErrClosed) {
 			t.Fatalf("queue overflow returned %v", err)
 		}
@@ -154,7 +160,8 @@ func TestSlowConsumerReceivesPolicyClose(t *testing.T) {
 	}
 	_ = raw.SetReadDeadline(time.Now().Add(time.Second))
 	_, _, err = raw.ReadMessage()
-	if closeErr, ok := err.(*websocket.CloseError); !ok || closeErr.Code != websocket.ClosePolicyViolation || closeErr.Text != "slow consumer" {
+	if closeErr, ok := err.(*websocket.CloseError); !ok || closeErr.Code != websocket.ClosePolicyViolation ||
+		closeErr.Text != "slow consumer" {
 		t.Fatalf("wanted slow consumer policy close, got %v", err)
 	}
 }

@@ -6,8 +6,10 @@ import (
 	"unicode/utf8"
 )
 
-const defaultMemoryCapacity = 1024
-const maxMemoryLineBytes = 4 << 10
+const (
+	defaultMemoryCapacity = 1024
+	maxMemoryLineBytes    = 4 << 10
+)
 
 type logRing struct {
 	mu    sync.Mutex

@@ -340,7 +340,8 @@ func scanTranscript(
 			row := edits[0]
 			edits = edits[1:]
 			row.Index = index
-			if (row.CardID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) && !visit(row) {
+			if (row.CardID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) &&
+				!visit(row) {
 				return io.EOF
 			}
 		}

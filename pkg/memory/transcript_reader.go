@@ -86,7 +86,11 @@ func (r *TranscriptReader) Page(
 }
 
 // withIndex keeps the file and its immutable index on the same revision.
-func (r *TranscriptReader) withIndex(ctx context.Context, dir, key string, visit func(*journalIndex, *os.File) error) (SessionMeta, error) {
+func (r *TranscriptReader) withIndex(
+	ctx context.Context,
+	dir, key string,
+	visit func(*journalIndex, *os.File) error,
+) (SessionMeta, error) {
 	if err := ctx.Err(); err != nil {
 		return SessionMeta{}, err
 	}
@@ -321,7 +325,8 @@ func (idx *journalIndex) replyOffsets() map[string]int {
 // ForkPosition resolves a stored fork anchor in the current parent. Plain
 // appends preserve the original offset. Rewrites and card edits may move it.
 func (r *TranscriptReader) ForkPosition(ctx context.Context, dir string, parent, fork SessionMeta) (int, error) {
-	if fork.ForkHistoryEpoch != "" && fork.ForkHistoryEpoch == parent.HistoryEpoch && fork.ForkCardSequence == parent.CardSequence {
+	if fork.ForkHistoryEpoch != "" && fork.ForkHistoryEpoch == parent.HistoryEpoch &&
+		fork.ForkCardSequence == parent.CardSequence {
 		return fork.ForkDisplayIndex, nil
 	}
 	var position int

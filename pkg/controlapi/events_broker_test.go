@@ -29,11 +29,19 @@ func TestControlEventsProjectBeforeReplay(t *testing.T) {
 		}
 	}
 	var frame protocol.EventFrame
-	if err := json.Unmarshal(b.ring[2], &frame); err != nil || frame.Event == nil || frame.Event.Kind != protocol.SteeringInjectedEvent {
+	if err := json.Unmarshal(
+		b.ring[2],
+		&frame,
+	); err != nil || frame.Event == nil ||
+		frame.Event.Kind != protocol.SteeringInjectedEvent {
 		t.Fatalf("steering frame: %s, %v", b.ring[2], err)
 	}
 	var p protocol.SteeringInjected
-	if err := json.Unmarshal(frame.Event.Payload, &p); err != nil || p.Count != 2 || !slices.Equal(p.MessageIDs, []string{"one", "two"}) {
+	if err := json.Unmarshal(
+		frame.Event.Payload,
+		&p,
+	); err != nil || p.Count != 2 ||
+		!slices.Equal(p.MessageIDs, []string{"one", "two"}) {
 		t.Fatalf("unexpected steering payload %s", frame.Event.Payload)
 	}
 }

@@ -108,7 +108,7 @@ func TestPicoHandledMediaPersistsBeforeSteering(t *testing.T) {
 			channel := &fakeMediaChannel{fakeChannel: fakeChannel{id: "pico"}}
 			al.SetChannelManager(newStartedTestChannelManager(t, b, files, "pico", channel))
 			path := filepath.Join(t.TempDir(), "photo.png")
-			if err := os.WriteFile(path, []byte("test"), 0600); err != nil {
+			if err := os.WriteFile(path, []byte("test"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			if steer {
@@ -137,7 +137,8 @@ func TestPicoHandledMediaPersistsBeforeSteering(t *testing.T) {
 			for _, r := range page.Rows {
 				if len(r.Attachments) > 0 {
 					found++
-					if !r.Delivery || r.ID == "" || r.ID != want.HistoryID || len(r.Attachments) != 1 || r.Attachments[0].Ref != want.Parts[0].Ref {
+					if !r.Delivery || r.ID == "" || r.ID != want.HistoryID || len(r.Attachments) != 1 ||
+						r.Attachments[0].Ref != want.Parts[0].Ref {
 						t.Fatalf("delivery=%+v", r)
 					}
 				}

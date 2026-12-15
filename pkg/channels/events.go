@@ -1,9 +1,10 @@
 package channels
 
 import (
+	"time"
+
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
-	"time"
 )
 
 type ChannelRuntimeStatus struct {

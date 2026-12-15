@@ -24,7 +24,10 @@ func (s *SessionScope) SetTransport(kind string) {
 	}
 }
 
-func (s SessionScope) ChannelType() string {
+func (s *SessionScope) ChannelType() string {
+	if s == nil {
+		return ""
+	}
 	if s.Transport != "" {
 		return s.Transport
 	}

@@ -2788,13 +2788,21 @@ func TestSplitReplyHasStableLiveAndRecordedParts(t *testing.T) {
 		t.Fatal("incorrect display count")
 	}
 	rendered := projectHistory([]transcript.Row{row}, true).render(50)
-	if len(rendered) != 3 || rendered[1].ID != "reply:msg" || rendered[2].ID != "reply:msg:part:1" || rendered[1].Content != "one" || rendered[2].Content != "two" ||
-		rendered[1].Usage != nil || rendered[2].Usage == nil || rendered[2].Index != 7 {
+	if len(rendered) != 3 || rendered[1].ID != "reply:msg" || rendered[2].ID != "reply:msg:part:1" ||
+		rendered[1].Content != "one" ||
+		rendered[2].Content != "two" ||
+		rendered[1].Usage != nil ||
+		rendered[2].Usage == nil ||
+		rendered[2].Index != 7 {
 		t.Fatalf("split history: %+v", rendered)
 	}
 	entry.Split = false
 	row, _ = entry.Record().ForTranscript(8)
-	if parts := projectHistory([]transcript.Row{row}, true).parts; len(parts) != 2 || parts[1].Content != entry.Content {
+	if parts := projectHistory(
+		[]transcript.Row{row},
+		true,
+	).parts; len(parts) != 2 ||
+		parts[1].Content != entry.Content {
 		t.Fatalf("literal marker was split: %+v", parts)
 	}
 }

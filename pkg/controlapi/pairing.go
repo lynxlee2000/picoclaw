@@ -107,8 +107,10 @@ func (s *server) createTicket(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusTooManyRequests, "too_many_tickets")
 		return
 	}
-	respond(w, http.StatusCreated, protocol.PairingTicket{ID: rand.Text(), Code: code, ExpiresAt: expires,
-		Endpoints: s.pairingEndpoints(), Fingerprint: s.id})
+	respond(w, http.StatusCreated, protocol.PairingTicket{
+		ID: rand.Text(), Code: code, ExpiresAt: expires,
+		Endpoints: s.pairingEndpoints(), Fingerprint: s.id,
+	})
 }
 
 func (s *server) exchangeTicket(w http.ResponseWriter, r *http.Request) {

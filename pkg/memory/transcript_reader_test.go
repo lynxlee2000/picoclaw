@@ -622,19 +622,19 @@ func TestForkPositionReusesMetadataAndReindexesAfterRewrite(t *testing.T) {
 	if err != nil || fork.ForkDisplayIndex != 4 || fork.ForkTitle != "two" {
 		t.Fatalf("unexpected fork %+v, %v", fork, err)
 	}
-	if err := s.AddMessage(ctx, key, "user", "append"); err != nil {
+	if err = s.AddMessage(ctx, key, "user", "append"); err != nil {
 		t.Fatal(err)
 	}
 	var r TranscriptReader
 	check := func(want int) {
 		t.Helper()
-		meta, err := s.GetSessionMeta(ctx, key)
-		if err != nil {
-			t.Fatal(err)
+		meta, lookupErr := s.GetSessionMeta(ctx, key)
+		if lookupErr != nil {
+			t.Fatal(lookupErr)
 		}
-		got, err := r.ForkPosition(ctx, s.dir, meta, fork)
-		if err != nil || got != want {
-			t.Fatalf("position=%d, want %d, err=%v", got, want, err)
+		got, lookupErr := r.ForkPosition(ctx, s.dir, meta, fork)
+		if lookupErr != nil || got != want {
+			t.Fatalf("position=%d, want %d, lookupErr=%v", got, want, lookupErr)
 		}
 	}
 	check(4)
@@ -645,7 +645,11 @@ func TestForkPositionReusesMetadataAndReindexesAfterRewrite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.EditHistory(ctx, key, transcript.HistoryEdit{SourceCount: len(history), Start: 0, End: 1, Messages: history[1:]}); err != nil {
+	if err = s.EditHistory(
+		ctx,
+		key,
+		transcript.HistoryEdit{SourceCount: len(history), Start: 0, End: 1, Messages: history[1:]},
+	); err != nil {
 		t.Fatal(err)
 	}
 	check(3)
@@ -665,7 +669,11 @@ func TestForkPositionTracksCardDeletion(t *testing.T) {
 	ctx := t.Context()
 	const key = "cards"
 	presentTestCard(t, s, key, "card", "caption", true)
-	if err := s.AppendEntry(ctx, key, transcript.Entry{ID: "reply", Message: providers.Message{Role: "assistant", Content: "after"}}); err != nil {
+	if err := s.AppendEntry(
+		ctx,
+		key,
+		transcript.Entry{ID: "reply", Message: providers.Message{Role: "assistant", Content: "after"}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.ForkSession(ctx, key, -1, "branch", "", nil); err != nil {
@@ -675,7 +683,7 @@ func TestForkPositionTracksCardDeletion(t *testing.T) {
 	if err != nil || fork.ForkDisplayIndex != 1 {
 		t.Fatal(fork, err)
 	}
-	if _, err := s.Present(ctx, key, nil, &transcript.Output{CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{
+	if _, err = s.Present(ctx, key, nil, &transcript.Output{CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{
 		{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "card"}},
 	}}); err != nil {
 		t.Fatal(err)

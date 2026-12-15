@@ -199,7 +199,11 @@ func isRemoteURL(s string) bool {
 // private/link-local/CGNAT targets (DNS-rebinding safe); redirects are capped
 // and each hop is re-checked. The file is created only after a 200 whose first
 // bytes sniff as an image, and is removed again if the size cap is exceeded.
-func (t *LoadImageTool) fetchImage(ctx context.Context, store media.MediaStore, rawURL string) (path, mediaType string, err error) {
+func (t *LoadImageTool) fetchImage(
+	ctx context.Context,
+	store media.MediaStore,
+	rawURL string,
+) (path, mediaType string, err error) {
 	if err = utils.ValidateSafeHTTPURL(rawURL, nil, t.allowPrivateHosts); err != nil {
 		return "", "", err
 	}

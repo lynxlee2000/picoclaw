@@ -21,7 +21,11 @@ func (s *server) mountOperations(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /v1/mcp/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.options.Agent.GetConfig().Tools.MCP
-		respond(w, http.StatusOK, mcp.BuildDashboardResponse(cfg.Enabled, cfg.Discovery.Enabled, true, s.options.Agent.MCPServerStatuses()))
+		respond(
+			w,
+			http.StatusOK,
+			mcp.BuildDashboardResponse(cfg.Enabled, cfg.Discovery.Enabled, true, s.options.Agent.MCPServerStatuses()),
+		)
 	})
 	mux.HandleFunc("GET /v1/subagents", func(w http.ResponseWriter, r *http.Request) {
 		if cfg := s.readConfig(w); cfg != nil {
@@ -33,7 +37,9 @@ func (s *server) mountOperations(mux *http.ServeMux) {
 		if !readJSON(w, r, &settings) {
 			return
 		}
-		if settings.MaxDepth < 0 || settings.MaxConcurrent < 0 || settings.DefaultTimeoutMinutes < 0 || settings.DefaultTokenBudget < 0 || settings.ConcurrencyTimeoutSec < 0 {
+		if settings.MaxDepth < 0 || settings.MaxConcurrent < 0 || settings.DefaultTimeoutMinutes < 0 ||
+			settings.DefaultTokenBudget < 0 ||
+			settings.ConcurrencyTimeoutSec < 0 {
 			problem(w, http.StatusBadRequest, "invalid_subagent_limits")
 			return
 		}

@@ -49,7 +49,7 @@ func (s *JSONLStore) ClaimRequest(ctx context.Context, key, id string) (bool, er
 	lock := s.sessionLock(key)
 	lock.Lock()
 	defer lock.Unlock()
-	if err := ctx.Err(); err != nil {
+	if err = ctx.Err(); err != nil {
 		return false, err
 	}
 	meta, err := s.readMeta(key)

@@ -27,7 +27,12 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 		defer mu.Unlock()
 		root, err := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
 		if err != nil {
-			s.problemDetail(w, http.StatusServiceUnavailable, "workspace_unavailable", "The workspace could not be opened.")
+			s.problemDetail(
+				w,
+				http.StatusServiceUnavailable,
+				"workspace_unavailable",
+				"The workspace could not be opened.",
+			)
 			return
 		}
 		defer root.Close()
@@ -38,7 +43,12 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			return
 		}
 		if err := root.RemoveAll(target); err != nil {
-			s.problemDetail(w, http.StatusInternalServerError, "skill_delete_failed", "The workspace skill could not be removed.")
+			s.problemDetail(
+				w,
+				http.StatusInternalServerError,
+				"skill_delete_failed",
+				"The workspace skill could not be removed.",
+			)
 			return
 		}
 		s.publish(events.KindControlSkillsUpdated, map[string]string{"name": name})
@@ -63,7 +73,12 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 		}
 		registry := skills.NewRegistryManagerFromToolsConfig(cfg.Tools.Skills).GetRegistry(input.Registry)
 		if registry == nil || skills.ValidateInstallTarget(input.Slug) != nil {
-			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_source", "Provide a configured registry and a valid skill slug.")
+			s.problemDetail(
+				w,
+				http.StatusBadRequest,
+				"invalid_skill_source",
+				"Provide a configured registry and a valid skill slug.",
+			)
 			return
 		}
 		name, err := registry.ResolveInstallDirName(input.Slug)
@@ -85,16 +100,31 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 	mux.HandleFunc("POST /v1/skills/import", func(w http.ResponseWriter, r *http.Request) {
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-				s.problemDetail(w, http.StatusRequestEntityTooLarge, "body_too_large", "Skill uploads are limited to 16 MiB.")
+				s.problemDetail(
+					w,
+					http.StatusRequestEntityTooLarge,
+					"body_too_large",
+					"Skill uploads are limited to 16 MiB.",
+				)
 				return
 			}
-			s.problemDetail(w, http.StatusBadRequest, "invalid_upload", "Provide a multipart upload with a ZIP or Markdown file.")
+			s.problemDetail(
+				w,
+				http.StatusBadRequest,
+				"invalid_upload",
+				"Provide a multipart upload with a ZIP or Markdown file.",
+			)
 			return
 		}
 		defer r.MultipartForm.RemoveAll()
 		file, header, err := r.FormFile("file")
 		if err != nil {
-			s.problemDetail(w, http.StatusBadRequest, "skill_file_required", "The multipart upload must include a file field.")
+			s.problemDetail(
+				w,
+				http.StatusBadRequest,
+				"skill_file_required",
+				"The multipart upload must include a file field.",
+			)
 			return
 		}
 		defer file.Close()
@@ -114,7 +144,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 				}
 				defer os.Remove(archive.Name())
 				_, err = io.Copy(archive, file)
-				if err := errors.Join(err, archive.Close()); err != nil {
+				if err = errors.Join(err, archive.Close()); err != nil {
 					return err
 				}
 				if err := utils.ExtractZipFile(archive.Name(), dir); err != nil {
@@ -135,14 +165,19 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 }
 
 func (s *server) stageSkill(w http.ResponseWriter, mu *sync.Mutex, name string, stage func(string) error) {
-	root, err := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
-	if err != nil {
+	root, openErr := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
+	if openErr != nil {
 		s.problemDetail(w, http.StatusServiceUnavailable, "workspace_unavailable", "The workspace could not be opened.")
 		return
 	}
 	defer root.Close()
 	if err := root.MkdirAll("skills", 0o700); err != nil {
-		s.problemDetail(w, http.StatusInternalServerError, "skills_directory_failed", "The skills directory could not be created.")
+		s.problemDetail(
+			w,
+			http.StatusInternalServerError,
+			"skills_directory_failed",
+			"The skills directory could not be created.",
+		)
 		return
 	}
 	staged := ".picobot-skill-" + rand.Text()
@@ -182,11 +217,21 @@ func (s *server) stageSkill(w http.ResponseWriter, mu *sync.Mutex, name string, 
 	defer mu.Unlock()
 	target := filepath.Join("skills", name)
 	if _, err := root.Lstat(target); !errors.Is(err, os.ErrNotExist) {
-		s.problemDetail(w, http.StatusConflict, "skill_already_exists", "A workspace skill with this name already exists.")
+		s.problemDetail(
+			w,
+			http.StatusConflict,
+			"skill_already_exists",
+			"A workspace skill with this name already exists.",
+		)
 		return
 	}
 	if err := root.Rename(skillStage, target); err != nil {
-		s.problemDetail(w, http.StatusInternalServerError, "skill_activation_failed", "The staged skill could not be activated.")
+		s.problemDetail(
+			w,
+			http.StatusInternalServerError,
+			"skill_activation_failed",
+			"The staged skill could not be activated.",
+		)
 		return
 	}
 	s.publish(events.KindControlSkillsUpdated, map[string]string{"name": name})

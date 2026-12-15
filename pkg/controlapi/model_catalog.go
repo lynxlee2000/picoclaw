@@ -112,7 +112,10 @@ func (s *server) mountModelCatalog(mux *http.ServeMux) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /v1/models/fetch", func(w http.ResponseWriter, r *http.Request) { s.fetchModels(w, r, catalog) })
+	mux.HandleFunc(
+		"POST /v1/models/fetch",
+		func(w http.ResponseWriter, r *http.Request) { s.fetchModels(w, r, catalog) },
+	)
 }
 
 func (s *server) fetchModels(w http.ResponseWriter, r *http.Request, catalog *catalogStore) {
@@ -127,7 +130,12 @@ func (s *server) fetchModels(w http.ResponseWriter, r *http.Request, catalog *ca
 	}
 	provider := providers.NormalizeProvider(input.Provider)
 	if !providers.IsModelProviderFetchable(provider) {
-		s.problemDetail(w, http.StatusBadRequest, "provider_model_listing_unsupported", "This provider does not expose a supported model catalog.")
+		s.problemDetail(
+			w,
+			http.StatusBadRequest,
+			"provider_model_listing_unsupported",
+			"This provider does not expose a supported model catalog.",
+		)
 		return
 	}
 	base, key := strings.TrimSpace(input.APIBase), strings.TrimSpace(input.APIKey)
@@ -159,9 +167,14 @@ func (s *server) fetchModels(w http.ResponseWriter, r *http.Request, catalog *ca
 		if storedBase == "" {
 			storedBase = providers.DefaultAPIBaseForProtocol(provider)
 		}
-		storedURL, err := modelBaseURL(storedBase)
-		if err != nil || providers.NormalizeProvider(protocol) != provider || storedURL.String() != base {
-			s.problemDetail(w, http.StatusBadRequest, "model_source_mismatch", "The saved model uses a different provider or base URL.")
+		storedURL, parseErr := modelBaseURL(storedBase)
+		if parseErr != nil || providers.NormalizeProvider(protocol) != provider || storedURL.String() != base {
+			s.problemDetail(
+				w,
+				http.StatusBadRequest,
+				"model_source_mismatch",
+				"The saved model uses a different provider or base URL.",
+			)
 			return
 		}
 		key = model.APIKey()
@@ -179,9 +192,14 @@ func (s *server) fetchModels(w http.ResponseWriter, r *http.Request, catalog *ca
 		s.problemDetail(w, http.StatusBadGateway, "upstream_models_failed", err.Error(), secrets...)
 		return
 	}
-	models = slices.DeleteFunc(models, func(m providers.UpstreamModelEntry) bool { return strings.TrimSpace(m.ID) == "" })
-	entry := fetchedCatalog{ID: tokenHash(provider + "\n" + base + "\n" + tokenHash(key))[:24], Provider: provider,
-		APIBase: base, FetchedAt: time.Now().UTC(), Models: models}
+	models = slices.DeleteFunc(
+		models,
+		func(m providers.UpstreamModelEntry) bool { return strings.TrimSpace(m.ID) == "" },
+	)
+	entry := fetchedCatalog{
+		ID: tokenHash(provider + "\n" + base + "\n" + tokenHash(key))[:24], Provider: provider,
+		APIBase: base, FetchedAt: time.Now().UTC(), Models: models,
+	}
 	if _, err := catalog.save(&entry, ""); err != nil {
 		s.problemDetail(w, http.StatusInternalServerError, "catalog_write_failed", err.Error())
 		return
@@ -191,7 +209,8 @@ func (s *server) fetchModels(w http.ResponseWriter, r *http.Request, catalog *ca
 
 func modelBaseURL(base string) (*url.URL, error) {
 	u, err := url.Parse(base)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" ||
+		(u.Scheme != "http" && u.Scheme != "https") {
 		return nil, errors.New("Provide an HTTP or HTTPS base URL without credentials or a fragment.")
 	}
 	if _, err := url.ParseQuery(u.RawQuery); err != nil {
@@ -260,7 +279,12 @@ func upstreamModels(ctx context.Context, provider, base, key string) ([]provider
 		return nil, fmt.Errorf("upstream status %d", res.StatusCode)
 	}
 	var value struct {
-		Models []struct{ Name, Model, ModelID, OwnedBy string }
+		Models []struct {
+			Name    string `json:"name"`
+			Model   string `json:"model"`
+			ModelID string `json:"modelId"`
+			OwnedBy string `json:"ownedBy"`
+		} `json:"models"`
 	}
 	if err := json.NewDecoder(io.LimitReader(res.Body, 4<<20)).Decode(&value); err != nil {
 		return nil, err

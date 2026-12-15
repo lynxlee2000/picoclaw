@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
-	"github.com/sipeed/picoclaw/pkg/events"
 	"net/http"
 	"strings"
 	"time"
@@ -12,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels/wecom"
 	"github.com/sipeed/picoclaw/pkg/channels/weixin"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 )
 
@@ -23,15 +23,20 @@ func (s *server) mountChannelQR(mux *http.ServeMux) {
 	for _, channel := range []string{config.ChannelWeixin, config.ChannelWeCom} {
 		path := "/v1/channels/" + channel + "/flows"
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) { s.startChannelFlow(w, r, channel) })
-		mux.HandleFunc("GET "+path+"/{id}", func(w http.ResponseWriter, r *http.Request) { s.pollChannelFlow(w, r, channel) })
+		mux.HandleFunc(
+			"GET "+path+"/{id}",
+			func(w http.ResponseWriter, r *http.Request) { s.pollChannelFlow(w, r, channel) },
+		)
 	}
 }
 
 func (s *server) startChannelFlow(w http.ResponseWriter, r *http.Request, channel string) {
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
-	flow := &externalFlow{FlowID: rand.Text(), Provider: channel, Method: "qr", Status: "wait",
-		ExpiresAt: time.Now().Add(5 * time.Minute)}
+	flow := &externalFlow{
+		FlowID: rand.Text(), Provider: channel, Method: "qr", Status: "wait",
+		ExpiresAt: time.Now().Add(5 * time.Minute),
+	}
 	var qrURL string
 	if channel == config.ChannelWeixin {
 		api, err := weixin.NewApiClient(weixinQRHost, "", "")

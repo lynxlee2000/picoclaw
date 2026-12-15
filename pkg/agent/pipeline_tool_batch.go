@@ -830,7 +830,12 @@ func (b *toolBatch) deliverHandledMedia(result *toolshared.ToolResult) *toolshar
 	}
 	files := make([]providers.Attachment, len(out.Parts))
 	for i, part := range out.Parts {
-		files[i] = providers.Attachment{Ref: part.Ref, Filename: part.Filename, ContentType: part.ContentType, Type: part.Type}
+		files[i] = providers.Attachment{
+			Ref:         part.Ref,
+			Filename:    part.Filename,
+			ContentType: part.ContentType,
+			Type:        part.Type,
+		}
 	}
 	store, ok := b.ts.agent.Sessions.(session.PresentationStore)
 	if !ok || !channels.SessionCapabilitiesFor(b.al.GetConfig(), b.ts.channel).Attachments {

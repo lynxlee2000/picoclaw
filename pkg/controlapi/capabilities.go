@@ -76,7 +76,10 @@ func (s *server) mountCapabilities(mux *http.ServeMux) {
 		respond(w, http.StatusOK, map[string]any{"active": active, "assessment": result})
 	})
 	s.mountModelCatalog(mux)
-	mux.HandleFunc("GET /v1/skills", func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.skillsLoader().ListSkills()) })
+	mux.HandleFunc(
+		"GET /v1/skills",
+		func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.skillsLoader().ListSkills()) },
+	)
 	mux.HandleFunc("GET /v1/skills/{name}", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		content, ok := s.skillsLoader().LoadSkill(name)
@@ -166,7 +169,11 @@ func (s *server) toggleTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) skillsLoader() *skills.SkillsLoader {
-	return skills.NewSkillsLoader(s.options.Agent.GetConfig().WorkspacePath(), filepath.Join(s.options.Home, "skills"), os.Getenv(config.EnvBuiltinSkills))
+	return skills.NewSkillsLoader(
+		s.options.Agent.GetConfig().WorkspacePath(),
+		filepath.Join(s.options.Home, "skills"),
+		os.Getenv(config.EnvBuiltinSkills),
+	)
 }
 
 func (s *server) reviewDraft(w http.ResponseWriter, r *http.Request) {

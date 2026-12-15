@@ -57,7 +57,7 @@ type SessionView func(context.Context, bus.InboundMessage, *transcript.Output) (
 type RequestLookup func(context.Context, bus.InboundMessage) (bool, error)
 
 type RequestLookupSetter interface {
-	SetRequestLookup(RequestLookup)
+	SetRequestLookup(lookup RequestLookup)
 }
 
 func WithRequestLookup(lookup RequestLookup) ManagerOption {

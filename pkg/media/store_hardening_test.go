@@ -88,28 +88,28 @@ func TestStoreOpenAndResolveRejectReplacedOrSymlinkedFile(t *testing.T) {
 	}
 
 	// Case 1: unlink and recreate with identical size AND identical mtime (inode swap).
-	if err := os.Remove(path); err != nil {
+	if err = os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(path, []byte("evil-secret!"), 0o600); err != nil {
+	if err = os.WriteFile(path, []byte("evil-secret!"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Chtimes(path, origInfo.ModTime(), origInfo.ModTime()); err != nil {
+	if err = os.Chtimes(path, origInfo.ModTime(), origInfo.ModTime()); err != nil {
 		t.Fatal(err)
 	}
-	if f, _, _, err := store.Open(ref); !errors.Is(err, ErrMediaChanged) {
+	if f, _, _, err = store.Open(ref); !errors.Is(err, ErrMediaChanged) {
 		if f != nil {
 			_ = f.Close()
 		}
 		t.Fatalf("Open(inode swap) error = %v, want ErrMediaChanged", err)
 	}
-	if _, err := store.Resolve(ref); !errors.Is(err, ErrMediaChanged) {
+	if _, err = store.Resolve(ref); !errors.Is(err, ErrMediaChanged) {
 		t.Fatalf("Resolve(inode swap) error = %v, want ErrMediaChanged", err)
 	}
 
 	// Case 2: swap path for a symlink pointing to another file.
 	path2 := filepath.Join(dir, "shared2.txt")
-	if err := os.WriteFile(path2, []byte("secret-value"), 0o600); err != nil {
+	if err = os.WriteFile(path2, []byte("secret-value"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	ref2, err := store.Store(path2, MediaMeta{Filename: "shared2.txt", Source: "test"}, "scope")

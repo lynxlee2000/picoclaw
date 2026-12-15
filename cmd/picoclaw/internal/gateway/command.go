@@ -67,7 +67,13 @@ func NewGatewayCommand() *cobra.Command {
 				}()
 			}
 
-			return gateway.Run(debug, internal.GetPicoclawHome(), internal.GetConfigPath(), allowEmpty, registerControlPlane)
+			return gateway.Run(
+				debug,
+				internal.GetPicoclawHome(),
+				internal.GetConfigPath(),
+				allowEmpty,
+				registerControlPlane,
+			)
 		},
 	}
 

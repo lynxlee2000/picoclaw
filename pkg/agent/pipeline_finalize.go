@@ -52,7 +52,11 @@ func (p *Pipeline) Finalize(
 			Attachments:      exec.handledAttachments,
 			Usage:            ts.GetTurnUsage(),
 		}
-		entry := transcript.Entry{Message: finalMsg, ID: ts.opts.Dispatch.ReplyRecordID(), Split: p.Cfg.Agents.Defaults.SplitOnMarker}
+		entry := transcript.Entry{
+			Message: finalMsg,
+			ID:      ts.opts.Dispatch.ReplyRecordID(),
+			Split:   p.Cfg.Agents.Defaults.SplitOnMarker,
+		}
 		if err := ts.appendEntry(turnCtx, al, entry); err != nil {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			return turnResult{status: TurnEndStatusError}, err

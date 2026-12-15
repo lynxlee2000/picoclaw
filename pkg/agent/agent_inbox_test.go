@@ -464,8 +464,9 @@ func TestClearCommandPublishesOnlyAfterSuccess(t *testing.T) {
 }
 
 func TestQueuedInteractionOrdersLaterText(t *testing.T) {
-	al, _, _, _, cleanup := newTestAgentLoop(t)
+	al, _, messages, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
+	defer messages.Close()
 	defer al.Close()
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -485,7 +486,8 @@ func TestQueuedInteractionOrdersLaterText(t *testing.T) {
 	al.scheduler.mu.Lock()
 	defer al.scheduler.mu.Unlock()
 	slot := al.scheduler.sessions[key]
-	if len(slot.queue) != 0 || len(slot.waiting) != 2 || slot.waiting[0].msg.Content != click.Content || slot.waiting[1].msg.Content != text.Content {
+	if len(slot.queue) != 0 || len(slot.waiting) != 2 || slot.waiting[0].msg.Content != click.Content ||
+		slot.waiting[1].msg.Content != text.Content {
 		t.Fatalf("out of order: queued=%d waiting=%v", len(slot.queue), slot.waiting)
 	}
 }
@@ -530,13 +532,15 @@ func TestRepeatedPicoInputAfterReopenDoesNotRunModel(t *testing.T) {
 }
 
 func TestSteeringEventCarriesInjectedRequestIDs(t *testing.T) {
-	al, _, _, _, cleanup := newTestAgentLoop(t)
+	al, _, messages, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
+	defer messages.Close()
 	defer al.Close()
 	received, stop := subscribeRuntimeEventsForTest(t, al, 4, runtimeevents.KindAgentSteeringInjected)
 	defer stop()
-	batch := steeringBatch{}
-	for _, id := range []string{"msg-first", "", "msg-third"} {
+	ids := []string{"msg-first", "", "msg-third"}
+	batch := make(steeringBatch, 0, len(ids))
+	for _, id := range ids {
 		input := turnInput{Entry: transcript.Entry{Message: providers.Message{Role: "user", Content: "injected"}}}
 		if id != "" {
 			input.origin = &bus.InboundContext{MessageID: id}
@@ -544,15 +548,20 @@ func TestSteeringEventCarriesInjectedRequestIDs(t *testing.T) {
 		batch = append(batch, input)
 	}
 	_, err := al.runAgentLoop(t.Context(), al.GetRegistry().GetDefaultAgent(), processOptions{
-		Dispatch:                DispatchRequest{SessionKey: "injected", InboundContext: &bus.InboundContext{MessageID: "original"}},
-		InitialSteeringMessages: batch, SkipInitialSteeringPoll: true,
+		Dispatch: DispatchRequest{
+			SessionKey:     "injected",
+			InboundContext: &bus.InboundContext{MessageID: "original"},
+		},
+		InitialSteeringMessages: batch,
+		SkipInitialSteeringPoll: true,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	event := receiveRuntimeEvent(t, received)
 	p, ok := event.Payload.(SteeringInjectedPayload)
-	if !ok || p.Count != 3 || len(p.MessageIDs) != 2 || p.MessageIDs[0] != "msg-first" || p.MessageIDs[1] != "msg-third" {
+	if !ok || p.Count != 3 || len(p.MessageIDs) != 2 || p.MessageIDs[0] != "msg-first" ||
+		p.MessageIDs[1] != "msg-third" {
 		t.Fatalf("steering event: %+v", event)
 	}
 }

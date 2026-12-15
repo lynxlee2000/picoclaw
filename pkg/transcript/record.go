@@ -60,8 +60,10 @@ func (e Entry) Record() Record {
 	if e.ID == "" {
 		e.ID = rand.Text()
 	}
-	return Record{Message: e.Message, ID: e.ID, ModelOnly: e.ModelOnly, ToolState: e.ToolState,
-		Split: e.Split && e.Role == "assistant" && strings.Contains(e.Content, MessageSplitMarker)}
+	return Record{
+		Message: e.Message, ID: e.ID, ModelOnly: e.ModelOnly, ToolState: e.ToolState,
+		Split: e.Split && e.Role == "assistant" && strings.Contains(e.Content, MessageSplitMarker),
+	}
 }
 
 func ModelRecord(msg protocoltypes.Message) Record {
@@ -107,7 +109,14 @@ func (r Record) ForTranscript(index int) (Row, bool) {
 			Attachments: m.Attachments, Media: m.Media, Usage: m.Usage,
 		}
 	}
-	return Row{Message: m, ID: r.ID, Index: index, ToolState: r.ToolState, Split: r.Split, Delivery: r.Delivery != nil}, true
+	return Row{
+		Message:   m,
+		ID:        r.ID,
+		Index:     index,
+		ToolState: r.ToolState,
+		Split:     r.Split,
+		Delivery:  r.Delivery != nil,
+	}, true
 }
 
 // OriginalRow resolves a selection against its source record. A card can

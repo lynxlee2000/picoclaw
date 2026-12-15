@@ -28,8 +28,8 @@ type GatewayConfig struct {
 }
 
 type ControlPlaneConfig struct {
-	Enabled                   bool  `json:"enabled" env:"PICOCLAW_GATEWAY_CONTROL_PLANE_ENABLED"`
-	AuthRequired              bool  `json:"auth_required" env:"PICOCLAW_GATEWAY_CONTROL_PLANE_AUTH_REQUIRED"`
+	Enabled                   bool  `json:"enabled"                                env:"PICOCLAW_GATEWAY_CONTROL_PLANE_ENABLED"`
+	AuthRequired              bool  `json:"auth_required"                          env:"PICOCLAW_GATEWAY_CONTROL_PLANE_AUTH_REQUIRED"`
 	MaxPicoConnections        int   `json:"max_pico_connections,omitempty"`
 	PicoConnectionsPerSession int   `json:"pico_connections_per_session,omitempty"`
 	PicoWriteQueueSize        int   `json:"pico_write_queue_size,omitempty"`

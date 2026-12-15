@@ -324,7 +324,7 @@ func TestReservedChildKeepsSessionModelThroughRelease(t *testing.T) {
 	if err := al.setSessionModel(base.ID, key.sessionKey, "cheap", base); err != nil {
 		t.Fatal(err)
 	}
-	var childCtx context.Context
+	var spawn func() (*toolshared.ToolResult, error)
 	var release func()
 	spawner := NewSubTurnSpawner(al)
 	override.onChat = func(ctx context.Context) {
@@ -334,7 +334,11 @@ func TestReservedChildKeepsSessionModelThroughRelease(t *testing.T) {
 			if err != nil {
 				t.Error(err)
 			}
-			childCtx = ctx
+			spawn = func() (*toolshared.ToolResult, error) {
+				return spawner.SpawnSubTurn(ctx, SubTurnConfig{
+					Goal: "child", Critical: true, Timeout: 3 * time.Second, SlotHeld: true, SlotRelease: release,
+				})
+			}
 		}
 	}
 	_, err := al.runAgentLoop(t.Context(), base, processOptions{
@@ -350,9 +354,7 @@ func TestReservedChildKeepsSessionModelThroughRelease(t *testing.T) {
 	if override.closed.Load() {
 		t.Fatal("provider retired with an outstanding reservation")
 	}
-	result, err := spawner.SpawnSubTurn(childCtx, SubTurnConfig{
-		Goal: "child", Critical: true, Timeout: 3 * time.Second, SlotHeld: true, SlotRelease: release,
-	})
+	result, err := spawn()
 	if err != nil || result == nil || result.ForLLM != "ok" || !override.closed.Load() {
 		t.Fatalf("child result=%+v err=%v provider closed=%t", result, err, override.closed.Load())
 	}

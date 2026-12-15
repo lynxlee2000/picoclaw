@@ -55,7 +55,11 @@ func (al *AgentLoop) RequestSeen(ctx context.Context, msg bus.InboundMessage) (b
 	return store.RequestSeen(ctx, allocation.SessionKey, msg.Context.UserRecordID)
 }
 
-func (al *AgentLoop) requestStore(ctx context.Context, a *AgentInstance, msg bus.InboundMessage) (session.RequestStore, error) {
+func (al *AgentLoop) requestStore(
+	ctx context.Context,
+	a *AgentInstance,
+	msg bus.InboundMessage,
+) (session.RequestStore, error) {
 	if msg.Context.UserRecordID == "" || a == nil {
 		return nil, nil
 	}
@@ -69,7 +73,12 @@ func (al *AgentLoop) requestStore(ctx context.Context, a *AgentInstance, msg bus
 
 // Only a worker that owns the session may start side effects. The socket's
 // preflight can race a second connection or a channel restart.
-func (al *AgentLoop) claimInput(ctx context.Context, key string, a *AgentInstance, msg bus.InboundMessage) (bool, error) {
+func (al *AgentLoop) claimInput(
+	ctx context.Context,
+	key string,
+	a *AgentInstance,
+	msg bus.InboundMessage,
+) (bool, error) {
 	store, err := al.requestStore(ctx, a, msg)
 	if err != nil || store == nil {
 		return err == nil, err
@@ -153,12 +162,16 @@ func (al *AgentLoop) clearSessionEphemeralState(agent *AgentInstance, key string
 	forgetSeenReads(agent, trimmed)
 	if agent.Tools != nil {
 		if tool, ok := agent.Tools.Get("todo"); ok {
-			if clearable, ok := tool.(interface{ ClearSession(agentID, sessionKey string) }); ok {
+			if clearable, ok := tool.(interface {
+				ClearSession(agentID, sessionKey string)
+			}); ok {
 				clearable.ClearSession(agent.ID, trimmed)
 			}
 		}
 		if tool, ok := agent.Tools.Get("exec"); ok {
-			if clearable, ok := tool.(interface{ ClearSession(agentID, sessionKey string) }); ok {
+			if clearable, ok := tool.(interface {
+				ClearSession(agentID, sessionKey string)
+			}); ok {
 				clearable.ClearSession(agent.ID, trimmed)
 			}
 		}

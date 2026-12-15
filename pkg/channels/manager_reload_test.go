@@ -395,7 +395,7 @@ func TestReload_FailedChannelStartIsRetriedOnNextReload(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewManager() error = %v", err)
 	}
-	if err := m.StartAll(context.Background()); err != nil {
+	if err = m.StartAll(context.Background()); err != nil {
 		t.Fatalf("StartAll() error = %v", err)
 	}
 	t.Cleanup(func() { _ = m.StopAll(context.Background()) })

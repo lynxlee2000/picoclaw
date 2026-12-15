@@ -53,7 +53,11 @@ func (c *AsyncConn) CloseWithCode(code int, reason string) {
 			defer c.conn.Close()
 			// WriteControl serializes with the data writer and bounds the wait
 			// for both the write lock and the socket.
-			_ = c.conn.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(code, reason), time.Now().Add(500*time.Millisecond))
+			_ = c.conn.WriteControl(
+				websocket.CloseMessage,
+				websocket.FormatCloseMessage(code, reason),
+				time.Now().Add(500*time.Millisecond),
+			)
 		}()
 	})
 }

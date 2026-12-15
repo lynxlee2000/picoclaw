@@ -2,6 +2,7 @@ package fileutil
 
 import (
 	"encoding/base64"
+
 	"rsc.io/qr"
 )
 

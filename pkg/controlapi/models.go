@@ -50,7 +50,11 @@ func (s *server) mountModels(mux *http.ServeMux) {
 	mux.HandleFunc("DELETE /v1/models/{index}", s.changeModel)
 	mux.HandleFunc("GET /v1/models/default-chain", func(w http.ResponseWriter, r *http.Request) {
 		if cfg := s.readConfig(w); cfg != nil {
-			respond(w, http.StatusOK, defaultChain{cfg.Agents.Defaults.GetModelName(), cfg.Agents.Defaults.ModelFallbacks})
+			respond(
+				w,
+				http.StatusOK,
+				defaultChain{cfg.Agents.Defaults.GetModelName(), cfg.Agents.Defaults.ModelFallbacks},
+			)
 		}
 	})
 	mux.HandleFunc("PUT /v1/models/default-chain", s.setDefaultChain)
@@ -117,7 +121,10 @@ func (s *server) changeModel(w http.ResponseWriter, r *http.Request) {
 				return &configError{http.StatusConflict, "model_is_default"}
 			}
 			cfg.ModelList = slices.Delete(cfg.ModelList, index, index+1)
-			cfg.Agents.Defaults.ModelFallbacks = slices.DeleteFunc(cfg.Agents.Defaults.ModelFallbacks, func(name string) bool { return name == old.ModelName })
+			cfg.Agents.Defaults.ModelFallbacks = slices.DeleteFunc(
+				cfg.Agents.Defaults.ModelFallbacks,
+				func(name string) bool { return name == old.ModelName },
+			)
 			return nil
 		}
 		if len(input.APIKeys.Values()) == 0 {
@@ -185,7 +192,13 @@ func (s *server) probeModel(w http.ResponseWriter, r *http.Request, model *confi
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		_, err = provider.Chat(ctx, []providers.Message{{Role: "user", Content: "Reply OK."}}, nil, id, map[string]any{"max_tokens": 16})
+		_, err = provider.Chat(
+			ctx,
+			[]providers.Message{{Role: "user", Content: "Reply OK."}},
+			nil,
+			id,
+			map[string]any{"max_tokens": 16},
+		)
 	}
 	result := protocol.ModelTestResult{Success: err == nil, LatencyMS: time.Since(started).Milliseconds()}
 	if err != nil {

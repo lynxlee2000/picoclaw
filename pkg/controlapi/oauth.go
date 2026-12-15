@@ -76,7 +76,10 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 		result := make([]map[string]any, 0, 3)
 		for _, name := range []string{"openai", "anthropic", "google-antigravity"} {
 			cred, err := auth.GetCredential(name)
-			result = append(result, map[string]any{"provider": name, "methods": oauthMethods[name], "connected": err == nil && cred != nil})
+			result = append(
+				result,
+				map[string]any{"provider": name, "methods": oauthMethods[name], "connected": err == nil && cred != nil},
+			)
 		}
 		respond(w, http.StatusOK, result)
 	})
@@ -95,7 +98,12 @@ func (s *server) mountOAuth(mux *http.ServeMux) {
 			return
 		}
 		if err := auth.DeleteCredential(input.Provider); err != nil {
-			s.problemDetail(w, http.StatusInternalServerError, "credential_delete_failed", "Could not remove the credential.")
+			s.problemDetail(
+				w,
+				http.StatusInternalServerError,
+				"credential_delete_failed",
+				"Could not remove the credential.",
+			)
 			return
 		}
 		_ = s.queueReload()
@@ -114,7 +122,12 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !slices.Contains(oauthMethods[input.Provider], input.Method) {
-		s.problemDetail(w, http.StatusBadRequest, "invalid_login_method", "The provider does not support this login method.")
+		s.problemDetail(
+			w,
+			http.StatusBadRequest,
+			"invalid_login_method",
+			"The provider does not support this login method.",
+		)
 		return
 	}
 	if input.Method == "token" {
@@ -122,17 +135,28 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 			s.problemDetail(w, http.StatusBadRequest, "token_required", "Provide an access token.")
 			return
 		}
-		cred := &auth.AuthCredential{AccessToken: strings.TrimSpace(input.Token), Provider: input.Provider, AuthMethod: "token"}
+		cred := &auth.AuthCredential{
+			AccessToken: strings.TrimSpace(input.Token),
+			Provider:    input.Provider,
+			AuthMethod:  "token",
+		}
 		if err := auth.SetCredential(input.Provider, cred); err != nil {
-			s.problemDetail(w, http.StatusInternalServerError, "credential_write_failed", "Could not store the credential.")
+			s.problemDetail(
+				w,
+				http.StatusInternalServerError,
+				"credential_write_failed",
+				"Could not store the credential.",
+			)
 			return
 		}
 		_ = s.queueReload()
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	flow := &externalFlow{FlowID: rand.Text(), Provider: input.Provider, Method: input.Method,
-		Status: "pending", ExpiresAt: time.Now().Add(10 * time.Minute)}
+	flow := &externalFlow{
+		FlowID: rand.Text(), Provider: input.Provider, Method: input.Method,
+		Status: "pending", ExpiresAt: time.Now().Add(10 * time.Minute),
+	}
 	cp := oauthProvider(input.Provider)
 	if input.Method == "device_code" {
 		info, err := auth.RequestDeviceCode(cp)
@@ -140,7 +164,10 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 			s.problemDetail(w, http.StatusBadGateway, "device_code_request_failed", s.oauthDetail(err))
 			return
 		}
-		flow.remoteID, flow.UserCode, flow.VerifyURL, flow.Interval = info.DeviceAuthID, info.UserCode, info.VerifyURL, max(1, info.Interval)
+		flow.remoteID, flow.UserCode, flow.VerifyURL, flow.Interval = info.DeviceAuthID, info.UserCode, info.VerifyURL, max(
+			1,
+			info.Interval,
+		)
 	} else {
 		pkce, err := auth.GeneratePKCE()
 		if err != nil {
@@ -159,7 +186,12 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 	flow.mu.Lock()
 	defer flow.mu.Unlock()
 	if !s.flows.add(flow) {
-		s.problemDetail(w, http.StatusTooManyRequests, "too_many_login_flows", "Wait for an existing login flow to expire.")
+		s.problemDetail(
+			w,
+			http.StatusTooManyRequests,
+			"too_many_login_flows",
+			"Wait for an existing login flow to expire.",
+		)
 		return
 	}
 	respond(w, http.StatusCreated, flow)
@@ -176,7 +208,8 @@ func (s *server) oauthPoll(w http.ResponseWriter, r *http.Request) {
 	if flow.Status == "pending" && time.Now().After(flow.ExpiresAt) {
 		flow.Status = "expired"
 	}
-	if r.Method == http.MethodPost && flow.Method == "device_code" && flow.Status == "pending" && !time.Now().Before(flow.nextPoll) {
+	if r.Method == http.MethodPost && flow.Method == "device_code" && flow.Status == "pending" &&
+		!time.Now().Before(flow.nextPoll) {
 		flow.nextPoll = time.Now().Add(time.Duration(flow.Interval) * time.Second)
 		cred, err := auth.PollDeviceCodeOnce(oauthProvider(flow.Provider), flow.remoteID, flow.UserCode)
 		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "pending") {
@@ -201,7 +234,8 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	flow.mu.Lock()
 	defer flow.mu.Unlock()
-	if flow.Method != "browser" || flow.Status != "pending" || time.Now().After(flow.ExpiresAt) || !equalSecret(state, flow.state) {
+	if flow.Method != "browser" || flow.Status != "pending" || time.Now().After(flow.ExpiresAt) ||
+		!equalSecret(state, flow.state) {
 		s.problemDetail(w, http.StatusBadRequest, "invalid_oauth_state", "The OAuth state is invalid or expired.")
 		return
 	}
@@ -209,7 +243,12 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		flow.Status = "error"
-		s.problemDetail(w, http.StatusBadRequest, "oauth_code_missing", "The provider did not return an authorization code.")
+		s.problemDetail(
+			w,
+			http.StatusBadRequest,
+			"oauth_code_missing",
+			"The provider did not return an authorization code.",
+		)
 		return
 	}
 	cred, err := auth.ExchangeCodeForTokens(oauthProvider(flow.Provider), code, flow.verifier, flow.redirect)

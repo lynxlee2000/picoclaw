@@ -2025,7 +2025,10 @@ func TestRejectedUploadOnlyRollsBackItsOwnAttempt(t *testing.T) {
 	audio := map[string]any{"type": "audio", "url": "data:audio/wav;base64,UklGRg=="}
 	send := func(name string) string {
 		msg := PicoMessage{Type: TypeMessageSend, ID: "msg-retry", Payload: map[string]any{
-			"attachments": []any{audio, map[string]any{"type": "image", "url": "data:image/png;base64,AQ==", "filename": name}},
+			"attachments": []any{
+				audio,
+				map[string]any{"type": "image", "url": "data:image/png;base64,AQ==", "filename": name},
+			},
 		}}
 		code, _ := c.publishRequest(pc, msg, "room")
 		return code
@@ -2045,9 +2048,9 @@ func TestRejectedUploadOnlyRollsBackItsOwnAttempt(t *testing.T) {
 		t.Fatal(code)
 	}
 	for _, dir := range []string{filepath.Join(root, "refs"), filepath.Join(root, "files"), filepath.Join(c.workspace, ".artifacts", "uploads")} {
-		entries, err := os.ReadDir(dir)
-		if err != nil || len(entries) != 1 {
-			t.Fatalf("after rollback %s has %d entries: %v", dir, len(entries), err)
+		entries, readErr := os.ReadDir(dir)
+		if readErr != nil || len(entries) != 1 {
+			t.Fatalf("after rollback %s has %d entries: %v", dir, len(entries), readErr)
 		}
 	}
 	if _, err = store.Resolve(first.Media[0]); err != nil {

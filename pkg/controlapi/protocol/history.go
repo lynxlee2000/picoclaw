@@ -92,7 +92,15 @@ func (d SessionDetail) HistoryParts(rich bool) []HistoryPart {
 		if m.Split && m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
 			segments := transcript.SplitByMarker(m.Content)
 			for index, text := range segments {
-				parts = append(parts, HistoryPart{Source: i, ID: transcript.SegmentID(id, index), Content: text, MoreSegments: index+1 < len(segments)})
+				parts = append(
+					parts,
+					HistoryPart{
+						Source:       i,
+						ID:           transcript.SegmentID(id, index),
+						Content:      text,
+						MoreSegments: index+1 < len(segments),
+					},
+				)
 			}
 		} else if m.CardID != "" || strings.TrimSpace(m.Content) != "" ||
 			rich && (len(m.Attachments) > 0 || len(m.Media) > 0) {

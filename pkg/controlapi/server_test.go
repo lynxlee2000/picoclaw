@@ -1186,7 +1186,11 @@ func TestNamedPicoInstanceUsesOneSession(t *testing.T) {
 	}
 	res := controlRequest(t, cp, "GET", "/v1/sessions?pico_chat_id=main", "", localControlHeaders(), 200)
 	var list []protocol.SessionSummary
-	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].Channel != "work" || !list[0].IsPico() {
+	if err := json.Unmarshal(
+		res.Body.Bytes(),
+		&list,
+	); err != nil || len(list) != 1 || list[0].Channel != "work" ||
+		!list[0].IsPico() {
 		t.Fatalf("named session lookup: %s", res.Body)
 	}
 	detail := controlRequest(t, cp, "GET", "/v1/sessions/"+list[0].Key, "", localControlHeaders(), 200)

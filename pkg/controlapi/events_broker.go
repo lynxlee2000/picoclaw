@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
@@ -69,11 +70,22 @@ func (f eventFilter) matches(kind string, delta bool) bool {
 	})
 }
 
-func newEventBroker(ctx context.Context, id, home string, bus events.Bus, limits config.ControlPlaneConfig) (*eventBroker, error) {
-	b := &eventBroker{id: id, epoch: rand.Text(), clients: make(map[*wsutil.AsyncConn]eventFilter), slots: make(chan struct{}, limits.MaxEventSubscribers),
+func newEventBroker(
+	ctx context.Context,
+	id, home string,
+	bus events.Bus,
+	limits config.ControlPlaneConfig,
+) (*eventBroker, error) {
+	b := &eventBroker{
+		id:        id,
+		epoch:     rand.Text(),
+		clients:   make(map[*wsutil.AsyncConn]eventFilter),
+		slots:     make(chan struct{}, limits.MaxEventSubscribers),
 		ring:      make([][]byte, limits.EventRingBufferSize),
 		feedPath:  filepath.Join(home, "state", "feed-events.jsonl"),
-		feedQueue: make(chan protocol.ControlEvent, 512), feedDone: make(chan struct{})}
+		feedQueue: make(chan protocol.ControlEvent, 512),
+		feedDone:  make(chan struct{}),
+	}
 	if err := os.MkdirAll(filepath.Dir(b.feedPath), 0o700); err != nil {
 		return nil, err
 	}
@@ -273,7 +285,12 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	readTimeout := ping + time.Duration(s.limits.WSPongTimeout)*time.Second
 	transport := wsutil.New(raw)
 	transport.SetWriteTimeout(time.Duration(s.limits.WSWriteTimeout) * time.Second)
-	conn := wsutil.NewAsync(transport, s.limits.EventSubscriberQueueSize, ping, readTimeout, b.bootstrap(last, r.URL.Query().Get("epoch"))...)
+	conn := wsutil.NewAsync(
+		transport,
+		s.limits.EventSubscriberQueueSize,
+		ping,
+		readTimeout,
+		b.bootstrap(last, r.URL.Query().Get("epoch"))...)
 	b.clients[conn] = eventFilter{includeDeltas: r.URL.Query().Get("include_deltas") == "1"}
 	b.mu.Unlock()
 	defer func() {

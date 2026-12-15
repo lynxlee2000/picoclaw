@@ -50,7 +50,11 @@ func TestDurableRequestClaims(t *testing.T) {
 	if ok, err := s.ClaimRequest(ctx, "other", id); err != nil || !ok {
 		t.Fatal("another chat inherited this receipt", err)
 	}
-	if err := s.AppendEntry(ctx, key, transcript.Entry{ID: id, Message: providers.Message{Role: "user", Content: "first"}}); err != nil {
+	if err := s.AppendEntry(
+		ctx,
+		key,
+		transcript.Entry{ID: id, Message: providers.Message{Role: "user", Content: "first"}},
+	); err != nil {
 		t.Fatal(err)
 	}
 	for i := range recentRequestLimit {
@@ -74,9 +78,9 @@ func TestDurableRequestClaims(t *testing.T) {
 	if ok, err := reopened.ClaimRequest(ctx, key, "msg-1"); err != nil || !ok {
 		t.Fatal("deleted conversation kept its receipt", err)
 	}
-	cancelled, cancel := context.WithCancel(ctx)
+	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if ok, err := s.ClaimRequest(cancelled, key, "msg-cancel"); !errors.Is(err, context.Canceled) || ok {
-		t.Fatal("cancelled request admitted", err)
+	if ok, err := s.ClaimRequest(canceled, key, "msg-cancel"); !errors.Is(err, context.Canceled) || ok {
+		t.Fatal("canceled request admitted", err)
 	}
 }
