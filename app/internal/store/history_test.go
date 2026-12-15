@@ -121,6 +121,65 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 	}
 }
 
+func TestDeletionWhileMainHistoryIsLoading(t *testing.T) {
+	// The launcher can remove a session before the first session list arrives.
+	// Block its detail response after the chat ID lookup returns a key.
+	var deleted atomic.Bool
+	started, release := make(chan struct{}), make(chan struct{})
+	main := protocol.SessionSummary{Key: "old", Channel: "pico", ChatID: MainChatID}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(protocol.GatewayInfo{GatewayID: "test"})
+	})
+	mux.HandleFunc("/v1/sessions", func(w http.ResponseWriter, r *http.Request) {
+		if !deleted.Load() && r.URL.Query().Get("pico_chat_id") != "" {
+			_ = json.NewEncoder(w).Encode([]protocol.SessionSummary{main})
+			return
+		}
+		_, _ = w.Write([]byte("[]"))
+	})
+	mux.HandleFunc("/v1/sessions/old", func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		select {
+		case <-r.Context().Done():
+			return
+		case <-release:
+		}
+		_ = json.NewEncoder(w).Encode(protocol.SessionDetail{
+			SessionSummary: main, Messages: []protocol.Message{{ID: "old", Role: "user", Content: "deleted"}},
+		})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	app := NewAppStore(t.Context(), nil, nil)
+	defer app.Close()
+	changes := make(chan struct{}, 1)
+	app.Notify = func(Change) {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}
+	gateway := await(t, app.ConnectRemote(srv.URL, "test"))
+	if err := app.OpenMainChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("main history did not load")
+	}
+	deleted.Store(true)
+	app.ApplyControlEvent(gateway.ID, protocol.ControlEvent{
+		Kind: "control.session.deleted", Payload: json.RawMessage(`{"key":"old"}`),
+	})
+	close(release)
+	snap := waitSnapshot(t, app, changes, func(s Snapshot) bool { return !s.HistoryBusy && !s.ChatLoading })
+	if len(snap.Messages) != 0 || snap.ActiveSession.Key == main.Key {
+		t.Fatalf("deleted session reopened from the pending request: %+v", snap.ActiveSession)
+	}
+}
+
 func TestRefreshDoesNotMoveSettledMessagesBehindTheLatestPage(t *testing.T) {
 	chat := &conversation{ctx: t.Context()}
 	for i := range 120 {

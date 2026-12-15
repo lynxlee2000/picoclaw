@@ -117,6 +117,21 @@ func NewAppStore(ctx context.Context, registry *Registry, local LocalConnector) 
 type Change struct{ Retired []RetiredConversation }
 type RetiredConversation struct{ Gateway, SessionKey, ChatID string }
 
+// A disconnect retires the whole gateway. A chat address is only a fallback
+// until the conversation learns its storage key.
+func (r RetiredConversation) Matches(gateway, key, chatID string) bool {
+	if gateway != r.Gateway {
+		return false
+	}
+	if r.SessionKey == "" {
+		return true
+	}
+	if key != "" {
+		return key == r.SessionKey
+	}
+	return r.ChatID != "" && chatID == r.ChatID
+}
+
 func (s *AppStore) notify() {
 	s.mu.Lock()
 	change := Change{Retired: s.retired}

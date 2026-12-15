@@ -1266,6 +1266,12 @@ func TestRetiredConversationReleasesItsDraft(t *testing.T) {
 	if f.pane.drafts[key] == nil {
 		t.Fatal("missing inactive conversation draft")
 	}
+	f.pane.Update(store.Change{Retired: []store.RetiredConversation{
+		{Gateway: "local", SessionKey: "an-older-session", ChatID: "main"},
+	}})
+	if f.pane.drafts[key] == nil {
+		t.Fatal("deleting a different session at the same address discarded the draft")
+	}
 	f.click(t, "消息")
 	f.Type("keep until disconnected")
 	f.Frame()

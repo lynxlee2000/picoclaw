@@ -148,6 +148,44 @@ func TestBackgroundApprovalStaysWithSourceChat(t *testing.T) {
 	}
 }
 
+func TestSessionDeletionDuringChatLookupAndDelivery(t *testing.T) {
+	for _, tc := range []struct {
+		name, transport, key string
+		background, removed  bool
+	}{
+		{"opening main", "pico", "", false, true},
+		{"queued before key lookup", "pico", "", true, true},
+		{"same key", "pico", "deleted", true, true},
+		{"replacement at same address", "pico", "replacement", true, false},
+		{"different channel", "slack", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			node := &gatewayState{}
+			node.ID = "gateway"
+			node.Sessions = []protocol.SessionSummary{{
+				Key: "deleted", Channel: "work", Transport: tc.transport, ChatID: "pico:main",
+			}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			chat := &conversation{gateway: node, ctx: ctx, cancel: cancel, session: protocol.SessionSummary{
+				Key: tc.key, Channel: "work", Transport: "pico", ChatID: MainChatID,
+			}}
+			var app AppStore
+			if tc.background {
+				chat.addMessage(ChatMessage{ID: "pending", delivery: deliveryPending})
+				node.sending = map[string]*conversation{MainChatID: chat}
+			} else {
+				chat.history.mode = historyInitial
+				app.chat = chat
+			}
+			app.removeSessionLocked(node, "deleted")
+			if removed := app.chat == nil && node.sending[MainChatID] == nil; removed != tc.removed || (ctx.Err() != nil) != tc.removed {
+				t.Fatalf("removed = %v, canceled = %v, want both %v", removed, ctx.Err(), tc.removed)
+			}
+		})
+	}
+}
+
 func TestSteeringEventMarksOnlyInjectedRows(t *testing.T) {
 	node := &gatewayState{ctx: t.Context()}
 	chat := &conversation{gateway: node, session: protocol.SessionSummary{Key: "room"}}

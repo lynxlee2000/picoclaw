@@ -364,6 +364,9 @@ func (s *AppStore) ForkSession(id, key string, atIndex *int, title string) <-cha
 
 func (s *AppStore) DeleteSession(id, key string) <-chan Result[struct{}] {
 	return action(func() error {
+		if key == "" {
+			return errors.New("session key is required")
+		}
 		node, err := s.gateway(id)
 		if err != nil {
 			return err
@@ -387,22 +390,33 @@ func (s *AppStore) DeleteSession(id, key string) <-chan Result[struct{}] {
 
 func (s *AppStore) removeSessionLocked(node *gatewayState, key string) {
 	retired := RetiredConversation{Gateway: node.ID, SessionKey: key}
+	previousCount := len(node.Sessions)
 	node.Sessions = slices.DeleteFunc(node.Sessions, func(item protocol.SessionSummary) bool {
 		if item.Key != key {
 			return false
 		}
-		retired.ChatID = picoChatID(item.ChatID)
+		if item.IsPico() {
+			retired.ChatID = picoChatID(item.ChatID)
+		}
 		return true
 	})
 	for id, chat := range node.sending {
-		if chat.session.Key == key || id == retired.ChatID {
+		if retired.Matches(node.ID, chat.session.Key, id) {
 			chat.close()
 			delete(node.sending, id)
 		}
 	}
-	if s.chat != nil && s.chat.gateway == node && s.chat.session.Key == key {
-		retired.ChatID = s.chat.session.ChatID
-		s.closeChatLocked()
+	if chat := s.chat; chat != nil && chat.gateway == node {
+		if retired.Matches(node.ID, chat.session.Key, chat.session.ChatID) {
+			if chat.session.IsPico() {
+				retired.ChatID = chat.session.ChatID
+			}
+			s.closeChatLocked()
+		} else if len(node.Sessions) == previousCount && chat.session.Key == "" && chat.history.request != nil {
+			// Deletion raced the first lookup, before either the list or the
+			// active chat knew the key. Resolve it again after the deletion.
+			s.requestHistoryLocked(chat, chat.history.mode)
+		}
 	}
 	s.retired = append(s.retired, retired)
 }

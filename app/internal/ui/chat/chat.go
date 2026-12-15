@@ -160,7 +160,7 @@ func (p *Pane) Update(change store.Change) {
 	p.bind(snapshot)
 	for _, gone := range change.Retired {
 		for key, entry := range p.drafts {
-			if key.gateway == gone.Gateway && (gone.SessionKey == "" || entry.sessionKey == gone.SessionKey || gone.ChatID != "" && key.chat == gone.ChatID) {
+			if gone.Matches(key.gateway, entry.sessionKey, key.chat) {
 				delete(p.drafts, key)
 			}
 		}
