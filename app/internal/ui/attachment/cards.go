@@ -7,6 +7,7 @@ import (
 	"image"
 	"time"
 
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
@@ -94,7 +95,7 @@ func ImageCard(c *ui.Context, props ImageCardProps) {
 	}
 	ui.Column(c).AlignSelf(ui.Start).Width(t.Rem(20)).Height(t.Rem(12.5)).Center().Gap(t.Space(2)).
 		Radius(t.Radius).Background(t.SurfaceHover).Border(1, t.Border).Children(func() {
-		ui.Spinner(c).Label(props.LoadLabel)
+		loading.Ring(c, loading.Options{Size: t.Rem(1.25), Color: t.TextMuted}).Label(props.LoadLabel)
 		ui.Text(c, props.LoadLabel).FontSize(t.Rem(.82)).TextColor(t.TextMuted)
 	})
 }
@@ -174,7 +175,7 @@ func AudioCard(c *ui.Context, props AudioCardProps) {
 		if props.Loading {
 			ui.Box(c).Size(size, size).Shrink(0).Radius(theme.PillRadius).
 				Background(t.SurfaceHover).Center().Children(func() {
-				ui.Spinner(c).Label(props.LoadLabel)
+				loading.Ring(c, loading.Options{Size: t.Rem(1.15), Color: t.TextMuted}).Label(props.LoadLabel)
 			})
 		} else {
 			iconName, btnLabel := "play", props.PlayLabel

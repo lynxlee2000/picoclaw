@@ -95,6 +95,7 @@ type Pane struct {
 	record                             recordFunc
 	recording                          *recording
 	speech                             *speechPanel
+	audioEvent                         *protocol.AudioModel
 	media                              mediaController
 	ui                                 conversationUI
 	store                              *store.AppStore
@@ -118,6 +119,32 @@ type Pane struct {
 	sidebarReady                       bool
 	sidebarGateway, sidebarSelected    string
 	sidebarSessions                    []protocol.SessionSummary
+	toasts                             []string
+	voiceHint                          string
+	voiceHintUntil                     time.Time
+}
+
+func (p *Pane) setVoiceHint(message string) {
+	p.voiceHint = message
+	p.voiceHintUntil = time.Time{}
+}
+
+func (p *Pane) clearVoiceHint() {
+	p.voiceHint = ""
+	p.voiceHintUntil = time.Time{}
+}
+
+func (p *Pane) notify(message string) {
+	if message != "" {
+		p.toasts = append(p.toasts, message)
+	}
+}
+
+func (p *Pane) flushToasts(c *ui.Context) {
+	for _, msg := range p.toasts {
+		c.Toast(msg)
+	}
+	p.toasts = p.toasts[:0]
 }
 
 func (p *Pane) dispatch(fn func()) {
@@ -436,8 +463,6 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	}
 	chatColumn(c, narrow).OnUnmount(p.CancelVoice).MarginTop(t.Space(2)).Gap(t.Space(2)).Children(func() {
 		switch {
-		case p.recording != nil && p.recording.problem != "":
-			ui.Text(c, p.recording.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth().Role(ui.RoleStatus)
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
 		case errors.Is(snapshot.CardError, a2ui.ErrStaleAction):
@@ -473,18 +498,19 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		if pending.Key == "" && p.ComposerSlots != nil {
 			p.slots.View(c, p.phone, p.ComposerSlots(c))
 		}
-		submitLabel := l.ComposerSend()
-		if p.recording != nil {
-			submitLabel = ""
-		}
 		var stop func(float32)
-		if snapshot.Typing {
+		if snapshot.Typing && p.recording == nil {
 			stop = func(size float32) { p.stopButton(c, l, size) }
 		}
+		var content func(float32)
+		if p.recording != nil {
+			content = func(height float32) { p.recordingWaveform(c, l, height) }
+		}
 		if input.View(c, composer.Options{
-			Label: l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: submitLabel,
-			TrailingMeta: func(size float32) { p.contextUsageRing(c, snapshot.Usage, size, l) }, TrailingAction: stop,
-			Compact: narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
+			Label: l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
+			Content:        content,
+			TrailingAction: stop,
+			Compact:        narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
 			AutoFocus: desktop, EnterSends: desktop, HasAttachments: len(input.attachments) > 0,
 			Quote: func() {
 				if input.quote != "" {
@@ -493,14 +519,19 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			},
 			Preview: func() { input.attachmentPreviews(c, l, p.openAttachment) },
 			LeadingAction: func(size float32) {
-				if p.recording != nil && p.recording.test == "" {
+				p.attachmentButton(c, l, size, !canAttach || loadingAttachments)
+			},
+			TrailingMeta: func(size float32) {
+				if p.recording != nil {
 					p.recordingControls(c, l, size)
 					return
 				}
-				p.attachmentButton(c, l, size, !canAttach || loadingAttachments)
-				if p.record != nil && connected && canAttach && !loadingAttachments && !snapshot.Typing &&
-					actionButton(c, "mic", l.ChatRecord(), size, false, false) {
-					p.beginSpeech(l, false)
+				// On small phones the expanded download needs the context meter's slot.
+				if w, _ := c.Size(); w >= t.Rem(25) || p.speech == nil || !p.speech.open || !p.speech.busy || !speechDownloading(&p.speech.status.AudioModel) {
+					p.contextUsageRing(c, snapshot.Usage, size, l)
+				}
+				if p.record != nil && connected && (p.speech != nil || canAttach && !loadingAttachments && !snapshot.Typing) {
+					p.speechButton(c, l, size)
 				}
 			},
 			OnPaste: func(svc ui.Services) bool { return canAttach && p.pasteAttachments(svc, input, l) },
@@ -508,7 +539,6 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			p.send(l)
 		}
 	})
-	p.speechDialog(c, l)
 	p.approvalDialog(c, l)
 	p.viewer.View(c, attachment.ViewerLabels{
 		Title: l.ChatPreviewTitle(), Close: l.ChatPreviewClose(), Copy: l.ChatPreviewCopy(),
@@ -518,6 +548,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		p.pairDialog(c, l)
 	}
 	p.media.flushToast(c)
+	p.flushToasts(c)
 }
 
 func (p *Pane) openAttachment(item attachment.Preview) {

@@ -20,7 +20,7 @@ PicoClaw is a cross-platform personal assistant agent. PicoBot is its native MyG
   ```sh
   go test -race -tags goolm ./...
   GOFLAGS=-tags=goolm go tool mygo vet .
-  GOFLAGS=-tags=goolm go tool mygo dev
+  CGO_ENABLED=1 GOFLAGS=-tags=goolm go tool mygo dev
   ```
 
 - For layout or input changes, exercise the affected view with MyGo's headless tester. Check desktop layout at the minimum window size and mobile layout with touch and keyboard input where applicable. See the [PicoBot README](app/README.md) for packaging and mobile prerequisites.

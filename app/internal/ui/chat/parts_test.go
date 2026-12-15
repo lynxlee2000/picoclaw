@@ -195,6 +195,128 @@ func TestQuoteSelection(t *testing.T) {
 	}
 }
 
+func TestSelectionMenuDismissesOnDeselect(t *testing.T) {
+	f := newHarness(t, 1160, 760, true)
+	f.ready(t)
+	f.click(t, "消息")
+	f.Type("用户消息文本")
+	f.click(t, "发送")
+	f.checkFrame(t, "用户消息文本")
+	f.wait(t, func() bool {
+		rows := f.pane.snapshot.Messages
+		return len(rows) == 2 && rows[1].Done
+	})
+	f.receive("message.create", "reply", map[string]any{
+		"content": "引用这里的几句话，并访问 [文档](https://example.org)。\n\n第二段正文内容。",
+		"final":   true,
+	})
+	r, ok := f.Find("引用这里的几句话，并访问 文档。")
+	if !ok {
+		t.Fatal("missing message paragraph")
+	}
+	menuOpen := func() bool {
+		_, hasCopy := f.AccessByRole(ui.RoleButton, "复制")
+		_, hasQuote := f.AccessByRole(ui.RoleButton, "引用")
+		return hasCopy || hasQuote
+	}
+	selectText := func() {
+		f.Press(r.X+1, r.Y+r.H/2)
+		f.Move(r.X+61, r.Y+r.H/2)
+		f.Release(r.X+61, r.Y+r.H/2)
+		f.Frame()
+		if !menuOpen() {
+			t.Fatal("expected selection menu to open")
+		}
+	}
+
+	// 1. Clicking empty space outside the message dismisses the menu.
+	selectText()
+	f.ClickAt(12, 12)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("clicking outside the message left the selection menu open")
+	}
+
+	// 2. Clicking the composer input dismisses the menu; re-selecting works.
+	selectText()
+	f.click(t, "消息")
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("focusing the composer left the selection menu open")
+	}
+
+	// 3. Clicking a user message (standalone Selectable text) dismisses the menu.
+	selectText()
+	userRect, ok := f.Find("用户消息文本")
+	if !ok {
+		t.Fatal("missing user message")
+	}
+	f.ClickAt(userRect.X+userRect.W/2, userRect.Y+userRect.H/2)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("clicking a user message left the selection menu open")
+	}
+
+	// 4. Clicking an interactive child inside the same Markdown body (link)
+	// dismisses the menu even when focus stays within the container.
+	selectText()
+	link, ok := f.AccessByRole(ui.RoleLink, "文档")
+	if !ok {
+		t.Fatal("missing link inside markdown")
+	}
+	f.ClickAt(link.Bounds.X+link.Bounds.W/2, link.Bounds.Y+link.Bounds.H/2)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("clicking a link inside markdown left the selection menu open")
+	}
+
+	// 5. Blurring the window dismisses the menu, and refocusing does not reopen it.
+	selectText()
+	f.SetFocused(false)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("window blur left the selection menu open")
+	}
+	f.SetFocused(true)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("window refocus reopened a dismissed selection menu")
+	}
+
+	// 6. Clicking Copy keeps the menu open; clicking outside afterwards dismisses it.
+	selectText()
+	f.click(t, "复制")
+	if !menuOpen() {
+		t.Fatal("clicking Copy closed the selection menu unexpectedly")
+	}
+	f.ClickAt(12, 12)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("clicking outside after Copy left the selection menu open")
+	}
+
+	// 7. Single-clicking inside the same paragraph deselects and dismisses the menu.
+	selectText()
+	f.ClickAt(r.X+10, r.Y+r.H/2)
+	f.Frame()
+	if menuOpen() {
+		t.Fatal("clicking inside the paragraph to deselect left the selection menu open")
+	}
+
+	// 8. Selecting another span in the same message reopens the menu cleanly.
+	r2, ok := f.Find("第二段正文内容。")
+	if !ok {
+		t.Fatal("missing second paragraph")
+	}
+	f.Press(r2.X+1, r2.Y+r2.H/2)
+	f.Move(r2.X+61, r2.Y+r2.H/2)
+	f.Release(r2.X+61, r2.Y+r2.H/2)
+	f.Frame()
+	if !menuOpen() {
+		t.Fatal("expected selection menu to open for new selection")
+	}
+}
+
 func TestMessageSlotsAndQuoteDraft(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)

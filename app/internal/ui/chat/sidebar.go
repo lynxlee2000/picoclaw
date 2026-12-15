@@ -95,15 +95,6 @@ func (p *Pane) Sidebar(c *ui.Context, palette theme.Palette, narrow bool) bool {
 			}
 		}).Gap(t.Space(.5))
 	}).Grow(1).MinHeight(0).FillWidth().Background(palette.Bg).Padding(t.Space(2), gutter)
-	settings := ui.Button(c.Key("speech-settings"), l.SpeechTitle()).AlignSelf(ui.Stretch).
-		MarginX(gutter).Disabled(!p.gateway.Available() || p.recording != nil || p.speech != nil)
-	if narrow {
-		settings.MinHeight(theme.CircleSize)
-	}
-	if settings.Clicked() {
-		p.beginSpeech(l, true)
-		return true
-	}
 	if !sidebar.Changed() {
 		return false
 	}

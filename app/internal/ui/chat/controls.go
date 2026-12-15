@@ -2,22 +2,22 @@ package chat
 
 import (
 	"context"
-	"encoding/binary"
 	"errors"
 	"fmt"
 	"time"
 
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/ui/composer"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/voice"
 	"github.com/sipeed/picoclaw/app/locales"
-	"github.com/sipeed/picoclaw/pkg/audio/wav"
 )
 
-func actionButton(c *ui.Context, icon, label string, size float32, danger, disabled bool) bool {
+func actionButtonWithTooltip(c *ui.Context, icon, label, tooltip string, size float32, danger, disabled bool) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(label).KeepFocus().Disabled(disabled).Size(size, size).Radius(size / 2).Center()
+	b := ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(tooltip).KeepFocus().Disabled(disabled).Size(size, size).Radius(size / 2).Center()
 	color := t.TextMuted
 	if !disabled && (b.Hovered() || b.Focused()) {
 		b.Background(t.SurfacePressed)
@@ -27,12 +27,23 @@ func actionButton(c *ui.Context, icon, label string, size float32, danger, disab
 		color = t.Danger
 	}
 	b.Children(func() { icons.Draw(c, icon, t.Space(5), color) })
-	return b.Clicked()
+	return b
+}
+
+func actionButton(c *ui.Context, icon, label string, size float32, danger, disabled bool) ui.Element {
+	return actionButtonWithTooltip(c, icon, label, label, size, danger, disabled)
+}
+
+func spinnerButton(c *ui.Context, label string, size float32) ui.Element {
+	t := c.Theme()
+	b := ui.ButtonBase(c.Key("voice-busy")).Label(label).Tooltip(label).KeepFocus().Disabled(true).Size(size, size).Radius(size / 2).Center()
+	b.Children(func() { loading.Wave(c, loading.Options{Size: t.Space(4.5), Color: t.TextMuted}) })
+	return b
 }
 
 func (p *Pane) stopButton(c *ui.Context, l locales.Messages, size float32) {
 	input := p.input
-	if !actionButton(c, "stop", l.ChatStop(), size, true, input.stopping) {
+	if !actionButton(c, "stop", l.ChatStop(), size, true, input.stopping).Clicked() {
 		return
 	}
 	input.stopping = true
@@ -48,7 +59,7 @@ func (p *Pane) stopButton(c *ui.Context, l locales.Messages, size float32) {
 	}()
 }
 
-type recordFunc func(context.Context, <-chan struct{}, func()) ([]byte, error)
+type recordFunc func(context.Context, <-chan struct{}, func(), func(float32)) ([]byte, error)
 
 func defaultRecorder() recordFunc {
 	if voice.Available {
@@ -58,14 +69,14 @@ func defaultRecorder() recordFunc {
 }
 
 type recording struct {
-	provider, test string
-	ctx            context.Context
-	audio          []byte
-	problem        string
-	cancel         context.CancelFunc
-	finish         chan struct{}
-	active         bool
-	started        time.Time
+	provider string
+	ctx      context.Context
+	audio    []byte
+	cancel   context.CancelFunc
+	finish   chan struct{}
+	active   bool
+	started  time.Time
+	wave     *composer.Waveform
 }
 
 // CancelRecording runs on the UI thread. Ignore late callbacks from an old
@@ -77,14 +88,11 @@ func (p *Pane) CancelRecording() {
 	}
 }
 
-func (p *Pane) startRecording(l locales.Messages, provider, test string) {
+func (p *Pane) startRecording(l locales.Messages, provider string) {
 	ctx, cancel := context.WithCancel(p.ctx)
 	finish := make(chan struct{})
-	r := &recording{ctx: ctx, cancel: cancel, finish: finish, provider: provider, test: test}
+	r := &recording{ctx: ctx, cancel: cancel, finish: finish, provider: provider, wave: composer.NewWaveform()}
 	p.recording = r
-	if test == "" {
-		p.input.setProblem("")
-	}
 	record := p.record
 	go func() {
 		data, err := record(ctx, finish, func() {
@@ -96,23 +104,12 @@ func (p *Pane) startRecording(l locales.Messages, provider, test string) {
 					}
 				}
 			})
-		})
-		micOK := test == "mic" && microphoneSignal(data)
+		}, r.wave.Push)
 		p.dispatch(func() {
 			if p.recording != r || p.ctx.Err() != nil {
 				return
 			}
 			if err == nil && len(data) > 0 {
-				if test == "mic" {
-					p.CancelRecording()
-					if p.speech != nil {
-						p.speech.result = l.SpeechMicQuiet()
-						if micOK {
-							p.speech.result = l.SpeechMicOK()
-						}
-					}
-					return
-				}
 				r.audio = data
 				p.transcribe(r, l)
 				return
@@ -122,83 +119,67 @@ func (p *Pane) startRecording(l locales.Messages, provider, test string) {
 			if errors.Is(err, voice.ErrPermission) {
 				problem = l.ChatMicDenied()
 			}
-			if test != "" {
-				if p.speech != nil {
-					p.speech.problem = problem
-				}
-			} else {
-				p.input.setProblem(problem)
-			}
+			p.notify(problem)
 		})
 	}()
 }
 
-// The microphone test never uploads the recording. Look for a signal
-// above the noise floor, independently of speech recognition.
-func microphoneSignal(recording []byte) bool {
-	pcm := wav.PCM16(recording)
-	for i := 0; i < len(pcm); i += 2 {
-		if v := int16(binary.LittleEndian.Uint16(pcm[i:])); v > 128 || v < -128 {
-			return true
-		}
-	}
-	return false
-}
-
-// Keep the recording in memory for explicit retries. A cancelled or replaced
-// recording must never insert its result into the current draft.
+// A cancelled or replaced recording must never insert its result into the
+// current draft. Failures dismiss recording and surface a brief toast.
 func (p *Pane) transcribe(r *recording, l locales.Messages) {
-	r.problem = ""
 	p.store.Transcribe(r.ctx, p.gateway, r.audio, r.provider, func(text string, problem store.SpeechProblem) {
 		if p.recording != r {
 			return
 		}
-		if problem != store.SpeechOK {
-			r.problem = speechError(l, problem, l.ChatTranscriptionFailed())
+		p.CancelRecording()
+		if problem == store.SpeechEmpty {
+			p.setVoiceHint(l.ChatNoSpeech())
 			return
 		}
-		p.CancelRecording()
-		if r.test != "" {
-			if p.speech != nil {
-				p.speech.result = text
-			}
-		} else {
-			p.input.InsertDictation(text)
+		if problem != store.SpeechOK {
+			p.notify(speechError(l, problem, l.ChatTranscriptionFailed()))
+			return
 		}
+		p.input.InsertDictation(text)
 	})
 }
 
-func (p *Pane) recordingControls(c *ui.Context, l locales.Messages, size float32) {
+func (p *Pane) recordingWaveform(c *ui.Context, l locales.Messages, height float32) {
 	r := p.recording
-	if actionButton(c, "x", l.ChatCancelRecording(), size, false, false) {
-		p.CancelRecording()
-		return
-	}
-	if r.audio != nil {
-		if r.problem != "" {
-			if ui.Button(c, l.ChatRetry()).KeepFocus().Clicked() {
-				p.transcribe(r, l)
-			}
-		} else {
-			ui.Text(c, l.ChatTranscribing()).TextColor(c.Theme().TextMuted).Role(ui.RoleStatus)
-		}
-		return
-	}
-	status := l.ChatMicStarting()
-	if r.active {
+	mode := composer.WaveformConnecting
+	label := l.ChatMicStarting()
+	switch {
+	case r.audio != nil:
+		mode = composer.WaveformProcessing
+		label = l.ChatTranscribing()
+	case r.active:
+		mode = composer.WaveformRecording
 		if r.started.IsZero() {
 			r.started = c.Now()
 		}
 		elapsed := max(0, int(c.Now().Sub(r.started)/time.Second))
-		status = l.ChatRecording(fmt.Sprintf("%02d:%02d", elapsed/60, elapsed%60))
+		label = l.ChatRecording(fmt.Sprintf("%02d:%02d", elapsed/60, elapsed%60))
 		c.After(time.Second)
 	}
-	ui.Text(c, status).TextColor(c.Theme().Danger).SingleLine().Ellipsis("…").MinWidth(0)
-	label := l.ChatFinishRecording()
-	if r.test == "mic" {
-		label = l.SpeechTestDone()
+	composer.WaveformView(c, r.wave, mode, height, label)
+}
+
+func (p *Pane) recordingControls(c *ui.Context, l locales.Messages, size float32) {
+	r := p.recording
+	if c.Shortcut(0, ui.KeyEscape) {
+		p.CancelRecording()
+		return
 	}
-	if r.active && actionButton(c, "check", label, size, false, r.finish == nil) {
+	if actionButton(c, "x", l.ChatCancelRecording(), size, false, false).Clicked() {
+		p.CancelRecording()
+		return
+	}
+	switch {
+	case r.audio != nil:
+		spinnerButton(c, l.ChatTranscribing(), size)
+	case !r.active:
+		spinnerButton(c, l.ChatMicStarting(), size)
+	case actionButton(c, "stop", l.ChatFinishRecording(), size, true, r.finish == nil).Clicked():
 		close(r.finish)
 		r.finish = nil
 	}

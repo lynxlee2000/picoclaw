@@ -81,7 +81,7 @@ func waitStatus(t *testing.T, m *Manager, status string) {
 	})
 }
 
-func TestDownloadConsentCancelResumeAndShare(t *testing.T) {
+func TestDownloadCancelDiscardsPartialAndRestarts(t *testing.T) {
 	var requests atomic.Int32
 	const prefix = 8
 	a := testArtifact()
@@ -96,12 +96,10 @@ func TestDownloadConsentCancelResumeAndShare(t *testing.T) {
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
 		case 2:
-			if got := r.Header.Get("Range"); got != "bytes=8-" {
-				t.Errorf("resume header = %s", got)
+			if got := r.Header.Get("Range"); got != "" {
+				t.Errorf("resumed a discarded download: %s", got)
 			}
-			w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", prefix, a.Size-1, a.Size))
-			w.WriteHeader(http.StatusPartialContent)
-			_, _ = io.WriteString(w, fixture[prefix:])
+			_, _ = io.WriteString(w, fixture)
 		default:
 			t.Error("duplicate download")
 		}
@@ -136,11 +134,11 @@ func TestDownloadConsentCancelResumeAndShare(t *testing.T) {
 	}
 	m.Cancel()
 	waitStatus(t, m, NotInstalled)
-	if s := m.Status(); s.DownloadedBytes != prefix || s.BytesPerSecond != 0 {
-		t.Fatalf("incorrect resume position: %+v", s)
+	if s := m.Status(); s.DownloadedBytes != 0 || s.Progress != 0 || s.BytesPerSecond != 0 {
+		t.Fatalf("progress after cancel: %+v", s)
 	}
-	if n, err := m.store.partialSize(a); err != nil || n != prefix {
-		t.Fatalf("partial lost %d %v", n, err)
+	if _, err := os.Stat(m.store.part(a)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("partial after cancel: %v", err)
 	}
 	if err := m.Download(); err != nil {
 		t.Fatal(err)
@@ -173,6 +171,48 @@ func TestDownloadConsentCancelResumeAndShare(t *testing.T) {
 	}
 	if _, err := os.Stat(m.store.path(a)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("model still installed")
+	}
+}
+
+func TestDownloadCancelKeepsVerifiedFilesAndShutdownKeepsPartials(t *testing.T) {
+	for _, explicit := range []bool{false, true} {
+		t.Run(fmt.Sprintf("cancel=%t", explicit), func(t *testing.T) {
+			m := testManager(t, func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.WriteString(w, fixture[:5])
+				w.(http.Flusher).Flush()
+				<-r.Context().Done()
+			})
+			a := testArtifact()
+			verified := a
+			verified.Filename = "detector.gguf"
+			m.store.files = []artifact{verified, a}
+			m.state.TotalBytes += verified.Size
+			if err := m.store.directories(true); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(m.store.path(verified), []byte(fixture), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := m.Download(); err != nil {
+				t.Fatal(err)
+			}
+			waitFor(t, func() bool { n, _ := m.store.partialSize(a); return n == 5 })
+			if explicit {
+				m.Cancel()
+				waitStatus(t, m, NotInstalled)
+				if s := m.Status(); s.DownloadedBytes != verified.Size || s.Progress != .5 {
+					t.Fatalf("wrong remaining progress: %+v", s)
+				}
+			} else {
+				m.Close()
+				if n, err := m.store.partialSize(a); err != nil || n != 5 {
+					t.Fatalf("lost resume point: %d %v", n, err)
+				}
+			}
+			if data, err := os.ReadFile(m.store.path(verified)); err != nil || string(data) != fixture {
+				t.Fatalf("verified file changed: %v", err)
+			}
+		})
 	}
 }
 

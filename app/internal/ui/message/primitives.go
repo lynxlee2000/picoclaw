@@ -1,6 +1,7 @@
 package message
 
 import (
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
@@ -70,7 +71,7 @@ func CompactionDivider(c *ui.Context, label string) {
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(3)).Padding(t.Space(1), 0).Role(ui.RoleStatus).Children(func() {
 		ui.Box(c).Height(1).Grow(1).Background(t.Border)
 		ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2)).Shrink(0).Children(func() {
-			ui.Spinner(c).Size(t.Rem(.9), t.Rem(.9)).AccessHidden(true)
+			loading.Ring(c, loading.Options{Size: t.Rem(.9), Color: t.TextMuted}).AccessHidden(true)
 			ui.Text(c, label).FontSize(t.Rem(.85)).TextColor(t.TextMuted)
 		})
 		ui.Box(c).Height(1).Grow(1).Background(t.Border)

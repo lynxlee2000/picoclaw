@@ -151,8 +151,7 @@ func (s *storage) transfer(
 	start := time.Now()
 	last := start
 	current := offset
-	// Publish the precise persisted offset even when the user cancels
-	// between progress ticks. A complete transfer next enters verification.
+	// Interrupted transfers can resume from the last write between progress ticks.
 	defer func() {
 		if current < a.Size {
 			report(Downloading, base+current, 0)

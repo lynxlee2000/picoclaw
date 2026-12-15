@@ -52,21 +52,19 @@ func speechProblem(err error) SpeechProblem {
 }
 
 type SpeechRequest struct {
-	Action   string
-	ModelID  string
-	Settings bool
-	Current  protocol.AudioStatus
-	Desired  protocol.AudioSettings
+	Current        protocol.AudioStatus
+	CancelDownload bool
 }
 
 type SpeechUpdate struct {
-	Status        protocol.AudioStatus
-	Problem       SpeechProblem
-	Waiting       bool
-	ReadyToRecord bool
+	Status            protocol.AudioStatus
+	Problem           SpeechProblem
+	Waiting           bool
+	CanCancelDownload bool
+	ReadyToRecord     bool
 }
 
-func SpeechTransition(status string) bool {
+func speechTransition(status string) bool {
 	switch status {
 	case "downloading", "verifying", "loading", "unloading":
 		return true
@@ -114,24 +112,14 @@ func (s *AppStore) RequestSpeech(parent context.Context, ref GatewayRef, req Spe
 func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, progress func(SpeechUpdate)) SpeechUpdate {
 	status := req.Current
 	expected := status.Provider
-	settingsChange := req.Action == "save" || req.Action == "use"
 	var err error
-	switch req.Action {
-	case "save", "use":
-		if req.Action == "use" {
-			req.Desired = status.Settings
-			req.Desired.Provider, req.Desired.Model = "local", req.ModelID
-		}
-		err = g.UpdateAudioSettings(ctx, status.Settings, req.Desired)
-	case "":
-	default:
-		_, err = g.AudioAction(ctx, req.ModelID, req.Action)
+	if req.CancelDownload {
+		_, err = g.AudioAction(ctx, status.ID, "cancel")
 	}
 
-	// Notifications are hints. Always confirm the effective provider over
-	// the authenticated API before enabling the microphone.
-	deadline := time.Now().Add(30 * time.Second)
-	requestedLoad := req.Action == "load"
+	// A tap may start or join each job once. Never restart a failed or
+	// canceled shared download until the user asks again.
+	var requestedDownload, requestedLoad bool
 	for err == nil && ctx.Err() == nil {
 		var latest protocol.AudioStatus
 		latest, err = g.AudioStatus(ctx)
@@ -139,19 +127,18 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 			break
 		}
 		status = latest
-		model := status.LocalModel()
-		applying := settingsChange && status.Settings != req.Desired
-		if applying && time.Now().After(deadline) {
-			return SpeechUpdate{Status: status, Problem: SpeechFailed}
-		}
-		if !req.Settings && expected != "" && status.Provider != expected {
+		// Never switch providers between the microphone tap and recording.
+		if expected != "" && status.Provider != expected {
 			return SpeechUpdate{Status: status, Problem: SpeechProviderChanged}
 		}
 		expected = status.Provider
-		if applying || (req.Settings || status.Provider == "local") && SpeechTransition(model.Status) {
-			progress(SpeechUpdate{Status: status, Waiting: true})
+		if status.Provider == "local" && speechTransition(status.Status) {
+			requestedDownload = requestedDownload || status.Status == "downloading"
+			requestedLoad = requestedLoad || status.Status == "loading"
+			progress(SpeechUpdate{Status: status, Waiting: true,
+				CanCancelDownload: status.CanManage && requestedDownload && !requestedLoad && !req.CancelDownload})
 			delay := 300 * time.Millisecond
-			if model.Status == "downloading" {
+			if status.Status == "downloading" {
 				delay = time.Second
 			}
 			select {
@@ -163,7 +150,7 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 		}
 		result := SpeechUpdate{Status: status}
 		switch {
-		case req.Settings || req.Action == "cancel":
+		case req.CancelDownload:
 		case status.Provider == "cloud":
 			if status.Available {
 				result.ReadyToRecord = true
@@ -172,11 +159,16 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 			}
 		case status.Provider != "local":
 			result.Problem = SpeechFailed
-		case status.Status == "unsupported" || status.Status == "failed":
+		case status.Status == "unsupported":
 		case !status.Installed:
 			if !status.CanManage {
 				result.Problem = SpeechAdminRequired
+			} else if !requestedDownload && !requestedLoad {
+				requestedDownload = true
+				_, err = g.AudioAction(ctx, status.ID, "download")
+				continue
 			}
+		case status.Status == "failed" && requestedLoad:
 		case !status.Loaded && status.CanManage:
 			if requestedLoad {
 				result.Problem = SpeechLoadFailed
@@ -184,7 +176,7 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 			}
 			requestedLoad = true
 			progress(SpeechUpdate{Status: status, Waiting: true})
-			_, err = g.AudioAction(ctx, model.ID, "load")
+			_, err = g.AudioAction(ctx, status.ID, "load")
 			continue
 		case !status.Available:
 			result.Problem = SpeechUnavailable

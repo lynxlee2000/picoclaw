@@ -9,6 +9,6 @@ import (
 
 const Available = false
 
-func Record(context.Context, <-chan struct{}, func()) ([]byte, error) {
+func Record(context.Context, <-chan struct{}, func(), func(float32)) ([]byte, error) {
 	return nil, errors.ErrUnsupported
 }

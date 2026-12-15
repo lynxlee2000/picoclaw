@@ -44,106 +44,6 @@ func (msgs Messages) Brand() string {
 	return Catalog.Format(msgs.locale, "brand", nil)
 }
 
-// SpeechTitle says "Speech recognition"
-// in the language the app shows.
-func SpeechTitle() string { return In(i18n.Locale()).SpeechTitle() }
-
-// SpeechTitle says "Speech recognition"
-// in the language of msgs.
-func (msgs Messages) SpeechTitle() string {
-	return Catalog.Format(msgs.locale, "speechTitle", nil)
-}
-
-// SpeechEnable says "Enable local dictation"
-// in the language the app shows.
-func SpeechEnable() string { return In(i18n.Locale()).SpeechEnable() }
-
-// SpeechEnable says "Enable local dictation"
-// in the language of msgs.
-func (msgs Messages) SpeechEnable() string {
-	return Catalog.Format(msgs.locale, "speechEnable", nil)
-}
-
-// SpeechLocation says "Models and local recognition run on {gateway}."
-// in the language the app shows.
-func SpeechLocation(gateway string) string { return In(i18n.Locale()).SpeechLocation(gateway) }
-
-// SpeechLocation says "Models and local recognition run on {gateway}."
-// in the language of msgs.
-func (msgs Messages) SpeechLocation(gateway string) string {
-	return Catalog.Format(msgs.locale, "speechLocation", map[string]any{"gateway": gateway})
-}
-
-// SpeechHere says "this device"
-// in the language the app shows.
-func SpeechHere() string { return In(i18n.Locale()).SpeechHere() }
-
-// SpeechHere says "this device"
-// in the language of msgs.
-func (msgs Messages) SpeechHere() string {
-	return Catalog.Format(msgs.locale, "speechHere", nil)
-}
-
-// SpeechRemote says "Gateway {address}"
-// in the language the app shows.
-func SpeechRemote(address string) string { return In(i18n.Locale()).SpeechRemote(address) }
-
-// SpeechRemote says "Gateway {address}"
-// in the language of msgs.
-func (msgs Messages) SpeechRemote(address string) string {
-	return Catalog.Format(msgs.locale, "speechRemote", map[string]any{"address": address})
-}
-
-// SpeechConfirm says "Download Qwen3-ASR 0.6B and its required files ({size}). After setup, you can dictate offline. The microphone will op…"
-// in the language the app shows.
-func SpeechConfirm(size string) string { return In(i18n.Locale()).SpeechConfirm(size) }
-
-// SpeechConfirm says "Download Qwen3-ASR 0.6B and its required files ({size}). After setup, you can dictate offline. The microphone will op…"
-// in the language of msgs.
-func (msgs Messages) SpeechConfirm(size string) string {
-	return Catalog.Format(msgs.locale, "speechConfirm", map[string]any{"size": size})
-}
-
-// SpeechInstall says "Download and enable"
-// in the language the app shows.
-func SpeechInstall() string { return In(i18n.Locale()).SpeechInstall() }
-
-// SpeechInstall says "Download and enable"
-// in the language of msgs.
-func (msgs Messages) SpeechInstall() string {
-	return Catalog.Format(msgs.locale, "speechInstall", nil)
-}
-
-// SpeechResume says "Resume download"
-// in the language the app shows.
-func SpeechResume() string { return In(i18n.Locale()).SpeechResume() }
-
-// SpeechResume says "Resume download"
-// in the language of msgs.
-func (msgs Messages) SpeechResume() string {
-	return Catalog.Format(msgs.locale, "speechResume", nil)
-}
-
-// SpeechRemaining says "About {size} left to download. The microphone will open when the model is ready."
-// in the language the app shows.
-func SpeechRemaining(size string) string { return In(i18n.Locale()).SpeechRemaining(size) }
-
-// SpeechRemaining says "About {size} left to download. The microphone will open when the model is ready."
-// in the language of msgs.
-func (msgs Messages) SpeechRemaining(size string) string {
-	return Catalog.Format(msgs.locale, "speechRemaining", map[string]any{"size": size})
-}
-
-// SpeechDownload says "Download model"
-// in the language the app shows.
-func SpeechDownload() string { return In(i18n.Locale()).SpeechDownload() }
-
-// SpeechDownload says "Download model"
-// in the language of msgs.
-func (msgs Messages) SpeechDownload() string {
-	return Catalog.Format(msgs.locale, "speechDownload", nil)
-}
-
 // SpeechCancelDownload says "Cancel download"
 // in the language the app shows.
 func SpeechCancelDownload() string { return In(i18n.Locale()).SpeechCancelDownload() }
@@ -154,21 +54,11 @@ func (msgs Messages) SpeechCancelDownload() string {
 	return Catalog.Format(msgs.locale, "speechCancelDownload", nil)
 }
 
-// SpeechCancelNote says "Stopping the download affects all devices on this Gateway. You can resume later."
-// in the language the app shows.
-func SpeechCancelNote() string { return In(i18n.Locale()).SpeechCancelNote() }
-
-// SpeechCancelNote says "Stopping the download affects all devices on this Gateway. You can resume later."
-// in the language of msgs.
-func (msgs Messages) SpeechCancelNote() string {
-	return Catalog.Format(msgs.locale, "speechCancelNote", nil)
-}
-
-// SpeechChecking says "Checking speech recognition…"
+// SpeechChecking says "Checking…"
 // in the language the app shows.
 func SpeechChecking() string { return In(i18n.Locale()).SpeechChecking() }
 
-// SpeechChecking says "Checking speech recognition…"
+// SpeechChecking says "Checking…"
 // in the language of msgs.
 func (msgs Messages) SpeechChecking() string {
 	return Catalog.Format(msgs.locale, "speechChecking", nil)
@@ -184,31 +74,31 @@ func (msgs Messages) SpeechDownloading(percent string) string {
 	return Catalog.Format(msgs.locale, "speechDownloading", map[string]any{"percent": percent})
 }
 
-// SpeechVerifying says "Verifying files…"
+// SpeechVerifying says "Verifying…"
 // in the language the app shows.
 func SpeechVerifying() string { return In(i18n.Locale()).SpeechVerifying() }
 
-// SpeechVerifying says "Verifying files…"
+// SpeechVerifying says "Verifying…"
 // in the language of msgs.
 func (msgs Messages) SpeechVerifying() string {
 	return Catalog.Format(msgs.locale, "speechVerifying", nil)
 }
 
-// SpeechLoading says "Loading speech model…"
+// SpeechLoading says "Loading…"
 // in the language the app shows.
 func SpeechLoading() string { return In(i18n.Locale()).SpeechLoading() }
 
-// SpeechLoading says "Loading speech model…"
+// SpeechLoading says "Loading…"
 // in the language of msgs.
 func (msgs Messages) SpeechLoading() string {
 	return Catalog.Format(msgs.locale, "speechLoading", nil)
 }
 
-// SpeechUnloading says "Releasing speech model…"
+// SpeechUnloading says "Unloading…"
 // in the language the app shows.
 func SpeechUnloading() string { return In(i18n.Locale()).SpeechUnloading() }
 
-// SpeechUnloading says "Releasing speech model…"
+// SpeechUnloading says "Unloading…"
 // in the language of msgs.
 func (msgs Messages) SpeechUnloading() string {
 	return Catalog.Format(msgs.locale, "speechUnloading", nil)
@@ -274,11 +164,11 @@ func (msgs Messages) SpeechPlatform() string {
 	return Catalog.Format(msgs.locale, "speechPlatform", nil)
 }
 
-// SpeechDownloadError says "Download interrupted. Check the Gateway network and retry to resume."
+// SpeechDownloadError says "Download interrupted. Tap the microphone again to resume."
 // in the language the app shows.
 func SpeechDownloadError() string { return In(i18n.Locale()).SpeechDownloadError() }
 
-// SpeechDownloadError says "Download interrupted. Check the Gateway network and retry to resume."
+// SpeechDownloadError says "Download interrupted. Tap the microphone again to resume."
 // in the language of msgs.
 func (msgs Messages) SpeechDownloadError() string {
 	return Catalog.Format(msgs.locale, "speechDownloadError", nil)
@@ -314,11 +204,11 @@ func (msgs Messages) SpeechStorage() string {
 	return Catalog.Format(msgs.locale, "speechStorage", nil)
 }
 
-// SpeechLoadError says "Could not load the model. Retry or choose CPU in Speech recognition."
+// SpeechLoadError says "Could not load the speech model. Try again."
 // in the language the app shows.
 func SpeechLoadError() string { return In(i18n.Locale()).SpeechLoadError() }
 
-// SpeechLoadError says "Could not load the model. Retry or choose CPU in Speech recognition."
+// SpeechLoadError says "Could not load the speech model. Try again."
 // in the language of msgs.
 func (msgs Messages) SpeechLoadError() string {
 	return Catalog.Format(msgs.locale, "speechLoadError", nil)
@@ -334,294 +224,14 @@ func (msgs Messages) SpeechError() string {
 	return Catalog.Format(msgs.locale, "speechError", nil)
 }
 
-// SpeechChanged says "Speech provider changed. Discard and record again to use the new provider."
+// SpeechChanged says "Speech provider changed. Record again to use the new provider."
 // in the language the app shows.
 func SpeechChanged() string { return In(i18n.Locale()).SpeechChanged() }
 
-// SpeechChanged says "Speech provider changed. Discard and record again to use the new provider."
+// SpeechChanged says "Speech provider changed. Record again to use the new provider."
 // in the language of msgs.
 func (msgs Messages) SpeechChanged() string {
 	return Catalog.Format(msgs.locale, "speechChanged", nil)
-}
-
-// SpeechProvider says "Recognition method"
-// in the language the app shows.
-func SpeechProvider() string { return In(i18n.Locale()).SpeechProvider() }
-
-// SpeechProvider says "Recognition method"
-// in the language of msgs.
-func (msgs Messages) SpeechProvider() string {
-	return Catalog.Format(msgs.locale, "speechProvider", nil)
-}
-
-// SpeechAuto says "Auto"
-// in the language the app shows.
-func SpeechAuto() string { return In(i18n.Locale()).SpeechAuto() }
-
-// SpeechAuto says "Auto"
-// in the language of msgs.
-func (msgs Messages) SpeechAuto() string {
-	return Catalog.Format(msgs.locale, "speechAuto", nil)
-}
-
-// SpeechLocal says "Local"
-// in the language the app shows.
-func SpeechLocal() string { return In(i18n.Locale()).SpeechLocal() }
-
-// SpeechLocal says "Local"
-// in the language of msgs.
-func (msgs Messages) SpeechLocal() string {
-	return Catalog.Format(msgs.locale, "speechLocal", nil)
-}
-
-// SpeechCloud says "Cloud"
-// in the language the app shows.
-func SpeechCloud() string { return In(i18n.Locale()).SpeechCloud() }
-
-// SpeechCloud says "Cloud"
-// in the language of msgs.
-func (msgs Messages) SpeechCloud() string {
-	return Catalog.Format(msgs.locale, "speechCloud", nil)
-}
-
-// SpeechActive says "In use · {name}"
-// in the language the app shows.
-func SpeechActive(name string) string { return In(i18n.Locale()).SpeechActive(name) }
-
-// SpeechActive says "In use · {name}"
-// in the language of msgs.
-func (msgs Messages) SpeechActive(name string) string {
-	return Catalog.Format(msgs.locale, "speechActive", map[string]any{"name": name})
-}
-
-// SpeechCloudNote says "Cloud recognition sends recordings to the Gateway’s configured provider."
-// in the language the app shows.
-func SpeechCloudNote() string { return In(i18n.Locale()).SpeechCloudNote() }
-
-// SpeechCloudNote says "Cloud recognition sends recordings to the Gateway’s configured provider."
-// in the language of msgs.
-func (msgs Messages) SpeechCloudNote() string {
-	return Catalog.Format(msgs.locale, "speechCloudNote", nil)
-}
-
-// SpeechAutoNote says "Auto uses configured cloud recognition first. Otherwise, it runs locally on the Gateway."
-// in the language the app shows.
-func SpeechAutoNote() string { return In(i18n.Locale()).SpeechAutoNote() }
-
-// SpeechAutoNote says "Auto uses configured cloud recognition first. Otherwise, it runs locally on the Gateway."
-// in the language of msgs.
-func (msgs Messages) SpeechAutoNote() string {
-	return Catalog.Format(msgs.locale, "speechAutoNote", nil)
-}
-
-// SpeechDevice says "Processing device"
-// in the language the app shows.
-func SpeechDevice() string { return In(i18n.Locale()).SpeechDevice() }
-
-// SpeechDevice says "Processing device"
-// in the language of msgs.
-func (msgs Messages) SpeechDevice() string {
-	return Catalog.Format(msgs.locale, "speechDevice", nil)
-}
-
-// SpeechVAD says "Detect silence"
-// in the language the app shows.
-func SpeechVAD() string { return In(i18n.Locale()).SpeechVAD() }
-
-// SpeechVAD says "Detect silence"
-// in the language of msgs.
-func (msgs Messages) SpeechVAD() string {
-	return Catalog.Format(msgs.locale, "speechVAD", nil)
-}
-
-// SpeechIdle says "Release when idle"
-// in the language the app shows.
-func SpeechIdle() string { return In(i18n.Locale()).SpeechIdle() }
-
-// SpeechIdle says "Release when idle"
-// in the language of msgs.
-func (msgs Messages) SpeechIdle() string {
-	return Catalog.Format(msgs.locale, "speechIdle", nil)
-}
-
-// SpeechMinutes says "{value} min"
-// in the language the app shows.
-func SpeechMinutes(value string) string { return In(i18n.Locale()).SpeechMinutes(value) }
-
-// SpeechMinutes says "{value} min"
-// in the language of msgs.
-func (msgs Messages) SpeechMinutes(value string) string {
-	return Catalog.Format(msgs.locale, "speechMinutes", map[string]any{"value": value})
-}
-
-// SpeechSeconds says "{value} s"
-// in the language the app shows.
-func SpeechSeconds(value string) string { return In(i18n.Locale()).SpeechSeconds(value) }
-
-// SpeechSeconds says "{value} s"
-// in the language of msgs.
-func (msgs Messages) SpeechSeconds(value string) string {
-	return Catalog.Format(msgs.locale, "speechSeconds", map[string]any{"value": value})
-}
-
-// SpeechUse says "Use model"
-// in the language the app shows.
-func SpeechUse() string { return In(i18n.Locale()).SpeechUse() }
-
-// SpeechUse says "Use model"
-// in the language of msgs.
-func (msgs Messages) SpeechUse() string {
-	return Catalog.Format(msgs.locale, "speechUse", nil)
-}
-
-// SpeechLoad says "Load"
-// in the language the app shows.
-func SpeechLoad() string { return In(i18n.Locale()).SpeechLoad() }
-
-// SpeechLoad says "Load"
-// in the language of msgs.
-func (msgs Messages) SpeechLoad() string {
-	return Catalog.Format(msgs.locale, "speechLoad", nil)
-}
-
-// SpeechUnload says "Unload"
-// in the language the app shows.
-func SpeechUnload() string { return In(i18n.Locale()).SpeechUnload() }
-
-// SpeechUnload says "Unload"
-// in the language of msgs.
-func (msgs Messages) SpeechUnload() string {
-	return Catalog.Format(msgs.locale, "speechUnload", nil)
-}
-
-// SpeechDelete says "Delete"
-// in the language the app shows.
-func SpeechDelete() string { return In(i18n.Locale()).SpeechDelete() }
-
-// SpeechDelete says "Delete"
-// in the language of msgs.
-func (msgs Messages) SpeechDelete() string {
-	return Catalog.Format(msgs.locale, "speechDelete", nil)
-}
-
-// SpeechDeleteTitle says "Delete local speech model?"
-// in the language the app shows.
-func SpeechDeleteTitle() string { return In(i18n.Locale()).SpeechDeleteTitle() }
-
-// SpeechDeleteTitle says "Delete local speech model?"
-// in the language of msgs.
-func (msgs Messages) SpeechDeleteTitle() string {
-	return Catalog.Format(msgs.locale, "speechDeleteTitle", nil)
-}
-
-// SpeechDeleteNote says "All devices on this Gateway will need the model downloaded again for local recognition."
-// in the language the app shows.
-func SpeechDeleteNote() string { return In(i18n.Locale()).SpeechDeleteNote() }
-
-// SpeechDeleteNote says "All devices on this Gateway will need the model downloaded again for local recognition."
-// in the language of msgs.
-func (msgs Messages) SpeechDeleteNote() string {
-	return Catalog.Format(msgs.locale, "speechDeleteNote", nil)
-}
-
-// SpeechSave says "Save changes"
-// in the language the app shows.
-func SpeechSave() string { return In(i18n.Locale()).SpeechSave() }
-
-// SpeechSave says "Save changes"
-// in the language of msgs.
-func (msgs Messages) SpeechSave() string {
-	return Catalog.Format(msgs.locale, "speechSave", nil)
-}
-
-// SpeechSaved says "Speech settings saved."
-// in the language the app shows.
-func SpeechSaved() string { return In(i18n.Locale()).SpeechSaved() }
-
-// SpeechSaved says "Speech settings saved."
-// in the language of msgs.
-func (msgs Messages) SpeechSaved() string {
-	return Catalog.Format(msgs.locale, "speechSaved", nil)
-}
-
-// SpeechSaving says "Applying settings…"
-// in the language the app shows.
-func SpeechSaving() string { return In(i18n.Locale()).SpeechSaving() }
-
-// SpeechSaving says "Applying settings…"
-// in the language of msgs.
-func (msgs Messages) SpeechSaving() string {
-	return Catalog.Format(msgs.locale, "speechSaving", nil)
-}
-
-// SpeechClose says "Close"
-// in the language the app shows.
-func SpeechClose() string { return In(i18n.Locale()).SpeechClose() }
-
-// SpeechClose says "Close"
-// in the language of msgs.
-func (msgs Messages) SpeechClose() string {
-	return Catalog.Format(msgs.locale, "speechClose", nil)
-}
-
-// SpeechTestMic says "Test microphone"
-// in the language the app shows.
-func SpeechTestMic() string { return In(i18n.Locale()).SpeechTestMic() }
-
-// SpeechTestMic says "Test microphone"
-// in the language of msgs.
-func (msgs Messages) SpeechTestMic() string {
-	return Catalog.Format(msgs.locale, "speechTestMic", nil)
-}
-
-// SpeechTestASR says "Test recognition"
-// in the language the app shows.
-func SpeechTestASR() string { return In(i18n.Locale()).SpeechTestASR() }
-
-// SpeechTestASR says "Test recognition"
-// in the language of msgs.
-func (msgs Messages) SpeechTestASR() string {
-	return Catalog.Format(msgs.locale, "speechTestASR", nil)
-}
-
-// SpeechTestDone says "Finish test"
-// in the language the app shows.
-func SpeechTestDone() string { return In(i18n.Locale()).SpeechTestDone() }
-
-// SpeechTestDone says "Finish test"
-// in the language of msgs.
-func (msgs Messages) SpeechTestDone() string {
-	return Catalog.Format(msgs.locale, "speechTestDone", nil)
-}
-
-// SpeechMicOK says "Microphone input detected."
-// in the language the app shows.
-func SpeechMicOK() string { return In(i18n.Locale()).SpeechMicOK() }
-
-// SpeechMicOK says "Microphone input detected."
-// in the language of msgs.
-func (msgs Messages) SpeechMicOK() string {
-	return Catalog.Format(msgs.locale, "speechMicOK", nil)
-}
-
-// SpeechMicQuiet says "No microphone input detected."
-// in the language the app shows.
-func SpeechMicQuiet() string { return In(i18n.Locale()).SpeechMicQuiet() }
-
-// SpeechMicQuiet says "No microphone input detected."
-// in the language of msgs.
-func (msgs Messages) SpeechMicQuiet() string {
-	return Catalog.Format(msgs.locale, "speechMicQuiet", nil)
-}
-
-// SpeechTestPrivacy says "Microphone tests stay on this device. Recognition tests use the current provider and never send a chat message."
-// in the language the app shows.
-func SpeechTestPrivacy() string { return In(i18n.Locale()).SpeechTestPrivacy() }
-
-// SpeechTestPrivacy says "Microphone tests stay on this device. Recognition tests use the current provider and never send a chat message."
-// in the language of msgs.
-func (msgs Messages) SpeechTestPrivacy() string {
-	return Catalog.Format(msgs.locale, "speechTestPrivacy", nil)
 }
 
 // SpeechBusy says "The model is in use. Try again in a moment."
@@ -632,16 +242,6 @@ func SpeechBusy() string { return In(i18n.Locale()).SpeechBusy() }
 // in the language of msgs.
 func (msgs Messages) SpeechBusy() string {
 	return Catalog.Format(msgs.locale, "speechBusy", nil)
-}
-
-// SpeechMicUnavailable says "Microphone access is unavailable in this build."
-// in the language the app shows.
-func SpeechMicUnavailable() string { return In(i18n.Locale()).SpeechMicUnavailable() }
-
-// SpeechMicUnavailable says "Microphone access is unavailable in this build."
-// in the language of msgs.
-func (msgs Messages) SpeechMicUnavailable() string {
-	return Catalog.Format(msgs.locale, "speechMicUnavailable", nil)
 }
 
 // Chat says "Chat"
@@ -754,31 +354,31 @@ func (msgs Messages) ChatTranscribing() string {
 	return Catalog.Format(msgs.locale, "chatTranscribing", nil)
 }
 
-// ChatTranscriptionFailed says "Transcription failed. Retry or discard the recording."
+// ChatTranscriptionFailed says "Transcription failed. Try again."
 // in the language the app shows.
 func ChatTranscriptionFailed() string { return In(i18n.Locale()).ChatTranscriptionFailed() }
 
-// ChatTranscriptionFailed says "Transcription failed. Retry or discard the recording."
+// ChatTranscriptionFailed says "Transcription failed. Try again."
 // in the language of msgs.
 func (msgs Messages) ChatTranscriptionFailed() string {
 	return Catalog.Format(msgs.locale, "chatTranscriptionFailed", nil)
 }
 
-// ChatASRUnavailable says "Configure a speech recognition model on the Gateway, then retry."
+// ChatASRUnavailable says "Dictation is temporarily unavailable on the Gateway. Try again later."
 // in the language the app shows.
 func ChatASRUnavailable() string { return In(i18n.Locale()).ChatASRUnavailable() }
 
-// ChatASRUnavailable says "Configure a speech recognition model on the Gateway, then retry."
+// ChatASRUnavailable says "Dictation is temporarily unavailable on the Gateway. Try again later."
 // in the language of msgs.
 func (msgs Messages) ChatASRUnavailable() string {
 	return Catalog.Format(msgs.locale, "chatASRUnavailable", nil)
 }
 
-// ChatNoSpeech says "No speech detected. Discard this recording to record again."
+// ChatNoSpeech says "No speech detected."
 // in the language the app shows.
 func ChatNoSpeech() string { return In(i18n.Locale()).ChatNoSpeech() }
 
-// ChatNoSpeech says "No speech detected. Discard this recording to record again."
+// ChatNoSpeech says "No speech detected."
 // in the language of msgs.
 func (msgs Messages) ChatNoSpeech() string {
 	return Catalog.Format(msgs.locale, "chatNoSpeech", nil)

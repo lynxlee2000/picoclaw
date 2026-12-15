@@ -4,6 +4,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -79,7 +80,7 @@ func TestDictationTouch(t *testing.T) {
 	f.Key(0, ui.KeyEnter)
 	f.ready(t)
 	enableDictation(f)
-	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func()) ([]byte, error) {
+	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func(), _ func(float32)) ([]byte, error) {
 		started()
 		select {
 		case <-ctx.Done():
@@ -94,9 +95,14 @@ func TestDictationTouch(t *testing.T) {
 		if err != nil || !wav.Valid(data) || r.Header.Get("Content-Type") != "audio/wav" || r.Header.Get("Authorization") != "Bearer test-device" {
 			t.Error("bad transcription request")
 		}
-		if attempts.Add(1) == 1 {
+		switch attempts.Add(1) {
+		case 1:
 			w.WriteHeader(503)
 			_, _ = w.Write([]byte(`{"error":"asr_unavailable"}`))
+			return
+		case 2:
+			w.WriteHeader(422)
+			_, _ = w.Write([]byte(`{"error":"no_speech"}`))
 			return
 		}
 		_, _ = w.Write([]byte(`{"text":" 语音 "}`))
@@ -128,13 +134,34 @@ func TestDictationTouch(t *testing.T) {
 		t.Fatal("discarded recording uploaded")
 	}
 	tap("转成文字")
-	f.wait(t, func() bool { return f.HasText("Gateway 未配置语音识别模型，请配置后重试。") })
-	tap("重试")
+	f.wait(t, func() bool { return f.pane.recording == nil && f.HasText("Gateway 语音识别暂时不可用，请稍后重试。") })
+	if slices.Contains(f.Texts(), "重试") || f.pane.input.Draft().String() != "已有" {
+		t.Fatalf("failed transcription should exit cleanly with toast only: texts=%q draft=%q", f.Texts(), f.pane.input.Draft())
+	}
+	start()
+	tap("转成文字")
+	f.wait(t, func() bool { return f.pane.recording == nil && f.HasText("未识别到语音") })
+	if slices.Contains(f.Texts(), "重试") || f.pane.input.Draft().String() != "已有" {
+		t.Fatalf("no_speech should exit cleanly with anchored hint only: texts=%q draft=%q", f.Texts(), f.pane.input.Draft())
+	}
+	f.Advance(220 * time.Millisecond)
+	mic, micOK := f.Find("录制语音")
+	hint, hintOK := f.Find("未识别到语音")
+	if !micOK || !hintOK || hint.Y+hint.H > mic.Y || mic.Y-(hint.Y+hint.H) > 24 {
+		t.Fatalf("no_speech hint %+v should sit just above mic %+v", hint, mic)
+	}
+	f.snapshot(t, "voice-no-speech-hint")
+	f.Advance(3 * time.Second)
+	if f.HasText("未识别到语音") {
+		t.Fatalf("no_speech hint did not auto-dismiss: %q", f.Texts())
+	}
+	start()
+	tap("转成文字")
 	f.wait(t, func() bool { return f.pane.input.Draft().String() == "已有语音" })
 	start()
 	tap("转成文字")
 	f.wait(t, func() bool { return f.pane.input.Draft().String() == "已有语音语音" })
-	if len(f.sent) > 0 || len(f.pane.input.attachments) > 0 || attempts.Load() != 3 {
+	if len(f.sent) > 0 || len(f.pane.input.attachments) > 0 || attempts.Load() != 4 {
 		t.Fatal("unexpected message or audio attachment")
 	}
 	f.click(t, "消息")
@@ -148,12 +175,12 @@ func TestRecordingDeniedAndCancelledOnSwitch(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	enableDictation(f)
-	f.pane.record = func(context.Context, <-chan struct{}, func()) ([]byte, error) { return nil, voice.ErrPermission }
+	f.pane.record = func(context.Context, <-chan struct{}, func(), func(float32)) ([]byte, error) { return nil, voice.ErrPermission }
 	f.Frame()
 	f.click(t, "录制语音")
 	f.wait(t, func() bool { return f.HasText("请在系统设置中允许访问麦克风。") })
 	cancelled := make(chan struct{})
-	f.pane.record = func(ctx context.Context, _ <-chan struct{}, started func()) ([]byte, error) {
+	f.pane.record = func(ctx context.Context, _ <-chan struct{}, started func(), _ func(float32)) ([]byte, error) {
 		started()
 		<-ctx.Done()
 		close(cancelled)
@@ -183,7 +210,7 @@ func TestCancelInFlightDictation(t *testing.T) {
 	f.click(t, "消息")
 	f.Type("保留")
 	f.Key(0, ui.KeyLeft)
-	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func()) ([]byte, error) {
+	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func(), _ func(float32)) ([]byte, error) {
 		started()
 		select {
 		case <-ctx.Done():
@@ -216,6 +243,10 @@ func TestCancelInFlightDictation(t *testing.T) {
 	}
 	start()
 	f.wait(t, func() bool { return f.HasText("正在转写…") })
+	if busy, ok := f.AccessByRole(ui.RoleButton, "正在转写…"); !ok || busy.Bounds.W <= 0 {
+		t.Fatalf("expected transcribing spinner button in place of stop: %+v ok=%v", busy, ok)
+	}
+	f.snapshot(t, "voice-transcribing-dark")
 	select {
 	case <-received:
 	case <-time.After(3 * time.Second):
@@ -238,7 +269,7 @@ func TestRecordingTimerUsesVirtualClock(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	enableDictation(f)
-	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func()) ([]byte, error) {
+	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func(), _ func(float32)) ([]byte, error) {
 		started()
 		select {
 		case <-ctx.Done():
@@ -265,4 +296,91 @@ func TestRecordingTimerUsesVirtualClock(t *testing.T) {
 	}
 
 	f.click(t, "取消录音")
+}
+
+func TestRecordingWaveformLayoutAndEscape(t *testing.T) {
+	f := newHarness(t, 760, 530, true)
+	f.SetDark(true)
+	f.ready(t)
+	enableDictation(f)
+	f.click(t, "消息")
+	f.Type("草稿保留")
+
+	mic, ok := f.Find("录制语音")
+	send, sendOK := f.Find("发送")
+	attach, attachOK := f.Find("添加附件")
+	if !ok || !sendOK || !attachOK {
+		t.Fatalf("missing idle composer controls: mic=%v send=%v attach=%v", ok, sendOK, attachOK)
+	}
+
+	f.pane.record = func(ctx context.Context, finish <-chan struct{}, started func(), onLevel func(float32)) ([]byte, error) {
+		started()
+		// Emit a speech-like burst followed by a quiet tail so the waveform snapshot
+		// shows both baseline dots and active vertical bars.
+		pattern := []float32{
+			0, 0, 0, 0, 0.04, 0.08, 0.14, 0.06, 0.12, 0.16,
+			0.72, 0.92, 0.88, 0.95, 0.85, 0.90, 0.94, 0.86, 0.92, 0.89,
+			0.95, 0.87, 0.91, 0.84, 0.88, 0.78, 0.65, 0.72, 0.80, 0.74,
+			0.66, 0.62, 0.58, 0.50, 0.44, 0.36, 0.52, 0.68, 0.76, 0.70,
+			0.60, 0.48, 0.55, 0.62, 0.50, 0.42, 0.34, 0.28, 0.22, 0.16,
+			0.12, 0.08, 0.05, 0.03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+		}
+		for _, v := range pattern {
+			onLevel(v)
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-finish:
+			return wav.Encode([]byte{1, 2}), nil
+		}
+	}
+
+	f.click(t, "录制语音")
+	f.wait(t, func() bool { return f.pane.recording != nil && f.pane.recording.active })
+	f.Frame()
+
+	stop, stopOK := f.Find("转成文字")
+	cancel, cancelOK := f.Find("取消录音")
+	sendRec, sendRecOK := f.Find("发送")
+	attachRec, attachRecOK := f.Find("添加附件")
+	if !stopOK || !cancelOK || !sendRecOK || !attachRecOK {
+		t.Fatalf("missing recording controls: stop=%v cancel=%v send=%v attach=%v texts=%q", stopOK, cancelOK, sendRecOK, attachRecOK, f.Texts())
+	}
+	if stop != mic {
+		t.Fatalf("stop button %+v shifted from microphone slot %+v", stop, mic)
+	}
+	if sendRec != send || attachRec != attach {
+		t.Fatalf("composer buttons shifted during recording: attach=%+v->%+v send=%+v->%+v", attach, attachRec, send, sendRec)
+	}
+	if cancel.X+cancel.W > stop.X || cancel.X < attachRec.X+attachRec.W {
+		t.Fatalf("cancel %+v overlaps attach %+v or stop %+v", cancel, attachRec, stop)
+	}
+	f.snapshot(t, "voice-recording-dark")
+
+	f.SetDark(false)
+	f.Frame()
+	f.snapshot(t, "voice-recording-light")
+
+	// Narrow mobile layout must keep all controls unclipped.
+	f.SetDark(true)
+	f.SetSize(320, 640)
+	f.Frame()
+	stopNarrow, ok1 := f.Find("转成文字")
+	cancelNarrow, ok2 := f.Find("取消录音")
+	sendNarrow, ok3 := f.Find("发送")
+	if !ok1 || !ok2 || !ok3 || cancelNarrow.X+cancelNarrow.W > stopNarrow.X || stopNarrow.X+stopNarrow.W > sendNarrow.X || sendNarrow.X+sendNarrow.W > 320 {
+		t.Fatalf("narrow recording controls overlap: cancel=%+v stop=%+v send=%+v", cancelNarrow, stopNarrow, sendNarrow)
+	}
+	f.snapshot(t, "voice-recording-narrow")
+
+	// Escape discards recording and restores the draft cleanly.
+	f.Key(0, ui.KeyEscape)
+	f.Frame()
+	if f.pane.recording != nil {
+		t.Fatal("escape did not cancel recording")
+	}
+	if got := f.pane.input.Draft().String(); got != "草稿保留" {
+		t.Fatalf("draft = %q", got)
+	}
 }

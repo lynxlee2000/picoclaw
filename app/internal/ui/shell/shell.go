@@ -95,6 +95,7 @@ func View(c *ui.Context, s *State, slots Slots) {
 		} else {
 			desktopView(c, p, s, slots)
 		}
+		toastViewport(c, p, s, narrow)
 	})
 }
 

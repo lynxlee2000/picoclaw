@@ -10,6 +10,14 @@ import (
 	"github.com/sipeed/picoclaw/app/locales"
 )
 
+func mobileDockHeight(t *ui.Theme) float32 {
+	return theme.CircleSize + t.Space(7)
+}
+
+func mobileDockVisible(t *ui.Theme, s *State, contentHeight float32) bool {
+	return s.Tab != store.TabChat || contentHeight >= t.Rem(30)+mobileDockHeight(t)
+}
+
 func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 	t, l := c.Theme(), locales.In(c.Locale())
 	// Keep navigation available on tall tablets and with hardware keyboards.
@@ -17,15 +25,13 @@ func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 	_, height := c.Size()
 	top, _, bottom, _ := c.SafeArea()
 	contentHeight := height - top - bottom
-	minChatHeight := t.Rem(30)
-	dockHeight := theme.CircleSize + t.Space(7)
 	ui.Column(c).Fill().Children(func() {
 		ui.Box(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			if slots.Content != nil {
 				slots.Content(c, p, true)
 			}
 		})
-		if s.Tab != store.TabChat || contentHeight >= minChatHeight+dockHeight {
+		if mobileDockVisible(t, s, contentHeight) {
 			ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(1.5), t.Space(3), t.Space(3)).Children(func() {
 				mobileDock(c, p, s)
 			})

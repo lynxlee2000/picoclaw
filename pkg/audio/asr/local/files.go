@@ -232,6 +232,22 @@ func (s *storage) partialSize(a artifact) (int64, error) {
 	return info.Size(), nil
 }
 
+func (s *storage) discardPartials() error {
+	if err := s.directories(false); err != nil {
+		return err
+	}
+	for _, a := range s.files {
+		path := s.part(a)
+		if _, err := fileInfo(path); err != nil {
+			return err
+		}
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *storage) remove() error {
 	if err := s.directories(false); err != nil {
 		return err

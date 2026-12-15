@@ -140,26 +140,24 @@ func TestLiveLocalDictation(t *testing.T) {
 	before := len(pane.snapshot.Messages)
 	f.click(t, "消息")
 	f.Type("笔记")
-	f.click(t, "录制语音")
 	if !offline {
-		f.wait(t, func() bool { return f.HasText("下载并启用") })
-		f.snapshot(t, "live-install")
 		if _, err = os.Stat(filepath.Join(home, "speech")); !errors.Is(err, os.ErrNotExist) || starts.Load() != 0 {
-			t.Fatal("work before consent")
+			t.Fatal("work before microphone tap")
 		}
-		f.click(t, "下载并启用")
 	}
+	f.click(t, "录制语音")
 	start := time.Now()
 	last, percent := "", -1
 	for !f.HasText("转成文字") {
 		f.Frame()
 		if s := pane.speech; s != nil {
-			if s.problem != "" || s.model.Status == "failed" || offline && s.model.Status == "downloading" {
-				t.Fatalf("preflight: %q %+v", s.problem, s.model)
+			m := s.status.AudioModel
+			if m.Status == "failed" || offline && m.Status == "downloading" {
+				t.Fatalf("preflight: %+v", m)
 			}
-			if last != s.model.Status || int(10*s.model.Progress) > percent {
-				last, percent = s.model.Status, int(10*s.model.Progress)
-				t.Logf("%v %s %d / %d bytes %.2f MiB/s", time.Since(start), last, s.model.DownloadedBytes, s.model.TotalBytes, float64(s.model.BytesPerSecond)/1048576)
+			if last != m.Status || int(10*m.Progress) > percent {
+				last, percent = m.Status, int(10*m.Progress)
+				t.Logf("%v %s %d / %d bytes %.2f MiB/s", time.Since(start), last, m.DownloadedBytes, m.TotalBytes, float64(m.BytesPerSecond)/1048576)
 				if percent == 5 {
 					f.snapshot(t, "live-progress")
 				}
@@ -184,8 +182,8 @@ func TestLiveLocalDictation(t *testing.T) {
 	f.click(t, "转成文字")
 	for pane.recording != nil && time.Since(t0) < 2*time.Minute {
 		f.Frame()
-		if r := pane.recording; r != nil && r.problem != "" {
-			t.Fatal(r.problem)
+		if len(pane.toasts) > 0 {
+			t.Fatal(pane.toasts)
 		}
 		if pane.recording != nil {
 			select {

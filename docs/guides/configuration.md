@@ -887,7 +887,7 @@ With `low_power` enabled, the heartbeat interval defaults to 120 minutes (or the
 
 ### PicoBot dictation
 
-With no speech provider configured, tap the microphone and approve the download on the connected Gateway. Qwen3-ASR 0.6B Q8_0 uses 811 MiB and Silero VAD adds about 1.2 MiB. A standalone Gateway also downloads its platform's transcribe.cpp runtime. Only an administrator can initiate the installation. Once installed, local dictation works without internet access or an API key. A phone still needs a connection to its paired Gateway.
+When no speech provider is configured, tapping the microphone next to **Send** automatically downloads the default model on the connected Gateway. Qwen3-ASR 0.6B Q8_0 uses 811 MiB and Silero VAD adds about 1.2 MiB. A standalone Gateway also downloads its platform's transcribe.cpp runtime. Only an administrator can initiate the installation. Once installed, local dictation works without internet access or an API key. A phone still needs a connection to its paired Gateway.
 
 ```json
 {
@@ -907,7 +907,7 @@ With no speech provider configured, tap the microphone and approve the download 
 
 - `auto` keeps [existing ASR selection](./providers.md#voice-transcription), then uses local dictation when no provider is configured. `cloud` requires a configured provider. Choose `local` to keep audio on the Gateway even when cloud credentials exist. A failed local request never retries in the cloud. These settings leave `tts_model_name` unchanged.
 - `device` accepts `auto`, `gpu` (prefer Metal on Apple Silicon or Vulkan on Linux and Windows), or `cpu`. GPU initialization or backend failure can fall back to CPU. The default idle timeout is five minutes. Loading a model never downloads files.
-- Files live under `$PICOCLAW_HOME/speech` (normally `~/.picoclaw/speech`). The Gateway checks SHA-256 on first install and after a restart. A cancelled download retains its partial file. Removing a model also removes partial model files.
+- Files live under `$PICOCLAW_HOME/speech` (normally `~/.picoclaw/speech`). The Gateway checks SHA-256 on first install and after a restart. Cancelling a download removes its partial files and keeps verified files. Downloads interrupted by network failure or Gateway shutdown can resume.
 - On the Gateway host, set `voice.local.download_mirror` to a trusted HTTPS base URL with the Hugging Face repository layout, or use `PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR`. This affects GGUF files only. The downloader honors `tools.web.proxy` and otherwise uses standard HTTP proxy environment variables. See [model management](../reference/gateway-api.md#dictation) and [platform support](../../app/README.md#dictation-and-stopping-replies).
 
 ### Providers

@@ -31,6 +31,8 @@ cd app
 CGO_ENABLED=1 GOFLAGS=-tags=goolm go tool mygo dev
 ```
 
+MyGo disables cgo by default on desktop. Without `CGO_ENABLED=1`, the build omits the recorder and the microphone button next to **Send**.
+
 ## Add context to a message
 
 Chat streams by default. For a single complete response, call `AppStore.SendChatRequest` with `client.ChatRequest.Stream` pointing to `false`. This only affects the current request. See the [Pico WebSocket protocol](../docs/reference/gateway-api.md#pico-websocket-protocol) for channel and provider requirements.
@@ -63,19 +65,19 @@ An existing Pico token can authenticate during migration. A Gateway without one 
 
 ## Dictation and stopping replies
 
-Tap the microphone to dictate. With no configured speech service, choose **Download and enable** on first use. Qwen3-ASR 0.6B and Silero VAD are stored on the connected Gateway. After installation, local dictation needs no API key or internet connection. A phone still needs to reach its paired Gateway. The dialog identifies the device that will store the model and process audio.
+Tap the microphone next to **Send** to dictate. If no speech service is configured, the connected Gateway automatically downloads Qwen3-ASR 0.6B and Silero VAD on first use. Starting the download requires Gateway admin access. Download progress appears next to the microphone. Leave the progress bar visible to start recording when ready. Tap the microphone again, click elsewhere or press Escape to keep downloading in the background without starting a recording. The ring around the microphone still shows progress. Tap **×** (Cancel download) beside the percentage to stop the shared download and remove unfinished files. Local dictation then works offline without an API key. A phone still needs to reach its paired Gateway.
 
 Tap the check mark to transcribe, or the cross to discard. Recording also ends and starts transcription automatically at five minutes. Edit or undo the text inserted at the caret. Only **Send** submits the draft to the agent. The paperclip still sends audio attachments. Retry keeps the same recording in memory until success or cancellation. Switching conversations discards pending dictation. The stop button cancels the current reply and preserves the draft.
 
-Open **Speech recognition** in the sidebar or phone drawer to manage models and test the microphone or recognition. **Auto** uses a configured speech service first, including the existing `voice.model_name`, Whisper and ElevenLabs paths. **Local** keeps recordings on the Gateway. A failed local request never uses a cloud provider. See the [configuration guide](../docs/guides/configuration.md#picobot-dictation).
+The default `auto` mode uses a configured speech service first, including the existing `voice.model_name`, Whisper and ElevenLabs paths. The `local` mode keeps recordings on the Gateway. A failed local request never uses a cloud provider. See the [configuration guide](../docs/guides/configuration.md#picobot-dictation).
 
-Desktop installers built with `tools/package-desktop` include the verified [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0) libraries and licenses. Standalone and development Gateways fetch the pinned archive on the first confirmed install. Only developers building the recording client need a C compiler and `CGO_ENABLED=1` for malgo. Mobile builds already enable cgo.
+Desktop installers built with `tools/package-desktop` include the verified [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0) libraries and licenses. Standalone and development Gateways fetch the pinned archive on first install. Only developers building the recording client need a C compiler and `CGO_ENABLED=1` for malgo. Mobile builds already enable cgo.
 
 | Gateway target | Local recognition |
 | --- | --- |
 | macOS arm64 | Metal with CPU fallback |
 | macOS amd64 | CPU |
-| Windows amd64 | Vulkan with CPU fallback. The first confirmed install includes a verified 3.1 MiB Microsoft x64 runtime download. |
+| Windows amd64 | Vulkan with CPU fallback. The first install includes a verified 3.1 MiB Microsoft x64 runtime download. |
 | Linux amd64 and arm64 with glibc and libstdc++ | Vulkan with CPU fallback. Enable cgo or add `asr_native` to the existing build tags. |
 | Static Linux builds, other targets | Status reports `unsupported`. Cloud recognition and connections to voice-enabled Gateways remain available. |
 
@@ -95,7 +97,7 @@ The desktop packaging command defaults to the build machine. Use `-platform wind
 
 ### Optional live dictation test
 
-From `app/`, supply a canonical mono PCM16 WAV at 16 kHz, such as [Google FLEURS Chinese test item 1906](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/samples/fleurs-zh.wav). The test uses a real embedded Gateway and MyGo's headless tester, replacing the hardware capture boundary with the WAV. It starts without speech files or a chat model, confirms the download through the UI, checks for an empty history after dictation, edits the transcript and confirms the send. Use a fresh test directory and allow about 1 GiB of free space.
+From `app/`, supply a canonical mono PCM16 WAV at 16 kHz, such as [Google FLEURS Chinese test item 1906](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/samples/fleurs-zh.wav). The test uses a real embedded Gateway and MyGo's headless tester, replacing the hardware capture boundary with the WAV. It starts without speech files or a chat model, starts the download by clicking the microphone, checks for an empty history after dictation, edits the transcript and confirms the send. Use a fresh test directory and allow about 1 GiB of free space.
 
 ```sh
 export PICOBOT_ASR_TEST_HOME="$(mktemp -d)"

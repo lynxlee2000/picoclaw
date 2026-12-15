@@ -86,7 +86,13 @@ func selectedText(parts []ui.SelectedText) string {
 	return strings.Join(lines, "\n\n")
 }
 
-type selectionKey struct{}
+type (
+	selectionKey     struct{}
+	selectionMenuKey struct {
+		body uint64
+		gen  uint64
+	}
+)
 
 // Keep the menu by the end of the selection, even while the pointer moves
 // from the paragraph to the buttons. It never participates in list layout.
@@ -94,6 +100,7 @@ func (p *Pane) selectionActions(c *ui.Context, body ui.Element) {
 	type selection struct {
 		x, y      float32
 		value     string
+		gen       uint64
 		dismissed bool
 	}
 	state := ui.Local(body, selectionKey{}, func() selection { return selection{} })
@@ -104,7 +111,11 @@ func (p *Pane) selectionActions(c *ui.Context, body ui.Element) {
 	}
 	text := selectedText(body.SelectedTexts())
 	if text == "" {
-		state.value = ""
+		state.value, state.dismissed = "", false
+		return
+	}
+	if body.FocusLeft() || !body.FocusWithin() {
+		state.value, state.dismissed = text, true
 		return
 	}
 	if text != state.value {
@@ -112,6 +123,7 @@ func (p *Pane) selectionActions(c *ui.Context, body ui.Element) {
 			state.x, state.y, _ = body.PointerPosition()
 		}
 		state.value, state.dismissed = text, false
+		state.gen++
 	}
 	if state.dismissed {
 		return
@@ -136,9 +148,9 @@ func (p *Pane) selectionActions(c *ui.Context, body ui.Element) {
 		return
 	}
 	ui.Overlay(c, func() {
-		menu := ui.Column(c).Absolute().Top(y).Left(x).Width(width).Height(height).Padding(padding).KeepFocus().
+		menu := ui.Column(c).Key(selectionMenuKey{body: body.ID(), gen: state.gen}).Absolute().Top(y).Left(x).Width(width).Height(height).Padding(padding).KeepFocus().
 			Background(t.Surface).Border(1, t.Border).Radius(t.Radius).Shadow(0, t.Space(1), t.Space(4), 0, ui.RGBA(0, 0, 0, .14))
-		if menu.OverlayShortcut(0, ui.KeyEscape) {
+		if menu.OverlayShortcut(0, ui.KeyEscape) || menu.PressedOutside() {
 			state.dismissed = true
 			c.Invalidate()
 			return

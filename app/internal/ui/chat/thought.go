@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/store"
@@ -17,7 +18,7 @@ type thoughtState struct {
 
 func thinkingLabel(c *ui.Context, label string) {
 	t := c.Theme()
-	ui.Spinner(c).Size(t.Rem(1), t.Rem(1)).AccessHidden(true)
+	loading.Ring(c, loading.Options{Size: t.Rem(1), Color: t.TextMuted}).AccessHidden(true)
 	ui.Text(c, label).FontSize(t.Rem(.92)).TextColor(t.TextMuted)
 }
 

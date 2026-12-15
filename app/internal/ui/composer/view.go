@@ -15,6 +15,7 @@ type Options struct {
 	Compact, AutoFocus, EnterSends, CanSubmit, ReadOnly bool
 	HasAttachments                                      bool
 	Quote, Preview                                      func()
+	Content                                             func(height float32)
 	LeadingAction, TrailingMeta, TrailingAction         func(size float32)
 	OnPaste                                             func(ui.Services) bool
 }
@@ -151,13 +152,17 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 				editorHeight = t.Rem(2.4)
 				buttonSize = t.Space(11)
 			}
-			edit := richtext.EditorBase(ctx, c.doc, richtext.EditorOptions{
-				Label: o.Label, Placeholder: o.Placeholder, NoMarkdown: true, ReadOnly: o.ReadOnly,
-				OnKey:     func(k ui.Key, mods ui.Modifiers) bool { return c.key(k, mods, o, svc) },
-				OnCommand: func(name string) bool { return c.clipboard(svc, name, o) },
-			}).Bind(&c.editor).FillWidth().Height(editorHeight).Padding(0, t.Space(1))
-			if o.AutoFocus {
-				edit.AutoFocus()
+			if o.Content != nil {
+				o.Content(editorHeight)
+			} else {
+				edit := richtext.EditorBase(ctx, c.doc, richtext.EditorOptions{
+					Label: o.Label, Placeholder: o.Placeholder, NoMarkdown: true, ReadOnly: o.ReadOnly,
+					OnKey:     func(k ui.Key, mods ui.Modifiers) bool { return c.key(k, mods, o, svc) },
+					OnCommand: func(name string) bool { return c.clipboard(svc, name, o) },
+				}).Bind(&c.editor).FillWidth().Height(editorHeight).Padding(0, t.Space(1))
+				if o.AutoFocus {
+					edit.AutoFocus()
+				}
 			}
 			if o.LeadingAction != nil || o.TrailingMeta != nil || o.TrailingAction != nil || o.SubmitLabel != "" {
 				ui.Row(ctx.Key("actions")).FillWidth().AlignItems(ui.Center).Gap(t.Space(1.5)).Children(func() {

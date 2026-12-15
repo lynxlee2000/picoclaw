@@ -274,3 +274,67 @@ func TestRenderSkeletonSnapshots(t *testing.T) {
 	save("skeleton_desktop_dark.png", 1160, 760, true, true)
 	save("skeleton_mobile_light.png", 390, 844, false, false)
 }
+
+func TestToastViewportPlacementAndDismiss(t *testing.T) {
+	state := shell.New()
+	pending := ""
+	slots := shell.DefaultSlots(state)
+	baseContent := slots.Content
+	slots.Content = func(c *ui.Context, p theme.Palette, narrow bool) {
+		baseContent(c, p, narrow)
+		if pending != "" {
+			c.Toast(pending)
+			pending = ""
+		}
+	}
+
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, 1160, 760)
+	tt.SetLocale("zh-Hans")
+	tt.SetDark(true)
+	tt.Frame()
+
+	pending = "未识别到语音。"
+	tt.Frame()
+	tt.Advance(250 * time.Millisecond)
+
+	b, ok := tt.Find("未识别到语音。")
+	if !ok || b.W <= 0 || b.H <= 0 {
+		t.Fatalf("missing styled toast: %+v %q", b, tt.Texts())
+	}
+	leftEdge := float32(theme.RailWidth + 1 + theme.LeftWidth)
+	rightEdge := float32(1160 - theme.RightWidth - 1)
+	wantCenter := (leftEdge + rightEdge) / 2
+	gotCenter := b.X + b.W/2
+	if math.Abs(float64(gotCenter-wantCenter)) > 6 {
+		t.Fatalf("desktop toast center=%.1f want=%.1f (bounds=%+v)", gotCenter, wantCenter, b)
+	}
+	if b.Y < theme.TopBarHeight || b.Y+b.H > 140 {
+		t.Fatalf("desktop toast should sit cleanly below the top bar: %+v", b)
+	}
+
+	if dir := os.Getenv("PICOBOT_SNAPSHOT_DIR"); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+		save := func(name string) {
+			f, err := os.Create(filepath.Join(dir, name))
+			if err == nil {
+				_ = png.Encode(f, tt.Image())
+				_ = f.Close()
+			}
+		}
+		save("toast-desktop-dark.png")
+		tt.SetDark(false)
+		tt.Frame()
+		save("toast-desktop-light.png")
+		tt.SetDark(true)
+		tt.Frame()
+	}
+
+	// After the 4s lifetime plus 200ms exit transition, the toast dismisses and settles.
+	tt.Advance(5 * time.Second)
+	if tt.HasText("未识别到语音。") {
+		t.Fatalf("toast did not auto-dismiss: %q", tt.Texts())
+	}
+	if tt.FramePending() {
+		t.Fatal("toast viewport did not settle after dismiss")
+	}
+}

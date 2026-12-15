@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
@@ -100,7 +101,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 	if m.Tag == "tool_feedback" && card.Name == "" && card.Args == "" {
 		ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 			if card.State == "run" {
-				ui.Spinner(c).Size(t.Rem(1), t.Rem(1))
+				loading.Ring(c, loading.Options{Size: t.Rem(1), Color: t.TextMuted})
 			} else {
 				icons.Draw(c, mark, t.Rem(1), color)
 			}
@@ -133,7 +134,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 				}
 			})
 			if mark == "" {
-				ui.Spinner(c).Size(t.Rem(.95), t.Rem(.95)).Shrink(0)
+				loading.Ring(c, loading.Options{Size: t.Rem(.95), Color: t.TextMuted}).Shrink(0)
 			} else {
 				icons.Draw(c, mark, t.Rem(.95), color).Shrink(0)
 			}

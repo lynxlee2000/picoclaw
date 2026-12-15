@@ -52,7 +52,7 @@ const maxInlinePasteRunes = 4000
 const pastedTextFilename = "pasted-text.txt"
 
 func (p *Pane) attachmentButton(c *ui.Context, l locales.Messages, size float32, disabled bool) {
-	if actionButton(c, "paperclip", l.ChatAttachFiles(), size, false, disabled || p.PickFiles == nil) {
+	if actionButton(c, "paperclip", l.ChatAttachFiles(), size, false, disabled || p.PickFiles == nil).Clicked() {
 		pick := p.PickFiles
 		p.queueAttachments(p.input, func(budget int) ([]draftAttachment, string) {
 			paths, err := pick(l.ChatAttachFiles())

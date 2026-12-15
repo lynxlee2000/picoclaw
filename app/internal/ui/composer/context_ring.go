@@ -33,9 +33,6 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 	if clamped >= 95 {
 		ringColor = t.Danger
 	}
-	trackColor := t.TextMuted.Alpha(0.25)
-	frac := float32(clamped) / 100
-	strokeW := t.Space(.5)
 
 	btn := ui.ButtonBase(c.Key("context-ring")).Label(props.Label).Tooltip(props.Label).KeepFocus().
 		Size(props.Size, props.Size).Radius(props.Size / 2).Center().Cursor(ui.CursorPointer)
@@ -44,18 +41,7 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 	}
 	btn.Children(func() {
 		ringSize := t.Space(5)
-		ui.Box(c).Size(ringSize, ringSize).Draw(func(painter *ui.Painter, bounds ui.Rect) {
-			cx, cy := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
-			r := min(bounds.W, bounds.H)/2 - strokeW
-			if r <= 0 {
-				return
-			}
-			painter.StrokePath(topCirclePath(cx, cy, r), strokeW, trackColor)
-			if frac > 0 {
-				arc := topCirclePath(cx, cy, r).Trim(0, frac).Cap(ui.RoundCap)
-				painter.StrokePath(arc, strokeW, ringColor)
-			}
-		})
+		ProgressRing(c, ui.Box(c).Size(ringSize, ringSize), float64(clamped)/100, ringColor)
 	})
 	if btn.Clicked() {
 		*open = !*open
@@ -73,6 +59,23 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 			}
 		},
 		Items: props.Items,
+	})
+}
+
+// ProgressRing draws the fraction around a composer control without moving its icon.
+func ProgressRing(c *ui.Context, target ui.Element, fraction float64, color ui.Color) {
+	stroke := c.Theme().Space(.5)
+	track := c.Theme().TextMuted.Alpha(.25)
+	target.Draw(func(p *ui.Painter, bounds ui.Rect) {
+		r := min(bounds.W, bounds.H)/2 - stroke
+		if r <= 0 {
+			return
+		}
+		circle := topCirclePath(bounds.X+bounds.W/2, bounds.Y+bounds.H/2, r)
+		p.StrokePath(circle, stroke, track)
+		if fraction > 0 {
+			p.StrokePath(circle.Trim(0, min(float32(fraction), 1)).Cap(ui.RoundCap), stroke, color)
+		}
 	})
 }
 

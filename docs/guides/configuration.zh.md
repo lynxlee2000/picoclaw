@@ -553,7 +553,7 @@ Agent 读取 HEARTBEAT.md
 
 ### PicoBot 本地语音输入
 
-未配置语音服务时，点击麦克风，由管理员确认在当前 Gateway 下载安装模型。Qwen3-ASR 0.6B Q8_0 约占 811 MiB，Silero 静音检测模型另占约 1.2 MiB。独立运行的 Gateway 还会下载对应平台的 transcribe.cpp 运行库。安装后无需外网或语音 API Key，手机仍需能连接到已配对的 Gateway。
+未配置语音服务时，点击「发送」旁的麦克风，当前 Gateway 会自动下载并安装默认模型。发起下载需要 Gateway 管理员权限。Qwen3-ASR 0.6B Q8_0 约占 811 MiB，Silero 静音检测模型另占约 1.2 MiB。独立运行的 Gateway 还会下载对应平台的 transcribe.cpp 运行库。安装后无需外网或语音 API Key，手机仍需能连接到已配对的 Gateway。
 
 ```json
 {
@@ -573,7 +573,7 @@ Agent 读取 HEARTBEAT.md
 
 - `auto` 优先沿用[现有识别服务](./providers.zh.md#语音转录)，未配置时使用本地听写。`cloud` 仅使用已配置的识别服务。选择 `local` 可以让录音始终在 Gateway 上处理，即使已配置云端凭据也不会上传。识别失败不会转交云端。语音合成仍由 `tts_model_name` 控制。
 - `device` 支持 `auto`、`cpu`、`gpu`。Apple Silicon 优先 Metal，Linux 和 Windows 优先 Vulkan，GPU 不可用时可回退 CPU。默认空闲 5 分钟后释放内存，再次加载不会联网。
-- 默认目录为 `~/.picoclaw/speech`，设置 `PICOCLAW_HOME` 后改为其下的 `speech` 目录。新文件和重启后发现的文件都要通过 SHA-256 校验。取消下载会保留断点，删除模型会一并清理该模型的临时文件。
+- 默认目录为 `~/.picoclaw/speech`，设置 `PICOCLAW_HOME` 后改为其下的 `speech` 目录。新文件和重启后发现的文件都要通过 SHA-256 校验。点击「取消下载」会清理未完成的临时文件，保留已校验的文件。断网或 Gateway 退出后仍可续传。
 - 如需镜像，在 Gateway 所在设备的配置文件中填写 `voice.local.download_mirror` 或设置 `PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR`。镜像须为沿用 Hugging Face 路径结构的可信 HTTPS 站点，只用于 GGUF 文件。下载复用 `tools.web.proxy`，未配置时使用标准 HTTP 代理环境变量。详见[模型管理接口](../reference/gateway-api.md#dictation)和[平台支持](../../app/README.md#dictation-and-stopping-replies)。
 
 ### Providers（模型提供商）

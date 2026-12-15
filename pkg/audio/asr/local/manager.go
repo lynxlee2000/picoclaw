@@ -21,10 +21,11 @@ const (
 )
 
 var (
-	ErrNotInstalled = errors.New("local speech model not installed")
-	ErrBusy         = errors.New("local speech model in use")
-	ErrLoad         = errors.New("failed to load local speech model")
-	ErrInference    = errors.New("local speech recognition failed")
+	ErrNotInstalled    = errors.New("local speech model not installed")
+	ErrBusy            = errors.New("local speech model in use")
+	ErrLoad            = errors.New("failed to load local speech model")
+	ErrInference       = errors.New("local speech recognition failed")
+	errDiscardDownload = errors.New("speech download canceled by user")
 )
 
 // State is a snapshot of the local model and the current operation.
@@ -92,7 +93,7 @@ type Manager struct {
 	stateSeq uint64
 	pending  *Options
 	job      string
-	cancel   context.CancelFunc
+	cancel   context.CancelCauseFunc
 }
 
 func New(ctx context.Context, home string, o Options, notify func(State)) *Manager {
@@ -248,7 +249,7 @@ func (m *Manager) start(job string) error {
 // Both explicit requests and a configuration reload arrive here with the
 // gate and mu held. The job owns the gate through verification and publish.
 func (m *Manager) startJobLocked(job string) {
-	ctx, cancel := context.WithCancel(m.ctx)
+	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.job = job
 	// Offline inspection belongs to the artifact set. Let it finish even
 	// when a newer device or network setting supersedes the previous one.
@@ -267,7 +268,7 @@ func (m *Manager) startJobLocked(job string) {
 	startSeq := m.stateSeq
 	start := m.state
 	go func() {
-		defer cancel()
+		defer cancel(nil)
 		m.publish(startSeq, start)
 		var err error
 		if job == "load" {
@@ -283,13 +284,20 @@ func (m *Manager) Cancel() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.cancel != nil {
-		m.cancel()
+		m.cancel(errDiscardDownload)
 	}
 }
 
 func (m *Manager) prepare(ctx context.Context, download bool) error {
 	err := m.store.prepare(ctx, m.opts, download, m.report)
-	if ctx.Err() == nil {
+	// Only an explicit cancel discards partials. The writer has closed and we still own the gate.
+	if download && err != nil && context.Cause(ctx) == errDiscardDownload {
+		if err := m.store.discardPartials(); err != nil {
+			return err
+		}
+		err = m.store.prepare(m.ctx, m.opts, false, m.report)
+	}
+	if err == nil || ctx.Err() == nil {
 		m.update(func(s *State) { s.Installed = err == nil })
 	}
 	return err
@@ -450,7 +458,7 @@ func (m *Manager) Reconfigure(o Options) {
 	}
 	m.pending = &o
 	if m.cancel != nil {
-		m.cancel()
+		m.cancel(nil)
 	}
 }
 

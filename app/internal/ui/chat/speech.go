@@ -2,7 +2,6 @@ package chat
 
 import (
 	"context"
-	"slices"
 	"strings"
 
 	"github.com/sipeed/picoclaw/app/internal/store"
@@ -10,44 +9,18 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
-// A panel is bound to the current conversation, like a recording. Closing
-// it stops this client's preflight but leaves any shared download running.
+// A collapsed download still reports progress but cannot start the microphone.
 type speechPanel struct {
-	open, settings, deleting, busy    bool
-	cancel                            context.CancelFunc
-	status                            protocol.AudioStatus
-	model                             protocol.AudioModel
-	lastEvent                         *protocol.AudioModel
-	form                              *speechForm
-	location, problem, result, action string
-}
-
-type speechForm struct {
-	mode, device, idle int
-	vad                bool
-	times              []int
-}
-
-var speechModes = []string{"auto", "local", "cloud"}
-var speechDevices = []string{"auto", "cpu", "gpu"}
-
-func newSpeechForm(v protocol.AudioSettings) *speechForm {
-	times := []int{60, 300, 900}
-	if !slices.Contains(times, v.IdleTimeoutSeconds) {
-		times = append(times, v.IdleTimeoutSeconds)
-	}
-	return &speechForm{mode: max(0, slices.Index(speechModes, v.Provider)), device: max(0, slices.Index(speechDevices, v.Device)),
-		times: times, idle: slices.Index(times, v.IdleTimeoutSeconds), vad: v.VADEnabled}
-}
-
-func (f *speechForm) value(model string) protocol.AudioSettings {
-	return protocol.AudioSettings{Provider: speechModes[f.mode], Model: model, Device: speechDevices[f.device], VADEnabled: f.vad, IdleTimeoutSeconds: f.times[f.idle]}
+	open, busy, canCancelDownload bool
+	cancel                        context.CancelFunc
+	status                        protocol.AudioStatus
 }
 
 // CancelVoice also clears pending microphone activation when the window
 // is hidden, minimized or switched to another conversation.
 func (p *Pane) CancelVoice() {
 	p.CancelRecording()
+	p.clearVoiceHint()
 	if s := p.speech; s != nil {
 		if s.cancel != nil {
 			s.cancel()
@@ -56,37 +29,32 @@ func (p *Pane) CancelVoice() {
 	}
 }
 
-func (p *Pane) beginSpeech(l locales.Messages, settings bool) {
+func (p *Pane) beginSpeech(l locales.Messages) {
 	if !p.gateway.Available() || p.recording != nil || p.speech != nil {
 		return
 	}
-	location := l.SpeechHere()
-	if p.current.gateway != "local" {
-		location = l.SpeechRemote(p.gateway.Host)
-	}
-	s := &speechPanel{open: true, settings: settings, location: l.SpeechLocation(location)}
+	p.clearVoiceHint()
+	s := &speechPanel{open: true}
 	p.speech = s
-	p.syncSpeech(p.snapshot)
-	p.requestSpeech(s, l, "")
+	p.requestSpeech(s, l, false)
 }
 
 // A pushed event updates the progress bar immediately. Always recheck the
 // authenticated status before opening the microphone, including on reconnect.
 func (p *Pane) syncSpeech(snapshot store.Snapshot) {
-	s := p.speech
-	if s == nil {
+	var model *protocol.AudioModel
+	for _, g := range snapshot.Gateways {
+		if g.ID == snapshot.ActiveGatewayID {
+			model = g.Audio
+			break
+		}
+	}
+	if model == p.audioEvent {
 		return
 	}
-	for _, g := range snapshot.Gateways {
-		if g.ID == snapshot.ActiveGatewayID && g.Audio != nil && g.Audio != s.lastEvent {
-			s.lastEvent = g.Audio
-			if s.model.ID == g.Audio.ID {
-				s.model = *g.Audio
-				if s.status.Provider == "local" {
-					s.status.AudioModel = s.model
-				}
-			}
-		}
+	p.audioEvent = model
+	if s := p.speech; model != nil && s != nil && s.status.Provider == "local" && s.status.ID == model.ID {
+		s.status.AudioModel = *model
 	}
 }
 
@@ -113,40 +81,33 @@ func speechError(l locales.Messages, problem store.SpeechProblem, fallback strin
 	}
 }
 
-func (p *Pane) requestSpeech(s *speechPanel, l locales.Messages, action string) {
+func (p *Pane) requestSpeech(s *speechPanel, l locales.Messages, cancelDownload bool) {
 	if s.cancel != nil {
 		s.cancel()
 	}
-	s.busy, s.problem, s.result, s.action = true, "", "", action
-	req := store.SpeechRequest{Action: action, Settings: s.settings, ModelID: s.model.ID, Current: s.status}
-	if action == "save" {
-		req.Desired = s.form.value(s.status.Settings.Model)
-	}
+	s.busy, s.canCancelDownload = true, false
+	req := store.SpeechRequest{Current: s.status, CancelDownload: cancelDownload}
 	s.cancel = p.store.RequestSpeech(p.ctx, p.gateway, req, func(update store.SpeechUpdate) {
 		if p.speech != s {
 			return
 		}
-		s.busy = update.Waiting
-		s.problem = speechError(l, update.Problem, l.SpeechError())
-		s.status, s.model = update.Status, update.Status.LocalModel()
-		if update.Problem != store.SpeechOK {
+		s.busy, s.canCancelDownload = update.Waiting, update.CanCancelDownload
+		s.status = update.Status
+		if s.busy {
 			return
 		}
-		if s.settings {
-			saved := !s.busy && (action == "save" || action == "use")
-			if s.form == nil || saved {
-				s.form = newSpeechForm(s.status.Settings)
-			}
-			if saved {
-				s.result = l.SpeechSaved()
-			}
+		if update.ReadyToRecord && s.open && !cancelDownload {
+			p.CancelVoice()
+			p.startRecording(l, s.status.Provider)
 			return
 		}
-		if update.ReadyToRecord {
-			p.CancelVoice()
-			p.startRecording(l, s.status.Provider, "")
-		} else if action == "cancel" && !s.busy && s.status.Installed {
-			p.CancelVoice()
+		msg := speechError(l, update.Problem, l.SpeechError())
+		if msg == "" && (s.status.Status == "failed" || s.status.Status == "unsupported") {
+			msg = speechState(s.status.AudioModel, l)
+		}
+		p.CancelVoice()
+		if msg != "" && (!cancelDownload || update.Problem != store.SpeechOK) {
+			p.notify(msg)
 		}
 	})
 }
