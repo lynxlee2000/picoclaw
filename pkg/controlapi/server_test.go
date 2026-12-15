@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels/pico"
@@ -29,11 +30,18 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type testProvider struct{}
 
-func (testProvider) Chat(context.Context, []providers.Message, []providers.ToolDefinition, string, map[string]any) (*providers.LLMResponse, error) {
+func (testProvider) Chat(
+	context.Context,
+	[]providers.Message,
+	[]providers.ToolDefinition,
+	string,
+	map[string]any,
+) (*providers.LLMResponse, error) {
 	return &providers.LLMResponse{Content: "test response"}, nil
 }
 
@@ -51,17 +59,25 @@ func TestPairingEventsConfigAndRevocation(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	al := agent.NewAgentLoop(cfg, msgBus, testProvider{})
 	t.Cleanup(al.Close)
-	cp, err := Register(t.Context(), gateway.ControlPlaneOptions{Home: homeDir, ConfigPath: path, PIDToken: "local-test-token",
-		Agent: al, BindHosts: []string{"127.0.0.1"}, StartedAt: time.Now(), SuppressBootstrapToken: true, TriggerReload: func() error { return nil }})
-	if err != nil {
-		t.Fatal(err)
+	cp, registerErr := Register(t.Context(), gateway.ControlPlaneOptions{
+		Home:                   homeDir,
+		ConfigPath:             path,
+		PIDToken:               "local-test-token",
+		Agent:                  al,
+		BindHosts:              []string{"127.0.0.1"},
+		StartedAt:              time.Now(),
+		SuppressBootstrapToken: true,
+		TriggerReload:          func() error { return nil },
+	})
+	if registerErr != nil {
+		t.Fatal(registerErr)
 	}
 	t.Cleanup(cp.Close)
 	settings := &config.PicoSettings{}
 	settings.SetToken("legacy-test-token")
-	chat, err := pico.NewPicoChannel(&config.Channel{Enabled: true, Type: "pico"}, settings, msgBus)
-	if err != nil {
-		t.Fatal(err)
+	chat, channelErr := pico.NewPicoChannel(&config.Channel{Enabled: true, Type: "pico"}, settings, msgBus)
+	if channelErr != nil {
+		t.Fatal(channelErr)
 	}
 	chat.SetPicoAccess(cp.PicoAccess)
 	if err := chat.Start(t.Context()); err != nil {
@@ -113,7 +129,8 @@ func TestPairingEventsConfigAndRevocation(t *testing.T) {
 	request("POST", "/v1/pairing/exchange", "", pair, "", 201, &phone)
 	request("POST", "/v1/pairing/exchange", "", pair, "", 401, nil)
 	data, err := os.ReadFile(filepath.Join(homeDir, "control-tokens.json"))
-	if err != nil || strings.Contains(string(data), phone.Token) || !strings.Contains(string(data), tokenHash(phone.Token)) {
+	if err != nil || strings.Contains(string(data), phone.Token) ||
+		!strings.Contains(string(data), tokenHash(phone.Token)) {
 		t.Fatal("device credentials were not persisted as hashes")
 	}
 	ws := func(path string) *websocket.Conn {
@@ -177,7 +194,10 @@ func TestPairingEventsConfigAndRevocation(t *testing.T) {
 			t.Fatal(err)
 		}
 		var ack protocol.PicoFrame
-		if err := picoConn.ReadJSON(&ack); err != nil || ack.Type != "message.ack" || ack.Payload["deduplicated"] != duplicate {
+		if err := picoConn.ReadJSON(
+			&ack,
+		); err != nil || ack.Type != "message.ack" ||
+			ack.Payload["deduplicated"] != duplicate {
 			t.Fatalf("unexpected receipt: %+v, %v", ack, err)
 		}
 	}
@@ -232,7 +252,12 @@ func TestPairingOneWinnerAndRateLimit(t *testing.T) {
 		t.Fatalf("issued %d tokens for one code", issued)
 	}
 	expired, _ := pairing.create(now)
-	if code, _ := pairing.exchange("127.0.0.1", expired, now.Add(5*time.Minute), func() error { t.Fatal("expired pairing code was accepted"); return nil }); code != http.StatusUnauthorized {
+	if code, _ := pairing.exchange(
+		"127.0.0.1",
+		expired,
+		now.Add(5*time.Minute),
+		func() error { t.Fatal("expired pairing code was accepted"); return nil },
+	); code != http.StatusUnauthorized {
 		t.Fatal(code)
 	}
 	for range 9 {
@@ -245,7 +270,11 @@ func TestPairingOneWinnerAndRateLimit(t *testing.T) {
 
 const localControlToken = "stage1-local-token"
 
-func controlOptions(t *testing.T, provider providers.LLMProvider, configure func(*config.Config)) gateway.ControlPlaneOptions {
+func controlOptions(
+	t *testing.T,
+	provider providers.LLMProvider,
+	configure func(*config.Config),
+) gateway.ControlPlaneOptions {
 	t.Helper()
 	homeDir := t.TempDir()
 	cfg := config.DefaultConfig()
@@ -276,7 +305,13 @@ func registerControlTest(t *testing.T, options gateway.ControlPlaneOptions) *gat
 	return cp
 }
 
-func controlRequest(t *testing.T, cp *gateway.ControlPlane, method, path, body string, headers http.Header, status int) *httptest.ResponseRecorder {
+func controlRequest(
+	t *testing.T,
+	cp *gateway.ControlPlane,
+	method, path, body string,
+	headers http.Header,
+	status int,
+) *httptest.ResponseRecorder {
 	t.Helper()
 	r := httptest.NewRequest(method, "http://gateway.test"+path, strings.NewReader(body))
 	r.RemoteAddr = "127.0.0.1:1234"
@@ -294,6 +329,24 @@ func controlRequest(t *testing.T, cp *gateway.ControlPlane, method, path, body s
 
 func localControlHeaders() http.Header {
 	return http.Header{"Authorization": {"Bearer " + localControlToken}}
+}
+
+func issueReadOnlyDevice(t *testing.T, home string) (protocol.Device, string) {
+	t.Helper()
+	store, err := openDevices(filepath.Join(home, "control-tokens.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	device, token, err := store.issue("Reader", "cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	device.Scopes = []string{"read"}
+	store.devices[len(store.devices)-1].Scopes = device.Scopes
+	if err := store.save(store.devices); err != nil {
+		t.Fatal(err)
+	}
+	return device, token
 }
 
 func TestControlAuthenticationOriginsAndScopes(t *testing.T) {
@@ -320,32 +373,30 @@ func TestControlAuthenticationOriginsAndScopes(t *testing.T) {
 	})
 	t.Run("authenticated", func(t *testing.T) {
 		options := controlOptions(t, testProvider{}, allowOrigin)
-		store, err := openDevices(filepath.Join(options.Home, "control-tokens.json"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		readDevice, readToken, err := store.issue("Reader", "cli")
-		if err != nil {
-			t.Fatal(err)
-		}
-		store.devices[0].Scopes = []string{"read"}
-		if err := store.save(store.devices); err != nil {
-			t.Fatal(err)
-		}
+		readDevice, readToken := issueReadOnlyDevice(t, options.Home)
 		cp := registerControlTest(t, options)
 		h := http.Header{"Authorization": {"Bearer " + readToken}, "Origin": {unrelated}}
 		res := controlRequest(t, cp, "GET", "/v1/auth/me", "", h, 200)
 		var device protocol.Device
-		if err := json.Unmarshal(res.Body.Bytes(), &device); err != nil || device.ID != readDevice.ID || res.Header().Get("Access-Control-Allow-Origin") != "" {
+		if err := json.Unmarshal(
+			res.Body.Bytes(),
+			&device,
+		); err != nil || device.ID != readDevice.ID ||
+			res.Header().Get("Access-Control-Allow-Origin") != "" {
 			t.Fatalf("unexpected cross-origin principal: %+v, %v", device, err)
 		}
 		controlRequest(t, cp, "PATCH", "/v1/config", "{}", h, 401)
 		controlRequest(t, cp, "POST", "/v1/approvals/token/resolve", `{"approve":true}`, h, 401)
 		controlRequest(t, cp, "POST", "/v1/sessions/key/stop", "", h, 401)
 		controlRequest(t, cp, "POST", "/v1/pairing/exchange", "{}", h, 403)
-		h = http.Header{"Origin": {allowed}, "Access-Control-Request-Method": {"PATCH"}, "Access-Control-Request-Headers": {"authorization, if-match"}}
+		h = http.Header{
+			"Origin":                         {allowed},
+			"Access-Control-Request-Method":  {"PATCH"},
+			"Access-Control-Request-Headers": {"authorization, if-match"},
+		}
 		res = controlRequest(t, cp, "OPTIONS", "/v1/config", "", h, 204)
-		if res.Header().Get("Access-Control-Allow-Origin") != allowed || !strings.Contains(res.Header().Get("Access-Control-Allow-Headers"), "If-Match") {
+		if res.Header().Get("Access-Control-Allow-Origin") != allowed ||
+			!strings.Contains(res.Header().Get("Access-Control-Allow-Headers"), "If-Match") {
 			t.Fatal("preflight omitted CORS headers")
 		}
 		h.Set("Origin", unrelated)
@@ -361,7 +412,16 @@ func TestControlConfigRevisionsAndReload(t *testing.T) {
 	h := localControlHeaders()
 	revision := controlRequest(t, cp, "GET", "/v1/config", "", h, 200).Header().Get("ETag")
 	controlRequest(t, cp, "PUT", "/v1/config", "{}", h, 428)
-	next := controlRequest(t, cp, "PATCH", "/v1/config", `{"gateway":{"log_level":"debug"}}`, h, 200).Header().Get("ETag")
+	next := controlRequest(
+		t,
+		cp,
+		"PATCH",
+		"/v1/config",
+		`{"gateway":{"log_level":"debug"}}`,
+		h,
+		200,
+	).Header().
+		Get("ETag")
 	if next == revision {
 		t.Fatal("PATCH did not advance the config revision")
 	}
@@ -370,7 +430,11 @@ func TestControlConfigRevisionsAndReload(t *testing.T) {
 	for _, req := range [][2]string{{"PATCH", "/v1/config"}, {"PUT", "/v1/subagents"}, {"POST", "/v1/config/reset"}} {
 		res := controlRequest(t, cp, req[0], req[1], "{}", stale, 412)
 		var conflict protocol.ConfigEnvelope
-		if err := json.Unmarshal(res.Body.Bytes(), &conflict); err != nil || conflict.ETag != next || conflict.Version == 0 || res.Header().Get("ETag") != next {
+		if err := json.Unmarshal(
+			res.Body.Bytes(),
+			&conflict,
+		); err != nil || conflict.ETag != next || conflict.Version == 0 ||
+			res.Header().Get("ETag") != next {
 			t.Fatalf("conflict omitted the current revision: %+v, %v", conflict, err)
 		}
 	}
@@ -382,6 +446,52 @@ func TestControlConfigRevisionsAndReload(t *testing.T) {
 	controlRequest(t, cp, "POST", "/v1/config/reload", "", h, 409)
 	reloadErr = context.Canceled
 	controlRequest(t, cp, "POST", "/v1/config/reload", "", h, 503)
+}
+
+func TestControlWorkspaceDownloadUpload(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, options)
+	root := options.Agent.GetConfig().WorkspacePath()
+	const id = "74743deb-1eb0-49c6-9daf-376bc2e599c3"
+	const name = "周报 #1.txt"
+	relative, ok := protocol.PicoUploadPath(id, name)
+	if !ok {
+		t.Fatal("invalid upload fixture")
+	}
+	file := filepath.Join(root, filepath.FromSlash(relative))
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	content := strings.Repeat("这是完整的长文本。\n", 25000)
+	if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	route := protocol.PicoUploadURL(file)
+	controlRequest(t, cp, http.MethodGet, route, "", nil, http.StatusUnauthorized)
+	res := controlRequest(t, cp, http.MethodGet, route, "", localControlHeaders(), http.StatusOK)
+	if res.Body.String() != content || res.Header().Get("Content-Disposition") != "attachment" ||
+		res.Header().Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatal("upload response was truncated or lacked its download headers")
+	}
+	link := filepath.Join(filepath.Dir(file), "linked.txt")
+	if err := os.Symlink(file, link); err != nil {
+		t.Fatal(err)
+	}
+	controlRequest(t, cp, http.MethodGet, protocol.PicoUploadURL(link), "", localControlHeaders(), http.StatusNotFound)
+	const linkedID = "2feb6095-2d79-47e3-aa29-469a781247da"
+	alias := filepath.Join(root, filepath.FromSlash(protocol.PicoUploadsDirectory), linkedID)
+	if err := os.Symlink(filepath.Dir(file), alias); err != nil {
+		t.Fatal(err)
+	}
+	controlRequest(
+		t,
+		cp,
+		http.MethodGet,
+		protocol.PicoUploadURL(filepath.Join(alias, name)),
+		"",
+		localControlHeaders(),
+		http.StatusNotFound,
+	)
 }
 
 func TestControlWorkspaceSkillsAndLogs(t *testing.T) {
@@ -420,7 +530,11 @@ func TestControlWorkspaceSkillsAndLogs(t *testing.T) {
 	}
 	res = controlRequest(t, cp, "GET", content+"logs/notes.txt", "", h, 200)
 	var preview protocol.WorkspaceFileContent
-	if err := json.Unmarshal(res.Body.Bytes(), &preview); err != nil || preview.Content != "sample text" || preview.Truncated {
+	if err := json.Unmarshal(
+		res.Body.Bytes(),
+		&preview,
+	); err != nil || preview.Content != "sample text" ||
+		preview.Truncated {
 		t.Fatalf("unexpected workspace preview: %+v, %v", preview, err)
 	}
 	for _, name := range []string{".git/config", "sessions/private.txt", "alias/config", "../config.json", ".env", "key.pem"} {
@@ -432,7 +546,11 @@ func TestControlWorkspaceSkillsAndLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	res = controlRequest(t, cp, "GET", content+"large.txt", "", h, 200)
-	if err := json.Unmarshal(res.Body.Bytes(), &preview); err != nil || !preview.Truncated || len(preview.Content) != workspacePreviewBytes-1 {
+	if err := json.Unmarshal(
+		res.Body.Bytes(),
+		&preview,
+	); err != nil || !preview.Truncated ||
+		len(preview.Content) != workspacePreviewBytes-1 {
 		t.Fatalf("bad preview length %d, truncated %v, error %v", len(preview.Content), preview.Truncated, err)
 	}
 
@@ -479,8 +597,226 @@ func TestControlWorkspaceSkillsAndLogs(t *testing.T) {
 	}
 }
 
+func TestPicoSessionLookupUsesRoutedHistory(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, options)
+	list := func(query string) []protocol.SessionSummary {
+		t.Helper()
+		res := controlRequest(t, cp, "GET", "/v1/sessions"+query, "", localControlHeaders(), 200)
+		var items []protocol.SessionSummary
+		if err := json.Unmarshal(res.Body.Bytes(), &items); err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	const lookup = "?pico_chat_id=main&limit=1"
+	controlRequest(t, cp, "GET", "/v1/sessions?pico_chat_id=*", "", localControlHeaders(), 400)
+	if len(list(lookup)) != 0 || len(list("")) != 0 {
+		t.Fatal("opening an unused chat created a session")
+	}
+	for _, chat := range []string{"main", "separate"} {
+		if _, err := options.Agent.ProcessDirectWithChannel(
+			t.Context(),
+			"message in "+chat,
+			"",
+			"pico",
+			"pico:"+chat,
+		); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if page := list(
+		"?limit=1",
+	); len(page) != 1 || page[0].ChatID != "separate" ||
+		page[0].Title != "message in separate" {
+		t.Fatalf("expected a newer separate conversation on the first page: %+v", page)
+	}
+	found := list(lookup)
+	if len(found) != 1 || found[0].ChatID != "main" || found[0].Channel != "pico" || found[0].Key == "" ||
+		found[0].Key == session.BuildMainSessionKey("main") {
+		t.Fatalf("did not resolve the routed Pico chat: %+v", found)
+	}
+	history := controlRequest(t, cp, "GET", "/v1/sessions/"+found[0].Key, "", localControlHeaders(), 200)
+	if !strings.Contains(history.Body.String(), "message in main") ||
+		strings.Contains(history.Body.String(), "message in separate") {
+		t.Fatalf("wrong main history: %s", history.Body)
+	}
+	if len(list("?pico_chat_id=unknown")) != 0 || len(list("")) != 2 {
+		t.Fatal("lookup of an unknown chat should not create or return another conversation")
+	}
+}
+
+func TestLegacyPicoTitleUsesFirstVisibleMessageAcrossPages(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, options)
+	store := options.Agent.GetRegistry().GetDefaultAgent().Sessions.(*session.JSONLBackend).JSONLStore()
+	key, scope, err := options.Agent.SessionFor(pico.SessionMessage("legacy", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
+		t.Fatal(err)
+	}
+	action := providers.Message{Role: "user", Content: "internal action"}
+	if err := store.AddModelMessage(t.Context(), key, action); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddMessage(t.Context(), key, "user", "  第一条\n消息  "); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AddMessage(t.Context(), key, "assistant", "reply"); err != nil {
+		t.Fatal(err)
+	}
+	res := controlRequest(t, cp, "GET", "/v1/sessions/"+key+"?limit=1", "", localControlHeaders(), 200)
+	var detail protocol.SessionDetail
+	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Title != "第一条 消息" || len(detail.Messages) != 1 || detail.Messages[0].Content != "reply" {
+		t.Fatalf("legacy title or page = %+v", detail)
+	}
+}
+
+func TestSessionDetailThoughtsAreOptInAndPicoOnly(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	_, readToken := issueReadOnlyDevice(t, options.Home)
+	cp := registerControlTest(t, options)
+	store := options.Agent.GetRegistry().GetDefaultAgent().Sessions.(*session.JSONLBackend).JSONLStore()
+	for _, channel := range []string{"pico", "other"} {
+		key := "thoughts-" + channel
+		history := []providers.Message{
+			{Role: "user", Content: "question", ReasoningContent: "not an assistant"},
+			{Role: "assistant", Content: "answer", ReasoningContent: "  first step  "},
+			{Role: "assistant", Content: "same", ReasoningContent: " same "},
+			{Role: "assistant", ToolCalls: []providers.ToolCall{{ID: "tool"}}, ReasoningContent: "next step"},
+		}
+		if err := store.SetHistory(t.Context(), key, history); err != nil {
+			t.Fatal(err)
+		}
+		scope, err := json.Marshal(session.SessionScope{Channel: channel})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
+			t.Fatal(err)
+		}
+		path := "/v1/sessions/" + key
+		reader := http.Header{"Authorization": {"Bearer " + readToken}}
+		res := controlRequest(t, cp, "GET", path+"?include_thoughts=1", "", reader, 200)
+		if strings.Contains(res.Body.String(), "reasoning_content") {
+			t.Fatal("read-only device received chat-only content")
+		}
+		for _, query := range []string{"", "?include_thoughts=1"} {
+			resp := controlRequest(t, cp, "GET", path+query, "", localControlHeaders(), 200)
+			var detail struct {
+				Messages []map[string]any `json:"messages"`
+			}
+			if err := json.Unmarshal(resp.Body.Bytes(), &detail); err != nil {
+				t.Fatal(err)
+			}
+			if len(detail.Messages) != len(history) {
+				t.Fatalf("thoughts changed pagination: %s", resp.Body)
+			}
+			for i, msg := range detail.Messages {
+				want := ""
+				if channel == "pico" && query != "" {
+					want = map[int]string{1: "first step", 3: "next step"}[i]
+				}
+				got, present := msg["reasoning_content"].(string)
+				if got != want || present != (want != "") || msg["content"] != history[i].Content {
+					t.Fatalf("%s%s message %d = %v, want reasoning %q", path, query, i, msg, want)
+				}
+			}
+		}
+	}
+}
+
+func TestPicoHistoryUsesStructuredAttachmentsAndConservativeLegacyFallback(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, options)
+	store := options.Agent.GetRegistry().GetDefaultAgent().Sessions.(*session.JSONLBackend).JSONLStore()
+	key, scope, err := options.Agent.SessionFor(pico.SessionMessage("uploads", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const path = "/workspace/.artifacts/uploads/74743deb-1eb0-49c6-9daf-376bc2e599c3/report.txt"
+	literal := "Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + path + "\",\"type\":\"file\"}]\n</uploaded_files>"
+	ambiguous := "Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"content\":\"sample\"}]\n</uploaded_files>"
+	history := []providers.Message{
+		{Role: "user", Content: literal, Attachments: []providers.Attachment{}},
+		{
+			Role:        "user",
+			Content:     "read this",
+			Attachments: []providers.Attachment{{Filename: "report.txt", Ref: path, Type: "file"}},
+		},
+		{Role: "user", Content: literal},
+		{Role: "user", Content: ambiguous},
+	}
+	if err := store.SetHistory(t.Context(), key, history); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
+		t.Fatal(err)
+	}
+	res := controlRequest(t, cp, "GET", "/v1/sessions/"+key, "", localControlHeaders(), 200)
+	var detail protocol.SessionDetail
+	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	rows := detail.Messages
+	if len(rows) != 4 || rows[0].Content != literal || rows[0].Attachments == nil || len(rows[0].Attachments) != 0 ||
+		rows[1].Content != "read this" || rows[2].Content != "Example" || rows[3].Content != ambiguous || len(rows[3].Attachments) != 0 {
+		t.Fatalf("incorrect display body: %s", res.Body)
+	}
+	for _, m := range rows[1:3] {
+		if len(m.Attachments) != 1 || m.Attachments[0].URL != protocol.PicoUploadURL(path) ||
+			m.Attachments[0].Filename != "report.txt" {
+			t.Fatalf("invalid upload projection: %+v", m)
+		}
+	}
+}
+
+func TestPicoHistoryProjectsAssistantMediaAttachments(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, options)
+	store := options.Agent.GetRegistry().GetDefaultAgent().Sessions.(*session.JSONLBackend).JSONLStore()
+	key, scope, err := options.Agent.SessionFor(pico.SessionMessage("media-history", ""))
+	if err != nil {
+		t.Fatal(err)
+	}
+	history := []providers.Message{
+		{Role: "user", Content: "draw a cat"},
+		{
+			Role: "assistant",
+			Attachments: []providers.Attachment{
+				{Ref: "media://img-123", Filename: "generated-image.png", Type: "image", ContentType: "image/png"},
+				{Ref: "media://../bad", Filename: "escape.png", Type: "image"},
+			},
+		},
+	}
+	if err := store.SetHistory(t.Context(), key, history); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
+		t.Fatal(err)
+	}
+	res := controlRequest(t, cp, "GET", "/v1/sessions/"+key, "", localControlHeaders(), 200)
+	var detail protocol.SessionDetail
+	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if len(detail.Messages) != 2 || len(detail.Messages[1].Attachments) != 1 {
+		t.Fatalf("unexpected assistant attachments: %s", res.Body)
+	}
+	att := detail.Messages[1].Attachments[0]
+	if att.URL != "/pico/media/img-123" || att.Filename != "generated-image.png" || att.Type != "image" ||
+		att.ContentType != "image/png" {
+		t.Fatalf("unexpected attachment projection: %+v", att)
+	}
+}
+
 func TestControlSessionAliasStopAndForceDelete(t *testing.T) {
-	for _, operation := range []string{"stop", "delete"} {
+	for _, operation := range []string{"stop", "stop by chat", "delete"} {
 		t.Run(operation, func(t *testing.T) {
 			started := make(chan struct{})
 			provider := blockingControlProvider{started: started}
@@ -513,10 +849,15 @@ func TestControlSessionAliasStopAndForceDelete(t *testing.T) {
 				t.Fatal(err)
 			}
 			h := localControlHeaders()
-			var sessionPath = "/v1/sessions/" + alias
-			if operation == "stop" {
+			sessionPath := "/v1/sessions/" + alias
+			switch operation {
+			case "stop":
 				controlRequest(t, cp, "POST", sessionPath+"/stop", "", h, 204)
-			} else {
+			case "stop by chat":
+				controlRequest(t, cp, "POST", protocol.StopChatRoute, "", h, 400)
+				controlRequest(t, cp, "POST", protocol.StopChatRoute+"?pico_chat_id=*", "", h, 400)
+				controlRequest(t, cp, "POST", protocol.StopChatRoute+"?pico_chat_id=active", "", h, 204)
+			default:
 				controlRequest(t, cp, "DELETE", sessionPath, "", h, 409)
 				controlRequest(t, cp, "DELETE", sessionPath+"?force=true", "", h, 204)
 				controlRequest(t, cp, "GET", sessionPath, "", h, 404)
@@ -536,7 +877,13 @@ type blockingControlProvider struct {
 
 func (p blockingControlProvider) GetDefaultModel() string { return "test-model" }
 
-func (p blockingControlProvider) Chat(ctx context.Context, _ []providers.Message, _ []providers.ToolDefinition, _ string, _ map[string]any) (*providers.LLMResponse, error) {
+func (p blockingControlProvider) Chat(
+	ctx context.Context,
+	_ []providers.Message,
+	_ []providers.ToolDefinition,
+	_ string,
+	_ map[string]any,
+) (*providers.LLMResponse, error) {
 	close(p.started)
 	<-ctx.Done()
 	return nil, ctx.Err()
@@ -669,7 +1016,8 @@ func TestSuppressBootstrapToken(t *testing.T) {
 				t.Fatal(err)
 			}
 			devices := store.list()
-			if suppress && len(devices) != 0 || !suppress && (len(devices) != 1 || devices[0].Name != "Gateway bootstrap") {
+			if suppress && len(devices) != 0 ||
+				!suppress && (len(devices) != 1 || devices[0].Name != "Gateway bootstrap") {
 				t.Fatalf("unexpected bootstrap devices: %+v", devices)
 			}
 		})
@@ -708,7 +1056,13 @@ func TestControlCatalogQueryRedirectAndDiagnostics(t *testing.T) {
 	cp := registerControlTest(t, controlOptions(t, testProvider{}, nil))
 	fetch := func(path string, status int) *httptest.ResponseRecorder {
 		t.Helper()
-		body, err := json.Marshal(map[string]string{"provider": "openai", "api_base": upstream.URL + path + "?api-version=2025-01-01", "api_key": apiKey})
+		body, err := json.Marshal(
+			map[string]string{
+				"provider": "openai",
+				"api_base": upstream.URL + path + "?api-version=2025-01-01",
+				"api_key":  apiKey,
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -719,7 +1073,11 @@ func TestControlCatalogQueryRedirectAndDiagnostics(t *testing.T) {
 	}
 	res := fetch("/failure", 502)
 	var detail protocol.APIErrorBody
-	if err := json.Unmarshal(res.Body.Bytes(), &detail); err != nil || !strings.Contains(detail.Message, "upstream rejected") || strings.Contains(detail.Message, apiKey) {
+	if err := json.Unmarshal(
+		res.Body.Bytes(),
+		&detail,
+	); err != nil || !strings.Contains(detail.Message, "upstream rejected") ||
+		strings.Contains(detail.Message, apiKey) {
 		t.Fatalf("unexpected provider diagnostic: %+v, %v", detail, err)
 	}
 }
@@ -742,4 +1100,115 @@ func TestOAuthCallbackUsesForwardedHTTPS(t *testing.T) {
 	if got := authURL.Query().Get("redirect_uri"); got != "https://gateway.test/oauth/callback" {
 		t.Fatalf("redirect_uri = %q", got)
 	}
+}
+
+func TestSessionDetailPicoToolProjection(t *testing.T) {
+	options := controlOptions(t, testProvider{}, nil)
+	_, readToken := issueReadOnlyDevice(t, options.Home)
+	cp := registerControlTest(t, options)
+	store := options.Agent.GetRegistry().GetDefaultAgent().Sessions.(*session.JSONLBackend).JSONLStore()
+	for _, channel := range []string{"pico", "other"} {
+		key := "tool-history-" + channel
+		history := []providers.Message{
+			{Role: "assistant", ToolCalls: []providers.ToolCall{
+				{
+					ID:           "call",
+					Function:     &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"docs.md"}`},
+					ExtraContent: &providers.ExtraContent{ToolFeedbackExplanation: "private metadata"},
+				},
+				{ID: "ui", Function: &providers.FunctionCall{Name: "render_ui", Arguments: "private UI"}},
+			}},
+		}
+		if err := store.SetHistory(t.Context(), key, history); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.AppendEntry(
+			t.Context(),
+			key,
+			transcript.Entry{
+				Message:   providers.Message{Role: "tool", ToolCallID: "call", Content: "hello"},
+				ToolState: "failed",
+			},
+		); err != nil {
+			t.Fatal(err)
+		}
+		scope, _ := json.Marshal(session.SessionScope{Channel: channel})
+		if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
+			t.Fatal(err)
+		}
+		for _, tc := range []struct {
+			query   string
+			headers http.Header
+			visible bool
+		}{
+			{"", localControlHeaders(), false},
+			{"?include_thoughts=1", localControlHeaders(), false},
+			{"?include_tools=1", http.Header{"Authorization": {"Bearer " + readToken}}, false},
+			{"?include_tools=1", localControlHeaders(), channel == "pico"},
+		} {
+			res := controlRequest(t, cp, "GET", "/v1/sessions/"+key+tc.query, "", tc.headers, 200)
+			var page protocol.SessionDetail
+			if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil {
+				t.Fatal(err)
+			}
+			if len(page.Messages) != 2 || strings.Contains(res.Body.String(), "private") {
+				t.Fatalf("unexpected history: %s", res.Body)
+			}
+			a, b := page.Messages[0], page.Messages[1]
+			if tc.visible {
+				if len(a.ToolCalls) != 1 || a.ToolCalls[0].ID != "call" || a.ToolCalls[0].Name != "read_file" ||
+					a.ToolCalls[0].Arguments != `{"path":"docs.md"}` ||
+					b.ToolCallID != "call" ||
+					b.Content != "hello" ||
+					b.ToolState != "failed" {
+					t.Fatalf("tool call missing: %s", res.Body)
+				}
+			} else if len(a.ToolCalls) > 0 || b.ToolCallID != "" || b.ToolState != "" {
+				t.Fatalf("unexpected tool metadata: %s", res.Body)
+			}
+		}
+	}
+}
+
+func TestNamedPicoInstanceUsesOneSession(t *testing.T) {
+	options := controlOptions(t, testProvider{}, func(cfg *config.Config) {
+		cfg.Channels["pico"] = &config.Channel{Type: "pico", Enabled: false}
+		cfg.Channels["work"] = &config.Channel{Type: "pico", Enabled: true}
+	})
+	cp := registerControlTest(t, options)
+	ctx := t.Context()
+	if _, err := options.Agent.ProcessDirectWithChannel(ctx, "plain", "", "work", "pico:main"); err != nil {
+		t.Fatal(err)
+	}
+	msg := pico.ConfiguredSessionMessage(options.Agent.GetConfig(), "main")
+	if _, err := options.Agent.PresentSession(ctx, msg, &transcript.Output{Text: "fallback"}); err != nil {
+		t.Fatal(err)
+	}
+	res := controlRequest(t, cp, "GET", "/v1/sessions?pico_chat_id=main", "", localControlHeaders(), 200)
+	var list []protocol.SessionSummary
+	if err := json.Unmarshal(res.Body.Bytes(), &list); err != nil || len(list) != 1 || list[0].Channel != "work" || !list[0].IsPico() {
+		t.Fatalf("named session lookup: %s", res.Body)
+	}
+	detail := controlRequest(t, cp, "GET", "/v1/sessions/"+list[0].Key, "", localControlHeaders(), 200)
+	if !strings.Contains(detail.Body.String(), "plain") || !strings.Contains(detail.Body.String(), "fallback") {
+		t.Fatalf("split conversation: %s", detail.Body)
+	}
+}
+
+func TestLegacyPicoTokenCannotPerformAdminActions(t *testing.T) {
+	options := controlOptions(t, testProvider{}, func(cfg *config.Config) {
+		cfg.Channels[config.ChannelPico] = &config.Channel{
+			Type: config.ChannelPico, Enabled: true,
+			Settings: []byte(`{"token":"legacy-pico-secret"}`),
+		}
+	})
+	cp := registerControlTest(t, options)
+	legacyHeaders := http.Header{"Authorization": {"Bearer legacy-pico-secret"}}
+
+	// Legacy token still supports read/chat endpoints.
+	controlRequest(t, cp, "GET", "/v1/info", "", legacyHeaders, 200)
+	// Legacy token must be denied admin endpoints and session deletion.
+	controlRequest(t, cp, "PATCH", "/v1/config", `{}`, legacyHeaders, 401)
+	controlRequest(t, cp, "GET", "/v1/auth/devices", "", legacyHeaders, 401)
+	controlRequest(t, cp, "DELETE", "/v1/sessions/any-key", "", legacyHeaders, 401)
 }

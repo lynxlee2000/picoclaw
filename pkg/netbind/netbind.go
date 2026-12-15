@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -338,11 +339,20 @@ func OpenPlan(plan Plan, port string) (OpenResult, error) {
 		}
 	}
 
+	// localhost can resolve to a different process when only one address
+	// family bound successfully. Advertise the loopback address we own.
+	probeHost := plan.ProbeHost
+	if probeHost == "localhost" {
+		probeHost = SelectAdaptiveLoopbackHost(
+			slices.Contains(bindHosts, "127.0.0.1") || slices.Contains(bindHosts, "0.0.0.0"),
+			slices.Contains(bindHosts, "::1") || slices.Contains(bindHosts, "::"),
+		)
+	}
 	return OpenResult{
 		Listeners: listeners,
 		BindHosts: bindHosts,
 		Port:      selectedPort,
-		ProbeHost: plan.ProbeHost,
+		ProbeHost: probeHost,
 		Degraded:  degraded,
 	}, nil
 }

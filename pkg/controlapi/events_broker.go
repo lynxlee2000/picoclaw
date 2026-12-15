@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/events"
@@ -52,7 +53,19 @@ func (f eventFilter) matches(kind string, delta bool) bool {
 		return !delta || f.includeDeltas
 	}
 	return slices.ContainsFunc(f.kinds, func(pattern string) bool {
-		return pattern != "" && strings.HasPrefix(kind, strings.TrimSuffix(pattern, "*"))
+		if pattern == "" {
+			return false
+		}
+		if prefix, ok := strings.CutSuffix(pattern, "*"); ok {
+			if delta && prefix == "" && !f.includeDeltas {
+				return false
+			}
+			return strings.HasPrefix(kind, prefix)
+		}
+		if strings.HasSuffix(pattern, ".") {
+			return strings.HasPrefix(kind, pattern)
+		}
+		return kind == pattern
 	})
 }
 
@@ -93,7 +106,46 @@ func (b *eventBroker) close() {
 	})
 }
 
+// Project the runtime payload before encoding it for either live delivery or
+// replay. Turn bodies can include private form fields used by internal hooks.
+func controlPayload(e events.Event) any {
+	switch e.Kind {
+	case events.KindAgentTurnStart:
+		p, _ := e.Payload.(agent.TurnStartPayload)
+		return struct{ MediaCount int }{p.MediaCount}
+	case events.KindAgentTurnEnd:
+		p, _ := e.Payload.(agent.TurnEndPayload)
+		return struct {
+			Status          agent.TurnEndStatus
+			Iterations      int
+			Duration        time.Duration
+			FinalContentLen int
+		}{p.Status, p.Iterations, p.Duration, p.FinalContentLen}
+	case events.KindAgentSteeringInjected:
+		p, _ := e.Payload.(agent.SteeringInjectedPayload)
+		return protocol.SteeringInjected{MessageIDs: p.MessageIDs, Count: p.Count, TotalContentLen: p.TotalContentLen}
+	default:
+		return e.Payload
+	}
+}
+
+func (b *eventBroker) hasMatchingClient(kind string, delta bool) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, filter := range b.clients {
+		if filter.matches(kind, delta) {
+			return true
+		}
+	}
+	return false
+}
+
 func (b *eventBroker) accept(_ context.Context, e events.Event) error {
+	isDelta := e.Kind == events.KindAgentLLMDelta
+	if isDelta && !b.hasMatchingClient(string(e.Kind), true) {
+		return nil
+	}
+	e.Payload = controlPayload(e)
 	data, err := json.Marshal(e)
 	if err != nil {
 		return err
@@ -105,8 +157,8 @@ func (b *eventBroker) accept(_ context.Context, e events.Event) error {
 	if len(event.Payload) > 256<<10 {
 		event.Payload = json.RawMessage(`{"truncated":true}`)
 	}
-	b.broadcast(event, e.Kind == events.KindAgentLLMDelta)
-	if isFeedEvent(event.Kind) {
+	b.broadcast(event, isDelta)
+	if protocol.IsFeedEvent(event.Kind) {
 		b.feedMu.Lock()
 		b.appendFeed(event)
 		b.feedMu.Unlock()
@@ -119,22 +171,34 @@ func (b *eventBroker) accept(_ context.Context, e events.Event) error {
 }
 
 func (b *eventBroker) broadcast(event protocol.ControlEvent, delta bool) {
+	if delta {
+		encoded, err := json.Marshal(protocol.EventFrame{Type: "event", Event: &event})
+		if err != nil {
+			return
+		}
+		b.mu.Lock()
+		for conn, filter := range b.clients {
+			if filter.matches(event.Kind, true) {
+				_ = conn.Send(encoded)
+			}
+		}
+		b.mu.Unlock()
+		return
+	}
+
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	frame := protocol.EventFrame{Type: "event", Event: &event}
-	if !delta {
-		frame.Seq = b.seq + 1
-	}
+	frame := protocol.EventFrame{Type: "event", Seq: b.seq + 1, Event: &event}
 	encoded, err := json.Marshal(frame)
 	if err != nil {
 		return
 	}
-	if !delta {
+	if len(b.ring) > 0 {
 		b.ring[b.seq%uint64(len(b.ring))] = encoded
-		b.seq++
 	}
+	b.seq++
 	for conn, filter := range b.clients {
-		if filter.matches(event.Kind, delta) {
+		if filter.matches(event.Kind, false) {
 			_ = conn.Send(encoded)
 		}
 	}
@@ -186,7 +250,7 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	}
 	upgrader := websocket.Upgrader{HandshakeTimeout: 5 * time.Second, CheckOrigin: func(r *http.Request) bool {
 		bearer := strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ")
-		return s.originAllowed(r) || (s.requireAuth && bearer && len(r.Cookies()) == 0)
+		return s.originAllowed(r, s.requireAuth) || (s.requireAuth && bearer && len(r.Cookies()) == 0)
 	}}
 	raw, err := upgrader.Upgrade(w, r, responseHeaders)
 	if err != nil {
@@ -233,12 +297,6 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 			b.mu.Unlock()
 		}
 	}
-}
-
-func isFeedEvent(kind string) bool {
-	return strings.HasPrefix(kind, "control.") || strings.HasPrefix(kind, "agent.approval.") ||
-		strings.HasPrefix(kind, "cron.") || strings.HasPrefix(kind, "heartbeat.") ||
-		kind == "agent.subturn.end" || kind == "channel.message.outbound_sent" || kind == "bus.inbound.published"
 }
 
 func (b *eventBroker) appendFeed(event protocol.ControlEvent) {

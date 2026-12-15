@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 )
@@ -88,14 +89,16 @@ func (s *deviceStore) issue(name, platform string) (protocol.Device, string, err
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
-	d := protocol.Device{ID: "dev_" + rand.Text(), Name: name, Platform: platform,
-		Principal: "owner", Scopes: []string{"*"}, CreatedAt: now, LastSeenAt: now}
+	d := protocol.Device{
+		ID: "dev_" + rand.Text(), Name: name, Platform: platform,
+		Principal: "owner", Scopes: []string{"*"}, CreatedAt: now, LastSeenAt: now,
+	}
 	token := rand.Text() + rand.Text()
 	err := s.save(append(slices.Clone(s.devices), deviceRecord{Device: d, Hash: tokenHash(token)}))
 	return d, token, err
 }
 
-func (s *deviceStore) authenticate(token, scope string) (protocol.Device, bool) {
+func (s *deviceStore) authenticate(token string, scopes ...string) (protocol.Device, bool) {
 	if token == "" {
 		return protocol.Device{}, false
 	}
@@ -103,7 +106,7 @@ func (s *deviceStore) authenticate(token, scope string) (protocol.Device, bool) 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for i, d := range s.devices {
-		if equalSecret(hash, d.Hash) && d.RevokedAt == nil && hasScope(d.Device, scope) {
+		if equalSecret(hash, d.Hash) && d.RevokedAt == nil && hasScope(d.Device, scopes...) {
 			s.devices[i].LastSeenAt = time.Now().UTC()
 			return s.devices[i].Device, true
 		}
@@ -188,41 +191,69 @@ func principalFrom(r *http.Request) authPrincipal {
 	return principal
 }
 
-func hasScope(d protocol.Device, scope string) bool {
-	return slices.Contains(d.Scopes, "*") || slices.Contains(d.Scopes, scope)
+func hasScope(d protocol.Device, scopes ...string) bool {
+	return slices.Contains(d.Scopes, "*") || slices.ContainsFunc(scopes, func(scope string) bool {
+		return slices.Contains(d.Scopes, scope)
+	})
 }
 
-func requestScope(r *http.Request) string {
+// requestScopes lists alternatives, checked together during authentication.
+func requestScopes(r *http.Request) []string {
 	path := r.URL.Path
 	switch {
 	case path == "/v1/auth/devices" || (strings.HasPrefix(path, "/v1/auth/devices/") && r.Method == http.MethodDelete):
-		return "admin"
+		return []string{"admin"}
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
-		return "read"
+		if path == protocol.AudioStatusRoute {
+			return []string{"read", "chat"}
+		}
+		return []string{"read"}
 	case strings.HasPrefix(path, "/v1/approvals/"):
-		return "approve"
+		return []string{"approve"}
+	case path == protocol.TranscriptionRoute:
+		return []string{"chat"}
 	case strings.HasPrefix(path, "/v1/sessions/"):
-		return "chat"
+		if r.Method == http.MethodDelete {
+			return []string{"admin"}
+		}
+		return []string{"chat"}
 	case strings.HasPrefix(path, "/v1/auth/devices/") && strings.HasSuffix(path, "/push-token"):
-		return "read"
+		return []string{"read"}
 	default:
-		return "admin"
+		return []string{"admin"}
 	}
 }
 
-func (s *server) authorize(r *http.Request, legacy string, allowQuery bool, scope string) (protocol.Device, string, bool) {
+func ownerDevice(id string) protocol.Device {
+	return protocol.Device{ID: id, Principal: "owner", Scopes: []string{"*"}}
+}
+
+func legacyPicoDevice() protocol.Device {
+	return protocol.Device{ID: "legacy-pico", Principal: "pico", Scopes: []string{"chat", "read"}}
+}
+
+func (s *server) authorize(
+	r *http.Request,
+	legacy string,
+	allowQuery bool,
+	scopes ...string,
+) (protocol.Device, string, bool) {
 	if !s.requireAuth {
-		return protocol.Device{ID: "anonymous", Principal: "owner"}, "", true
+		return ownerDevice("anonymous"), "", true
 	}
 	check := func(token string) (protocol.Device, bool) {
-		if d, ok := s.devices.authenticate(token, scope); ok {
+		if d, ok := s.devices.authenticate(token, scopes...); ok {
 			return d, true
 		}
 		if equalSecret(token, legacy) {
-			return protocol.Device{ID: "legacy-pico", Principal: "owner"}, true
+			d := legacyPicoDevice()
+			if hasScope(d, scopes...) {
+				return d, true
+			}
+			return protocol.Device{}, false
 		}
 		if net.ParseIP(remoteIP(r)).IsLoopback() && equalSecret(token, s.options.PIDToken) {
-			return protocol.Device{ID: "local-pid", Principal: "owner"}, true
+			return ownerDevice("local-pid"), true
 		}
 		return protocol.Device{}, false
 	}
@@ -238,7 +269,10 @@ func (s *server) authorize(r *http.Request, legacy string, allowQuery bool, scop
 		}
 	}
 	if allowQuery && equalSecret(r.URL.Query().Get("token"), legacy) {
-		return protocol.Device{ID: "legacy-pico", Principal: "owner"}, "", true
+		d := legacyPicoDevice()
+		if hasScope(d, scopes...) {
+			return d, "", true
+		}
 	}
 	return protocol.Device{}, "", false
 }

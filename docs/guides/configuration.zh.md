@@ -182,6 +182,7 @@ export PICOCLAW_BUILTIN_SKILLS=/path/to/skills
 
 - `/list skills`：显示当前 Agent 可用的已安装技能名称。
 - `/use <skill> <message>`：只对当前这一条请求强制使用指定技能。
+- `/use review,summarize <message>` 可按顺序启用多个已安装的技能。名称之间用英文逗号分隔，不加空格。重复的技能只启用一次。省略消息正文时，所选技能应用于下一条请求。
 - `/use <skill>`：为同一会话中的下一条消息预先启用该技能。
 - `/use clear`：取消通过 `/use <skill>` 设置的待应用技能。
 
@@ -550,6 +551,31 @@ Agent 读取 HEARTBEAT.md
 
 子 Agent 拥有工具访问权限（message、web_search 等），可以独立与用户通信，无需经过主 Agent。
 
+### PicoBot 本地语音输入
+
+未配置语音服务时，点击麦克风，由管理员确认在当前 Gateway 下载安装模型。Qwen3-ASR 0.6B Q8_0 约占 811 MiB，Silero 静音检测模型另占约 1.2 MiB。独立运行的 Gateway 还会下载对应平台的 transcribe.cpp 运行库。安装后无需外网或语音 API Key，手机仍需能连接到已配对的 Gateway。
+
+```json
+{
+  "voice": {
+    "provider": "auto",
+    "model_name": "",
+    "local": {
+      "model": "qwen3-asr-0.6b-q8",
+      "device": "auto",
+      "idle_timeout_seconds": 300,
+      "vad_enabled": true,
+      "download_mirror": ""
+    }
+  }
+}
+```
+
+- `auto` 优先沿用[现有识别服务](./providers.zh.md#语音转录)，未配置时使用本地听写。`cloud` 仅使用已配置的识别服务。选择 `local` 可以让录音始终在 Gateway 上处理，即使已配置云端凭据也不会上传。识别失败不会转交云端。语音合成仍由 `tts_model_name` 控制。
+- `device` 支持 `auto`、`cpu`、`gpu`。Apple Silicon 优先 Metal，Linux 和 Windows 优先 Vulkan，GPU 不可用时可回退 CPU。默认空闲 5 分钟后释放内存，再次加载不会联网。
+- 默认目录为 `~/.picoclaw/speech`，设置 `PICOCLAW_HOME` 后改为其下的 `speech` 目录。新文件和重启后发现的文件都要通过 SHA-256 校验。取消下载会保留断点，删除模型会一并清理该模型的临时文件。
+- 如需镜像，在 Gateway 所在设备的配置文件中填写 `voice.local.download_mirror` 或设置 `PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR`。镜像须为沿用 Hugging Face 路径结构的可信 HTTPS 站点，只用于 GGUF 文件。下载复用 `tools.web.proxy`，未配置时使用标准 HTTP 代理环境变量。详见[模型管理接口](../reference/gateway-api.md#dictation)和[平台支持](../../app/README.md#dictation-and-stopping-replies)。
+
 ### Providers（模型提供商）
 
 > [!NOTE]
@@ -655,11 +681,11 @@ Agent 读取 HEARTBEAT.md
 
 #### 流式输出配置
 
-Provider 流式输出采用双开关，默认关闭。只有当前 channel 的 `settings.streaming.enabled` 和当前模型条目的 `streaming.enabled` 都为 `true`，并且 provider 与 channel 都支持流式能力时，Agent 才会尝试流式请求；任一条件不满足时仍使用普通非流式请求。
+PicoBot 和 Web 界面发送消息时显式将 [`payload.stream`](../reference/gateway-api.md#pico-websocket-protocol) 设为 `true`。PicoBot 提交交互卡片时也采用这一设置。设为 `false` 可一次性返回本轮完整回答。客户端省略该字段时，Agent 沿用模型的 `streaming.enabled` 配置。
 
-当前完整落地的是 Pico WebUI。Pico 使用已有的 `message.create` 创建第一条 assistant 消息，随后用 `message.update` 更新同一条消息，不新增协议消息类型。
+只有渠道允许流式输出、模型提供方和渠道都支持流式传输，且本轮只有一个候选模型时，Agent 才会尝试流式请求。否则使用普通的 `Chat()` 调用。Pico 通过 `message.create` 创建回复，随后用 `message.update` 更新同一条消息。
 
-不需要流式时请省略 `streaming` 配置块。省略表示关闭，不需要写 `"streaming": {"enabled": false}`。
+如需关闭整个渠道的流式输出，将该渠道的 `settings.streaming.enabled` 设为 `false`。
 
 开启示例：
 
@@ -693,10 +719,10 @@ Provider 流式输出采用双开关，默认关闭。只有当前 channel 的 `
 
 | 字段 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| `channel_list.<name>.settings.streaming.enabled` | bool | `false` | 是否允许该 channel 尝试展示 provider 流式输出 |
+| `channel_list.<name>.settings.streaming.enabled` | bool | Pico 默认配置为 `true` | 是否允许该渠道展示流式输出 |
 | `channel_list.<name>.settings.streaming.throttle_seconds` | int | Pico 开启后默认 `0` | 中间更新的最小时间间隔，最终内容不受此限制 |
 | `channel_list.<name>.settings.streaming.min_growth_chars` | int | Pico 开启后默认 `1` | 中间更新相比上次发送至少增长的字符数，最终内容不受此限制 |
-| `model_list[].streaming.enabled` | bool | `false` | 是否允许该模型条目尝试 provider 流式请求 |
+| `model_list[].streaming.enabled` | bool | `false` | 请求未指定流式偏好时使用的模型默认值 |
 
 Telegram 旧环境变量仍兼容：`PICOCLAW_CHANNELS_TELEGRAM_STREAMING_ENABLED`、`PICOCLAW_CHANNELS_TELEGRAM_STREAMING_THROTTLE_SECONDS`、`PICOCLAW_CHANNELS_TELEGRAM_STREAMING_MIN_GROWTH_CHARS`。这些环境变量只作用于 Telegram settings，不会开启或修改 Pico 的 `settings.streaming`。
 
@@ -860,6 +886,10 @@ Telegram 旧环境变量仍兼容：`PICOCLAW_CHANNELS_TELEGRAM_STREAMING_ENABLE
   ]
 }
 ```
+
+#### 自动生成会话标题
+
+将 `agents.defaults.auxiliary.title` 设为 `model_list` 中的 `model_name`，例如 `"auxiliary": {"title": "gpt-4o-mini"}`。新建 Pico 会话时先显示首条消息预览，后台只调用一次指定模型，最多发送首条消息的前 2000 个字符。未配置、模型不可用或生成失败时保留预览。已有会话使用首条可见用户消息作为预览。
 
 #### 从旧版 `providers` 配置迁移
 

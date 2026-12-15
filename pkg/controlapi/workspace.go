@@ -36,11 +36,15 @@ func readableWorkspacePath(name string) bool {
 	}
 	for part := range strings.SplitSeq(strings.ToLower(name), "/") {
 		switch part {
-		case ".git", "sessions", ".env", ".security.yml", "control-tokens.json":
+		case ".git", ".ssh", "sessions", "state", "cron", ".env", ".netrc", ".npmrc",
+			".security.yml", "control-tokens.json", "credentials.json", "id_rsa", "id_ed25519":
 			return false
 		}
 		if strings.HasPrefix(part, ".env.") || strings.Contains(part, ".db-") ||
-			strings.HasSuffix(part, ".db") || strings.HasSuffix(part, ".key") || strings.HasSuffix(part, ".pem") {
+			strings.HasSuffix(part, ".db") || strings.HasSuffix(part, ".sqlite") ||
+			strings.HasSuffix(part, ".sqlite3") || strings.HasSuffix(part, ".key") ||
+			strings.HasSuffix(part, ".pem") || strings.HasSuffix(part, ".p12") ||
+			strings.HasSuffix(part, ".pfx") {
 			return false
 		}
 	}
@@ -76,7 +80,12 @@ func (s *server) mountWorkspace(mux *http.ServeMux) {
 		name := r.URL.Query().Get("path")
 		writing := r.Method == http.MethodPut
 		if !readableWorkspacePath(name) || (writing && !writableWorkspacePath(name)) {
-			s.problemDetail(w, http.StatusForbidden, "path_forbidden", "This workspace path is unavailable for this operation.")
+			s.problemDetail(
+				w,
+				http.StatusForbidden,
+				"path_forbidden",
+				"This workspace path is unavailable for this operation.",
+			)
 			return
 		}
 		var doc struct {
@@ -101,7 +110,12 @@ func (s *server) mountWorkspace(mux *http.ServeMux) {
 		defer root.Close()
 		resolved, err := resolveWorkspacePath(workspace, name)
 		if err != nil || (writing && resolved != name) {
-			s.problemDetail(w, http.StatusForbidden, "path_unreadable", "The path must resolve to an allowed workspace file.")
+			s.problemDetail(
+				w,
+				http.StatusForbidden,
+				"path_unreadable",
+				"The path must resolve to an allowed workspace file.",
+			)
 			return
 		}
 		hash := fnv.New32a()
@@ -125,18 +139,28 @@ func (s *server) mountWorkspace(mux *http.ServeMux) {
 			}
 			text, truncated, ok := workspacePreview(data)
 			if !ok {
-				s.problemDetail(w, http.StatusForbidden, "path_unreadable", "The workspace file must contain UTF-8 text.")
+				s.problemDetail(
+					w,
+					http.StatusForbidden,
+					"path_unreadable",
+					"The workspace file must contain UTF-8 text.",
+				)
 				return
 			}
 			respond(w, http.StatusOK, protocol.WorkspaceFileContent{Path: name, Content: text, Truncated: truncated})
 			return
 		}
 		if match := r.Header.Get("If-Match"); match != "" && match != etag {
-			s.problemDetail(w, http.StatusPreconditionFailed, "workspace_file_changed", "The workspace file has changed.")
+			s.problemDetail(
+				w,
+				http.StatusPreconditionFailed,
+				"workspace_file_changed",
+				"The workspace file has changed.",
+			)
 			return
 		}
-		if err := writeWorkspace(root, name, []byte(*doc.Content)); err != nil {
-			s.problemDetail(w, http.StatusInternalServerError, "workspace_write_failed", err.Error())
+		if writeErr := writeWorkspace(root, name, []byte(*doc.Content)); writeErr != nil {
+			s.problemDetail(w, http.StatusInternalServerError, "workspace_write_failed", writeErr.Error())
 			return
 		}
 		info, err = root.Stat(name)
@@ -150,6 +174,7 @@ func (s *server) mountWorkspace(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /v1/workspace/files/content", content)
 	mux.HandleFunc("PUT /v1/workspace/files/content", content)
+	mux.HandleFunc("GET "+protocol.PicoUploadsRoute+"{id}/{name}", s.workspaceUpload)
 }
 
 func resolveWorkspacePath(workspace, name string) (string, error) {
@@ -260,7 +285,7 @@ func writeWorkspace(root *os.Root, name string, data []byte) error {
 	}
 	defer root.Remove(temp)
 	_, err = f.Write(data)
-	if err := errors.Join(err, f.Sync(), f.Close()); err != nil {
+	if err = errors.Join(err, f.Sync(), f.Close()); err != nil {
 		return err
 	}
 	return root.Rename(temp, name)

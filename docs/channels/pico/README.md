@@ -28,9 +28,9 @@ PicoClaw ships a native WebSocket protocol called **Pico**. Two channel types us
         "allow_token_query": false,
         "allow_origins": [],
         "streaming": {
-          "enabled": false,
+          "enabled": true,
           "throttle_seconds": 0,
-          "min_growth_chars": 0
+          "min_growth_chars": 1
         },
         "ping_interval": 30,
         "read_timeout": 60,
@@ -57,9 +57,9 @@ channel_list:
 | `token` | Yes | — | Bearer token clients must supply in the `Authorization` header or the `token.<value>` WebSocket subprotocol. Stored in `.security.yml` |
 | `allow_token_query` | No | `false` | When `true`, also accepts the token via the `?token=` query parameter. Useful for browser WebSocket clients that cannot set headers |
 | `allow_origins` | No | `[]` | List of allowed `Origin` header values. Empty allows all origins. Use `["*"]` as an explicit wildcard |
-| `streaming.enabled` | No | `false` | Enable streaming replies over the WebSocket connection |
+| `streaming.enabled` | No | `true` in the default Pico configuration | Allow streaming replies over the WebSocket connection |
 | `streaming.throttle_seconds` | No | `0` | Minimum seconds between partial streaming updates |
-| `streaming.min_growth_chars` | No | `0` | Minimum character growth before a streaming update is sent |
+| `streaming.min_growth_chars` | No | `1` | Minimum character growth before a streaming update is sent |
 | `ping_interval` | No | `30` | Seconds between WebSocket ping frames sent to the client |
 | `read_timeout` | No | `60` | Seconds of inactivity before a client connection is closed |
 | `max_connections` | No | `0` | Maximum concurrent WebSocket connections. `0` means unlimited |
@@ -79,13 +79,13 @@ channel_list:
 picoclaw gateway
 ```
 
-The pico server binds on the shared gateway HTTP server (`gateway.host`:`gateway.port`, default `127.0.0.1:18790`) under the path `/ws`.
+The Pico server uses the shared Gateway HTTP server at `/pico/ws`. PicoBot and the Web UI request streaming explicitly. Omitting [`payload.stream`](../../reference/gateway-api.md#pico-websocket-protocol) follows the selected model’s default. Set it to `false` for a complete answer.
 
 ---
 
 ## pico_client (outbound connector)
 
-`pico_client` connects to a remote pico server and relays messages from that server into the local agent loop.
+`pico_client` connects to a remote Pico server and relays messages from that server into the local agent loop. It requests complete answers because it consumes message creation events without applying edits. The bridge filters reasoning, tool progress, approval prompts, failover notices and interactive card events in both directions.
 
 ### Configuration
 

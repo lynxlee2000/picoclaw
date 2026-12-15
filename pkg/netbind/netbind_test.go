@@ -230,6 +230,9 @@ func TestOpenPlan_DegradedWhenSiblingFamilyBindFails(t *testing.T) {
 	if len(result.Listeners) != 1 {
 		t.Fatalf("len(Listeners) = %d, want 1 (IPv6 should keep serving)", len(result.Listeners))
 	}
+	if result.ProbeHost != "::1" {
+		t.Fatalf("ProbeHost = %q, want ::1 when IPv4 is occupied", result.ProbeHost)
+	}
 	if len(result.Degraded) != 1 {
 		t.Fatalf("len(Degraded) = %d, want 1 (%#v)", len(result.Degraded), result.Degraded)
 	}
@@ -271,11 +274,39 @@ func TestOpenPlan_LoopbackDegradedWhenSiblingFamilyBindFails(t *testing.T) {
 	if len(result.Listeners) != 1 {
 		t.Fatalf("len(Listeners) = %d, want 1 (::1 should keep serving)", len(result.Listeners))
 	}
+	if result.ProbeHost != "::1" {
+		t.Fatalf("ProbeHost = %q, want ::1 when IPv4 is occupied", result.ProbeHost)
+	}
 	if len(result.Degraded) != 1 {
 		t.Fatalf("len(Degraded) = %d, want 1 (%#v)", len(result.Degraded), result.Degraded)
 	}
 	if !strings.Contains(result.Degraded[0], "127.0.0.1") {
 		t.Fatalf("Degraded[0] = %q, want it to name the failed IPv4 bind", result.Degraded[0])
+	}
+}
+
+func TestOpenPlan_ProbeAvoidsOccupiedIPv6Loopback(t *testing.T) {
+	if v4, v6 := DetectIPFamilies(); !v4 || !v6 {
+		t.Skip("dual-stack is unavailable in this environment")
+	}
+	blocker, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback unavailable: %v", err)
+	}
+	defer blocker.Close()
+	plan, err := BuildPlan("localhost", DefaultLoopback)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := OpenPlan(plan, strconv.Itoa(blocker.Addr().(*net.TCPAddr).Port))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ln := range result.Listeners {
+		defer ln.Close()
+	}
+	if result.ProbeHost != "127.0.0.1" {
+		t.Fatalf("ProbeHost = %q, want 127.0.0.1 when IPv6 is occupied", result.ProbeHost)
 	}
 }
 

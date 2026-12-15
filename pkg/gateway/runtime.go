@@ -33,9 +33,10 @@ type ControlPlaneOptions struct {
 }
 
 type ControlPlane struct {
-	Handler    http.Handler
-	PicoAccess channels.PicoAccess
-	Close      func()
+	Handler       http.Handler
+	PicoAccess    channels.PicoAccess
+	Close         func()
+	ConfigChanged func(*config.Config)
 }
 
 type ControlPlaneRegistrar func(context.Context, ControlPlaneOptions) (*ControlPlane, error)
@@ -172,7 +173,7 @@ func (r *Runtime) prepareConfig(cfg *config.Config) {
 	if !r.EnablePico || r.RegisterControlPlane == nil || !cfg.Gateway.ControlPlane.Enabled {
 		return
 	}
-	if current := cfg.Channels.Get(config.ChannelPico); current != nil {
+	if current := cfg.Channels.GetByType(config.ChannelPico); current != nil {
 		current.Enabled = true
 	}
 }

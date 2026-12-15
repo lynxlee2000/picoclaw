@@ -232,6 +232,7 @@ Once skills are installed, and MCP servers are configured, you can inspect and f
 - `/list plugins` shows installed plugin packages with their state (ready, degraded, failed, disabled, not enabled) and path.
 - `/show mcp <server>` shows the active tools exposed by a connected MCP server.
 - `/use <skill> <message>` forces a specific skill for a single request.
+- `/use review,summarize <message>` applies both installed skills in the order given. Separate names with commas and no spaces. Repeated names are ignored. Omit the message to apply the selection to the next request.
 - `/use <skill>` arms that skill for your next message in the same chat session.
 - `/use clear` cancels a pending skill override created by `/use <skill>`.
 
@@ -884,6 +885,31 @@ For constrained devices, enable the static low-power profile:
 
 With `low_power` enabled, the heartbeat interval defaults to 120 minutes (or the larger configured normal interval), and the agent loop blocks on inbound events instead of waking every 100 ms. `poll_interval_multiplier` scales maintenance intervals: `5` turns a 30-minute media cleanup interval into 150 minutes, a 10-second channel-maintenance interval into 50 seconds, and a 60-second config-file check into 300 seconds when hot reload is enabled. Set `low_power_heartbeat_interval` and `poll_interval_multiplier` to tune the profile. Channel protocol keepalives remain unchanged so connected integrations stay available.
 
+### PicoBot dictation
+
+With no speech provider configured, tap the microphone and approve the download on the connected Gateway. Qwen3-ASR 0.6B Q8_0 uses 811 MiB and Silero VAD adds about 1.2 MiB. A standalone Gateway also downloads its platform's transcribe.cpp runtime. Only an administrator can initiate the installation. Once installed, local dictation works without internet access or an API key. A phone still needs a connection to its paired Gateway.
+
+```json
+{
+  "voice": {
+    "provider": "auto",
+    "model_name": "",
+    "local": {
+      "model": "qwen3-asr-0.6b-q8",
+      "device": "auto",
+      "idle_timeout_seconds": 300,
+      "vad_enabled": true,
+      "download_mirror": ""
+    }
+  }
+}
+```
+
+- `auto` keeps [existing ASR selection](./providers.md#voice-transcription), then uses local dictation when no provider is configured. `cloud` requires a configured provider. Choose `local` to keep audio on the Gateway even when cloud credentials exist. A failed local request never retries in the cloud. These settings leave `tts_model_name` unchanged.
+- `device` accepts `auto`, `gpu` (prefer Metal on Apple Silicon or Vulkan on Linux and Windows), or `cpu`. GPU initialization or backend failure can fall back to CPU. The default idle timeout is five minutes. Loading a model never downloads files.
+- Files live under `$PICOCLAW_HOME/speech` (normally `~/.picoclaw/speech`). The Gateway checks SHA-256 on first install and after a restart. A cancelled download retains its partial file. Removing a model also removes partial model files.
+- On the Gateway host, set `voice.local.download_mirror` to a trusted HTTPS base URL with the Hugging Face repository layout, or use `PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR`. This affects GGUF files only. The downloader honors `tools.web.proxy` and otherwise uses standard HTTP proxy environment variables. See [model management](../reference/gateway-api.md#dictation) and [platform support](../../app/README.md#dictation-and-stopping-replies).
+
 ### Providers
 
 > [!NOTE]
@@ -1060,11 +1086,11 @@ Resolution rules:
 
 #### Streaming Configuration
 
-Provider streaming uses a double opt-in and is disabled by default. The agent only tries streaming when the current channel has `settings.streaming.enabled: true`, the active model entry has `streaming.enabled: true`, and both the provider and channel support streaming. If any condition is missing, PicoClaw uses the normal non-streaming request path.
+PicoBot and the Web UI explicitly request streaming with [`payload.stream`](../reference/gateway-api.md#pico-websocket-protocol) set to `true`. This preference also applies to PicoBot card actions. Set the field to `false` for a single complete reply. When a client omits the field, the agent follows the model entry’s `streaming.enabled` setting.
 
-Pico WebUI is the first fully wired channel. Pico creates the first assistant message with the existing `message.create` wire message, then updates that same message with `message.update`; no new Pico wire message type is introduced.
+The channel must allow streaming through `settings.streaming.enabled`, both channel and provider must support it, and the turn must have a single model candidate. Otherwise the agent uses `Chat()`. Pico sends `message.create` and applies `message.update` to the same reply.
 
-Leave `streaming` unset when you do not want streaming. An omitted `streaming` block means disabled; you do not need to write `"streaming": {"enabled": false}`.
+To disable streaming for every request on a channel, set its `settings.streaming.enabled` to `false`.
 
 Opt-in example:
 
@@ -1098,10 +1124,10 @@ Opt-in example:
 
 | Field | Type | Default | Description |
 | ----- | ---- | ------- | ----------- |
-| `channel_list.<name>.settings.streaming.enabled` | bool | `false` | Allows this channel to display provider streaming output |
+| `channel_list.<name>.settings.streaming.enabled` | bool | `true` in the default Pico channel | Allows this channel to display provider streaming output |
 | `channel_list.<name>.settings.streaming.throttle_seconds` | int | Pico default after enabling: `0` | Minimum interval for intermediate updates; final content is always flushed |
 | `channel_list.<name>.settings.streaming.min_growth_chars` | int | Pico default after enabling: `1` | Minimum character growth before sending an intermediate update; final content is always flushed |
-| `model_list[].streaming.enabled` | bool | `false` | Allows this model entry to try provider streaming requests |
+| `model_list[].streaming.enabled` | bool | `false` | Default for requests without a streaming preference |
 
 > **Per-model sampling parameters**: each `model_list` entry also accepts `max_tokens`, `temperature`, and `context_window`, which override the matching `agents.defaults` values for requests routed to that entry. See [Providers & Model Configuration](providers.md) for the full field reference and override semantics.
 
@@ -1387,7 +1413,9 @@ This keeps the runtime lightweight while making new OpenAI-compatible backends m
 >
 > **`steering_mode`** (`agents.defaults`, default `"one-at-a-time"`, env `PICOCLAW_AGENTS_DEFAULTS_STEERING_MODE`): controls how many queued steering messages are injected between tool calls. `"one-at-a-time"` injects one steering message per inter-tool check; `"all"` drains the whole steering queue at once. See [Steering](../architecture/steering.md) for the full injection model.
 >
-> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. Each slot is a `model_name`; leave it empty to keep the agent's model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own. The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash"}`.
+Set `agents.defaults.auxiliary.title` to a `model_name` from `model_list` to name new Pico chats automatically. For example, use `"auxiliary": {"title": "gpt-4o-mini"}`. The first message preview appears immediately. The configured model receives up to 2,000 characters of that message in the background once per conversation. An empty or unavailable title model keeps the preview. Existing conversations use their first visible user message.
+
+> **`auxiliary`** (`agents.defaults.auxiliary`): sends background LLM work to a dedicated `model_list` entry instead of the agent's own model. For compaction and vision, leave the slot empty to keep the agent’s model. `compaction` is used when old history is summarized (so a cheap model can do it); `vision` handles turns with images and takes precedence over `image_model`, which keeps working on its own. The entry's own settings apply to the work routed to it: `api_base`, `request_timeout`, `extra_body`, `custom_headers`, `rpm`, `thinking_level` and `max_tokens`. A compaction or vision slot naming a model that is not in `model_list`, or the agent's own primary model, is ignored with a warning and the agent's model is used. Example: `"auxiliary": {"compaction": "gpt-4o-mini", "vision": "gemini-flash"}`.
 >
 > **`split_on_marker`** (`agents.defaults`, default `false`, env `PICOCLAW_AGENTS_DEFAULTS_SPLIT_ON_MARKER`): when enabled, PicoClaw injects a system-prompt directive instructing the model to place `<|[SPLIT]|>` between distinct parts of its response. At runtime the assistant reply is split on that marker and delivered as multiple messages. This can improve readability on platforms that render long messages poorly, but it relies on the model following the instruction.
 >
@@ -1515,4 +1543,4 @@ Command cron jobs can execute shell commands. By default, remote channels cannot
 | [Steering](../architecture/steering.md) | Inject messages into a running agent loop between tool calls |
 | [SubTurn](../architecture/subturn.md) | Subagent coordination, concurrency control, lifecycle |
 | [Context Management](../architecture/agent-refactor/context.md) | Context boundary detection, proactive budget check, compression |
-| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: the effective per-result budget scales with the model's context window; `artifact_max_files` (default `128`) and `artifact_max_age_hours` (default `24`) control retention |
+| [Tools Configuration](../reference/tools_configuration.md) | Tool-result artifact settings: the effective per-result budget scales with the model's context window; `artifact_max_files` (default `128`) and `artifact_max_age_hours` (default `720`) control retention |

@@ -54,12 +54,20 @@ func (s *server) mountConfig(mux *http.ServeMux) {
 		if cfg == nil {
 			return
 		}
-		ch := cfg.Channels.Get(config.ChannelPico)
-		respond(w, http.StatusOK, map[string]any{"ws_path": "/pico/ws", "enabled": ch != nil && ch.Enabled, "configured": s.legacyToken() != ""})
+		ch := cfg.Channels.GetByType(config.ChannelPico)
+		respond(
+			w,
+			http.StatusOK,
+			map[string]any{
+				"ws_path":    "/pico/ws",
+				"enabled":    ch != nil && ch.Enabled,
+				"configured": s.legacyToken() != "",
+			},
+		)
 	})
 	mux.HandleFunc("POST /v1/pico/token", func(w http.ResponseWriter, r *http.Request) {
 		s.applyConfig(w, r, func(cfg *config.Config) error {
-			ch := cfg.Channels.Get(config.ChannelPico)
+			ch := cfg.Channels.GetByType(config.ChannelPico)
 			if ch == nil {
 				return &configError{http.StatusNotFound, "pico_not_configured"}
 			}
@@ -89,13 +97,23 @@ func (s *server) mountConfig(mux *http.ServeMux) {
 	s.mountModels(mux)
 	mux.HandleFunc("GET /v1/commands", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.options.Agent.GetConfig()
-		defs := commands.MergeCustomCommandDefinitions(commands.BuiltinDefinitions(), commands.LoadCustomCommands(cfg.WorkspacePath()))
+		defs := commands.MergeCustomCommandDefinitions(
+			commands.BuiltinDefinitions(),
+			commands.LoadCustomCommands(cfg.WorkspacePath()),
+		)
 		items := make([]protocol.SlashCommand, 0, len(defs))
-		if pico := cfg.Channels.Get(config.ChannelPico); pico != nil && !pico.CommandsAreEnabled() {
+		if pico := cfg.Channels.GetByType(config.ChannelPico); pico != nil && !pico.CommandsAreEnabled() {
 			defs = nil
 		}
 		for _, def := range defs {
-			items = append(items, protocol.SlashCommand{Command: "/" + def.Name, Description: def.Description, ArgHint: strings.TrimSpace(strings.TrimPrefix(def.EffectiveUsage(), "/"+def.Name))})
+			items = append(
+				items,
+				protocol.SlashCommand{
+					Command:     "/" + def.Name,
+					Description: def.Description,
+					ArgHint:     strings.TrimSpace(strings.TrimPrefix(def.EffectiveUsage(), "/"+def.Name)),
+				},
+			)
 		}
 		respond(w, http.StatusOK, items)
 	})
@@ -112,7 +130,12 @@ func (s *server) getConfig(w http.ResponseWriter, r *http.Request) {
 	}
 	cfg, err := config.ParseControlConfigSnapshot(data, security)
 	if err != nil {
-		s.problemDetail(w, http.StatusInternalServerError, "config_read_failed", "The saved configuration could not be parsed.")
+		s.problemDetail(
+			w,
+			http.StatusInternalServerError,
+			"config_read_failed",
+			"The saved configuration could not be parsed.",
+		)
 		return
 	}
 	s.configResponse(w, cfg)
@@ -152,7 +175,22 @@ func (s *server) writeConfig(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
-		return config.ParseControlConfigSnapshot(data, security)
+		cfg, err := config.ParseControlConfigSnapshot(data, security)
+		if err != nil {
+			return nil, err
+		}
+		// A mirror is trusted by the Gateway operator. A remote config
+		// update may round-trip it, but cannot introduce a download host.
+		var saved struct {
+			Voice config.VoiceConfig `json:"voice"`
+		}
+		if err := json.Unmarshal(current, &saved); err != nil {
+			return nil, err
+		}
+		if cfg.Voice.Local.DownloadMirror != saved.Voice.Local.DownloadMirror {
+			return nil, &configError{http.StatusBadRequest, "server_managed_speech_mirror"}
+		}
+		return cfg, nil
 	})
 }
 
@@ -166,7 +204,11 @@ func (s *server) applyConfig(w http.ResponseWriter, r *http.Request, update func
 	})
 }
 
-func (s *server) mutateConfig(w http.ResponseWriter, r *http.Request, update func([]byte, []byte) (*config.Config, error)) {
+func (s *server) mutateConfig(
+	w http.ResponseWriter,
+	r *http.Request,
+	update func([]byte, []byte) (*config.Config, error),
+) {
 	c := &s.config
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -182,7 +224,11 @@ func (s *server) mutateConfig(w http.ResponseWriter, r *http.Request, update fun
 	}
 	if (match != "" && match != c.etag) || (expected != "" && expected != strconv.FormatUint(c.version, 10)) {
 		w.Header().Set("ETag", c.etag)
-		respond(w, http.StatusPreconditionFailed, map[string]any{"error": "config_changed", "etag": c.etag, "version": c.version})
+		respond(
+			w,
+			http.StatusPreconditionFailed,
+			map[string]any{"error": "config_changed", "etag": c.etag, "version": c.version},
+		)
 		return
 	}
 	cfg, err := update(current, security)
@@ -192,11 +238,16 @@ func (s *server) mutateConfig(w http.ResponseWriter, r *http.Request, update fun
 			problem(w, apiErr.status, apiErr.code)
 			return
 		}
-		s.problemDetail(w, http.StatusBadRequest, "invalid_config", "The configuration could not be parsed or validated.")
+		s.problemDetail(
+			w,
+			http.StatusBadRequest,
+			"invalid_config",
+			"The configuration could not be parsed or validated.",
+		)
 		return
 	}
-	if err := cfg.ValidateModelList(); err != nil {
-		s.problemDetail(w, http.StatusBadRequest, "invalid_model_list", err.Error())
+	if validationErr := cfg.ValidateModelList(); validationErr != nil {
+		s.problemDetail(w, http.StatusBadRequest, "invalid_model_list", validationErr.Error())
 		return
 	}
 	if err = config.SaveConfig(c.path, cfg); err != nil {

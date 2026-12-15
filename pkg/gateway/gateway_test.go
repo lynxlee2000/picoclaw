@@ -371,3 +371,27 @@ func TestExecuteReload_RejectsInvalidConfigAndResetsFlag(t *testing.T) {
 		t.Fatalf("reload last_error = %q, want config pre-check failure", status.LastError)
 	}
 }
+
+type shutdownTestProvider struct {
+	startupBlockedProvider
+	closes int
+}
+
+func (p *shutdownTestProvider) Close() { p.closes++ }
+
+func TestShutdownClosesOnlyOwnedProvider(t *testing.T) {
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = t.TempDir()
+	b := bus.NewMessageBus()
+	p := new(shutdownTestProvider)
+	al := agent.NewAgentLoop(cfg, b, p)
+	shutdownGateway(&services{}, al, p, b, true)
+	if p.closes != 1 {
+		t.Fatalf("installed provider closed %d times", p.closes)
+	}
+	uninstalled := new(shutdownTestProvider)
+	shutdownGateway(&services{}, nil, uninstalled, nil, true)
+	if uninstalled.closes != 1 {
+		t.Fatal("startup did not release an unclaimed provider")
+	}
+}

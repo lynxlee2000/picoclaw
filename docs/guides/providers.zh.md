@@ -130,7 +130,7 @@ description: "如果你想看 agent 分发和轻量模型路由的完整示例�
 | `session_header` | string | 否 | 携带稳定会话 ID 的 HTTP 请求头名称。支持 OpenAI 兼容、OpenAI Responses、Anthropic Messages 和 OpenCode Go provider；其他 provider 会记录警告并忽略。留空表示不启用。 |
 | `request_timeout` | int | 否 | 请求超时时间（秒），默认值因 provider 而异 |
 | `provider_sort` | string | 否 | OpenRouter provider 路由偏好：`price`、`throughput` 或 `latency`。其他 provider 会忽略该字段。留空使用 OpenRouter 默认路由。 |
-| `streaming.enabled` | bool | 否 | 是否允许此模型条目尝试 provider 流式请求，默认 `false`。它只表达模型/端点能力 opt-in，实际还需要当前 channel 的 `settings.streaming.enabled` 同时开启 |
+| `streaming.enabled` | bool | 否 | 请求未指定流式偏好时的模型默认值，默认为 `false`。PicoBot 和 Web 界面会显式请求流式输出，实际传输仍需渠道允许。 |
 | `max_tokens_field` | string | 否 | 覆盖请求体中 max tokens 的字段名（如 o1 模型使用 `max_completion_tokens`） |
 | `thinking_level` | string | 否 | 扩展思考级别：`off`、`low`、`medium`、`high`、`xhigh` 或 `adaptive` |
 | `extra_body` | object | 否 | 注入到每个请求体中的额外字段 |
@@ -186,9 +186,11 @@ PicoClaw 按下面的规则解析 `provider` 和最终发给上游的模型 ID�
 
 #### 语音转录
 
+PicoBot 支持[在 Gateway 上本地听写](./configuration.zh.md#picobot-本地语音输入)，无需语音 API Key。默认的 `voice.provider` 为 `auto`，优先使用已配置的识别服务。设为 `local` 可强制在 Gateway 本地处理，设为 `cloud` 则只使用已配置的识别服务。
+
 你可以通过 `voice.model_name` 为语音转录指定一个专用模型。这样可以直接复用已经配置好的、支持音频输入的多模态 provider，而不必只依赖 Groq。
 
-如果没有配置 `voice.model_name`，且存在 Groq API Key，PicoClaw 会继续回退到 Groq 转录。
+如果未指定 `voice.model_name`，PicoClaw 会继续在模型列表中自动查找已配置的 Whisper 或 ElevenLabs 服务。
 
 ```json
 {

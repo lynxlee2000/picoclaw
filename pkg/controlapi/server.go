@@ -16,6 +16,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/audio/asr/local"
+	"github.com/sipeed/picoclaw/pkg/audio/wav"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
@@ -29,6 +31,7 @@ type server struct {
 	pairing     pairingManager
 	flows       externalFlows
 	events      *eventBroker
+	speech      *local.Manager
 	config      configStore
 	requireAuth bool
 	limits      config.ControlPlaneConfig
@@ -51,8 +54,13 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 		return nil, fmt.Errorf("load gateway ID: %w", err)
 	}
 	cfg := options.Agent.GetConfig()
-	s := &server{devices: devices, options: options, id: strings.TrimSpace(string(id)), requireAuth: cfg.Gateway.ControlPlane.AuthRequired,
-		limits: cfg.Gateway.ControlPlane.Limits()}
+	s := &server{
+		devices:     devices,
+		options:     options,
+		id:          strings.TrimSpace(string(id)),
+		requireAuth: cfg.Gateway.ControlPlane.AuthRequired,
+		limits:      cfg.Gateway.ControlPlane.Limits(),
+	}
 	s.pairing.limit = s.limits.PairingRateLimitPerMin
 	s.config.path = options.ConfigPath
 	if !s.requireAuth {
@@ -79,13 +87,17 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 	mux.HandleFunc("GET /v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, principalFrom(r).Device)
 	})
-	mux.HandleFunc("GET /v1/auth/devices", func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.devices.list()) })
+	mux.HandleFunc(
+		"GET /v1/auth/devices",
+		func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.devices.list()) },
+	)
 	mux.HandleFunc("DELETE /v1/auth/devices/{id}", s.revokeDevice)
 	mux.HandleFunc("POST /v1/auth/devices/{id}/push-token", s.registerPushToken)
 	mux.HandleFunc("POST /v1/pairing/tickets", s.createTicket)
 	mux.HandleFunc("POST /v1/pairing/exchange", s.exchangeTicket)
 	mux.HandleFunc("GET /v1/events", s.serveEvents)
 	mux.HandleFunc("GET /v1/feed", s.events.serveFeed)
+	s.mountAudio(ctx, mux)
 	s.mountSessions(mux)
 	s.mountApprovals(mux)
 	s.mountConfig(mux)
@@ -99,7 +111,7 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 			w.Header().Set("Cache-Control", "no-store")
 			pairing := r.URL.Path == "/v1/pairing/exchange"
 			origin := r.Header.Get("Origin")
-			allowed := s.originAllowed(r)
+			allowed := s.originAllowed(r, !pairing && s.requireAuth)
 			w.Header().Add("Vary", "Origin")
 			if origin != "" && allowed {
 				w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -111,7 +123,8 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 					return
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
-				w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match")
+				w.Header().
+					Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, "+protocol.AudioProviderHeader)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -122,7 +135,7 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 			public := (pairing && r.Method == http.MethodPost) ||
 				(r.URL.Path == "/oauth/callback" && r.Method == http.MethodGet)
 			if !public {
-				device, subprotocol, ok := s.authorize(r, s.legacyToken(), false, requestScope(r))
+				device, subprotocol, ok := s.authorize(r, s.legacyToken(), false, requestScopes(r)...)
 				if !ok {
 					problem(w, http.StatusUnauthorized, "unauthorized")
 					return
@@ -131,20 +144,26 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 				r = r.WithContext(context.WithValue(r.Context(), authPrincipalKey{}, principal))
 			}
 			limit := s.limits.MaxRequestBodyBytes
-			if r.Method == http.MethodPost && r.URL.Path == "/v1/skills/import" {
+			if r.Method == http.MethodPost && r.URL.Path == protocol.TranscriptionRoute {
+				limit = wav.MaxBytes
+			} else if r.Method == http.MethodPost && r.URL.Path == "/v1/skills/import" {
 				limit = 16 << 20
 			}
 			r.Body = http.MaxBytesReader(w, r.Body, limit)
 			mux.ServeHTTP(w, r)
 		}),
 		PicoAccess: func(r *http.Request, legacy string, allowQuery bool) (string, func(func()) (func(), bool), bool) {
-			if !s.requireAuth && !s.originAllowed(r) {
+			if !s.requireAuth && !s.originAllowed(r, false) {
 				return "", nil, false
 			}
 			d, proto, ok := s.authorize(r, legacy, allowQuery, "chat")
 			return proto, func(closeConnection func()) (func(), bool) { return s.devices.attach(d.ID, closeConnection) }, ok
 		},
-		Close: s.events.close,
+		ConfigChanged: func(cfg *config.Config) { s.speech.Reconfigure(speechOptions(cfg)) },
+		Close: func() {
+			s.speech.Close()
+			s.events.close()
+		},
 	}, nil
 }
 
@@ -162,7 +181,8 @@ func (s *server) registerPushToken(w http.ResponseWriter, r *http.Request) {
 	if !readJSON(w, r, &input) {
 		return
 	}
-	if (input.Provider != "apns" && input.Provider != "fcm") || len(input.Token) > 4096 || strings.TrimSpace(input.Token) == "" {
+	if (input.Provider != "apns" && input.Provider != "fcm") || len(input.Token) > 4096 ||
+		strings.TrimSpace(input.Token) == "" {
 		problem(w, http.StatusBadRequest, "invalid_push_token")
 		return
 	}
@@ -178,15 +198,18 @@ func (s *server) registerPushToken(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *server) originAllowed(r *http.Request) bool {
+func (s *server) originAllowed(r *http.Request, allowWildcard bool) bool {
 	if sameOrigin(r) {
 		return true
 	}
-	if pico := s.options.Agent.GetConfig().Channels.Get(config.ChannelPico); pico != nil {
-		copy := *pico
-		if decoded, err := copy.GetDecoded(); err == nil {
+	if pico := s.options.Agent.GetConfig().Channels.GetByType(config.ChannelPico); pico != nil {
+		settingsCopy := *pico
+		if decoded, err := settingsCopy.GetDecoded(); err == nil {
 			if settings, ok := decoded.(*config.PicoSettings); ok {
-				return slices.Contains(settings.AllowOrigins, "*") || slices.Contains(settings.AllowOrigins, r.Header.Get("Origin"))
+				if allowWildcard && slices.Contains(settings.AllowOrigins, "*") {
+					return true
+				}
+				return slices.Contains(settings.AllowOrigins, r.Header.Get("Origin"))
 			}
 		}
 	}
@@ -204,18 +227,21 @@ func sameOrigin(r *http.Request) bool {
 
 func (s *server) info() protocol.GatewayInfo {
 	cfg := s.options.Agent.GetConfig()
-	caps := []string{"events", "feed", "pairing", "approvals", "sessions", "config", "workspace"}
-	if pico := cfg.Channels.Get(config.ChannelPico); pico != nil && pico.Enabled {
+	caps := []string{"events", "feed", "pairing", "approvals", "sessions", "config", "workspace", "audio"}
+	if pico := cfg.Channels.GetByType(config.ChannelPico); pico != nil && pico.Enabled {
 		caps = append(caps, "chat")
 	}
-	return protocol.GatewayInfo{GatewayID: s.id, Version: config.GetVersion(), OwnerName: "Owner",
-		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps}
+	return protocol.GatewayInfo{
+		GatewayID: s.id, Version: config.GetVersion(), OwnerName: "Owner",
+		ChatChannel:   cfg.Channels.InstanceName(config.ChannelPico),
+		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps,
+	}
 }
 
 func (s *server) legacyToken() string {
-	if pico := s.options.Agent.GetConfig().Channels.Get(config.ChannelPico); pico != nil {
-		copy := *pico
-		if decoded, err := copy.GetDecoded(); err == nil {
+	if pico := s.options.Agent.GetConfig().Channels.GetByType(config.ChannelPico); pico != nil {
+		settingsCopy := *pico
+		if decoded, err := settingsCopy.GetDecoded(); err == nil {
 			if settings, ok := decoded.(*config.PicoSettings); ok {
 				return settings.Token.String()
 			}
@@ -269,9 +295,17 @@ func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
 		}
 	}
 	if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
-		respond(w, http.StatusRequestEntityTooLarge, protocol.APIErrorBody{Error: "body_too_large", Message: "The request body exceeds the allowed size."})
+		respond(
+			w,
+			http.StatusRequestEntityTooLarge,
+			protocol.APIErrorBody{Error: "body_too_large", Message: "The request body exceeds the allowed size."},
+		)
 	} else {
-		respond(w, http.StatusBadRequest, protocol.APIErrorBody{Error: "invalid_json", Message: "Provide a single valid JSON value."})
+		respond(
+			w,
+			http.StatusBadRequest,
+			protocol.APIErrorBody{Error: "invalid_json", Message: "Provide a single valid JSON value."},
+		)
 	}
 	return false
 }
