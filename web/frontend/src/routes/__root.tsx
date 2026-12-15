@@ -4,7 +4,10 @@ import { useEffect, useState } from "react"
 
 import { getLauncherAuthStatus } from "@/api/launcher-auth"
 import { AppLayout } from "@/components/app-layout"
-import { initializeChatStore } from "@/features/chat/controller"
+import {
+  initializeChatStore,
+  teardownChatStore,
+} from "@/features/chat/controller"
 import { isLauncherAuthPathname } from "@/lib/launcher-login-path"
 
 const RootLayout = () => {
@@ -65,6 +68,7 @@ const RootLayout = () => {
       return
     }
     initializeChatStore()
+    return teardownChatStore
   }, [isAuthPage])
 
   if (isAuthPage) {

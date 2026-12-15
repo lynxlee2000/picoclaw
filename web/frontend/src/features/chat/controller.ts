@@ -3,621 +3,151 @@ import { toast } from "sonner"
 
 import { isExecApprovalReply } from "@/features/chat/approval"
 import {
-  type SessionHistoryPage,
+  cancelHistoryLoads,
   loadSessionMessages,
-  mergeHistoryMessages,
+  mergeHistoryPage,
+  refreshHistoryWindow,
 } from "@/features/chat/history"
 import {
-  type PicoMessage,
   handlePicoActivityMessage,
   handlePicoMessage,
 } from "@/features/chat/protocol"
-import { clearsConversationHistory } from "@/features/chat/slash-commands"
+import {
+  mergeSplitConversations,
+  splitGroupKey,
+} from "@/features/chat/split-groups"
 import {
   clearStoredSessionId,
   generateSessionId,
   readStoredSessionId,
 } from "@/features/chat/state"
-import { invalidateSocket, isCurrentSocket } from "@/features/chat/websocket"
+import { createPicoSocket } from "@/features/chat/websocket"
 import i18n from "@/i18n"
 import {
   type ChatAttachment,
-  type ChatMessage,
-  type ChatStoreState,
-  chatAtom,
+  type SplitLayout,
+  type SplitSessionState,
+  chatDraftsAtom,
   clearSessionRunning,
+  clearSplitSessionStates,
   composerFocusSignalAtom,
+  emptyHistory,
   getChatState,
-  initializeSplitSessionState,
+  getSessionState,
+  getSplitSessionStates,
   markSessionRead,
+  pruneSplitSessionStates,
+  removeSplitSessionState,
+  sessionState,
   setSessionRunning,
+  setSplitSessionState,
   splitConversationsAtom,
-  splitSessionStatesAtom,
+  splitLayoutsAtom,
   updateChatStore,
-  updateSplitSessionState,
+  updateSessionState,
 } from "@/store/chat"
-import { type GatewayState, gatewayAtom } from "@/store/gateway"
+import { gatewayAtom } from "@/store/gateway"
 
 const store = getDefaultStore()
+const gatewayRunning = () => store.get(gatewayAtom).status === "running"
+const activeId = () => getChatState().activeSessionId
+const groupFor = (id: string) =>
+  store.get(splitConversationsAtom).find((group) => group.includes(id))
+const cancelled = (error: unknown) =>
+  error instanceof DOMException && error.name === "AbortError"
 
-let wsRef: WebSocket | null = null
-let isConnecting = false
-let msgIdCounter = 0
-let activeSessionIdRef = getChatState().activeSessionId
-let initialized = false
-let unsubscribeGateway: (() => void) | null = null
-let hydratePromise: Promise<void> | null = null
-let connectionGeneration = 0
-let reconnectTimer: number | null = null
-let reconnectAttempts = 0
-let shouldMaintainConnection = false
-let isLoadingOlderHistory = false
-const splitConnections = new Map<
-  string,
-  {
-    socket: WebSocket | null
-    timer: number | null
-    attempts: number
-    generation: number
-    connecting: boolean
-  }
->()
-let unsubscribeChat: (() => void) | null = null
-let unsubscribeSplitConversations: (() => void) | null = null
-let lastSplitSyncKey = ""
+// A socket belongs to the conversation. Focusing another pane moves only
+// the displayed state, never the socket, its timers or an in-flight refresh.
+type Socket = ReturnType<typeof createPicoSocket>
+const sockets = new Map<string, Socket>()
+const activity = createPicoSocket(
+  "all_sessions=1",
+  handlePicoActivityMessage,
+  (state) => {
+    if (state === "connected" || state === "connecting") return
+    clearSessionRunning((id) => sockets.get(id)?.state === "connected")
+  },
+)
 
-let activityWsRef: WebSocket | null = null
-let activityConnecting = false
-let activityGeneration = 0
-let activityReconnectTimer: number | null = null
-let activityReconnectAttempts = 0
-let onlineListener: (() => void) | null = null
+let unsubscribe: (() => void) | undefined
+let pendingSwitch: { id: string } | undefined
 
-const RECONNECT_BASE_DELAY_MS = 1000
-const RECONNECT_MAX_DELAY_MS = 5000
-const RECONNECT_JITTER_RATIO = 0.25
-
-function reconnectDelay(attempts: number): number {
-  const capped = Math.min(
-    RECONNECT_BASE_DELAY_MS * 2 ** attempts,
-    RECONNECT_MAX_DELAY_MS,
-  )
-  const jitter = capped * RECONNECT_JITTER_RATIO
-  return Math.round(capped - jitter + Math.random() * jitter * 2)
+// A failed navigation must not invalidate the visible chat's pending reads.
+interface ActiveReads {
+  restore?: Promise<void>
+  older?: Promise<boolean>
 }
+let reads: ActiveReads = {}
 
-function clearReconnectTimer() {
-  if (reconnectTimer !== null) {
-    window.clearTimeout(reconnectTimer)
-    reconnectTimer = null
-  }
-}
-
-function clearActivityReconnectTimer() {
-  if (activityReconnectTimer !== null) {
-    window.clearTimeout(activityReconnectTimer)
-    activityReconnectTimer = null
-  }
-}
-
-function isCurrentActivitySocket(socket: WebSocket, generation: number) {
-  return (
-    initialized &&
-    activityWsRef === socket &&
-    activityGeneration === generation &&
-    store.get(gatewayAtom).status === "running"
-  )
-}
-
-function closeActivitySocket() {
-  activityGeneration += 1
-  clearActivityReconnectTimer()
-  const socket = activityWsRef
-  activityWsRef = null
-  activityConnecting = false
-  invalidateSocket(socket)
-  clearSessionRunning()
-}
-
-function scheduleActivityReconnect() {
+async function refreshSession(id: string, owner: Socket) {
+  const initial = getSessionState(id)
   if (
-    !initialized ||
-    store.get(gatewayAtom).status !== "running" ||
-    activityReconnectTimer !== null
-  ) {
+    !initial ||
+    (!initial.historyLoadError &&
+      !initial.historyLoaded &&
+      !initial.messages.length &&
+      !initial.history.before)
+  )
     return
-  }
-
-  const delay = reconnectDelay(activityReconnectAttempts)
-  activityReconnectAttempts += 1
-  activityReconnectTimer = window.setTimeout(() => {
-    activityReconnectTimer = null
-    connectActivitySocket()
-  }, delay)
-}
-
-function connectActivitySocket() {
-  if (
-    !initialized ||
-    store.get(gatewayAtom).status !== "running" ||
-    activityConnecting
-  ) {
-    return
-  }
-
-  if (activityWsRef) {
-    if (activityWsRef.readyState < WebSocket.CLOSING) {
-      return
-    }
-    activityWsRef = null
-  }
-
-  activityConnecting = true
-  const generation = ++activityGeneration
-
+  const socket = owner.current
   try {
-    const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
-    const socket = new WebSocket(
-      `${wsScheme}//${window.location.host}/pico/ws?all_sessions=1`,
+    await refreshHistoryWindow(
+      id,
+      initial,
+      () =>
+        sockets.get(id) === owner && owner.current === socket
+          ? getSessionState(id)
+          : undefined,
+      (page) =>
+        updateSessionState(id, {
+          ...page,
+          historyLoaded: true,
+          historyLoadError: false,
+        }),
     )
-    activityWsRef = socket
-
-    socket.onopen = () => {
-      if (!isCurrentActivitySocket(socket, generation)) return
-      activityConnecting = false
-      activityReconnectAttempts = 0
-    }
-
-    socket.onmessage = (event) => {
-      if (!isCurrentActivitySocket(socket, generation)) return
-      try {
-        handlePicoActivityMessage(JSON.parse(event.data) as PicoMessage)
-      } catch {
-        console.warn("Non-JSON message from pico activity:", event.data)
-      }
-    }
-
-    socket.onclose = () => {
-      if (!isCurrentActivitySocket(socket, generation)) return
-      activityWsRef = null
-      activityConnecting = false
-      clearSessionRunning(
-        wsRef?.readyState === WebSocket.OPEN ? activeSessionIdRef : undefined,
-      )
-      scheduleActivityReconnect()
-    }
-
-    socket.onerror = () => {
-      if (!isCurrentActivitySocket(socket, generation)) return
-      activityWsRef = null
-      activityConnecting = false
-      clearSessionRunning(
-        wsRef?.readyState === WebSocket.OPEN ? activeSessionIdRef : undefined,
-      )
-      invalidateSocket(socket)
-      scheduleActivityReconnect()
-    }
-  } catch (error) {
-    activityConnecting = false
-    console.error("Failed to connect to pico activity stream:", error)
-    scheduleActivityReconnect()
-  }
-}
-
-function syncActivityConnection() {
-  if (!initialized || store.get(gatewayAtom).status !== "running") {
-    closeActivitySocket()
-    return
-  }
-  connectActivitySocket()
-}
-
-function clearRunningForClosedSocket(sessionId: string) {
-  if (activityWsRef?.readyState === WebSocket.OPEN) {
-    return
-  }
-  setSessionRunning(sessionId, false)
-}
-
-function shouldReconnectFor(generation: number, sessionId: string): boolean {
-  return (
-    shouldMaintainConnection &&
-    generation === connectionGeneration &&
-    sessionId === activeSessionIdRef &&
-    store.get(gatewayAtom).status === "running"
-  )
-}
-
-function scheduleReconnect(generation: number, sessionId: string) {
-  if (!shouldReconnectFor(generation, sessionId) || reconnectTimer !== null) {
-    return
-  }
-
-  const delay = reconnectDelay(reconnectAttempts)
-  reconnectAttempts += 1
-  reconnectTimer = window.setTimeout(() => {
-    reconnectTimer = null
-    if (!shouldReconnectFor(generation, sessionId)) {
-      return
-    }
-    void connectChat()
-  }, delay)
-}
-
-function reconnectNow() {
-  if (!initialized || store.get(gatewayAtom).status !== "running") {
-    return
-  }
-
-  reconnectAttempts = 0
-  activityReconnectAttempts = 0
-  clearReconnectTimer()
-  clearActivityReconnectTimer()
-
-  for (const connection of splitConnections.values()) {
-    connection.attempts = 0
-    if (connection.timer !== null) {
-      window.clearTimeout(connection.timer)
-      connection.timer = null
-    }
-    if (
-      connection.socket &&
-      connection.socket.readyState >= WebSocket.CLOSING
-    ) {
-      connection.socket = null
-    }
-  }
-
-  // The socket may still look open after a sleep/network switch, so refetch
-  // history even when no reconnect is needed.
-  void resyncSessionHistory(activeSessionIdRef, () => {
-    return getChatState().activeSessionId === activeSessionIdRef
-  })
-  for (const [sessionId, connection] of splitConnections) {
-    void resyncSessionHistory(sessionId, () => {
-      return splitConnections.get(sessionId) === connection
-    })
-  }
-
-  void connectChat()
-  for (const [sessionId, connection] of splitConnections) {
-    void connectSplitSession(sessionId, connection)
-  }
-  connectActivitySocket()
-}
-
-function needsActiveSessionHydration(): boolean {
-  const state = getChatState()
-  const storedSessionId = readStoredSessionId()
-
-  return Boolean(
-    storedSessionId &&
-    storedSessionId === state.activeSessionId &&
-    !state.hasHydratedActiveSession,
-  )
-}
-
-function setActiveSessionId(sessionId: string, patch: Partial<ChatStoreState>) {
-  activeSessionIdRef = sessionId
-  markSessionRead(sessionId)
-  updateChatStore({ ...patch, activeSessionId: sessionId })
-}
-
-function splitSessionIds(): Set<string> {
-  const activeSessionId = getChatState().activeSessionId
-  return new Set(
-    store
-      .get(splitConversationsAtom)
-      .find((group) => group.includes(activeSessionId))
-      ?.filter((sessionId) => sessionId !== activeSessionId) ?? [],
-  )
-}
-
-function isManagedSplitSession(sessionId: string): boolean {
-  return splitSessionIds().has(sessionId) || sessionId === activeSessionIdRef
-}
-
-function mergeHistoryPage(
-  page: SessionHistoryPage,
-  previous: { messages: ChatMessage[]; historyStart: number },
-) {
-  const historyStart =
-    previous.messages.length > 0
-      ? Math.min(previous.historyStart, page.start)
-      : page.start
-
-  return {
-    messages: mergeHistoryMessages(page.messages, previous.messages),
-    historyStart,
-    hasMoreHistory: historyStart > 0,
-    ...(page.contextUsage ? { contextUsage: page.contextUsage } : {}),
-  }
-}
-
-function cachedSessionMessages(sessionId: string): ChatMessage[] | undefined {
-  if (getChatState().activeSessionId === sessionId) {
-    return getChatState().messages
-  }
-  return store.get(splitSessionStatesAtom)[sessionId]?.messages
-}
-
-// Reconnects can miss messages sent while the socket was down. Refetch the
-// newest history page and merge it into the cached messages so a final answer
-// produced during the drop is not lost.
-async function resyncSessionHistory(
-  sessionId: string,
-  isStillCurrent: () => boolean,
-) {
-  // A fresh session has nothing to resync and no server-side history yet.
-  if ((cachedSessionMessages(sessionId)?.length ?? 0) === 0) {
-    return
-  }
-
-  try {
-    const page = await loadSessionMessages(sessionId)
-    if (!isStillCurrent()) {
-      return
-    }
-
-    if (getChatState().activeSessionId === sessionId) {
-      updateChatStore((prev) =>
-        prev.activeSessionId === sessionId
-          ? mergeHistoryPage(page, prev)
-          : prev,
-      )
-      return
-    }
-
-    updateSplitSessionState(sessionId, (prev) => mergeHistoryPage(page, prev))
   } catch (error) {
     console.error("Failed to resync session history:", error)
   }
 }
 
-function isCurrentSplitConnection(
-  sessionId: string,
-  connection: { socket: WebSocket | null; generation: number },
-  socket: WebSocket,
-  generation: number,
-): boolean {
-  return (
-    splitConnections.get(sessionId) === connection &&
-    connection.socket === socket &&
-    connection.generation === generation &&
-    isManagedSplitSession(sessionId) &&
-    store.get(gatewayAtom).status === "running"
+function sessionSocket(id: string): Socket {
+  const existing = sockets.get(id)
+  if (existing) return existing
+  const owner = createPicoSocket(
+    "session_id=" + encodeURIComponent(id),
+    (message) => handlePicoMessage(message, id),
+    (state) => {
+      if (id === activeId()) updateChatStore({ connectionState: state })
+      if (state === "connected") {
+        void refreshSession(id, owner)
+      } else if (state !== "connecting") {
+        updateSessionState(id, { isTyping: false, isCompacting: false })
+        if (activity.state !== "connected") setSessionRunning(id, false)
+      }
+    },
   )
+  sockets.set(id, owner)
+  return owner
 }
 
-function closeSplitConnection(sessionId: string) {
-  const connection = splitConnections.get(sessionId)
-  if (!connection) return
-  splitConnections.delete(sessionId)
-  connection.generation += 1
-  if (connection.timer !== null) {
-    window.clearTimeout(connection.timer)
-  }
-  connection.connecting = false
-  invalidateSocket(connection.socket)
+function releaseSession(id: string) {
+  sockets.get(id)?.close()
+  sockets.delete(id)
+  cancelHistoryLoads(id)
 }
 
-function scheduleSplitReconnect(
-  sessionId: string,
-  connection: NonNullable<ReturnType<typeof splitConnections.get>>,
-) {
-  if (
-    splitConnections.get(sessionId) !== connection ||
-    !isManagedSplitSession(sessionId) ||
-    store.get(gatewayAtom).status !== "running" ||
-    connection.timer !== null
-  ) {
-    return
-  }
-
-  const delay = reconnectDelay(connection.attempts)
-  connection.attempts += 1
-  connection.timer = window.setTimeout(() => {
-    connection.timer = null
-    void connectSplitSession(sessionId, connection)
-  }, delay)
-}
-
-function attachSplitSocket(
-  sessionId: string,
-  connection: NonNullable<ReturnType<typeof splitConnections.get>>,
-  socket: WebSocket,
-  generation: number,
-  setCurrentSocket = true,
-) {
-  connection.socket = socket
-  connection.connecting = false
-  if (setCurrentSocket && sessionId === activeSessionIdRef) {
-    wsRef = socket
-    isConnecting = socket.readyState === WebSocket.CONNECTING
-    updateChatStore({
-      connectionState:
-        socket.readyState === WebSocket.OPEN ? "connected" : "connecting",
-    })
-  }
-
-  socket.onmessage = (event) => {
-    if (!isCurrentSplitConnection(sessionId, connection, socket, generation)) {
-      return
-    }
-    try {
-      handlePicoMessage(JSON.parse(event.data) as PicoMessage, sessionId)
-    } catch {
-      console.warn("Non-JSON message from pico:", event.data)
-    }
-  }
-
-  socket.onopen = () => {
-    if (!isCurrentSplitConnection(sessionId, connection, socket, generation)) {
-      return
-    }
-    connection.attempts = 0
-    if (sessionId === activeSessionIdRef) {
-      wsRef = socket
-      isConnecting = false
-      reconnectAttempts = 0
-      updateChatStore({ connectionState: "connected" })
-    }
-    void resyncSessionHistory(sessionId, () =>
-      isCurrentSplitConnection(sessionId, connection, socket, generation),
-    )
-  }
-
-  socket.onclose = () => {
-    if (!isCurrentSplitConnection(sessionId, connection, socket, generation)) {
-      return
-    }
-    connection.socket = null
-    if (sessionId === activeSessionIdRef) {
-      wsRef = null
-      isConnecting = false
-      updateChatStore({
-        connectionState: "disconnected",
-        isTyping: false,
-        isCompacting: false,
-      })
-    }
-    clearRunningForClosedSocket(sessionId)
-    scheduleSplitReconnect(sessionId, connection)
-  }
-
-  socket.onerror = () => {
-    if (!isCurrentSplitConnection(sessionId, connection, socket, generation)) {
-      return
-    }
-    connection.socket = null
-    if (sessionId === activeSessionIdRef) {
-      wsRef = null
-      isConnecting = false
-      updateChatStore({ connectionState: "error" })
-    }
-    clearRunningForClosedSocket(sessionId)
-    invalidateSocket(socket)
-    scheduleSplitReconnect(sessionId, connection)
+export function connectChat() {
+  const current = getChatState()
+  if (!gatewayRunning() || !current.hasHydratedActiveSession) return
+  const socket = sessionSocket(current.activeSessionId)
+  socket.reconnect()
+  if (getChatState().connectionState !== socket.state) {
+    updateChatStore({ connectionState: socket.state })
   }
 }
 
-async function connectSplitSession(
-  sessionId: string,
-  connection: NonNullable<ReturnType<typeof splitConnections.get>>,
-) {
-  if (
-    splitConnections.get(sessionId) !== connection ||
-    !isManagedSplitSession(sessionId) ||
-    store.get(gatewayAtom).status !== "running" ||
-    connection.socket ||
-    connection.connecting
-  ) {
-    return
-  }
-
-  connection.connecting = true
-  if (
-    connection.generation === 0 &&
-    !store.get(splitSessionStatesAtom)[sessionId]
-  ) {
-    try {
-      const history = await loadSessionMessages(sessionId)
-      if (splitConnections.get(sessionId) !== connection) return
-      initializeSplitSessionState(sessionId, history)
-    } catch (error) {
-      console.error("Failed to load split conversation history:", error)
-      if (splitConnections.get(sessionId) !== connection) return
-      initializeSplitSessionState(sessionId, {
-        messages: [],
-        start: 0,
-        hasMore: false,
-      })
-    }
-  }
-
-  if (
-    splitConnections.get(sessionId) !== connection ||
-    !isManagedSplitSession(sessionId) ||
-    store.get(gatewayAtom).status !== "running"
-  ) {
-    connection.connecting = false
-    return
-  }
-
-  const generation = ++connection.generation
-  try {
-    const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
-    const socket = new WebSocket(
-      `${wsScheme}//${window.location.host}/pico/ws?session_id=${encodeURIComponent(sessionId)}`,
-    )
-    attachSplitSocket(sessionId, connection, socket, generation)
-  } catch (error) {
-    connection.connecting = false
-    console.error("Failed to connect split conversation:", error)
-    scheduleSplitReconnect(sessionId, connection)
-  }
-}
-
-function syncSplitConnections() {
-  const targets =
-    store.get(gatewayAtom).status === "running"
-      ? splitSessionIds()
-      : new Set<string>()
-  const key = `${store.get(gatewayAtom).status}:${getChatState().activeSessionId}:${[...targets].sort().join(",")}`
-  if (key === lastSplitSyncKey) return
-  lastSplitSyncKey = key
-
-  for (const sessionId of splitConnections.keys()) {
-    if (
-      !targets.has(sessionId) &&
-      !(
-        store.get(gatewayAtom).status === "running" &&
-        sessionId === getChatState().activeSessionId
-      )
-    ) {
-      closeSplitConnection(sessionId)
-    }
-  }
-  for (const sessionId of targets) {
-    if (splitConnections.has(sessionId)) continue
-    const connection = {
-      socket: null,
-      timer: null,
-      attempts: 0,
-      generation: 0,
-      connecting: false,
-    }
-    splitConnections.set(sessionId, connection)
-    void connectSplitSession(sessionId, connection)
-  }
-}
-
-function disconnectChatInternal({
-  clearDesiredConnection,
-}: {
-  clearDesiredConnection: boolean
-}) {
-  connectionGeneration += 1
-  clearReconnectTimer()
-
-  if (clearDesiredConnection) {
-    shouldMaintainConnection = false
-  }
-
-  const socket = wsRef
-  wsRef = null
-  isConnecting = false
-
-  const activeSplitConnection = splitConnections.get(activeSessionIdRef)
-  if (
-    activeSplitConnection &&
-    (!socket || activeSplitConnection.socket === socket)
-  ) {
-    closeSplitConnection(activeSessionIdRef)
-  } else {
-    invalidateSocket(socket)
-  }
-
+export function disconnectChat() {
+  releaseSession(activeId())
   updateChatStore({
     connectionState: "disconnected",
     isTyping: false,
@@ -625,620 +155,390 @@ function disconnectChatInternal({
   })
 }
 
-function demoteActiveSocket(sessionId: string): boolean {
-  const socket = wsRef
-  if (!socket || socket.readyState >= WebSocket.CLOSING) return false
-
-  const existing = splitConnections.get(sessionId)
-  if (existing && existing.socket !== socket) return false
-
-  clearReconnectTimer()
-  connectionGeneration += 1
-  isConnecting = false
-  wsRef = null
-
-  if (existing) return true
-
-  const connection = {
-    socket,
-    timer: null,
-    attempts: 0,
-    generation: 1,
-    connecting: false,
-  }
-  splitConnections.set(sessionId, connection)
-  attachSplitSocket(sessionId, connection, socket, connection.generation, false)
-  return true
-}
-
-export async function connectChat() {
-  if (
-    store.get(gatewayAtom).status !== "running" ||
-    needsActiveSessionHydration()
-  ) {
-    return
-  }
-
-  if (
-    isConnecting ||
-    (wsRef &&
-      (wsRef.readyState === WebSocket.OPEN ||
-        wsRef.readyState === WebSocket.CONNECTING))
-  ) {
-    return
-  }
-
-  const activeSplitConnection = splitConnections.get(activeSessionIdRef)
-  if (activeSplitConnection) {
-    if (
-      activeSplitConnection.socket &&
-      activeSplitConnection.socket.readyState < WebSocket.CLOSING
-    ) {
-      wsRef = activeSplitConnection.socket
-      isConnecting = wsRef.readyState === WebSocket.CONNECTING
-      updateChatStore({
-        connectionState:
-          wsRef.readyState === WebSocket.OPEN ? "connected" : "connecting",
-      })
-      return
-    }
-    activeSplitConnection.socket = null
-    if (activeSplitConnection.timer === null) {
-      void connectSplitSession(activeSessionIdRef, activeSplitConnection)
-    }
-    return
-  }
-
-  const generation = connectionGeneration + 1
-  connectionGeneration = generation
-  isConnecting = true
-  clearReconnectTimer()
-  updateChatStore({ connectionState: "connecting" })
-
+async function openPeer(id: string, owner: Socket) {
+  let state: SplitSessionState
   try {
-    const sessionId = activeSessionIdRef
-
-    if (generation !== connectionGeneration) {
-      isConnecting = false
-      return
-    }
-
-    const wsScheme = window.location.protocol === "https:" ? "wss:" : "ws:"
-    const wsUrl = `${wsScheme}//${window.location.host}/pico/ws`
-    const url = `${wsUrl}?session_id=${encodeURIComponent(sessionId)}`
-    const socket = new WebSocket(url)
-
-    if (generation !== connectionGeneration) {
-      isConnecting = false
-      invalidateSocket(socket)
-      return
-    }
-
-    socket.onopen = () => {
-      if (
-        !isCurrentSocket({
-          socket,
-          currentSocket: wsRef,
-          generation,
-          currentGeneration: connectionGeneration,
-          sessionId,
-          currentSessionId: activeSessionIdRef,
-        })
-      ) {
-        return
-      }
-      updateChatStore({ connectionState: "connected" })
-      isConnecting = false
-      reconnectAttempts = 0
-      void resyncSessionHistory(sessionId, () =>
-        isCurrentSocket({
-          socket,
-          currentSocket: wsRef,
-          generation,
-          currentGeneration: connectionGeneration,
-          sessionId,
-          currentSessionId: activeSessionIdRef,
-        }),
-      )
-    }
-
-    socket.onmessage = (event) => {
-      if (
-        !isCurrentSocket({
-          socket,
-          currentSocket: wsRef,
-          generation,
-          currentGeneration: connectionGeneration,
-          sessionId,
-          currentSessionId: activeSessionIdRef,
-        })
-      ) {
-        return
-      }
-
-      try {
-        const message = JSON.parse(event.data) as PicoMessage
-        handlePicoMessage(message, sessionId)
-      } catch {
-        console.warn("Non-JSON message from pico:", event.data)
-      }
-    }
-
-    socket.onclose = () => {
-      if (
-        !isCurrentSocket({
-          socket,
-          currentSocket: wsRef,
-          generation,
-          currentGeneration: connectionGeneration,
-          sessionId,
-          currentSessionId: activeSessionIdRef,
-        })
-      ) {
-        return
-      }
-      wsRef = null
-      isConnecting = false
-      updateChatStore({
-        connectionState: "disconnected",
-        isTyping: false,
-        isCompacting: false,
-      })
-      clearRunningForClosedSocket(sessionId)
-      scheduleReconnect(generation, sessionId)
-    }
-
-    socket.onerror = () => {
-      if (
-        !isCurrentSocket({
-          socket,
-          currentSocket: wsRef,
-          generation,
-          currentGeneration: connectionGeneration,
-          sessionId,
-          currentSessionId: activeSessionIdRef,
-        })
-      ) {
-        return
-      }
-      isConnecting = false
-      updateChatStore({ connectionState: "error" })
-      clearRunningForClosedSocket(sessionId)
-      scheduleReconnect(generation, sessionId)
-    }
-
-    wsRef = socket
+    state = sessionState(await loadSessionMessages(id))
   } catch (error) {
-    if (generation !== connectionGeneration) {
-      isConnecting = false
-      return
+    if (cancelled(error)) return
+    console.error("Failed to load split conversation history:", error)
+    state = {
+      ...sessionState(),
+      history: { ...emptyHistory },
+      historyLoadError: true,
     }
-    console.error("Failed to connect to pico:", error)
-    updateChatStore({ connectionState: "error" })
-    isConnecting = false
-    scheduleReconnect(generation, activeSessionIdRef)
+  }
+  if (sockets.get(id) !== owner || getSessionState(id)) return
+  setSplitSessionState(id, state)
+  if (gatewayRunning()) owner.connect()
+}
+
+// Only changes to the gateway, the selected conversation or its split group
+// affect subscriptions. Incoming messages never rebuild the connection list.
+function syncSessions() {
+  const active = activeId()
+  const peers = new Set(groupFor(active))
+  peers.delete(active)
+  for (const id of sockets.keys()) {
+    if (id !== active && !peers.has(id)) releaseSession(id)
+  }
+  pruneSplitSessionStates(peers)
+
+  const running = gatewayRunning()
+  if (running) {
+    activity.connect()
+    connectChat()
+  } else {
+    activity.close()
+    for (const socket of sockets.values()) socket.close()
+    clearSessionRunning()
+  }
+
+  for (const id of peers) {
+    const existing = sockets.get(id)
+    const socket = existing ?? sessionSocket(id)
+    if (!getSplitSessionStates()[id]) {
+      if (!existing) void openPeer(id, socket)
+    } else if (running) {
+      socket.connect()
+    }
   }
 }
 
-export function disconnectChat() {
-  disconnectChatInternal({ clearDesiredConnection: true })
+function reconnectNow() {
+  if (!gatewayRunning()) return
+  activity.reconnect()
+  for (const [id, socket] of sockets) {
+    if (!getSessionState(id)) continue
+    socket.reconnect()
+    // Sleep or a network change can leave a socket looking open while it
+    // missed frames. A subsequent open will supersede this snapshot.
+    void refreshSession(id, socket)
+  }
 }
 
-export async function hydrateActiveSession() {
-  if (hydratePromise) {
-    return hydratePromise
-  }
-
+export function hydrateActiveSession(): Promise<void> {
   const state = getChatState()
-  const storedSessionId = readStoredSessionId()
-
-  if (
-    !storedSessionId ||
-    state.hasHydratedActiveSession ||
-    storedSessionId !== state.activeSessionId
-  ) {
-    if (!state.hasHydratedActiveSession) {
-      updateChatStore({ hasHydratedActiveSession: true })
-    }
-    return
+  if (state.hasHydratedActiveSession) return Promise.resolve()
+  const id = state.activeSessionId
+  if (id !== readStoredSessionId()) {
+    updateChatStore({ hasHydratedActiveSession: true })
+    return Promise.resolve()
   }
 
-  hydratePromise = loadSessionMessages(storedSessionId)
-    .then((historyPage) => {
-      const currentState = getChatState()
-      if (currentState.activeSessionId !== storedSessionId) {
-        return
-      }
-
-      if (currentState.messages.length > 0) {
-        updateChatStore({
-          messages: mergeHistoryMessages(
-            historyPage.messages,
-            currentState.messages,
-          ),
-          hasHydratedActiveSession: true,
-          historyStart: historyPage.start,
-          hasMoreHistory: historyPage.hasMore,
-          ...(currentState.contextUsage || !historyPage.contextUsage
-            ? {}
-            : { contextUsage: historyPage.contextUsage }),
-        })
-        return
-      }
-
+  const active = reads
+  if (active.restore) return active.restore
+  active.restore = loadSessionMessages(id)
+    .then((page) => {
+      const current = getChatState()
+      if (reads !== active || current.activeSessionId !== id) return
       updateChatStore({
-        messages: historyPage.messages,
-        isTyping: false,
-        isCompacting: false,
-        compactionMarkers: [],
+        ...mergeHistoryPage(page, current, state.messages),
         hasHydratedActiveSession: true,
-        historyStart: historyPage.start,
-        hasMoreHistory: historyPage.hasMore,
-        ...(historyPage.contextUsage
-          ? { contextUsage: historyPage.contextUsage }
-          : {}),
+        historyLoaded: true,
+        historyLoadError: false,
+        ...(current.contextUsage ? { contextUsage: current.contextUsage } : {}),
       })
     })
     .catch((error) => {
+      if (cancelled(error) || reads !== active || activeId() !== id) return
       console.error("Failed to restore last session history:", error)
-
-      const currentState = getChatState()
-      if (currentState.activeSessionId !== storedSessionId) {
-        return
+      if (
+        !getChatState().messages.length &&
+        error instanceof Error &&
+        /\b404\b/.test(error.message)
+      ) {
+        clearStoredSessionId()
       }
-
-      if (currentState.messages.length > 0) {
-        updateChatStore({ hasHydratedActiveSession: true })
-        return
-      }
-
-      clearStoredSessionId()
       updateChatStore({
-        messages: [],
-        isTyping: false,
-        isCompacting: false,
-        compactionMarkers: [],
         hasHydratedActiveSession: true,
-        historyStart: 0,
-        hasMoreHistory: false,
+        history: { ...getChatState().history },
+        historyLoaded: false,
+        historyLoadError: true,
       })
     })
     .finally(() => {
-      hydratePromise = null
+      active.restore = undefined
+      if (reads === active && unsubscribe) connectChat()
     })
-
-  return hydratePromise
+  return active.restore
 }
 
-export async function loadOlderChatHistory(
-  sessionId: string,
+async function readOlderPage(
+  id: string,
+  active: ActiveReads,
 ): Promise<boolean> {
-  const state = getChatState()
-  if (
-    isLoadingOlderHistory ||
-    sessionId !== state.activeSessionId ||
-    !state.hasMoreHistory
-  ) {
-    return false
-  }
-
-  isLoadingOlderHistory = true
-  try {
-    const page = await loadSessionMessages(sessionId, state.historyStart)
-    const currentState = getChatState()
+  while (reads === active) {
+    const state = getChatState()
+    const { before, epoch } = state.history
+    if (state.activeSessionId !== id || !before) return false
+    const page = await loadSessionMessages(id, { before, epoch })
+    const current = getChatState()
     if (
-      currentState.activeSessionId !== sessionId ||
-      page.start >= currentState.historyStart
-    ) {
+      reads !== active ||
+      current.activeSessionId !== id ||
+      current.history.epoch !== epoch
+    )
       return false
-    }
-
-    updateChatStore((prev) => ({
-      messages: [...page.messages, ...prev.messages],
-      historyStart: page.start,
-      hasMoreHistory: page.hasMore,
-    }))
+    // A refresh may have moved the boundary while we were fetching.
+    if (current.history.before !== before) continue
+    updateChatStore(mergeHistoryPage(page, current, state.messages, "older"))
     return true
-  } catch (error) {
-    console.error("Failed to load older session messages:", error)
-    return false
-  } finally {
-    isLoadingOlderHistory = false
   }
+  return false
+}
+
+export function loadOlderChatHistory(id: string): Promise<boolean> {
+  if (id !== activeId()) return Promise.resolve(false)
+  const active = reads
+  active.older ??= readOlderPage(id, active)
+    .catch((error) => {
+      if (!cancelled(error))
+        console.error("Failed to load older session messages:", error)
+      return false
+    })
+    .finally(() => {
+      active.older = undefined
+    })
+  return active.older
 }
 
 interface SendChatMessageInput {
   content: string
   attachments?: ChatAttachment[]
+  stream?: boolean
+  sessionId?: string
 }
 
 export function sendChatMessage({
   content,
   attachments = [],
+  stream = true,
+  sessionId = activeId(),
 }: SendChatMessageInput) {
-  if (!wsRef || wsRef.readyState !== WebSocket.OPEN) {
-    console.warn("WebSocket not connected")
+  const socket = sockets.get(sessionId)?.current
+  if (
+    !socket ||
+    socket.readyState !== WebSocket.OPEN ||
+    !getSessionState(sessionId)
+  )
     return false
-  }
 
-  const normalizedContent = content.trim()
-  const normalizedAttachments = attachments
-    .filter((attachment) => attachment.url)
-    .map((attachment) => ({ ...attachment }))
-
-  if (!normalizedContent && normalizedAttachments.length === 0) {
-    return false
-  }
-
-  const socket = wsRef
-  const id = `msg-${++msgIdCounter}-${Date.now()}`
-  const sessionId = getChatState().activeSessionId
-  const clearsHistory = clearsConversationHistory(normalizedContent)
-  const approvalReply = isExecApprovalReply(normalizedContent)
-
-  updateChatStore((prev) => ({
-    messages: [
-      ...(clearsHistory ? [] : prev.messages),
-      {
-        id,
-        role: "user",
-        content: normalizedContent,
-        ...(approvalReply ? { control: "approval_reply" } : {}),
-        attachments:
-          normalizedAttachments.length > 0 ? normalizedAttachments : undefined,
-        timestamp: Date.now(),
-      },
-    ],
-    isTyping: true,
-    isCompacting: false,
-    ...(clearsHistory
-      ? {
-          compactionMarkers: [],
-          contextUsage: undefined,
-          historyStart: 0,
-          hasMoreHistory: false,
-        }
-      : {}),
-  }))
-  setSessionRunning(sessionId, true, Date.now())
-
-  if (clearsHistory) {
-    // Keep the cached split-pane snapshot in sync with the transcript that
-    // /clear just wiped; otherwise switching panes would restore stale
-    // messages that no longer exist on the server.
-    updateSplitSessionState(sessionId, {
-      messages: [],
-      isTyping: true,
-      isCompacting: false,
-      compactionMarkers: [],
-      contextUsage: undefined,
-      historyStart: 0,
-      hasMoreHistory: false,
-    })
-  }
-
+  const text = content.trim()
+  const files = attachments
+    .filter((file) => file.url)
+    .map((file) => ({ ...file }))
+  if (!text && !files.length) return false
+  const id = `msg-${generateSessionId()}`
   try {
-    const payload: Record<string, unknown> = {
-      content: normalizedContent,
-      attachments: normalizedAttachments.map((attachment) => ({
-        type: attachment.type,
-        filename: attachment.filename,
-        content_type: attachment.contentType,
-        url: attachment.url,
-      })),
-    }
-
     socket.send(
       JSON.stringify({
         type: "message.send",
         id,
-        payload,
+        payload: {
+          client_msg_id: id,
+          content: text,
+          stream,
+          attachments: files.map(({ type, filename, contentType, url }) => ({
+            type,
+            filename,
+            content_type: contentType,
+            url,
+          })),
+        },
       }),
     )
-    return true
   } catch (error) {
     console.error("Failed to send pico message:", error)
-    setSessionRunning(sessionId, false)
-    updateChatStore((prev) => ({
-      messages: prev.messages.filter((message) => message.id !== id),
-      isTyping: false,
-      isCompacting: false,
-    }))
     return false
+  }
+
+  // Sending is synchronous. Publish the optimistic row only once the socket
+  // accepted the frame, so a failed /stop cannot end a different turn.
+  const now = Date.now()
+  updateSessionState(sessionId, (prev) => ({
+    messages: [
+      ...prev.messages,
+      {
+        id,
+        role: "user",
+        delivery: "pending",
+        content: text,
+        ...(isExecApprovalReply(text) ? { control: "approval_reply" } : {}),
+        attachments: files.length ? files : undefined,
+        timestamp: now,
+      },
+    ],
+    isTyping: true,
+    isCompacting: false,
+  }))
+  setSessionRunning(sessionId, true, now)
+  return true
+}
+
+function activate(id: string, next: SplitSessionState) {
+  const previous = getChatState()
+  if (!groupFor(id)?.includes(previous.activeSessionId)) {
+    cancelHistoryLoads(previous.activeSessionId)
+  } else if (previous.hasHydratedActiveSession) {
+    setSplitSessionState(previous.activeSessionId, sessionState(previous))
+  }
+  removeSplitSessionState(id)
+  reads = {}
+  markSessionRead(id)
+  updateChatStore({
+    ...sessionState(next),
+    activeSessionId: id,
+    hasHydratedActiveSession: true,
+    connectionState: sockets.get(id)?.state ?? "disconnected",
+  })
+  syncSessions()
+}
+
+function cancelSwitch(next?: string) {
+  if (
+    pendingSwitch &&
+    pendingSwitch.id !== next &&
+    !sockets.has(pendingSwitch.id)
+  ) {
+    cancelHistoryLoads(pendingSwitch.id)
+  }
+  pendingSwitch = undefined
+}
+
+export async function switchChatSession(id: string): Promise<boolean> {
+  cancelSwitch(id)
+  if (id === activeId()) return true
+  const request = { id }
+  pendingSwitch = request
+  try {
+    const cached = getSplitSessionStates()[id]
+    if (cached && !cached.historyLoadError) {
+      activate(id, cached)
+      return true
+    }
+
+    const page = await loadSessionMessages(id)
+    if (pendingSwitch !== request) return false
+    const peer = getSplitSessionStates()[id]
+    if (!peer) {
+      activate(id, sessionState(page))
+    } else if (peer.historyLoaded && !peer.historyLoadError) {
+      activate(id, peer)
+    } else {
+      // An already subscribed pane can receive edits while its HTTP read
+      // retries. The most recent live rows must travel with the pane.
+      activate(id, {
+        ...peer,
+        ...mergeHistoryPage(page, peer, cached?.messages ?? []),
+        historyLoaded: true,
+        historyLoadError: false,
+      })
+    }
+    return true
+  } catch (error) {
+    if (pendingSwitch === request && !cancelled(error)) {
+      console.error("Failed to load session history:", error)
+      toast.error(i18n.t("chat.historyOpenFailed"))
+    }
+    return false
+  } finally {
+    if (pendingSwitch === request) pendingSwitch = undefined
   }
 }
 
-export async function switchChatSession(sessionId: string) {
-  if (sessionId === activeSessionIdRef) {
-    return
+export async function newSplitChatSession(
+  layout?: SplitLayout,
+): Promise<string | undefined> {
+  const current = activeId()
+  const group = groupFor(current) ?? [current]
+  if (group.length >= 4) return undefined
+
+  cancelSwitch()
+  const id = generateSessionId()
+  const fresh = sessionState()
+  // Give the new pane its empty state before the group subscription runs.
+  // A conversation without a first message has no journal to load.
+  setSplitSessionState(id, fresh)
+  store.set(splitConversationsAtom, (groups) =>
+    mergeSplitConversations(groups, id, current),
+  )
+  if (layout) {
+    store.set(splitLayoutsAtom, (layouts) => ({
+      ...layouts,
+      [splitGroupKey([...group, id])]: layout,
+    }))
   }
-
-  try {
-    const isSplitTarget = splitSessionIds().has(sessionId)
-    const cachedSplitState = isSplitTarget
-      ? store.get(splitSessionStatesAtom)[sessionId]
-      : undefined
-    const historyPage = cachedSplitState
-      ? {
-          messages: cachedSplitState.messages,
-          start: cachedSplitState.historyStart,
-          hasMore: cachedSplitState.hasMoreHistory,
-          contextUsage: cachedSplitState.contextUsage,
-        }
-      : await loadSessionMessages(sessionId)
-    const currentState = getChatState()
-    const sharesSplitGroup = store
-      .get(splitConversationsAtom)
-      .some(
-        (group) =>
-          group.includes(currentState.activeSessionId) &&
-          group.includes(sessionId),
-      )
-    if (sharesSplitGroup && currentState.hasHydratedActiveSession) {
-      updateSplitSessionState(currentState.activeSessionId, {
-        messages: currentState.messages,
-        isTyping: currentState.isTyping,
-        isCompacting: currentState.isCompacting,
-        compactionMarkers: currentState.compactionMarkers,
-        contextUsage: currentState.contextUsage,
-        historyStart: currentState.historyStart,
-        hasMoreHistory: currentState.hasMoreHistory,
-      })
-    }
-
-    const targetSplitConnection = splitConnections.get(sessionId)
-    const keptCurrentSocket =
-      sharesSplitGroup && demoteActiveSocket(currentState.activeSessionId)
-    if (!keptCurrentSocket) {
-      disconnectChatInternal({ clearDesiredConnection: false })
-    }
-    setActiveSessionId(sessionId, {
-      messages: historyPage.messages,
-      isTyping: cachedSplitState?.isTyping ?? false,
-      isCompacting: cachedSplitState?.isCompacting ?? false,
-      compactionMarkers: cachedSplitState?.compactionMarkers ?? [],
-      hasHydratedActiveSession: true,
-      historyStart: historyPage.start,
-      hasMoreHistory: historyPage.hasMore,
-      contextUsage: cachedSplitState?.contextUsage ?? historyPage.contextUsage,
-    })
-
-    if (store.get(gatewayAtom).status === "running") {
-      shouldMaintainConnection = true
-      if (targetSplitConnection) {
-        if (
-          targetSplitConnection.socket &&
-          targetSplitConnection.socket.readyState < WebSocket.CLOSING
-        ) {
-          wsRef = targetSplitConnection.socket
-          isConnecting = wsRef.readyState === WebSocket.CONNECTING
-          updateChatStore({
-            connectionState:
-              wsRef.readyState === WebSocket.OPEN ? "connected" : "connecting",
-          })
-        } else {
-          targetSplitConnection.socket = null
-          if (targetSplitConnection.timer !== null) {
-            window.clearTimeout(targetSplitConnection.timer)
-            targetSplitConnection.timer = null
-          }
-          updateChatStore({ connectionState: "connecting" })
-          if (!targetSplitConnection.connecting) {
-            void connectSplitSession(sessionId, targetSplitConnection)
-          }
-        }
-      } else {
-        await connectChat()
-      }
-    }
-  } catch (error) {
-    console.error("Failed to load session history:", error)
-    toast.error(i18n.t("chat.historyOpenFailed"))
-  }
+  activate(id, fresh)
+  store.set(composerFocusSignalAtom, (signal) => signal + 1)
+  return id
 }
 
 export async function newChatSession(force = false) {
+  cancelSwitch()
   store.set(composerFocusSignalAtom, (signal) => signal + 1)
-  if (!force && getChatState().messages.length === 0) {
+  const current = getChatState()
+  if (
+    !force &&
+    !current.messages.length &&
+    current.hasHydratedActiveSession &&
+    !current.historyLoaded &&
+    !current.historyLoadError
+  )
     return undefined
-  }
-
-  disconnectChatInternal({ clearDesiredConnection: false })
-  const sessionId = generateSessionId()
-  setActiveSessionId(sessionId, {
-    messages: [],
-    isTyping: false,
-    isCompacting: false,
-    compactionMarkers: [],
-    hasHydratedActiveSession: true,
-    historyStart: 0,
-    hasMoreHistory: false,
-    contextUsage: undefined,
-  })
-
-  if (store.get(gatewayAtom).status === "running") {
-    shouldMaintainConnection = true
-    await connectChat()
-  }
-  return sessionId
+  const id = generateSessionId()
+  activate(id, sessionState())
+  return id
 }
 
 export function initializeChatStore() {
-  if (initialized) {
-    return
-  }
-
-  initialized = true
-  activeSessionIdRef = getChatState().activeSessionId
-  let lastGatewayStatus: GatewayState | null = null
-
-  onlineListener = () => {
-    reconnectNow()
-  }
-  window.addEventListener("online", onlineListener)
-
-  const syncConnectionWithGateway = (force: boolean = false) => {
-    const gatewayStatus = store.get(gatewayAtom).status
-    syncSplitConnections()
-    syncActivityConnection()
-    if (!force && gatewayStatus === lastGatewayStatus) {
-      return
-    }
-    lastGatewayStatus = gatewayStatus
-
-    if (gatewayStatus === "running") {
-      shouldMaintainConnection = true
-      if (needsActiveSessionHydration()) {
-        return
+  if (unsubscribe) return
+  let status = store.get(gatewayAtom).status
+  const onGateway = store.sub(gatewayAtom, () => {
+    const next = store.get(gatewayAtom).status
+    if (next === status) return
+    status = next
+    if (status === "stopped" || status === "error") {
+      // Only a fully persisted pane can be rebuilt from HTTP. A new chat
+      // has no journal yet and a pending send may not have reached it.
+      for (const [id, peer] of Object.entries(getSplitSessionStates())) {
+        if (
+          !peer.historyLoaded ||
+          peer.messages.some((row) => row.delivery !== "stored")
+        )
+          continue
+        releaseSession(id)
+        removeSplitSessionState(id)
       }
-      void connectChat()
-      return
     }
-
-    if (gatewayStatus === "stopped" || gatewayStatus === "error") {
-      disconnectChatInternal({ clearDesiredConnection: true })
-    }
-  }
-
-  unsubscribeChat = store.sub(chatAtom, syncSplitConnections)
-  unsubscribeSplitConversations = store.sub(
-    splitConversationsAtom,
-    syncSplitConnections,
-  )
-  unsubscribeGateway = store.sub(gatewayAtom, syncConnectionWithGateway)
-  syncSplitConnections()
-  syncActivityConnection()
-
-  if (!readStoredSessionId()) {
-    updateChatStore({ hasHydratedActiveSession: true })
-    syncConnectionWithGateway(true)
-    return
-  }
-
-  void hydrateActiveSession().finally(() => {
-    if (!initialized) {
-      return
-    }
-    syncConnectionWithGateway(true)
+    syncSessions()
   })
+  const onGroups = store.sub(splitConversationsAtom, syncSessions)
+  window.addEventListener("online", reconnectNow)
+  unsubscribe = () => {
+    onGateway()
+    onGroups()
+    window.removeEventListener("online", reconnectNow)
+  }
+  void hydrateActiveSession()
+  syncSessions()
 }
 
 export function teardownChatStore() {
-  if (onlineListener) {
-    window.removeEventListener("online", onlineListener)
-    onlineListener = null
-  }
-  unsubscribeGateway?.()
-  unsubscribeGateway = null
-  unsubscribeChat?.()
-  unsubscribeChat = null
-  unsubscribeSplitConversations?.()
-  unsubscribeSplitConversations = null
-  initialized = false
-  lastSplitSyncKey = ""
-  for (const sessionId of splitConnections.keys()) {
-    closeSplitConnection(sessionId)
-  }
-  closeActivitySocket()
-  disconnectChat()
+  unsubscribe?.()
+  unsubscribe = undefined
+  cancelSwitch()
+  reads = {}
+  cancelHistoryLoads()
+  activity.close()
+  for (const socket of sockets.values()) socket.close()
+  sockets.clear()
+  store.set(chatDraftsAtom, new Map())
+  clearSplitSessionStates()
+  clearSessionRunning()
+  updateChatStore({
+    connectionState: "disconnected",
+    isTyping: false,
+    isCompacting: false,
+  })
 }

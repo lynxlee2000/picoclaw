@@ -166,7 +166,7 @@ export function CommandPalette() {
 
   const handleSelectSession = (sessionId: string) => {
     setOpen(false)
-    if (sessionId !== activeSessionId) void switchSession(sessionId)
+    void switchSession(sessionId)
     void navigate({ to: "/" })
   }
 

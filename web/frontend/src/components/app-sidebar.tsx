@@ -52,6 +52,7 @@ import {
 import {
   mergeSplitConversations,
   removeSplitConversation,
+  splitGroupKey,
 } from "@/features/chat/split-groups"
 import { usePicoChat } from "@/hooks/use-pico-chat"
 import { useSessionHistory } from "@/hooks/use-session-history"
@@ -61,6 +62,7 @@ import { cn } from "@/lib/utils"
 import {
   pendingScrollTargetAtom,
   sessionRunningAtom,
+  sessionTitleRevisionAtom,
   sessionTitlesAtom,
   splitConversationsAtom,
   splitSessionStatesAtom,
@@ -104,10 +106,6 @@ const MAX_SIDEBAR_WIDTH = 560
 interface AppSidebarProps extends React.ComponentProps<typeof Sidebar> {
   sidebarWidth: number
   onSidebarWidthChange: React.Dispatch<React.SetStateAction<number>>
-}
-
-function splitGroupKey(group: string[]) {
-  return [...group].sort().join("\u0000")
 }
 
 function splitSnippetMatch(
@@ -181,6 +179,7 @@ export function AppSidebar({
   const { activeSessionId, isTyping, messages, newChat, switchSession } =
     usePicoChat()
   const [splitGroups, setSplitGroups] = useAtom(splitConversationsAtom)
+  const titleRevision = useAtomValue(sessionTitleRevisionAtom)
   const setSessionTitles = useSetAtom(sessionTitlesAtom)
   const setPendingScrollTarget = useSetAtom(pendingScrollTargetAtom)
   const navigate = useNavigate()
@@ -209,14 +208,23 @@ export function AppSidebar({
     handleDeleteSession,
   } = useSessionHistory({
     activeSessionId,
-    onDeletedActiveSession: newChat,
+    onDeletedActiveSession: () => newChat(true),
   })
   const latestMessageId = messages[messages.length - 1]?.id
 
   React.useEffect(() => {
-    setSessionTitles(
-      Object.fromEntries(sessions.map(({ id, title }) => [id, title])),
-    )
+    if (sessions.length === 0) return
+    setSessionTitles((current) => {
+      let changed = false
+      const next = { ...current }
+      for (const { id, title } of sessions) {
+        if (next[id] !== title) {
+          next[id] = title
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
   }, [sessions, setSessionTitles])
 
   const sessionById = React.useMemo(
@@ -286,7 +294,7 @@ export function AppSidebar({
     <Link
       to="/"
       onClick={() => {
-        if (session.id !== activeSessionId) void switchSession(session.id)
+        void switchSession(session.id)
         handleNavItemClick()
       }}
       draggable
@@ -313,7 +321,13 @@ export function AppSidebar({
     if (showSessionHistory) {
       void loadSessions(true)
     }
-  }, [activeSessionId, latestMessageId, loadSessions, showSessionHistory])
+  }, [
+    activeSessionId,
+    latestMessageId,
+    loadSessions,
+    showSessionHistory,
+    titleRevision,
+  ])
 
   const {
     channelItems,
@@ -339,9 +353,7 @@ export function AppSidebar({
       sessionId: result.session_id,
       messageIndex: result.message_index,
     })
-    if (result.session_id !== activeSessionId) {
-      void switchSession(result.session_id)
-    }
+    void switchSession(result.session_id)
     handleNavItemClick()
     void navigate({ to: "/" })
   }
@@ -714,8 +726,6 @@ export function AppSidebar({
                               )
                             }
 
-                            if (splitGroupBySession.has(session.id)) return null
-
                             return (
                               <SidebarMenuItem key={session.id}>
                                 <SidebarMenuButton
@@ -934,9 +944,15 @@ export function AppSidebar({
         session={pendingDeleteSession}
         onClose={() => setPendingDeleteSession(null)}
         onDelete={handleDeleteSession}
-        onDeleted={(id) =>
+        onDeleted={(id) => {
           setSplitGroups((groups) => removeSplitConversation(groups, id))
-        }
+          setSessionTitles((current) => {
+            if (!(id in current)) return current
+            const next = { ...current }
+            delete next[id]
+            return next
+          })
+        }}
       />
     </Sidebar>
   )

@@ -5,6 +5,7 @@ import {
 import type {
   AssistantMessageKind,
   ChatApproval,
+  ChatApprovalStatus,
   ChatMessage,
   ChatModelFailover,
   ChatModelFailoverFailure,
@@ -63,6 +64,27 @@ function parseAssistantMessageKind(
   return "normal"
 }
 
+export function normalizeApprovalStatus(
+  value: unknown,
+): ChatApprovalStatus | undefined {
+  if (typeof value !== "string") {
+    return undefined
+  }
+  switch (value.trim().toLowerCase()) {
+    case "approved":
+      return "approved"
+    case "denied":
+      return "denied"
+    case "expired":
+      return "expired"
+    case "cancelled":
+    case "canceled":
+      return "cancelled"
+    default:
+      return undefined
+  }
+}
+
 function parseApproval(value: unknown): ChatApproval | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     return undefined
@@ -90,12 +112,14 @@ function parseApproval(value: unknown): ChatApproval | undefined {
   const expiresAt = Number.isFinite(numericExpiresAt)
     ? numericExpiresAt
     : undefined
+  const status = normalizeApprovalStatus(raw.status)
 
   return {
     token,
     ...(command ? { command } : {}),
     ...(reason ? { reason } : {}),
     ...(expiresAt !== undefined ? { expiresAt } : {}),
+    ...(status ? { status } : {}),
   }
 }
 

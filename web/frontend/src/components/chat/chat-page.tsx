@@ -20,9 +20,9 @@ import {
   type ClipboardEvent,
   type DragEvent,
   type ReactNode,
+  memo,
   useCallback,
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -30,7 +30,8 @@ import {
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { forkSession, getSessionHistory } from "@/api/sessions"
+import type { ModelInfo } from "@/api/models"
+import { forkSession } from "@/api/sessions"
 import { ApprovalMessage } from "@/components/chat/approval-message"
 import { AssistantMessage } from "@/components/chat/assistant-message"
 import {
@@ -73,7 +74,6 @@ import {
   pendingFollowUpsForSession,
   removePendingFollowUp,
 } from "@/features/chat/follow-up"
-import { loadSessionMessages } from "@/features/chat/history"
 import {
   CHAT_ATTACHMENT_ACCEPT,
   buildChatAttachments,
@@ -82,9 +82,10 @@ import {
 } from "@/features/chat/image-input"
 import { getPromptHistory } from "@/features/chat/prompt-history"
 import {
-  mergeSplitConversations,
   removeSplitConversation,
+  splitGroupKey,
 } from "@/features/chat/split-groups"
+import { getToolCallRawInput } from "@/features/chat/tool-calls"
 import {
   type ConversationUsageStats,
   lastReplyCacheHitRate,
@@ -101,14 +102,17 @@ import type {
   ChatMessage,
   CompactionMarker,
   ConnectionState,
+  ContextUsage,
   SplitLayout,
   SplitLayoutSizes,
   SplitSessionState,
 } from "@/store/chat"
 import {
+  chatDraftsAtom,
   composerFocusSignalAtom,
   composerInsertionAtom,
-  initializeSplitSessionState,
+  emptyDraft,
+  getChatState,
   pendingScrollTargetAtom,
   sessionRunningAtom,
   sessionStartedAtAtom,
@@ -117,6 +121,7 @@ import {
   splitLayoutSizesAtom,
   splitLayoutsAtom,
   splitSessionStatesAtom,
+  updateChatDraft,
 } from "@/store/chat"
 import type { GatewayState } from "@/store/gateway"
 
@@ -200,10 +205,6 @@ function AssistantActivityGroup({
       )}
     </Collapsible>
   )
-}
-
-function splitGroupKey(sessions: string[]) {
-  return [...sessions].sort().join("\u0000")
 }
 
 type SplitAxis = "columns" | "rows"
@@ -545,6 +546,396 @@ function resolveChatInputDisabledReason({
   return null
 }
 
+function buildFilePathAliasesByMessage(
+  renderedMessages: readonly ChatMessage[],
+): Map<string, Record<string, string>> {
+  const aliasesByMessage = new Map<string, Record<string, string>>()
+  let currentAliases: Record<string, string> | undefined
+
+  for (const message of renderedMessages) {
+    if (message.role !== "assistant") continue
+    let nextAliases: Record<string, string> | undefined
+    for (const toolCall of message.toolCalls ?? []) {
+      const rawArgs = getToolCallRawInput(toolCall)
+      if (!rawArgs) continue
+      try {
+        const args: unknown = JSON.parse(rawArgs)
+        if (!args || typeof args !== "object") continue
+        const path = (args as { path?: unknown }).path
+        if (typeof path !== "string") continue
+        const filename = path.replaceAll("\\", "/").split("/").at(-1)
+        if (!filename) continue
+        if (!nextAliases) {
+          nextAliases = { ...(currentAliases ?? {}) }
+        }
+        nextAliases[filename] = path
+      } catch {
+        // Ignore malformed tool arguments while building file links.
+      }
+    }
+    if (nextAliases) {
+      currentAliases = nextAliases
+    }
+    if (currentAliases) {
+      aliasesByMessage.set(message.id, currentAliases)
+    }
+  }
+
+  return aliasesByMessage
+}
+
+function buildVisibleMessages(renderedMessages: readonly ChatMessage[]) {
+  const messagesToRender: {
+    message: ChatMessage
+    offset: number
+    toolName?: string
+  }[] = []
+
+  renderedMessages.forEach((message, offset) => {
+    const firstToolName =
+      message.kind === "tool_calls"
+        ? message.toolCalls?.[0]?.function?.name?.trim()
+        : undefined
+    const toolName =
+      firstToolName &&
+      message.toolCalls?.every(
+        (call) => call.function?.name?.trim() === firstToolName,
+      )
+        ? firstToolName
+        : undefined
+    const previous = messagesToRender.at(-1)
+
+    if (toolName && previous?.toolName === toolName) {
+      previous.message = {
+        ...previous.message,
+        toolCalls: [
+          ...(previous.message.toolCalls ?? []),
+          ...(message.toolCalls ?? []),
+        ],
+      }
+    } else {
+      messagesToRender.push({ message, offset, toolName })
+    }
+  })
+
+  return messagesToRender
+}
+
+interface ChatMessageRowProps {
+  message: ChatMessage
+  messageOffset: number
+  historyStart: number
+  sessionId: string
+  activityChild?: boolean
+  defaultModelName: string
+  filePathAliases?: Record<string, string>
+  onOpenFile: (path: string) => void
+  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
+  onRespondApproval: (
+    sessionId: string,
+    action: "approve" | "deny",
+    token: string,
+  ) => boolean
+}
+
+const ChatMessageRow = memo(function ChatMessageRow({
+  message: msg,
+  messageOffset,
+  historyStart,
+  sessionId,
+  activityChild = false,
+  defaultModelName,
+  filePathAliases,
+  onOpenFile,
+  onFork,
+  onRespondApproval,
+}: ChatMessageRowProps) {
+  const messageIndex = msg.historyIndex ?? historyStart + messageOffset
+  const forkMessageId =
+    msg.id && !msg.id.startsWith("hist-") && !msg.id.startsWith("pico-")
+      ? msg.id
+      : undefined
+  const canFork =
+    msg.role === "assistant" && (!msg.kind || msg.kind === "normal")
+  const approval = msg.kind === "approval" ? msg.approval : undefined
+  const approvalToken = approval?.token
+
+  const handleForkMessage = useCallback(() => {
+    onFork(sessionId, messageIndex, forkMessageId)
+  }, [onFork, sessionId, messageIndex, forkMessageId])
+
+  const handleApprove = useCallback(
+    () =>
+      approvalToken
+        ? onRespondApproval(sessionId, "approve", approvalToken)
+        : false,
+    [onRespondApproval, sessionId, approvalToken],
+  )
+
+  const handleDeny = useCallback(
+    () =>
+      approvalToken
+        ? onRespondApproval(sessionId, "deny", approvalToken)
+        : false,
+    [onRespondApproval, sessionId, approvalToken],
+  )
+
+  return (
+    <div
+      data-chat-index={messageIndex}
+      data-chat-role={msg.role}
+      data-chat-kind={msg.kind ?? "normal"}
+      data-chat-preview={msg.content.replace(/\s+/g, " ").trim().slice(0, 80)}
+      className={`group flex w-full flex-col ${activityChild ? "gap-0" : "gap-1"}`}
+    >
+      {msg.role === "assistant" ? (
+        approval ? (
+          <ApprovalMessage
+            approval={approval}
+            onApprove={handleApprove}
+            onDeny={handleDeny}
+          />
+        ) : (
+          <AssistantMessage
+            content={msg.content}
+            attachments={msg.attachments}
+            kind={msg.kind}
+            modelName={msg.modelName}
+            isDefaultModel={
+              Boolean(msg.modelName) && msg.modelName === defaultModelName
+            }
+            onOpenFile={onOpenFile}
+            filePathAliases={filePathAliases}
+            onFork={canFork ? handleForkMessage : undefined}
+            toolCalls={msg.toolCalls}
+            failover={msg.failover}
+            timestamp={msg.timestamp}
+            usage={msg.usage}
+          />
+        )
+      ) : (
+        <UserMessage
+          content={msg.content}
+          attachments={msg.attachments}
+          timestamp={msg.timestamp}
+        />
+      )}
+    </div>
+  )
+})
+
+interface ChatMessageListProps {
+  messages: ChatMessage[]
+  sessionId: string
+  historyStart: number
+  isTyping: boolean
+  isCompacting: boolean
+  compactionMarkers: CompactionMarker[]
+  typingStartedAt?: number
+  defaultModelName: string
+  onOpenFile: (path: string) => void
+  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
+  onRespondApproval: (
+    sessionId: string,
+    action: "approve" | "deny",
+    token: string,
+  ) => boolean
+  t: TFunction
+}
+
+const ChatMessageList = memo(function ChatMessageList({
+  messages: renderedMessages,
+  sessionId,
+  historyStart: start,
+  isTyping,
+  isCompacting,
+  compactionMarkers: completedCompactions,
+  typingStartedAt,
+  defaultModelName,
+  onOpenFile,
+  onFork,
+  onRespondApproval,
+  t,
+}: ChatMessageListProps) {
+  const filePathAliasesByMessage = useMemo(
+    () => buildFilePathAliasesByMessage(renderedMessages),
+    [renderedMessages],
+  )
+  const visibleMessages = useMemo(
+    () => buildVisibleMessages(renderedMessages),
+    [renderedMessages],
+  )
+  const baseRenderItems = useMemo(
+    () => buildChatRenderItems(visibleMessages),
+    [visibleMessages],
+  )
+  const lastUserIndex = useMemo(
+    () =>
+      visibleMessages.reduce(
+        (lastIndex, { message }, index) =>
+          message.role === "user" && message.control !== "approval_reply"
+            ? index
+            : lastIndex,
+        -1,
+      ),
+    [visibleMessages],
+  )
+  const workedDurationMs = useMemo(
+    () => lastTurnWorkedMs(renderedMessages),
+    [renderedMessages],
+  )
+
+  const turnKey =
+    visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
+  const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
+    baseRenderItems.map((item) => {
+      if (item.type !== "activity") return item
+      const kinds = new Set(item.items.map(({ message }) => message.kind))
+      return {
+        ...item,
+        label: [
+          kinds.has("thought") ? t("chat.reasoningLabel") : "",
+          kinds.has("tool_calls") || kinds.has("tool_feedback")
+            ? t("chat.toolCallsLabel")
+            : "",
+          kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      }
+    })
+
+  let statusActivityIndex = renderItems.reduce(
+    (lastIndex, item, index) =>
+      item.type === "activity" && item.startIndex > lastUserIndex
+        ? index
+        : lastIndex,
+    -1,
+  )
+  // While compacting, the divider below conveys progress on its own. Avoid
+  // also mounting an empty "Working for…" row so the transcript matches the
+  // single centered compaction indicator.
+  if (
+    statusActivityIndex < 0 &&
+    (lastUserIndex >= 0 || isTyping) &&
+    !isCompacting
+  ) {
+    renderItems.push({
+      type: "activity",
+      items: [],
+      label: "",
+      startIndex: visibleMessages.length,
+    })
+    statusActivityIndex = renderItems.length - 1
+  }
+  if (isCompacting) {
+    renderItems.push({ type: "compaction" })
+  }
+
+  const markersByAnchor = new Map<string, CompactionMarker[]>()
+  const markersAtTop: CompactionMarker[] = []
+  for (const marker of completedCompactions) {
+    if (marker.afterMessageId) {
+      const anchored = markersByAnchor.get(marker.afterMessageId) ?? []
+      anchored.push(marker)
+      markersByAnchor.set(marker.afterMessageId, anchored)
+    } else {
+      markersAtTop.push(marker)
+    }
+  }
+
+  const renderedNodes: React.ReactNode[] = markersAtTop.map((marker) => (
+    <CompactionIndicator key={marker.id} phase="completed" />
+  ))
+  const pushMarkersAfterMessages = (messageIds: string[]) => {
+    for (const messageId of messageIds) {
+      const anchored = markersByAnchor.get(messageId)
+      if (!anchored) continue
+      for (const marker of anchored) {
+        renderedNodes.push(
+          <CompactionIndicator key={marker.id} phase="completed" />,
+        )
+      }
+    }
+  }
+
+  const renderRow = (
+    { message: msg, offset: messageOffset }: (typeof visibleMessages)[number],
+    activityChild = false,
+  ) => (
+    <ChatMessageRow
+      key={msg.id}
+      message={msg}
+      messageOffset={messageOffset}
+      historyStart={start}
+      sessionId={sessionId}
+      activityChild={activityChild}
+      defaultModelName={defaultModelName}
+      filePathAliases={filePathAliasesByMessage.get(msg.id)}
+      onOpenFile={onOpenFile}
+      onFork={onFork}
+      onRespondApproval={onRespondApproval}
+    />
+  )
+
+  renderItems.forEach((item, index) => {
+    if (item.type === "message") {
+      renderedNodes.push(renderRow(item.item))
+      pushMarkersAfterMessages([item.item.message.id])
+      return
+    }
+    if (item.type === "compaction") {
+      renderedNodes.push(
+        <CompactionIndicator key={`compaction-${sessionId}`} phase="running" />,
+      )
+      return
+    }
+
+    const isStatusGroup = index === statusActivityIndex
+    const firstMessageId = item.items[0]?.message.id ?? turnKey
+    const reasoningCount = item.items.filter(
+      ({ message }) => message.kind === "thought",
+    ).length
+    const toolCount = item.items.reduce(
+      (total, { message }) =>
+        total +
+        (message.kind === "tool_calls" ? (message.toolCalls?.length ?? 0) : 0),
+      0,
+    )
+    const hasModelFailover = item.items.some(
+      ({ message }) => message.kind === "model_failover",
+    )
+    renderedNodes.push(
+      <AssistantActivityGroup
+        key={
+          isStatusGroup ? `activity-${turnKey}` : `activity-${firstMessageId}`
+        }
+        label={item.label}
+        hasModelFailover={hasModelFailover}
+        isActive={isStatusGroup && isTyping}
+        status={
+          isStatusGroup && !isCompacting ? (
+            <TypingIndicator
+              key={sessionId}
+              isTyping={isTyping}
+              fallbackLabel={item.label}
+              reasoningCount={reasoningCount}
+              toolCount={toolCount}
+              startedAt={typingStartedAt}
+              workedDurationMs={isStatusGroup ? workedDurationMs : undefined}
+            />
+          ) : undefined
+        }
+      >
+        {item.items.map((activityItem) => renderRow(activityItem, true))}
+      </AssistantActivityGroup>,
+    )
+    pushMarkersAfterMessages(item.items.map(({ message }) => message.id))
+  })
+
+  return <>{renderedNodes}</>
+})
+
 interface SplitConversationViewProps {
   sessions: string[]
   layout: SplitLayout
@@ -557,15 +948,14 @@ interface SplitConversationViewProps {
   isTyping: boolean
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
-  renderMessages: (
-    messages: ChatMessage[],
+  defaultModelName: string
+  onOpenFile: (path: string) => void
+  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
+  onRespondApproval: (
     sessionId: string,
-    historyStart: number,
-    isTyping: boolean,
-    isCompacting: boolean,
-    compactionMarkers: CompactionMarker[],
-    typingStartedAt?: number,
-  ) => React.ReactNode
+    action: "approve" | "deny",
+    token: string,
+  ) => boolean
   sessionStartedAt: Record<string, number>
   onActivate: (sessionId: string) => void
   onRemove: (sessionId: string) => void
@@ -586,7 +976,10 @@ function SplitConversationView({
   isTyping,
   isCompacting,
   compactionMarkers,
-  renderMessages,
+  defaultModelName,
+  onOpenFile,
+  onFork,
+  onRespondApproval,
   sessionStartedAt,
   onActivate,
   onRemove,
@@ -601,58 +994,6 @@ function SplitConversationView({
     sessions.length,
     storedSizes[sizeKey],
   )
-  const [history, setHistory] = useState<Record<string, ChatMessage[] | null>>(
-    {},
-  )
-  const activeSessionRef = useRef(activeSessionId)
-  const hydratedSessionRef = useRef(hasHydratedActiveSession)
-  const sessionSnapshotsRef = useRef(new Set<string>())
-  const sessionsKey = JSON.stringify(sessions)
-
-  useLayoutEffect(() => {
-    activeSessionRef.current = activeSessionId
-    hydratedSessionRef.current = hasHydratedActiveSession
-  }, [activeSessionId, hasHydratedActiveSession])
-
-  useEffect(() => {
-    let cancelled = false
-    for (const sessionId of JSON.parse(sessionsKey) as string[]) {
-      void loadSessionMessages(sessionId)
-        .then((page) => {
-          if (
-            cancelled ||
-            sessionSnapshotsRef.current.has(sessionId) ||
-            (sessionId === activeSessionRef.current &&
-              hydratedSessionRef.current)
-          ) {
-            return
-          }
-          initializeSplitSessionState(sessionId, page)
-          setHistory((current) => ({ ...current, [sessionId]: page.messages }))
-        })
-        .catch((error) => {
-          console.error("Failed to load split conversation:", error)
-          if (
-            cancelled ||
-            sessionSnapshotsRef.current.has(sessionId) ||
-            (sessionId === activeSessionRef.current &&
-              hydratedSessionRef.current)
-          ) {
-            return
-          }
-          setHistory((current) => ({ ...current, [sessionId]: null }))
-        })
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [sessionsKey])
-
-  useEffect(() => {
-    if (!hasHydratedActiveSession) return
-    sessionSnapshotsRef.current.add(activeSessionId)
-    setHistory((current) => ({ ...current, [activeSessionId]: messages }))
-  }, [activeSessionId, hasHydratedActiveSession, messages])
 
   return (
     <div
@@ -661,12 +1002,15 @@ function SplitConversationView({
     >
       {sessions.map((sessionId, index) => {
         const isActive = sessionId === activeSessionId
-        const paneMessages =
-          isActive && hasHydratedActiveSession
-            ? messages
-            : (splitSessionStates[sessionId]?.messages ??
-              history[sessionId] ??
-              (isActive ? messages : undefined))
+        const splitState = splitSessionStates[sessionId]
+        const paneMessages = isActive ? messages : (splitState?.messages ?? [])
+        const paneHistoryStart = isActive
+          ? activeHistoryStart
+          : (splitState?.history.start ?? 0)
+        const loadError =
+          !isActive &&
+          Boolean(splitState?.historyLoadError) &&
+          !paneMessages.length
         const title =
           sessionTitles[sessionId] ||
           t("chat.splitConversation", { number: index + 1 })
@@ -679,37 +1023,33 @@ function SplitConversationView({
             title={title}
             style={paneStyles[index]}
             showActiveIndicator={sessions.length > 1}
-            messages={paneMessages ?? []}
-            historyStart={isActive ? activeHistoryStart : 0}
+            messages={paneMessages}
+            historyStart={paneHistoryStart}
             isLoaded={
-              (isActive && hasHydratedActiveSession) ||
-              sessionId in splitSessionStates ||
-              sessionId in history ||
-              (isActive && messages.length > 0)
+              isActive
+                ? hasHydratedActiveSession || messages.length > 0
+                : Boolean(splitState)
             }
             isActive={isActive}
-            isTyping={
-              isActive
-                ? isTyping
-                : (splitSessionStates[sessionId]?.isTyping ?? false)
-            }
+            isTyping={isActive ? isTyping : (splitState?.isTyping ?? false)}
             isCompacting={
-              isActive
-                ? isCompacting
-                : (splitSessionStates[sessionId]?.isCompacting ?? false)
+              isActive ? isCompacting : (splitState?.isCompacting ?? false)
             }
             compactionMarkers={
               isActive
                 ? compactionMarkers
-                : (splitSessionStates[sessionId]?.compactionMarkers ?? [])
+                : (splitState?.compactionMarkers ?? [])
             }
             typingStartedAt={sessionStartedAt[sessionId]}
-            renderMessages={renderMessages}
+            defaultModelName={defaultModelName}
+            onOpenFile={onOpenFile}
+            onFork={onFork}
+            onRespondApproval={onRespondApproval}
             onActivate={onActivate}
             onRemove={onRemove}
             onScroll={onScroll}
             emptyContent={isActive ? activeEmptyState : null}
-            loadError={paneMessages === null}
+            loadError={loadError}
             t={t}
           />
         )
@@ -745,7 +1085,14 @@ interface SplitConversationPaneProps {
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
   typingStartedAt?: number
-  renderMessages: SplitConversationViewProps["renderMessages"]
+  defaultModelName: string
+  onOpenFile: (path: string) => void
+  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
+  onRespondApproval: (
+    sessionId: string,
+    action: "approve" | "deny",
+    token: string,
+  ) => boolean
   onActivate: SplitConversationViewProps["onActivate"]
   onRemove: SplitConversationViewProps["onRemove"]
   onScroll: SplitConversationViewProps["onScroll"]
@@ -768,7 +1115,10 @@ function SplitConversationPane({
   isCompacting,
   compactionMarkers,
   typingStartedAt,
-  renderMessages,
+  defaultModelName,
+  onOpenFile,
+  onFork,
+  onRespondApproval,
   onActivate,
   onRemove,
   onScroll,
@@ -852,15 +1202,20 @@ function SplitConversationPane({
               !isCompacting &&
               compactionMarkers.length === 0 &&
               emptyContent}
-            {renderMessages(
-              messages,
-              sessionId,
-              historyStart,
-              isTyping,
-              isCompacting,
-              compactionMarkers,
-              typingStartedAt,
-            )}
+            <ChatMessageList
+              messages={messages}
+              sessionId={sessionId}
+              historyStart={historyStart}
+              isTyping={isTyping}
+              isCompacting={isCompacting}
+              compactionMarkers={compactionMarkers}
+              typingStartedAt={typingStartedAt}
+              defaultModelName={defaultModelName}
+              onOpenFile={onOpenFile}
+              onFork={onFork}
+              onRespondApproval={onRespondApproval}
+              t={t}
+            />
           </div>
         )}
       </div>
@@ -886,33 +1241,63 @@ function SplitConversationPane({
   )
 }
 
-export function ChatPage() {
+interface ActiveChatComposerProps {
+  activeSessionId: string
+  messages: ChatMessage[]
+  contextUsage?: ContextUsage
+  isAgentRunning: boolean
+  inputDisabledReason: ChatInputDisabledReason | null
+  sendMessage: (input: {
+    content: string
+    attachments?: ChatAttachment[]
+    stream?: boolean
+    sessionId?: string
+  }) => boolean
+  hasAvailableModels: boolean
+  defaultModelName: string
+  apiKeyModels: ModelInfo[]
+  oauthModels: ModelInfo[]
+  localModels: ModelInfo[]
+  settingDefault: boolean
+  onSetDefaultModel: (modelName: string) => void
+}
+
+function ActiveChatComposer({
+  activeSessionId,
+  messages,
+  contextUsage,
+  isAgentRunning,
+  inputDisabledReason,
+  sendMessage,
+  hasAvailableModels,
+  defaultModelName,
+  apiKeyModels,
+  oauthModels,
+  localModels,
+  settingDefault,
+  onSetDefaultModel,
+}: ActiveChatComposerProps) {
   const { t } = useTranslation()
-  const scrollRef = useRef<HTMLDivElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const dragDepthRef = useRef(0)
-  const [isAtBottom, setIsAtBottom] = useState(true)
-  const [input, setInput] = useState("")
+  const { input, attachments } =
+    useAtomValue(chatDraftsAtom).get(activeSessionId) ?? emptyDraft
+  const setInput = useCallback(
+    (input: string) => {
+      updateChatDraft(activeSessionId, (draft) => ({ ...draft, input }))
+    },
+    [activeSessionId],
+  )
+  const appendAttachments = (files: ChatAttachment[]) => {
+    updateChatDraft(activeSessionId, (draft) => ({
+      ...draft,
+      attachments: [...draft.attachments, ...files],
+    }))
+  }
   const [pendingFollowUps, setPendingFollowUps] = useState<PendingFollowUp[]>(
     [],
   )
-  const [filePreviewPath, setFilePreviewPath] = useState("")
-  const [filePreviewWidth, setFilePreviewWidth] = useState(420)
-  const fileResizeRef = useRef<{
-    pointerId: number
-    x: number
-    width: number
-  } | null>(null)
-  const [attachments, setAttachments] = useState<ChatAttachment[]>([])
   const [isDragActive, setIsDragActive] = useState(false)
-  const [forkedFrom, setForkedFrom] = useState<string>()
-  const [forkIndex, setForkIndex] = useState(0)
-  const pendingReturnIndexRef = useRef<number | null>(null)
-  const [splitGroups, setSplitGroups] = useAtom(splitConversationsAtom)
-  const [splitLayouts, setSplitLayouts] = useAtom(splitLayoutsAtom)
-  const [pendingScrollTarget, setPendingScrollTarget] = useAtom(
-    pendingScrollTargetAtom,
-  )
   const [composerInsertion, setComposerInsertion] = useAtom(
     composerInsertionAtom,
   )
@@ -922,27 +1307,8 @@ export function ChatPage() {
   const handleComposerFocusHandled = useCallback(() => {
     setComposerFocusSignal(0)
   }, [setComposerFocusSignal])
-  const sessionTitles = useAtomValue(sessionTitlesAtom)
-  const splitSessionStates = useAtomValue(splitSessionStatesAtom)
-  const sessionRunning = useAtomValue(sessionRunningAtom)
-  const sessionStartedAt = useAtomValue(sessionStartedAtAtom)
 
-  const {
-    messages,
-    connectionState,
-    isTyping,
-    isCompacting,
-    compactionMarkers,
-    activeSessionId,
-    historyStart,
-    hasHydratedActiveSession,
-    hasMoreHistory,
-    contextUsage,
-    sendMessage,
-    switchSession,
-    loadOlderHistory,
-    newChat,
-  } = usePicoChat()
+  const slashCommands = useSlashCommands()
   const promptHistory = useMemo(() => getPromptHistory(messages), [messages])
   const { summary: sessionUsage, refresh: refreshSessionUsage } =
     useSessionUsage(activeSessionId, contextUsage)
@@ -960,50 +1326,6 @@ export function ChatPage() {
     }
   }, [messages, sessionUsage])
 
-  // isTyping only tracks the "waiting for the model" phase, while the activity
-  // stream keeps reporting the session as running until the turn is complete.
-  const isAgentRunning = isTyping || Boolean(sessionRunning[activeSessionId])
-
-  const activeSplitGroup = splitGroups.find((group) =>
-    group.includes(activeSessionId),
-  )
-  const activeSplitLayout = activeSplitGroup
-    ? (splitLayouts[splitGroupKey(activeSplitGroup)] ?? "columns")
-    : "columns"
-  const ActiveSplitLayoutIcon =
-    SPLIT_LAYOUTS.find((option) => option.value === activeSplitLayout)?.icon ??
-    IconLayoutColumns
-  const getActiveScroller = useCallback(() => {
-    const root = scrollRef.current
-    if (!root) return null
-    if (root.dataset.sessionScroll === activeSessionId) return root
-    return (
-      Array.from(
-        root.querySelectorAll<HTMLDivElement>("[data-session-scroll]"),
-      ).find((element) => element.dataset.sessionScroll === activeSessionId) ??
-      null
-    )
-  }, [activeSessionId])
-
-  const slashCommands = useSlashCommands()
-  const { state: gwState } = useGateway()
-  const isGatewayRunning = gwState === "running"
-
-  const {
-    defaultModelName,
-    hasAvailableModels,
-    apiKeyModels,
-    oauthModels,
-    localModels,
-    settingDefault,
-    handleSetDefault,
-  } = useChatModels({ isConnected: isGatewayRunning })
-  const hasDefaultModel = Boolean(defaultModelName)
-  const inputDisabledReason = resolveChatInputDisabledReason({
-    hasDefaultModel,
-    connectionState,
-    gatewayState: gwState,
-  })
   const canInput = inputDisabledReason === null
 
   useEffect(() => {
@@ -1011,477 +1333,66 @@ export function ChatPage() {
     setInput(composerInsertion.text)
     setComposerFocusSignal((signal) => signal + 1)
     setComposerInsertion(null)
-  }, [composerInsertion, setComposerInsertion, setComposerFocusSignal])
+  }, [
+    composerInsertion,
+    setComposerInsertion,
+    setComposerFocusSignal,
+    setInput,
+  ])
 
   // Follow-ups composed while the agent was running are sent as a regular
   // next turn once the current one finishes, unless the user steered them.
   useEffect(() => {
-    if (isAgentRunning || !canInput) return
+    if (
+      isAgentRunning ||
+      !canInput ||
+      getChatState().activeSessionId !== activeSessionId
+    )
+      return
     const next = nextPendingFollowUp(pendingFollowUps, activeSessionId)
     if (!next) return
     if (
-      !sendMessage({ content: next.content, attachments: next.attachments })
+      !sendMessage({
+        sessionId: next.sessionId,
+        content: next.content,
+        attachments: next.attachments,
+      })
     ) {
       return
     }
     setPendingFollowUps((current) => removePendingFollowUp(current, next.id))
   }, [activeSessionId, canInput, isAgentRunning, pendingFollowUps, sendMessage])
 
-  const handleOpenFile = (path: string) => {
-    setFilePreviewPath(path)
-  }
-
-  const handleResizeFilePreview = (
-    event: React.PointerEvent<HTMLDivElement>,
-  ) => {
-    const drag = fileResizeRef.current
-    if (!drag || drag.pointerId !== event.pointerId) return
-    const max = Math.min(window.innerWidth * 0.72, 900)
-    setFilePreviewWidth(
-      Math.max(
-        MIN_FILE_PREVIEW_WIDTH,
-        Math.min(max, drag.width + drag.x - event.clientX),
-      ),
-    )
-  }
-
-  useEffect(() => {
-    let cancelled = false
-    setForkedFrom(undefined)
-    setForkIndex(0)
-    void getSessionHistory(activeSessionId)
-      .then((detail) => {
-        if (!cancelled) {
-          setForkedFrom(detail.forked_from)
-          setForkIndex(detail.fork_index ?? 0)
-        }
-      })
-      .catch(() => {
-        if (!cancelled) setForkedFrom(undefined)
-      })
-    return () => {
-      cancelled = true
+  const submit = (audio?: ChatAttachment) => {
+    if (!canInput || getChatState().activeSessionId !== activeSessionId)
+      return false
+    const files = audio ? [...attachments, audio] : attachments
+    if (!input.trim() && !files.length) return false
+    const message = {
+      sessionId: activeSessionId,
+      content: input,
+      attachments: files,
     }
-  }, [activeSessionId])
-
-  useEffect(() => {
-    const index = pendingReturnIndexRef.current
-    if (index === null) return
-    if (index < historyStart && hasMoreHistory) {
-      void loadOlderHistory(activeSessionId)
-      return
-    }
-    pendingReturnIndexRef.current = null
-    requestAnimationFrame(() => {
-      getActiveScroller()
-        ?.querySelector(`[data-chat-index="${index}"]`)
-        ?.scrollIntoView({ block: "center" })
-    })
-  }, [
-    activeSessionId,
-    hasMoreHistory,
-    historyStart,
-    loadOlderHistory,
-    messages,
-    getActiveScroller,
-  ])
-
-  useEffect(() => {
-    if (!pendingScrollTarget) return
-    if (pendingScrollTarget.sessionId !== activeSessionId) return
-
-    const index = pendingScrollTarget.messageIndex
-    if (index < historyStart && hasMoreHistory) {
-      void loadOlderHistory(activeSessionId)
-      return
-    }
-
-    setPendingScrollTarget(null)
-    setIsAtBottom(false)
-    requestAnimationFrame(() => {
-      getActiveScroller()
-        ?.querySelector(`[data-chat-index="${index}"]`)
-        ?.scrollIntoView({ block: "center" })
-    })
-  }, [
-    pendingScrollTarget,
-    activeSessionId,
-    hasMoreHistory,
-    historyStart,
-    messages,
-    loadOlderHistory,
-    getActiveScroller,
-    setPendingScrollTarget,
-  ])
-
-  const handleFork = async (sessionId: string, messageIndex: number) => {
-    try {
-      const fork = await forkSession(sessionId, messageIndex)
-      await switchSession(fork.id)
-    } catch (error) {
-      console.error("Failed to fork conversation:", error)
-      toast.error(t("chat.forkFailed"))
-    }
-  }
-
-  // Approval replies are handled by the agent loop before steering, so they
-  // must bypass the composer's follow-up queue while the turn is blocked.
-  const respondToExecApproval = (action: "approve" | "deny", token: string) =>
-    sendMessage({ content: `${action} ${token}`, attachments: [] })
-
-  const renderMessages = (
-    renderedMessages: ChatMessage[],
-    sessionId: string,
-    start: number,
-    isTyping: boolean,
-    isCompacting: boolean,
-    completedCompactions: CompactionMarker[],
-    typingStartedAt?: number,
-  ) => {
-    const filePathAliasesByMessage = new Map<string, Record<string, string>>()
-    const filePathAliases: Record<string, string> = {}
-    renderedMessages.forEach((message) => {
-      if (message.role === "assistant") {
-        message.toolCalls?.forEach((toolCall) => {
-          try {
-            const args: unknown = JSON.parse(toolCall.function?.arguments ?? "")
-            if (!args || typeof args !== "object") return
-            const path = (args as { path?: unknown }).path
-            if (typeof path !== "string") return
-            const filename = path.replaceAll("\\", "/").split("/").at(-1)
-            if (filename) filePathAliases[filename] = path
-          } catch {
-            // Ignore malformed tool arguments while building file links.
-          }
-        })
-        filePathAliasesByMessage.set(message.id, { ...filePathAliases })
-      }
-    })
-
-    const messagesToRender: {
-      message: ChatMessage
-      offset: number
-      toolName?: string
-    }[] = []
-
-    renderedMessages.forEach((message, offset) => {
-      const firstToolName =
-        message.kind === "tool_calls"
-          ? message.toolCalls?.[0]?.function?.name?.trim()
-          : undefined
-      const toolName =
-        firstToolName &&
-        message.toolCalls?.every(
-          (call) => call.function?.name?.trim() === firstToolName,
-        )
-          ? firstToolName
-          : undefined
-      const previous = messagesToRender.at(-1)
-
-      if (toolName && previous?.toolName === toolName) {
-        previous.message = {
-          ...previous.message,
-          toolCalls: [
-            ...(previous.message.toolCalls ?? []),
-            ...(message.toolCalls ?? []),
-          ],
-        }
-      } else {
-        messagesToRender.push({ message, offset, toolName })
-      }
-    })
-
-    const visibleMessages = messagesToRender
-    const lastUserIndex = visibleMessages.reduce(
-      (lastIndex, { message }, index) =>
-        message.role === "user" && message.control !== "approval_reply"
-          ? index
-          : lastIndex,
-      -1,
-    )
-    const turnKey =
-      visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
-    const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
-      buildChatRenderItems(visibleMessages)
-
-    renderItems.forEach((item) => {
-      if (item.type !== "activity") return
-      const kinds = new Set(item.items.map(({ message }) => message.kind))
-      item.label = [
-        kinds.has("thought") ? t("chat.reasoningLabel") : "",
-        kinds.has("tool_calls") || kinds.has("tool_feedback")
-          ? t("chat.toolCallsLabel")
-          : "",
-        kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
-      ]
-        .filter(Boolean)
-        .join(" · ")
-    })
-
-    let statusActivityIndex = renderItems.reduce(
-      (lastIndex, item, index) =>
-        item.type === "activity" && item.startIndex > lastUserIndex
-          ? index
-          : lastIndex,
-      -1,
-    )
-    // While compacting, the divider below conveys progress on its own. Avoid
-    // also mounting an empty "Working for…" row so the transcript matches the
-    // single centered compaction indicator.
     if (
-      statusActivityIndex < 0 &&
-      (lastUserIndex >= 0 || isTyping) &&
-      !isCompacting
+      !isExecApprovalReply(input) &&
+      (isAgentRunning || nextPendingFollowUp(pendingFollowUps, activeSessionId))
     ) {
-      renderItems.push({
-        type: "activity",
-        items: [],
-        label: "",
-        startIndex: visibleMessages.length,
-      })
-      statusActivityIndex = renderItems.length - 1
+      const next = { ...message, id: createPendingFollowUpId() }
+      setPendingFollowUps((current) => enqueuePendingFollowUp(current, next))
+    } else if (!sendMessage(message)) {
+      return false
     }
-    if (isCompacting) {
-      renderItems.push({ type: "compaction" })
-    }
-
-    const renderMessage = (
-      { message: msg, offset: messageOffset }: (typeof visibleMessages)[number],
-      activityChild = false,
-    ) => {
-      const storedIndex = msg.id.match(/^hist-(\d+)$/)
-      const messageIndex = storedIndex
-        ? Number(storedIndex[1])
-        : start + messageOffset
-      const canFork =
-        msg.role === "assistant" && (!msg.kind || msg.kind === "normal")
-      const approval = msg.kind === "approval" ? msg.approval : undefined
-
-      return (
-        <div
-          key={msg.id}
-          data-chat-index={messageIndex}
-          data-chat-role={msg.role}
-          data-chat-kind={msg.kind ?? "normal"}
-          data-chat-preview={msg.content
-            .replace(/\s+/g, " ")
-            .trim()
-            .slice(0, 80)}
-          className={`group flex w-full flex-col ${activityChild ? "gap-0" : "gap-1"}`}
-        >
-          {msg.role === "assistant" ? (
-            approval ? (
-              <ApprovalMessage
-                approval={approval}
-                onApprove={() =>
-                  respondToExecApproval("approve", approval.token)
-                }
-                onDeny={() => respondToExecApproval("deny", approval.token)}
-              />
-            ) : (
-              <>
-                <AssistantMessage
-                  content={msg.content}
-                  attachments={msg.attachments}
-                  kind={msg.kind}
-                  modelName={msg.modelName}
-                  isDefaultModel={
-                    Boolean(msg.modelName) && msg.modelName === defaultModelName
-                  }
-                  onOpenFile={handleOpenFile}
-                  filePathAliases={filePathAliasesByMessage.get(msg.id)}
-                  onFork={
-                    canFork
-                      ? () => void handleFork(sessionId, messageIndex)
-                      : undefined
-                  }
-                  toolCalls={msg.toolCalls}
-                  failover={msg.failover}
-                  timestamp={msg.timestamp}
-                  usage={msg.usage}
-                />
-              </>
-            )
-          ) : (
-            <UserMessage
-              content={msg.content}
-              attachments={msg.attachments}
-              timestamp={msg.timestamp}
-            />
-          )}
-        </div>
-      )
-    }
-
-    const markersByAnchor = new Map<string, CompactionMarker[]>()
-    const markersAtTop: CompactionMarker[] = []
-    for (const marker of completedCompactions) {
-      if (marker.afterMessageId) {
-        const anchored = markersByAnchor.get(marker.afterMessageId) ?? []
-        anchored.push(marker)
-        markersByAnchor.set(marker.afterMessageId, anchored)
-      } else {
-        markersAtTop.push(marker)
-      }
-    }
-
-    const renderedNodes: React.ReactNode[] = markersAtTop.map((marker) => (
-      <CompactionIndicator key={marker.id} phase="completed" />
-    ))
-    const pushMarkersAfterMessages = (messageIds: string[]) => {
-      for (const messageId of messageIds) {
-        const anchored = markersByAnchor.get(messageId)
-        if (!anchored) continue
-        for (const marker of anchored) {
-          renderedNodes.push(
-            <CompactionIndicator key={marker.id} phase="completed" />,
-          )
-        }
-      }
-    }
-
-    renderItems.forEach((item, index) => {
-      if (item.type === "message") {
-        renderedNodes.push(renderMessage(item.item))
-        pushMarkersAfterMessages([item.item.message.id])
-        return
-      }
-      if (item.type === "compaction") {
-        renderedNodes.push(
-          <CompactionIndicator
-            key={`compaction-${sessionId}`}
-            phase="running"
-          />,
-        )
-        return
-      }
-
-      const isStatusGroup = index === statusActivityIndex
-      const firstMessageId = item.items[0]?.message.id ?? turnKey
-      const workedDurationMs = isStatusGroup
-        ? lastTurnWorkedMs(renderedMessages)
-        : undefined
-      const reasoningCount = item.items.filter(
-        ({ message }) => message.kind === "thought",
-      ).length
-      const toolCount = item.items.reduce(
-        (total, { message }) =>
-          total +
-          (message.kind === "tool_calls"
-            ? (message.toolCalls?.length ?? 0)
-            : 0),
-        0,
-      )
-      const hasModelFailover = item.items.some(
-        ({ message }) => message.kind === "model_failover",
-      )
-      renderedNodes.push(
-        <AssistantActivityGroup
-          key={
-            isStatusGroup ? `activity-${turnKey}` : `activity-${firstMessageId}`
-          }
-          label={item.label}
-          hasModelFailover={hasModelFailover}
-          isActive={isStatusGroup && isTyping}
-          status={
-            isStatusGroup && !isCompacting ? (
-              <TypingIndicator
-                key={sessionId}
-                isTyping={isTyping}
-                fallbackLabel={item.label}
-                reasoningCount={reasoningCount}
-                toolCount={toolCount}
-                startedAt={typingStartedAt}
-                workedDurationMs={workedDurationMs}
-              />
-            ) : undefined
-          }
-        >
-          {item.items.map((activityItem) => renderMessage(activityItem, true))}
-        </AssistantActivityGroup>,
-      )
-      pushMarkersAfterMessages(item.items.map(({ message }) => message.id))
-    })
-
-    return renderedNodes
-  }
-
-  const syncScrollState = (element: HTMLDivElement) => {
-    const { clientHeight, scrollHeight, scrollTop } = element
-    setIsAtBottom(scrollHeight - scrollTop <= clientHeight + 10)
-  }
-
-  const handleScroll = (e: React.UIEvent<HTMLDivElement>) => {
-    const element = e.currentTarget
-    if (element.dataset.sessionScroll !== activeSessionId) return
-    syncScrollState(element)
-    if (element.scrollTop > 16 || !hasMoreHistory) {
-      return
-    }
-
-    const previousHeight = element.scrollHeight
-    void loadOlderHistory(activeSessionId).then((loaded) => {
-      if (!loaded) return
-      requestAnimationFrame(() => {
-        if (getActiveScroller() !== element) return
-        element.scrollTop += element.scrollHeight - previousHeight
-        syncScrollState(element)
-      })
-    })
-  }
-
-  useEffect(() => {
-    if (activeSplitGroup) return
-    const activeScroller = getActiveScroller()
-    if (activeScroller) {
-      if (isAtBottom) {
-        activeScroller.scrollTop = activeScroller.scrollHeight
-      }
-      syncScrollState(activeScroller)
-    }
-  }, [
-    messages,
-    isTyping,
-    isCompacting,
-    compactionMarkers,
-    isAtBottom,
-    activeSplitGroup,
-    getActiveScroller,
-  ])
-
-  const handleSend = () => {
-    if ((!input.trim() && attachments.length === 0) || !canInput) return
-
-    const content = input
-    const nextAttachments = attachments
-    const shouldQueue =
-      !isExecApprovalReply(content) &&
-      (isAgentRunning ||
-        Boolean(nextPendingFollowUp(pendingFollowUps, activeSessionId)))
-
-    if (shouldQueue) {
-      setPendingFollowUps((current) =>
-        enqueuePendingFollowUp(current, {
-          id: createPendingFollowUpId(),
-          sessionId: activeSessionId,
-          content,
-          attachments: nextAttachments,
-        }),
-      )
-      setInput("")
-      setAttachments([])
-      return
-    }
-
-    if (sendMessage({ content, attachments: nextAttachments })) {
-      setInput("")
-      setAttachments([])
-    }
+    updateChatDraft(activeSessionId)
+    return true
   }
 
   const handleStop = () => {
     if (!isAgentRunning || !canInput) return
-    sendMessage({ content: "/stop", attachments: [] })
+    sendMessage({
+      sessionId: activeSessionId,
+      content: "/stop",
+      attachments: [],
+    })
   }
 
   const handleSteerFollowUp = (id: string) => {
@@ -1490,6 +1401,7 @@ export function ChatPage() {
     if (!followUp || followUp.sessionId !== activeSessionId) return
     if (
       sendMessage({
+        sessionId: followUp.sessionId,
         content: followUp.content,
         attachments: followUp.attachments,
       })
@@ -1503,39 +1415,8 @@ export function ChatPage() {
   }
 
   const handleSendAudio = (attachment: ChatAttachment) => {
-    if (!canInput) {
-      // Keep the recording attached so the user can retry instead of losing it.
-      setAttachments((current) => [...current, attachment])
-      return false
-    }
-
-    const content = input
-    const nextAttachments = [...attachments, attachment]
-    const shouldQueue =
-      isAgentRunning ||
-      Boolean(nextPendingFollowUp(pendingFollowUps, activeSessionId))
-
-    if (shouldQueue) {
-      setPendingFollowUps((current) =>
-        enqueuePendingFollowUp(current, {
-          id: createPendingFollowUpId(),
-          sessionId: activeSessionId,
-          content,
-          attachments: nextAttachments,
-        }),
-      )
-      setInput("")
-      setAttachments([])
-      return true
-    }
-
-    if (sendMessage({ content, attachments: nextAttachments })) {
-      setInput("")
-      setAttachments([])
-      return true
-    }
-    // Keep the recording attached so the user can retry instead of losing it.
-    setAttachments((current) => [...current, attachment])
+    if (submit(attachment)) return true
+    appendAttachments([attachment])
     return false
   }
 
@@ -1545,7 +1426,10 @@ export function ChatPage() {
   }
 
   const handleRemoveAttachment = (index: number) => {
-    setAttachments((prev) => prev.filter((_, itemIndex) => itemIndex !== index))
+    updateChatDraft(activeSessionId, (draft) => ({
+      ...draft,
+      attachments: draft.attachments.filter((_, i) => i !== index),
+    }))
   }
 
   const appendFiles = async (files: readonly File[]) => {
@@ -1558,7 +1442,7 @@ export function ChatPage() {
       return
     }
 
-    setAttachments((prev) => [...prev, ...nextAttachments])
+    appendAttachments(nextAttachments)
   }
 
   const handleFileSelection = async (event: ChangeEvent<HTMLInputElement>) => {
@@ -1649,35 +1533,390 @@ export function ChatPage() {
     activeSessionId,
   )
 
-  const handleRemoveSplitPane = (sessionId: string) => {
-    const remaining = activeSplitGroup?.filter((id) => id !== sessionId)
-    const removePane = () =>
-      setSplitGroups((groups) => removeSplitConversation(groups, sessionId))
+  return (
+    <>
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept={CHAT_ATTACHMENT_ACCEPT}
+        multiple
+        className="hidden"
+        onChange={handleFileSelection}
+      />
 
-    if (sessionId === activeSessionId && remaining?.[0]) {
-      setIsAtBottom(true)
-      void switchSession(remaining[0]).finally(removePane)
-      return
-    }
-    removePane()
+      <ChatComposer
+        key={activeSessionId}
+        input={input}
+        attachments={attachments}
+        onInputChange={setInput}
+        onAddFiles={handleAddFiles}
+        onPaste={handleComposerPaste}
+        onDragEnter={handleComposerDragEnter}
+        onDragLeave={handleComposerDragLeave}
+        onDragOver={handleComposerDragOver}
+        onDrop={handleComposerDrop}
+        onRemoveAttachment={handleRemoveAttachment}
+        onSend={() => submit()}
+        onStop={handleStop}
+        onSendAudio={handleSendAudio}
+        pendingFollowUps={activePendingFollowUps}
+        onSteerFollowUp={handleSteerFollowUp}
+        onRemoveFollowUp={handleRemoveFollowUp}
+        modelSelector={
+          hasAvailableModels ? (
+            <ModelSelector
+              defaultModelName={defaultModelName}
+              apiKeyModels={apiKeyModels}
+              oauthModels={oauthModels}
+              localModels={localModels}
+              disabled={settingDefault}
+              onValueChange={onSetDefaultModel}
+            />
+          ) : null
+        }
+        onContextDetail={() => {
+          if (
+            sendMessage({
+              sessionId: activeSessionId,
+              content: "/context",
+              attachments: [],
+            })
+          ) {
+            setInput("")
+          }
+        }}
+        onContextOpen={refreshSessionUsage}
+        inputDisabledReason={inputDisabledReason}
+        canSend={canSubmit}
+        isTyping={isAgentRunning}
+        isDragActive={isDragActive}
+        contextUsage={contextUsage}
+        conversationUsage={conversationUsage}
+        slashCommands={slashCommands}
+        promptHistory={promptHistory}
+        focusSignal={composerFocusSignal}
+        onFocusHandled={handleComposerFocusHandled}
+      />
+    </>
+  )
+}
+
+export function ChatPage() {
+  const { t } = useTranslation()
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [isAtBottom, setIsAtBottom] = useState(true)
+  const [filePreviewPath, setFilePreviewPath] = useState("")
+  const [filePreviewWidth, setFilePreviewWidth] = useState(420)
+  const fileResizeRef = useRef<{
+    pointerId: number
+    x: number
+    width: number
+  } | null>(null)
+  const pendingPrepend = useRef<{
+    element: HTMLDivElement
+    sessionId: string
+    height: number
+    top: number
+  } | null>(null)
+  const pendingReturnTargetRef = useRef<{
+    sessionId: string
+    messageIndex: number
+  } | null>(null)
+  const [splitGroups, setSplitGroups] = useAtom(splitConversationsAtom)
+  const [splitLayouts, setSplitLayouts] = useAtom(splitLayoutsAtom)
+  const [pendingScrollTarget, setPendingScrollTarget] = useAtom(
+    pendingScrollTargetAtom,
+  )
+  const sessionTitles = useAtomValue(sessionTitlesAtom)
+  const splitSessionStates = useAtomValue(splitSessionStatesAtom)
+  const sessionRunning = useAtomValue(sessionRunningAtom)
+  const sessionStartedAt = useAtomValue(sessionStartedAtAtom)
+
+  const {
+    messages,
+    connectionState,
+    isTyping,
+    isCompacting,
+    compactionMarkers,
+    activeSessionId,
+    historyStart,
+    hasHydratedActiveSession,
+    hasMoreHistory,
+    contextUsage,
+    forkedFrom,
+    forkIndex,
+    sendMessage,
+    switchSession,
+    loadOlderHistory,
+    newSplitChat,
+  } = usePicoChat()
+
+  // isTyping only tracks the "waiting for the model" phase, while the activity
+  // stream keeps reporting the session as running until the turn is complete.
+  const isAgentRunning = isTyping || Boolean(sessionRunning[activeSessionId])
+
+  const activeSplitGroup = splitGroups.find((group) =>
+    group.includes(activeSessionId),
+  )
+  const activeSplitLayout = activeSplitGroup
+    ? (splitLayouts[splitGroupKey(activeSplitGroup)] ?? "columns")
+    : "columns"
+  const ActiveSplitLayoutIcon =
+    SPLIT_LAYOUTS.find((option) => option.value === activeSplitLayout)?.icon ??
+    IconLayoutColumns
+  const getActiveScroller = useCallback(() => {
+    const root = scrollRef.current
+    if (!root) return null
+    if (root.dataset.sessionScroll === activeSessionId) return root
+    return (
+      Array.from(
+        root.querySelectorAll<HTMLDivElement>("[data-session-scroll]"),
+      ).find((element) => element.dataset.sessionScroll === activeSessionId) ??
+      null
+    )
+  }, [activeSessionId])
+
+  const { state: gwState } = useGateway()
+  const isGatewayRunning = gwState === "running"
+
+  const {
+    defaultModelName,
+    hasAvailableModels,
+    apiKeyModels,
+    oauthModels,
+    localModels,
+    settingDefault,
+    handleSetDefault,
+  } = useChatModels({ isConnected: isGatewayRunning })
+  const hasDefaultModel = Boolean(defaultModelName)
+  const inputDisabledReason = resolveChatInputDisabledReason({
+    hasDefaultModel,
+    connectionState,
+    gatewayState: gwState,
+  })
+
+  const handleOpenFile = useCallback((path: string) => {
+    setFilePreviewPath(path)
+  }, [])
+
+  const handleResizeFilePreview = (
+    event: React.PointerEvent<HTMLDivElement>,
+  ) => {
+    const drag = fileResizeRef.current
+    if (!drag || drag.pointerId !== event.pointerId) return
+    const max = Math.min(window.innerWidth * 0.72, 900)
+    setFilePreviewWidth(
+      Math.max(
+        MIN_FILE_PREVIEW_WIDTH,
+        Math.min(max, drag.width + drag.x - event.clientX),
+      ),
+    )
   }
+
+  useEffect(() => {
+    const target = pendingReturnTargetRef.current
+    if (!target || target.sessionId !== activeSessionId) return
+    const index = target.messageIndex
+    if (index < historyStart && hasMoreHistory) {
+      let cancelled = false
+      void loadOlderHistory(activeSessionId).then((loaded) => {
+        if (
+          !cancelled &&
+          !loaded &&
+          pendingReturnTargetRef.current === target
+        ) {
+          pendingReturnTargetRef.current = null
+        }
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+    pendingReturnTargetRef.current = null
+    requestAnimationFrame(() => {
+      getActiveScroller()
+        ?.querySelector(`[data-chat-index="${index}"]`)
+        ?.scrollIntoView({ block: "center" })
+    })
+  }, [
+    activeSessionId,
+    hasMoreHistory,
+    historyStart,
+    loadOlderHistory,
+    messages,
+    getActiveScroller,
+  ])
+
+  useEffect(() => {
+    if (!pendingScrollTarget) return
+    if (pendingScrollTarget.sessionId !== activeSessionId) return
+
+    const index = pendingScrollTarget.messageIndex
+    if (index < historyStart && hasMoreHistory) {
+      let cancelled = false
+      void loadOlderHistory(activeSessionId).then((loaded) => {
+        if (!cancelled && !loaded) {
+          setPendingScrollTarget((current) =>
+            current === pendingScrollTarget ? null : current,
+          )
+        }
+      })
+      return () => {
+        cancelled = true
+      }
+    }
+
+    setPendingScrollTarget(null)
+    setIsAtBottom(false)
+    requestAnimationFrame(() => {
+      getActiveScroller()
+        ?.querySelector(`[data-chat-index="${index}"]`)
+        ?.scrollIntoView({ block: "center" })
+    })
+  }, [
+    pendingScrollTarget,
+    activeSessionId,
+    hasMoreHistory,
+    historyStart,
+    messages,
+    loadOlderHistory,
+    getActiveScroller,
+    setPendingScrollTarget,
+  ])
+
+  const handleFork = useCallback(
+    async (sessionId: string, messageIndex: number, messageId?: string) => {
+      try {
+        const fork = await forkSession(sessionId, messageIndex, messageId)
+        await switchSession(fork.id)
+      } catch (error) {
+        console.error("Failed to fork conversation:", error)
+        toast.error(t("chat.forkFailed"))
+      }
+    },
+    [switchSession, t],
+  )
+
+  // Approval replies are handled by the agent loop before steering, so they
+  // must bypass the composer's follow-up queue while the turn is blocked, and
+  // route directly to the originating split pane's session.
+  const respondToExecApproval = useCallback(
+    (sessionId: string, action: "approve" | "deny", token: string) =>
+      sendMessage({
+        content: `${action} ${token}`,
+        attachments: [],
+        sessionId,
+      }),
+    [sendMessage],
+  )
+
+  const handleActivateSplitPane = useCallback(
+    (sessionId: string) => {
+      void switchSession(sessionId)
+    },
+    [switchSession],
+  )
+
+  const syncScrollState = useCallback((element: HTMLDivElement) => {
+    const { clientHeight, scrollHeight, scrollTop } = element
+    setIsAtBottom(scrollHeight - scrollTop <= clientHeight + 10)
+  }, [])
+
+  const handleScroll = useCallback(
+    (e: React.UIEvent<HTMLDivElement>) => {
+      const element = e.currentTarget
+      if (element.dataset.sessionScroll !== activeSessionId) return
+      syncScrollState(element)
+      // One page can receive many scroll events. Track the last position
+      // before layout changes and restore it once, even with scroll anchoring.
+      const pending = pendingPrepend.current
+      if (
+        pending?.element === element &&
+        pending.sessionId === activeSessionId
+      ) {
+        if (pending.height === element.scrollHeight)
+          pending.top = element.scrollTop
+        return
+      }
+      if (element.scrollTop > 16 || !hasMoreHistory) return
+      const anchor = {
+        element,
+        sessionId: activeSessionId,
+        height: element.scrollHeight,
+        top: element.scrollTop,
+      }
+      pendingPrepend.current = anchor
+      void loadOlderHistory(activeSessionId).then((loaded) => {
+        if (pendingPrepend.current !== anchor) return
+        if (!loaded) {
+          pendingPrepend.current = null
+          return
+        }
+        requestAnimationFrame(() => {
+          if (pendingPrepend.current !== anchor) return
+          pendingPrepend.current = null
+          if (
+            getActiveScroller() !== element ||
+            getChatState().activeSessionId !== activeSessionId
+          )
+            return
+          element.scrollTop = anchor.top + element.scrollHeight - anchor.height
+          syncScrollState(element)
+        })
+      })
+    },
+    [
+      activeSessionId,
+      getActiveScroller,
+      hasMoreHistory,
+      loadOlderHistory,
+      syncScrollState,
+    ],
+  )
+
+  useEffect(() => {
+    if (activeSplitGroup) return
+    const activeScroller = getActiveScroller()
+    if (activeScroller) {
+      if (isAtBottom) {
+        activeScroller.scrollTop = activeScroller.scrollHeight
+      }
+      syncScrollState(activeScroller)
+    }
+  }, [
+    messages,
+    isTyping,
+    isCompacting,
+    compactionMarkers,
+    isAtBottom,
+    activeSplitGroup,
+    getActiveScroller,
+    syncScrollState,
+  ])
+
+  const handleRemoveSplitPane = useCallback(
+    (sessionId: string) => {
+      const remaining = activeSplitGroup?.filter((id) => id !== sessionId)
+      const removePane = () =>
+        setSplitGroups((groups) => removeSplitConversation(groups, sessionId))
+
+      if (sessionId === activeSessionId && remaining?.[0]) {
+        setIsAtBottom(true)
+        void switchSession(remaining[0]).then((switched) => {
+          if (switched) removePane()
+        })
+        return
+      }
+      removePane()
+    },
+    [activeSessionId, activeSplitGroup, setSplitGroups, switchSession],
+  )
 
   const handleAddSplitPane = async (
     layout: SplitLayout = activeSplitLayout,
   ) => {
     if (activeSplitGroup && activeSplitGroup.length >= 4) return
-
-    const newSessionId = await newChat(true)
-    if (!newSessionId) return
-
-    const nextGroup = [...(activeSplitGroup ?? [activeSessionId]), newSessionId]
-    setSplitGroups((groups) =>
-      mergeSplitConversations(groups, newSessionId, activeSessionId),
-    )
-    setSplitLayouts((layouts) => ({
-      ...layouts,
-      [splitGroupKey(nextGroup)]: layout,
-    }))
+    await newSplitChat(layout)
   }
 
   const handleSplitLayoutChange = (value: string) => {
@@ -1759,7 +1998,10 @@ export function ChatPage() {
             size="sm"
             className="gap-2"
             onClick={() => {
-              pendingReturnIndexRef.current = forkIndex
+              pendingReturnTargetRef.current = {
+                sessionId: forkedFrom,
+                messageIndex: forkIndex ?? 0,
+              }
               setIsAtBottom(false)
               void switchSession(forkedFrom)
             }}
@@ -1786,11 +2028,12 @@ export function ChatPage() {
                 isTyping={isTyping}
                 isCompacting={isCompacting}
                 compactionMarkers={compactionMarkers}
-                renderMessages={renderMessages}
+                defaultModelName={defaultModelName}
+                onOpenFile={handleOpenFile}
+                onFork={handleFork}
+                onRespondApproval={respondToExecApproval}
                 sessionStartedAt={sessionStartedAt}
-                onActivate={(sessionId) => {
-                  void switchSession(sessionId)
-                }}
+                onActivate={handleActivateSplitPane}
                 onRemove={handleRemoveSplitPane}
                 onScroll={handleScroll}
                 activeEmptyState={activeEmptyState}
@@ -1811,15 +2054,20 @@ export function ChatPage() {
                     !isCompacting &&
                     compactionMarkers.length === 0 &&
                     activeEmptyState}
-                  {renderMessages(
-                    messages,
-                    activeSessionId,
-                    historyStart,
-                    isTyping,
-                    isCompacting,
-                    compactionMarkers,
-                    sessionStartedAt[activeSessionId],
-                  )}
+                  <ChatMessageList
+                    messages={messages}
+                    sessionId={activeSessionId}
+                    historyStart={historyStart}
+                    isTyping={isTyping}
+                    isCompacting={isCompacting}
+                    compactionMarkers={compactionMarkers}
+                    typingStartedAt={sessionStartedAt[activeSessionId]}
+                    defaultModelName={defaultModelName}
+                    onOpenFile={handleOpenFile}
+                    onFork={handleFork}
+                    onRespondApproval={respondToExecApproval}
+                    t={t}
+                  />
                 </div>
               </div>
               <ConversationNavigator
@@ -1845,60 +2093,20 @@ export function ChatPage() {
             </div>
           )}
 
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept={CHAT_ATTACHMENT_ACCEPT}
-            multiple
-            className="hidden"
-            onChange={handleFileSelection}
-          />
-
-          <ChatComposer
-            input={input}
-            attachments={attachments}
-            onInputChange={setInput}
-            onAddFiles={handleAddFiles}
-            onPaste={handleComposerPaste}
-            onDragEnter={handleComposerDragEnter}
-            onDragLeave={handleComposerDragLeave}
-            onDragOver={handleComposerDragOver}
-            onDrop={handleComposerDrop}
-            onRemoveAttachment={handleRemoveAttachment}
-            onSend={handleSend}
-            onStop={handleStop}
-            onSendAudio={handleSendAudio}
-            pendingFollowUps={activePendingFollowUps}
-            onSteerFollowUp={handleSteerFollowUp}
-            onRemoveFollowUp={handleRemoveFollowUp}
-            modelSelector={
-              hasAvailableModels ? (
-                <ModelSelector
-                  defaultModelName={defaultModelName}
-                  apiKeyModels={apiKeyModels}
-                  oauthModels={oauthModels}
-                  localModels={localModels}
-                  disabled={settingDefault}
-                  onValueChange={handleSetDefault}
-                />
-              ) : null
-            }
-            onContextDetail={() => {
-              if (sendMessage({ content: "/context", attachments: [] })) {
-                setInput("")
-              }
-            }}
-            onContextOpen={refreshSessionUsage}
-            inputDisabledReason={inputDisabledReason}
-            canSend={canSubmit}
-            isTyping={isAgentRunning}
-            isDragActive={isDragActive}
+          <ActiveChatComposer
+            activeSessionId={activeSessionId}
+            messages={messages}
             contextUsage={contextUsage}
-            conversationUsage={conversationUsage}
-            slashCommands={slashCommands}
-            promptHistory={promptHistory}
-            focusSignal={composerFocusSignal}
-            onFocusHandled={handleComposerFocusHandled}
+            isAgentRunning={isAgentRunning}
+            inputDisabledReason={inputDisabledReason}
+            sendMessage={sendMessage}
+            hasAvailableModels={hasAvailableModels}
+            defaultModelName={defaultModelName}
+            apiKeyModels={apiKeyModels}
+            oauthModels={oauthModels}
+            localModels={localModels}
+            settingDefault={settingDefault}
+            onSetDefaultModel={handleSetDefault}
           />
         </section>
 

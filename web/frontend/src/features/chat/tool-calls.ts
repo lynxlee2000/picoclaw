@@ -1,4 +1,4 @@
-import type { ChatToolCall } from "@/store/chat"
+import type { ChatMessage, ChatToolCall } from "@/store/chat"
 
 function parseLegacyToolFeedbackContent(
   content: string,
@@ -61,6 +61,7 @@ export function parseToolCallsValue(raw: unknown): ChatToolCall[] | undefined {
       ...(typeof toolCall.id === "string" ? { id: toolCall.id } : {}),
       ...(typeof toolCall.type === "string" ? { type: toolCall.type } : {}),
       ...(typeof toolCall.input === "string" ? { input: toolCall.input } : {}),
+      ...(typeof toolCall.state === "string" ? { state: toolCall.state } : {}),
       ...(typeof toolCall.output === "string"
         ? { output: toolCall.output }
         : {}),
@@ -110,24 +111,59 @@ export function parseToolCallsValue(raw: unknown): ChatToolCall[] | undefined {
   return toolCalls.length > 0 ? toolCalls : undefined
 }
 
+export function getToolCallRawInput(toolCall: ChatToolCall): string {
+  if (toolCall.input && toolCall.input.trim()) {
+    return toolCall.input
+  }
+  return toolCall.function?.arguments?.trim() ?? ""
+}
+
 export function parseToolCallsFromContent(
   content: string,
 ): ChatToolCall[] | undefined {
   return parseLegacyToolFeedbackContent(content)
 }
 
-export function toolCallsSignature(toolCalls?: ChatToolCall[]): string {
-  return (toolCalls ?? [])
-    .map((toolCall) =>
-      [
-        toolCall.id ?? "",
-        toolCall.type ?? "",
-        toolCall.function?.name ?? "",
-        toolCall.function?.arguments ?? "",
-        toolCall.extraContent?.toolFeedbackExplanation ?? "",
-        toolCall.input ?? "",
-        toolCall.output ?? "",
-      ].join("\u0001"),
-    )
-    .join("\u0002")
+export interface ToolResultPayload {
+  batchId?: string
+  state?: string
+  toolCallId: string
+  output: string
+}
+
+export function applyToolResult(
+  message: ChatMessage,
+  { toolCallId, output, state }: ToolResultPayload,
+): ChatMessage {
+  if (message.kind !== "tool_calls" || !message.toolCalls) return message
+  const callIndex = message.toolCalls.findIndex(
+    (call) => call.id === toolCallId,
+  )
+  if (callIndex < 0) return message
+  const toolCalls = [...message.toolCalls]
+  toolCalls[callIndex] = { ...toolCalls[callIndex], output, state }
+  return { ...message, toolCalls }
+}
+
+export function mergeToolResult(
+  messages: ChatMessage[],
+  result: ToolResultPayload,
+): ChatMessage[] {
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index]
+    if (result.batchId && message.id !== result.batchId) continue
+    if (
+      !result.batchId &&
+      message.role === "user" &&
+      message.control !== "approval_reply"
+    ) {
+      break
+    }
+    const updated = applyToolResult(message, result)
+    if (updated === message) continue
+    const next = [...messages]
+    next[index] = updated
+    return next
+  }
+  return messages
 }

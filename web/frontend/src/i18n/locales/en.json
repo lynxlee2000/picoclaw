@@ -111,6 +111,8 @@
     "toolInputLabel": "Input",
     "toolOutputLabel": "Output",
     "toolOutputEmpty": "No output",
+    "toolFailed": "Failed",
+    "toolStopped": "Stopped",
     "activityThoughtsCount_one": "{{count}} thought",
     "activityThoughtsCount_other": "{{count}} thoughts",
     "activityToolsCount_one": "{{count}} tool",
@@ -126,6 +128,7 @@
       "deny": "Deny",
       "approved": "Approved",
       "denied": "Denied",
+      "cancelled": "Cancelled",
       "sendFailed": "Could not send the approval response"
     },
     "toolCallExplanationLabel": "Call note",

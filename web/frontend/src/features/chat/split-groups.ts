@@ -1,3 +1,7 @@
+export function splitGroupKey(sessions: readonly string[]): string {
+  return [...sessions].sort().join("\u0000")
+}
+
 export function mergeSplitConversations(
   groups: string[][],
   sourceId: string,

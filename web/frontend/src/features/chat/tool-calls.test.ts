@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest"
 
 import {
+  getToolCallRawInput,
+  mergeToolResult,
   parseToolCallsFromContent,
   parseToolCallsValue,
-  toolCallsSignature,
 } from "./tool-calls"
 
 describe("parseToolCallsValue", () => {
@@ -46,6 +47,7 @@ describe("parseToolCallsValue", () => {
           function: { name: "exec", arguments: '{"command":"ls"}' },
           input: '{\n  "command": "ls"\n}',
           output: "file.txt",
+          state: "failed",
         },
       ]),
     ).toEqual([
@@ -54,6 +56,7 @@ describe("parseToolCallsValue", () => {
         function: { name: "exec", arguments: '{"command":"ls"}' },
         input: '{\n  "command": "ls"\n}',
         output: "file.txt",
+        state: "failed",
       },
     ])
   })
@@ -110,55 +113,85 @@ describe("parseToolCallsFromContent", () => {
   })
 })
 
-describe("toolCallsSignature", () => {
-  it("returns an empty string when there are no tool calls", () => {
-    expect(toolCallsSignature()).toBe("")
-    expect(toolCallsSignature([])).toBe("")
+describe("getToolCallRawInput", () => {
+  it("prefers full toolCall.input over truncated function.arguments", () => {
+    expect(
+      getToolCallRawInput({
+        function: { name: "read_file", arguments: '{"path":"trunc...' },
+        input: '{"path":"src/full/path.ts"}',
+      }),
+    ).toBe('{"path":"src/full/path.ts"}')
   })
 
-  it("is stable for structurally equal tool calls", () => {
-    const toolCalls = [
+  it("falls back to function.arguments when input is missing or blank", () => {
+    expect(
+      getToolCallRawInput({
+        function: { name: "exec", arguments: ' {"command":"ls"} ' },
+        input: "   ",
+      }),
+    ).toBe('{"command":"ls"}')
+  })
+})
+
+describe("mergeToolResult", () => {
+  it("scans past user approval_reply control messages to merge tool output", () => {
+    const updated = mergeToolResult(
+      [
+        {
+          id: "tools-1",
+          role: "assistant",
+          kind: "tool_calls",
+          content: "",
+          timestamp: 1,
+          toolCalls: [{ id: "call-1", function: { name: "exec" } }],
+        },
+        {
+          id: "apr-1",
+          role: "assistant",
+          kind: "approval",
+          content: "Approve?",
+          timestamp: 2,
+          approval: { token: "tok" },
+        },
+        {
+          id: "reply-1",
+          role: "user",
+          control: "approval_reply",
+          content: "approve tok",
+          timestamp: 3,
+        },
+      ],
+      { toolCallId: "call-1", output: "ok", state: "completed" },
+    )
+
+    expect(updated[0].toolCalls?.[0]).toMatchObject({
+      output: "ok",
+      state: "completed",
+    })
+  })
+
+  it("stops scanning at an ordinary user turn boundary", () => {
+    const initial = [
       {
-        id: "call-1",
-        function: { name: "exec", arguments: "{}" },
+        id: "tools-1",
+        role: "assistant" as const,
+        kind: "tool_calls" as const,
+        content: "",
+        timestamp: 1,
+        toolCalls: [{ id: "call-1", function: { name: "exec" } }],
+      },
+      {
+        id: "u-2",
+        role: "user" as const,
+        content: "next question",
+        timestamp: 2,
       },
     ]
 
-    expect(toolCallsSignature(toolCalls)).toBe(toolCallsSignature(toolCalls))
-    expect(toolCallsSignature(toolCalls)).toBe(
-      toolCallsSignature([
-        { id: "call-1", function: { name: "exec", arguments: "{}" } },
-      ]),
-    )
-  })
-
-  it("changes when any tracked field changes", () => {
-    const base = [{ id: "call-1", function: { name: "exec" } }]
-
-    expect(
-      toolCallsSignature([{ id: "call-2", function: { name: "exec" } }]),
-    ).not.toBe(toolCallsSignature(base))
-    expect(
-      toolCallsSignature([{ id: "call-1", function: { name: "shell" } }]),
-    ).not.toBe(toolCallsSignature(base))
-    expect(
-      toolCallsSignature([
-        {
-          id: "call-1",
-          function: { name: "exec" },
-          extraContent: { toolFeedbackExplanation: "why" },
-        },
-      ]),
-    ).not.toBe(toolCallsSignature(base))
-    expect(
-      toolCallsSignature([
-        { id: "call-1", function: { name: "exec" }, input: "full input" },
-      ]),
-    ).not.toBe(toolCallsSignature(base))
-    expect(
-      toolCallsSignature([
-        { id: "call-1", function: { name: "exec" }, output: "full output" },
-      ]),
-    ).not.toBe(toolCallsSignature(base))
+    const updated = mergeToolResult(initial, {
+      toolCallId: "call-1",
+      output: "late",
+    })
+    expect(updated).toBe(initial)
   })
 })

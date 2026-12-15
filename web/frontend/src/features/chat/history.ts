@@ -1,20 +1,97 @@
-import { getSessionHistory } from "@/api/sessions"
-import { normalizeUnixTimestamp } from "@/features/chat/state"
+import { type SessionDetail, getSessionHistory } from "@/api/sessions"
 import {
+  type ToolResultPayload,
+  applyToolResult,
   parseToolCallsValue,
-  toolCallsSignature,
 } from "@/features/chat/tool-calls"
 import { parseContextUsage, parseTokenUsage } from "@/features/chat/usage"
-import type { ChatAttachment, ChatMessage, ContextUsage } from "@/store/chat"
+import {
+  type ChatAttachment,
+  type ChatMessage,
+  type HistoryWindow,
+  type SessionHistoryPage,
+  emptyHistory,
+} from "@/store/chat"
 
-export interface SessionHistoryPage {
-  messages: ChatMessage[]
-  start: number
-  hasMore: boolean
-  contextUsage?: ContextUsage
+const maxPageSize = 200
+
+interface PendingHistory {
+  sessionId: string
+  controller: AbortController
+  changes: HistoryChanges
+  promise?: Promise<SessionHistoryPage>
 }
 
-const pendingHistoryLoads = new Map<string, Promise<SessionHistoryPage>>()
+const pendingHistoryLoads = new Map<string, PendingHistory>()
+
+// A cleared or retired conversation must never share an unfinished read with
+// a later conversation, even if both use the same ID and page cursor.
+export function cancelHistoryLoads(sessionId?: string) {
+  for (const [key, load] of pendingHistoryLoads) {
+    if (sessionId !== undefined && load.sessionId !== sessionId) continue
+    pendingHistoryLoads.delete(key)
+    load.controller.abort()
+  }
+}
+
+function beginHistoryLoad(key: string, sessionId: string): PendingHistory {
+  pendingHistoryLoads.get(key)?.controller.abort()
+  const load = {
+    sessionId,
+    controller: new AbortController(),
+    changes: new Map(),
+  }
+  pendingHistoryLoads.set(key, load)
+  return load
+}
+
+function finishHistoryLoad(key: string, load: PendingHistory) {
+  if (pendingHistoryLoads.get(key) === load) pendingHistoryLoads.delete(key)
+}
+
+// Only in-flight windows need to remember events for rows that are not
+// visible yet. A deletion supersedes every update to that row. Repeated
+// tool snapshots retain just the latest output per call.
+type HistoryChanges = Map<string, Map<string, ToolResultPayload> | null>
+
+export function recordHistoryDeletion(sessionId: string, id: string) {
+  for (const load of pendingHistoryLoads.values()) {
+    if (load.sessionId === sessionId) load.changes.set(id, null)
+  }
+}
+
+export function recordHistoryToolResult(
+  sessionId: string,
+  update: ToolResultPayload,
+) {
+  const id = update.batchId
+  if (!id) return
+  for (const load of pendingHistoryLoads.values()) {
+    if (load.sessionId !== sessionId) continue
+    const batch = load.changes.get(id)
+    if (batch === null) continue
+    if (batch) batch.set(update.toolCallId, update)
+    else load.changes.set(id, new Map([[update.toolCallId, update]]))
+  }
+}
+
+function applyHistoryChanges(
+  page: SessionHistoryPage,
+  changes: HistoryChanges,
+) {
+  if (changes.size === 0) return page
+  const messages: ChatMessage[] = []
+  for (const row of page.messages) {
+    const batch = changes.get(row.id)
+    if (batch === null) continue
+    let current = row
+    if (batch)
+      for (const result of batch.values())
+        current = applyToolResult(current, result)
+    messages.push(current)
+  }
+  return { ...page, messages }
+}
 
 function toChatAttachments({
   media,
@@ -63,213 +140,249 @@ function toChatAttachments({
   return merged.length > 0 ? merged : undefined
 }
 
-function stripUploadedFiles(content: string) {
-  const opening = "\n\n<uploaded_files>\n"
-  const closing = "\n</uploaded_files>"
-  const start = content.lastIndexOf(opening)
-  if (start < 0 || !content.endsWith(closing)) {
-    return { content }
+function toHistoryPage(
+  detail: SessionDetail,
+  limit: number,
+): SessionHistoryPage {
+  const contextUsage = parseContextUsage(detail.context_usage)
+
+  return {
+    messages: detail.messages.map((message, index) => {
+      const attachments = toChatAttachments({
+        media: message.media,
+        attachments: message.attachments,
+      })
+      const usage = parseTokenUsage({ usage: message.usage })
+
+      return {
+        id: message.id,
+        delivery: "stored" as const,
+        historyIndex: detail.start + index,
+        role: message.role,
+        content: message.content,
+        kind:
+          message.role === "assistant" ? (message.kind ?? "normal") : undefined,
+        modelName: message.model_name,
+        toolCalls:
+          message.role === "assistant"
+            ? parseToolCallsValue(message.tool_calls)
+            : undefined,
+        attachments,
+        ...(usage ? { usage } : {}),
+        timestamp: message.created_at ?? detail.updated,
+      }
+    }),
+    history: {
+      start: detail.start,
+      before: detail.next_before,
+      epoch: detail.history_epoch,
+      limit,
+    },
+    ...(contextUsage ? { contextUsage } : {}),
+    ...(detail.forked_from ? { forkedFrom: detail.forked_from } : {}),
+    ...(detail.fork_index !== undefined
+      ? { forkIndex: detail.fork_index }
+      : {}),
   }
+}
 
-  try {
-    const serializedFiles = content.slice(
-      start + opening.length,
-      -closing.length,
-    )
-    const jsonStart = serializedFiles.indexOf("[")
-    const fileJSON =
-      jsonStart >= 0 ? serializedFiles.slice(jsonStart) : serializedFiles
-    const files = JSON.parse(fileJSON) as {
-      filename?: unknown
-      content?: unknown
-      path?: unknown
-    }[]
-    if (
-      !Array.isArray(files) ||
-      files.some(
-        (file) =>
-          !file ||
-          typeof file.filename !== "string" ||
-          (typeof file.content !== "string" && typeof file.path !== "string"),
-      )
-    ) {
-      return { content }
-    }
+function historyRewritten(previous?: string, current?: string) {
+  return !!previous && !!current && previous !== current
+}
 
-    return {
-      content: content.slice(0, start),
-      attachments: files.map((file) => ({
-        type: "file" as const,
-        url: "",
-        filename: file.filename as string,
-      })),
+// Revalidate the same number of record groups on each reconnect. One
+// assistant record can expand to several rows, so counting rendered rows
+// would grow the requested window every time the socket opens.
+async function readHistoryWindow(
+  load: PendingHistory,
+  before: number | undefined,
+  capacity: number,
+  expectedEpoch?: string,
+): Promise<SessionHistoryPage> {
+  const {
+    sessionId,
+    controller: { signal },
+  } = load
+  async function read(cursor: number | undefined, limit: number) {
+    const detail = await getSessionHistory(sessionId, cursor, limit, signal)
+    signal.throwIfAborted()
+    return toHistoryPage(detail, limit)
+  }
+  const pages: SessionHistoryPage[] = []
+  let loaded = 0
+  let cursor = before
+  do {
+    const limit = Math.min(maxPageSize, capacity - loaded)
+    const page = await read(cursor, limit)
+    if (historyRewritten(expectedEpoch, page.history.epoch)) {
+      return read(undefined, Math.min(capacity, maxPageSize))
     }
-  } catch {
-    return { content }
+    expectedEpoch = page.history.epoch
+    if (cursor !== undefined && page.history.before >= cursor)
+      throw new Error("History cursor did not advance")
+    pages.push(page)
+    loaded += limit
+    cursor = page.history.before
+  } while (cursor > 0 && loaded < capacity)
+  if (pages.length === 1) return pages[0]
+  const oldest = pages[pages.length - 1]
+  return {
+    ...pages[0],
+    messages: pages.reverse().flatMap((page) => page.messages),
+    history: { ...oldest.history, limit: loaded },
   }
 }
 
 export function loadSessionMessages(
   sessionId: string,
-  before?: number,
+  {
+    before,
+    limit = emptyHistory.limit,
+    epoch,
+  }: Partial<Pick<HistoryWindow, "before" | "limit" | "epoch">> = {},
 ): Promise<SessionHistoryPage> {
-  const key = JSON.stringify([sessionId, before])
+  const key = JSON.stringify([sessionId, before, limit, epoch])
   const pending = pendingHistoryLoads.get(key)
-  if (pending) return pending
+  if (pending?.promise) return pending.promise
+  const load = beginHistoryLoad(key, sessionId)
+  load.promise = readHistoryWindow(load, before, limit, epoch)
+    .then((page) => {
+      load.controller.signal.throwIfAborted()
+      return applyHistoryChanges(page, load.changes)
+    })
+    .finally(() => finishHistoryLoad(key, load))
+  return load.promise
+}
 
-  const request = getSessionHistory(sessionId, before).then((detail) => {
-    const contextUsage = parseContextUsage(detail.context_usage)
-
-    return {
-      messages: detail.messages.map((message, index) => {
-        const uploadedFiles =
-          message.role === "user"
-            ? stripUploadedFiles(message.content)
-            : { content: message.content }
-        const attachments = [
-          ...(toChatAttachments({
-            media: message.media,
-            attachments: message.attachments,
-          }) ?? []),
-          ...(uploadedFiles.attachments ?? []),
-        ]
-        const usage = parseTokenUsage({ usage: message.usage })
-
-        return {
-          id: `hist-${detail.start + index}`,
-          role: message.role,
-          content: uploadedFiles.content,
-          kind:
-            message.role === "assistant"
-              ? (message.kind ?? "normal")
-              : undefined,
-          modelName: message.model_name,
-          toolCalls:
-            message.role === "assistant"
-              ? parseToolCallsValue(message.tool_calls)
-              : undefined,
-          attachments: attachments.length > 0 ? attachments : undefined,
-          ...(usage ? { usage } : {}),
-          timestamp: message.created_at ?? detail.updated,
+// Each subscription owns one fresh read, independent of any older socket.
+// Newer subscriptions supersede unfinished reads for the same conversation.
+export async function refreshHistoryWindow(
+  sessionId: string,
+  initial: SessionHistoryPage,
+  current: () => SessionHistoryPage | undefined,
+  publish: (next: SessionHistoryPage) => void,
+) {
+  const key = "refresh:" + sessionId
+  const load = beginHistoryLoad(key, sessionId)
+  let base = initial
+  try {
+    for (;;) {
+      const page = await readHistoryWindow(load, undefined, base.history.limit)
+      if (pendingHistoryLoads.get(key) !== load) return
+      const live = current()
+      if (!live) return
+      if (live.history !== base.history) {
+        // A reset owns the window. A previous-page load extends it.
+        if (
+          live.history.limit <= base.history.limit ||
+          live.history.epoch !== base.history.epoch
+        )
+          return
+        if (
+          page.history.before !== base.history.before ||
+          historyRewritten(base.history.epoch, page.history.epoch)
+        ) {
+          // Read enough groups to bridge a boundary moved by offline sends.
+          base = live
+          continue
         }
-      }),
-      start: detail.start,
-      hasMore: detail.start > 0,
-      ...(contextUsage ? { contextUsage } : {}),
+        const earlier = live.messages.filter(
+          (row) =>
+            row.historyIndex !== undefined &&
+            row.historyIndex < base.history.start,
+        )
+        page.messages = [...earlier, ...page.messages]
+        page.history = { ...live.history }
+      }
+      publish(
+        mergeHistoryPage(
+          applyHistoryChanges(page, load.changes),
+          live,
+          base.messages,
+        ),
+      )
+      return
     }
-  })
-  pendingHistoryLoads.set(key, request)
-  const clearPending = () => {
-    if (pendingHistoryLoads.get(key) === request) {
-      pendingHistoryLoads.delete(key)
-    }
+  } catch (error) {
+    if (!load.controller.signal.aborted) throw error
+  } finally {
+    finishHistoryLoad(key, load)
   }
-  void request.then(clearPending, clearPending)
-  return request
 }
 
-function normalizeMessageTimestamp(timestamp: number | string): string {
-  if (typeof timestamp === "number") {
-    return String(normalizeUnixTimestamp(timestamp))
-  }
-
-  const trimmed = timestamp.trim()
-  if (/^-?\d+(\.\d+)?$/.test(trimmed)) {
-    return String(normalizeUnixTimestamp(Number(trimmed)))
-  }
-
-  const parsed = Date.parse(trimmed)
-  return Number.isNaN(parsed) ? trimmed : String(parsed)
-}
-
-function messageContentSignature(message: ChatMessage): string {
-  const attachmentSignature = (message.attachments ?? [])
-    .map(
-      (attachment) =>
-        `${attachment.type}\u0001${attachment.url}\u0001${attachment.filename ?? ""}`,
-    )
-    .join("\u0002")
-
-  return `${message.role}\u0000${message.content}\u0000${message.kind ?? ""}\u0000${attachmentSignature}\u0000${toolCallsSignature(
-    message.toolCalls,
-  )}`
-}
-
-function comparableTimestamp(timestamp: number | string): number {
-  const normalized = normalizeMessageTimestamp(timestamp)
-  const numeric = Number(normalized)
-  return Number.isFinite(numeric) ? numeric : 0
-}
-
-// Client-side timestamps (Date.now at send/receive) and server timestamps
-// (created_at) rarely match to the millisecond, so persisted messages are
-// matched by content plus a tolerance window instead of exact timestamp.
-const MERGE_TIMESTAMP_TOLERANCE_MS = 2 * 60 * 1000
-
+// HTTP owns the order. New live revisions keep their content and inherit the
+// stored position, even when the attachment URL or the client clock changes.
 export function mergeHistoryMessages(
   historyMessages: ChatMessage[],
   currentMessages: ChatMessage[],
+  atRequest: readonly ChatMessage[] = [],
+  direction: "latest" | "older" = "latest",
 ): ChatMessage[] {
-  const currentIds = new Set(currentMessages.map((message) => message.id))
-  const liveMessages = currentMessages.filter(
-    (message) => !message.id.startsWith("hist-"),
-  )
-  const liveIndexesByContent = new Map<string, number[]>()
-  liveMessages.forEach((message, index) => {
-    const key = messageContentSignature(message)
-    const indexes = liveIndexesByContent.get(key)
-    if (indexes) {
-      indexes.push(index)
-    } else {
-      liveIndexesByContent.set(key, [index])
-    }
-  })
-  const matchedLiveIndexes = new Set<number>()
-
-  const merged = historyMessages.filter((message) => {
-    if (currentIds.has(message.id)) {
-      return false
-    }
-
-    const candidates = liveIndexesByContent.get(
-      messageContentSignature(message),
-    )
-    if (!candidates) {
-      return true
-    }
-
-    const historyTimestamp = comparableTimestamp(message.timestamp)
-    const tolerance =
-      message.role === "user"
-        ? Number.POSITIVE_INFINITY
-        : MERGE_TIMESTAMP_TOLERANCE_MS
-
-    let bestIndex = -1
-    let bestDelta = Number.POSITIVE_INFINITY
-    for (const index of candidates) {
-      if (matchedLiveIndexes.has(index)) {
-        continue
-      }
-      const delta = Math.abs(
-        comparableTimestamp(liveMessages[index].timestamp) - historyTimestamp,
+  const baseline = new Map(atRequest.map((row) => [row.id, row]))
+  const remaining = new Map(currentMessages.map((row) => [row.id, row]))
+  const merged: ChatMessage[] = []
+  for (const row of historyMessages) {
+    const live = remaining.get(row.id)
+    const prior = baseline.get(row.id)
+    if (prior && !live) continue
+    remaining.delete(row.id)
+    if (!live || live === prior || live.role === "user") merged.push(row)
+    else
+      merged.push(
+        row.historyIndex === undefined
+          ? live
+          : { ...live, historyIndex: row.historyIndex, delivery: "stored" },
       )
-      if (delta < bestDelta) {
-        bestDelta = delta
-        bestIndex = index
-      }
+  }
+  for (const row of remaining.values()) {
+    if (
+      direction === "older" ||
+      baseline.get(row.id) !== row ||
+      row.delivery === "pending" ||
+      row.delivery === "accepted" ||
+      row.delivery === "temporary"
+    ) {
+      merged.push(row)
     }
+  }
+  return merged
+}
 
-    if (bestIndex >= 0 && bestDelta <= tolerance) {
-      matchedLiveIndexes.add(bestIndex)
-      return false
-    }
-
-    return true
-  })
-
-  return [...merged, ...currentMessages].sort(
-    (left, right) =>
-      comparableTimestamp(left.timestamp) -
-      comparableTimestamp(right.timestamp),
+// An older page extends the loaded window. A refresh replaces its persisted
+// rows. In-flight edits and local messages retain identity across both paths.
+export function mergeHistoryPage(
+  page: SessionHistoryPage,
+  previous: Pick<SessionHistoryPage, "messages" | "history">,
+  atRequest: readonly ChatMessage[],
+  direction: "latest" | "older" = "latest",
+) {
+  if (
+    direction === "older" &&
+    historyRewritten(previous.history.epoch, page.history.epoch)
   )
+    direction = "latest"
+  return {
+    messages: mergeHistoryMessages(
+      page.messages,
+      previous.messages,
+      atRequest,
+      direction,
+    ),
+    history:
+      direction === "older"
+        ? {
+            ...page.history,
+            limit: previous.history.limit + page.history.limit,
+          }
+        : page.history,
+    ...(direction === "latest" && page.contextUsage
+      ? { contextUsage: page.contextUsage }
+      : {}),
+    ...(direction === "latest" && page.forkedFrom !== undefined
+      ? { forkedFrom: page.forkedFrom }
+      : {}),
+    ...(direction === "latest" && page.forkIndex !== undefined
+      ? { forkIndex: page.forkIndex }
+      : {}),
+  }
 }

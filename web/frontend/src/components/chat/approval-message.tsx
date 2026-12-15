@@ -33,16 +33,21 @@ export function ApprovalMessage({
   const [decision, setDecision] = useState<"approve" | "deny" | null>(null)
   const [now, setNow] = useState(() => Date.now())
 
+  const isResolved = approval.status !== undefined
+  const expired =
+    approval.status === "expired" ||
+    (!isResolved &&
+      approval.expiresAt !== undefined &&
+      now >= approval.expiresAt)
+  const disabled = decision !== null || isResolved || expired
+
   useEffect(() => {
-    if (approval.expiresAt === undefined) return
+    if (approval.expiresAt === undefined || disabled) return
     const tick = () => setNow(Date.now())
     tick()
     const timer = window.setInterval(tick, 1000)
     return () => window.clearInterval(timer)
-  }, [approval.expiresAt])
-
-  const expired = approval.expiresAt !== undefined && now >= approval.expiresAt
-  const disabled = decision !== null || expired
+  }, [approval.expiresAt, disabled])
 
   const respond = (action: "approve" | "deny") => {
     if (disabled) return
@@ -55,6 +60,10 @@ export function ApprovalMessage({
   }
 
   const status = (() => {
+    if (approval.status === "approved") return t("chat.approval.approved")
+    if (approval.status === "denied") return t("chat.approval.denied")
+    if (approval.status === "expired") return t("chat.approval.expired")
+    if (approval.status === "cancelled") return t("chat.approval.cancelled")
     if (decision === "approve") return t("chat.approval.approved")
     if (decision === "deny") return t("chat.approval.denied")
     if (expired) return t("chat.approval.expired")

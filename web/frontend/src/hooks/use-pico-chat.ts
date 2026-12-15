@@ -4,16 +4,12 @@ import { useAtomValue } from "jotai"
 import {
   loadOlderChatHistory,
   newChatSession,
+  newSplitChatSession,
   sendChatMessage,
   switchChatSession,
 } from "@/features/chat/controller"
+import { normalizeUnixTimestamp } from "@/features/chat/state"
 import { chatAtom } from "@/store/chat"
-
-const UNIX_MS_THRESHOLD = 1e12
-
-function normalizeUnixTimestamp(timestamp: number): number {
-  return timestamp < UNIX_MS_THRESHOLD ? timestamp * 1000 : timestamp
-}
 
 function parseTimestamp(dateRaw: number | string | Date) {
   if (typeof dateRaw === "number") {
@@ -48,9 +44,10 @@ export function usePicoChat() {
     compactionMarkers,
     activeSessionId,
     hasHydratedActiveSession,
-    hasMoreHistory,
+    history,
     contextUsage,
-    historyStart,
+    forkedFrom,
+    forkIndex,
   } = useAtomValue(chatAtom)
 
   return {
@@ -61,12 +58,15 @@ export function usePicoChat() {
     compactionMarkers,
     activeSessionId,
     hasHydratedActiveSession,
-    hasMoreHistory,
+    hasMoreHistory: history.before > 0,
     contextUsage,
-    historyStart,
+    historyStart: history.start,
+    forkedFrom,
+    forkIndex,
     sendMessage: sendChatMessage,
     switchSession: switchChatSession,
     loadOlderHistory: loadOlderChatHistory,
     newChat: newChatSession,
+    newSplitChat: newSplitChatSession,
   }
 }

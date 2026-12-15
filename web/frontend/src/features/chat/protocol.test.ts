@@ -3,13 +3,17 @@ import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import {
+  emptyHistory,
   getChatState,
+  getSplitSessionStates,
   sessionRunningAtom,
   sessionStartedAtAtom,
+  splitSessionStatesAtom,
+  unreadSessionIdsAtom,
   updateChatStore,
 } from "@/store/chat"
 
-import { handlePicoMessage } from "./protocol"
+import { handlePicoActivityMessage, handlePicoMessage } from "./protocol"
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
 
@@ -26,6 +30,8 @@ beforeEach(() => {
   })
   getDefaultStore().set(sessionRunningAtom, {})
   getDefaultStore().set(sessionStartedAtAtom, {})
+  getDefaultStore().set(splitSessionStatesAtom, {})
+  getDefaultStore().set(unreadSessionIdsAtom, new Set<string>())
   vi.mocked(toast.error).mockClear()
 })
 
@@ -43,6 +49,56 @@ describe("handlePicoMessage session filtering", () => {
     handlePicoMessage({ type: "typing.start" }, SESSION)
 
     expect(getChatState().isTyping).toBe(true)
+  })
+})
+
+describe("text projection of native cards", () => {
+  it("updates one history row by ID while the model continues its turn", () => {
+    updateChatStore({
+      isTyping: true,
+      messages: [
+        {
+          id: "card:trip",
+          historyIndex: 4,
+          role: "assistant",
+          content: "Old",
+          timestamp: 1,
+        },
+        {
+          id: "next",
+          historyIndex: 5,
+          role: "user",
+          content: "Compare",
+          timestamp: 2,
+        },
+      ],
+    })
+    const card = (type: string, content: string) =>
+      handlePicoMessage(
+        {
+          type,
+          session_id: SESSION,
+          payload: { kind: "a2ui", message_id: "card:trip", content },
+        },
+        SESSION,
+      )
+    card("message.create", "Current")
+    expect(getChatState().isTyping).toBe(true)
+    card("message.update", "Selected")
+    expect(getChatState().messages).toMatchObject([
+      {
+        id: "card:trip",
+        historyIndex: 4,
+        kind: "normal",
+        content: "Selected",
+        timestamp: 1,
+      },
+      { id: "next", historyIndex: 5 },
+    ])
+    card("message.delete", "")
+    expect(getChatState().messages.map((m) => m.id)).toEqual(["next"])
+    handlePicoMessage({ type: "typing.stop" }, SESSION)
+    expect(getChatState().isTyping).toBe(false)
   })
 })
 
@@ -83,6 +139,7 @@ describe("handlePicoMessage message.create", () => {
     expect(state.messages).toEqual([
       {
         id: "m1",
+        delivery: "live",
         role: "assistant",
         content: "hello",
         kind: "normal",
@@ -199,6 +256,7 @@ describe("handlePicoMessage message.create", () => {
           message_id: "result-1",
           kind: "tool_result",
           tool_call_id: "call-2",
+          state: "failed",
           content: "file result",
         },
       },
@@ -207,7 +265,44 @@ describe("handlePicoMessage message.create", () => {
 
     expect(getChatState().messages).toHaveLength(1)
     expect(getChatState().messages[0].toolCalls?.[0].output).toBeUndefined()
-    expect(getChatState().messages[0].toolCalls?.[1].output).toBe("file result")
+    expect(getChatState().messages[0].toolCalls?.[1]).toMatchObject({
+      output: "file result",
+      state: "failed",
+    })
+  })
+
+  it("routes a late result to its original batch despite a reused call ID", () => {
+    for (const id of ["old:tools", "new:tools"]) {
+      handlePicoMessage(
+        {
+          type: "message.create",
+          payload: {
+            message_id: id,
+            kind: "tool_calls",
+            tool_calls: [
+              { id: "call", function: { name: "read_file", arguments: "{}" } },
+            ],
+          },
+        },
+        SESSION,
+      )
+    }
+    handlePicoMessage(
+      {
+        type: "message.create",
+        payload: {
+          message_id: "result",
+          kind: "tool_result",
+          tool_batch_id: "old:tools",
+          tool_call_id: "call",
+          content: "late",
+        },
+      },
+      SESSION,
+    )
+    const rows = getChatState().messages
+    expect(rows[0].toolCalls?.[0].output).toBe("late")
+    expect(rows[1].toolCalls?.[0].output).toBeUndefined()
   })
 
   it("updates the same call for repeated live tool results", () => {
@@ -355,6 +450,7 @@ describe("handlePicoMessage message.update", () => {
     expect(getChatState().messages).toEqual([
       {
         id: "m1",
+        delivery: "live",
         role: "assistant",
         content: "b",
         kind: "thought",
@@ -378,6 +474,7 @@ describe("handlePicoMessage message.update", () => {
     expect(getChatState().messages).toEqual([
       {
         id: "m9",
+        delivery: "live",
         role: "assistant",
         content: "late",
         kind: "normal",
@@ -659,5 +756,149 @@ describe("handlePicoMessage typing and error events", () => {
     )
 
     expect(toast.error).not.toHaveBeenCalled()
+  })
+})
+
+describe("approval.resolved, duplicate-ID merge, session.cleared, and activity stream", () => {
+  it("updates matching approval status on active and split sessions without creating orphans", () => {
+    updateChatStore({
+      messages: [
+        {
+          id: "apr-1",
+          role: "assistant",
+          kind: "approval",
+          content: "Approve?",
+          timestamp: 1,
+          approval: { token: "tok-1", command: "docker ps" },
+        },
+      ],
+    })
+    getDefaultStore().set(splitSessionStatesAtom, {
+      "split-1": {
+        messages: [
+          {
+            id: "apr-2",
+            role: "assistant",
+            kind: "approval",
+            content: "Approve split?",
+            timestamp: 2,
+            approval: { token: "tok-2", command: "rm -rf /tmp/x" },
+          },
+        ],
+        history: { ...emptyHistory },
+        isTyping: false,
+        isCompacting: false,
+        compactionMarkers: [],
+      },
+    })
+
+    handlePicoMessage(
+      {
+        type: "approval.resolved",
+        session_id: SESSION,
+        payload: { token: "tok-1", status: "approved" },
+      },
+      SESSION,
+    )
+    expect(getChatState().messages[0].approval?.status).toBe("approved")
+    expect(SESSION in getSplitSessionStates()).toBe(false)
+
+    handlePicoMessage(
+      {
+        type: "approval.resolved",
+        session_id: "split-1",
+        payload: { token: "tok-2", status: "denied" },
+      },
+      "split-1",
+    )
+    expect(
+      getSplitSessionStates()["split-1"]?.messages[0].approval?.status,
+    ).toBe("denied")
+  })
+
+  it("does not create orphan splitSessionStatesAtom entries on session.cleared for non-split sessions", () => {
+    updateChatStore({
+      messages: [{ id: "m1", role: "user", content: "hi", timestamp: 1 }],
+    })
+
+    handlePicoMessage(
+      { type: "session.cleared", session_id: SESSION, payload: {} },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toEqual([])
+    expect(getSplitSessionStates()).toEqual({})
+  })
+
+  it("preserves existing attachments on duplicate-ID message.create without attachments", () => {
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "m-att",
+          content: "initial",
+          attachments: [
+            {
+              type: "image",
+              url: "https://example.test/pic.png",
+              filename: "pic.png",
+            },
+          ],
+        },
+      },
+      SESSION,
+    )
+
+    handlePicoMessage(
+      {
+        type: "message.create",
+        session_id: SESSION,
+        payload: {
+          message_id: "m-att",
+          content: "updated",
+        },
+      },
+      SESSION,
+    )
+
+    expect(getChatState().messages).toHaveLength(1)
+    expect(getChatState().messages[0].content).toBe("updated")
+    expect(getChatState().messages[0].attachments).toEqual([
+      {
+        type: "image",
+        url: "https://example.test/pic.png",
+        filename: "pic.png",
+      },
+    ])
+  })
+
+  it("does not flip a non-typing session into running state on non-final media.create activity", () => {
+    handlePicoActivityMessage({
+      type: "session.activity",
+      session_id: "other-session",
+      payload: { event: "media.create", final: false },
+    })
+
+    expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
+
+    handlePicoActivityMessage({
+      type: "session.activity",
+      session_id: "other-session",
+      payload: { event: "typing.start" },
+    })
+    expect(getDefaultStore().get(sessionRunningAtom)["other-session"]).toBe(
+      true,
+    )
+
+    handlePicoActivityMessage({
+      type: "session.activity",
+      session_id: "other-session",
+      payload: { event: "media.create", final: true },
+    })
+    expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
+    expect(
+      getDefaultStore().get(unreadSessionIdsAtom).has("other-session"),
+    ).toBe(true)
   })
 })

@@ -111,6 +111,8 @@
     "toolInputLabel": "Vstup",
     "toolOutputLabel": "Výstup",
     "toolOutputEmpty": "Žádný výstup",
+    "toolFailed": "Selhalo",
+    "toolStopped": "Zastaveno",
     "activityThoughtsCount_one": "{{count}} myšlenka",
     "activityThoughtsCount_other": "{{count}} myšlenek",
     "activityToolsCount_one": "{{count}} nástroj",
@@ -126,6 +128,7 @@
       "deny": "Zamítnout",
       "approved": "Schváleno",
       "denied": "Zamítnuto",
+      "cancelled": "Zrušeno",
       "sendFailed": "Odpověď na schválení se nepodařilo odeslat"
     },
     "toolCallExplanationLabel": "Poznámka k volání",

@@ -90,6 +90,8 @@
     "toolInputLabel": "输入",
     "toolOutputLabel": "输出",
     "toolOutputEmpty": "无输出",
+    "toolFailed": "执行失败",
+    "toolStopped": "已停止",
     "activityThoughtsCount_one": "{{count}} 个想法",
     "activityThoughtsCount_other": "{{count}} 个想法",
     "activityToolsCount_one": "{{count}} 个工具",
@@ -105,6 +107,7 @@
       "deny": "拒绝",
       "approved": "已批准",
       "denied": "已拒绝",
+      "cancelled": "已取消",
       "sendFailed": "发送审批响应失败"
     },
     "toolCallExplanationLabel": "调用提示",

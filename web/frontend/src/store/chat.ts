@@ -29,6 +29,7 @@ export interface ChatToolCall {
   extraContent?: ChatToolCallExtraContent
   input?: string
   output?: string
+  state?: string
 }
 
 export type AssistantMessageKind =
@@ -40,11 +41,14 @@ export type AssistantMessageKind =
   | "approval_notice"
   | "model_failover"
 
+export type ChatApprovalStatus = "approved" | "denied" | "expired" | "cancelled"
+
 export interface ChatApproval {
   token: string
   command?: string
   reason?: string
   expiresAt?: number
+  status?: ChatApprovalStatus
 }
 
 export interface ChatModelFailoverFailure {
@@ -66,8 +70,16 @@ export interface ChatModelFailover {
   exhausted?: boolean
 }
 
+// Transport acknowledgements only establish acceptance. The journal owns
+// completed messages; pending sends and active controls survive a refresh.
+export type MessageDelivery =
+  "pending" | "accepted" | "live" | "stored" | "temporary"
+
 export interface ChatMessage {
   id: string
+  /** Display position for scroll anchors. Paging uses the journal cursor. */
+  historyIndex?: number
+  delivery?: MessageDelivery
   role: "user" | "assistant"
   content: string
   timestamp: number | string
@@ -130,27 +142,39 @@ export interface CompactionMarker {
 export type ConnectionState =
   "disconnected" | "connecting" | "connected" | "error"
 
-export interface ChatStoreState {
-  messages: ChatMessage[]
-  connectionState: ConnectionState
-  isTyping: boolean
-  isCompacting: boolean
-  compactionMarkers: CompactionMarker[]
-  activeSessionId: string
-  hasHydratedActiveSession: boolean
-  historyStart: number
-  hasMoreHistory: boolean
-  contextUsage?: ContextUsage
+export interface HistoryWindow {
+  /** Changes on truncation or replacement, and stays stable on append. */
+  epoch?: string
+  /** First display row, for search and fork navigation. */
+  start: number
+  /** Exclusive journal cursor, zero at the beginning. */
+  before: number
+  /** Capacity in record groups, independent of expanded display rows. */
+  limit: number
 }
 
-export interface SplitSessionState {
+export const emptyHistory: HistoryWindow = { start: 0, before: 0, limit: 50 }
+
+export interface SessionHistoryPage {
   messages: ChatMessage[]
+  history: HistoryWindow
+  contextUsage?: ContextUsage
+  forkedFrom?: string
+  forkIndex?: number
+}
+
+export interface SplitSessionState extends SessionHistoryPage {
   isTyping: boolean
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
-  contextUsage?: ContextUsage
-  historyStart: number
-  hasMoreHistory: boolean
+  historyLoaded?: boolean
+  historyLoadError?: boolean
+}
+
+export interface ChatStoreState extends SplitSessionState {
+  connectionState: ConnectionState
+  activeSessionId: string
+  hasHydratedActiveSession: boolean
 }
 
 export const splitConversationsAtom = atomWithStorage<string[][]>(
@@ -176,6 +200,7 @@ export const splitLayoutSizesAtom = atomWithStorage<
 export const splitSessionStatesAtom = atom<Record<string, SplitSessionState>>(
   {},
 )
+export const sessionTitleRevisionAtom = atom(0)
 export const sessionTitlesAtom = atom<Record<string, string>>({})
 export const unreadSessionIdsAtom = atom<Set<string>>(new Set<string>())
 export const sessionRunningAtom = atom<Record<string, boolean>>({})
@@ -189,6 +214,29 @@ export interface ComposerInsertion {
 // Set by the command palette to drop a slash command into the composer. The
 // chat page consumes the request and clears it once the input is updated.
 export const composerInsertionAtom = atom<ComposerInsertion | null>(null)
+
+interface ChatDraft {
+  input: string
+  attachments: ChatAttachment[]
+}
+
+export const chatDraftsAtom = atom(new Map<string, ChatDraft>())
+export const emptyDraft: ChatDraft = { input: "", attachments: [] }
+
+// File reads can finish in a different pane. Capture the session ID at the
+// start of the action and apply the result to that session's latest draft.
+export function updateChatDraft(
+  id: string,
+  change?: (draft: ChatDraft) => ChatDraft,
+) {
+  store.set(chatDraftsAtom, (drafts) => {
+    const next = change?.(drafts.get(id) ?? emptyDraft)
+    const updated = new Map(drafts)
+    if (next && (next.input || next.attachments.length)) updated.set(id, next)
+    else updated.delete(id)
+    return updated
+  })
+}
 
 // Bumped whenever the chat composer should take focus, e.g. after starting a
 // new conversation.
@@ -205,21 +253,37 @@ export const pendingScrollTargetAtom = atom<PendingScrollTarget | null>(null)
 
 type ChatStorePatch = Partial<ChatStoreState>
 
-const DEFAULT_CHAT_STATE: ChatStoreState = {
-  messages: [],
-  connectionState: "disconnected",
-  isTyping: false,
-  isCompacting: false,
-  compactionMarkers: [],
-  activeSessionId: getInitialActiveSessionId(),
-  hasHydratedActiveSession: false,
-  historyStart: 0,
-  hasMoreHistory: false,
+// Only conversation data moves between panes. Connection and hydration
+// state belong to the currently selected view.
+export function sessionState(
+  page?: Partial<SplitSessionState>,
+): SplitSessionState {
+  return {
+    messages: page?.messages ?? [],
+    history: page?.history ?? emptyHistory,
+    contextUsage: page?.contextUsage,
+    forkedFrom: page?.forkedFrom,
+    forkIndex: page?.forkIndex,
+    historyLoaded: page?.historyLoaded ?? Boolean(page),
+    historyLoadError: page?.historyLoadError ?? false,
+    isTyping: page?.isTyping ?? false,
+    isCompacting: page?.isCompacting ?? false,
+    compactionMarkers: page?.compactionMarkers ?? [],
+  }
 }
 
-export const chatAtom = atom<ChatStoreState>(DEFAULT_CHAT_STATE)
+export const chatAtom = atom<ChatStoreState>({
+  ...sessionState(),
+  activeSessionId: getInitialActiveSessionId(),
+  connectionState: "disconnected",
+  hasHydratedActiveSession: false,
+})
 
 const store = getDefaultStore()
+
+export function invalidateSessionTitles() {
+  store.set(sessionTitleRevisionAtom, (revision) => revision + 1)
+}
 
 export function markSessionUnread(sessionId: string) {
   if (!sessionId || getChatState().activeSessionId === sessionId) {
@@ -273,77 +337,80 @@ export function setSessionRunning(
   })
 }
 
-export function clearSessionRunning(keepSessionId?: string) {
-  let nextRunning: Record<string, boolean> = {}
-  store.set(sessionRunningAtom, (current) => {
-    const keys = Object.keys(current)
-    if (keys.length === 0) return current
-    if (!keepSessionId || !current[keepSessionId]) return {}
-    if (keys.length === 1) {
-      nextRunning = current
-      return current
-    }
-    nextRunning = { [keepSessionId]: true }
-    return nextRunning
-  })
-  if (Object.keys(nextRunning).length === 0 || !keepSessionId) {
-    store.set(sessionStartedAtAtom, {})
+export function clearSessionRunning(keep?: (id: string) => boolean) {
+  function retained<T>(current: Record<string, T>) {
+    if (!keep) return {}
+    return Object.fromEntries(
+      Object.entries(current).filter(([id]) => keep(id)),
+    )
+  }
+  store.set(sessionRunningAtom, retained)
+  store.set(sessionStartedAtAtom, retained)
+}
+
+export function getSplitSessionStates() {
+  return store.get(splitSessionStatesAtom)
+}
+
+export function getSessionState(
+  sessionId: string,
+): SplitSessionState | undefined {
+  const active = getChatState()
+  return active.activeSessionId === sessionId
+    ? active
+    : getSplitSessionStates()[sessionId]
+}
+
+export type SessionPatch =
+  | Partial<SplitSessionState>
+  | ((prev: SplitSessionState) => Partial<SplitSessionState>)
+
+export function setSplitSessionState(id: string, state: SplitSessionState) {
+  store.set(splitSessionStatesAtom, (states) => ({ ...states, [id]: state }))
+}
+
+// Late deliveries must not recreate a closed pane.
+export function updateSessionState(id: string, patch: SessionPatch) {
+  if (getChatState().activeSessionId === id) {
+    updateChatStore(patch)
     return
   }
-  const keptSessionId = keepSessionId
-  store.set(sessionStartedAtAtom, (current) => {
-    const startedAt = current[keptSessionId]
-    if (startedAt === undefined) return current
-    return { [keptSessionId]: startedAt }
-  })
-}
-
-export function updateSplitSessionState(
-  sessionId: string,
-  patch:
-    | Partial<SplitSessionState>
-    | ((prev: SplitSessionState) => Partial<SplitSessionState>),
-) {
   store.set(splitSessionStatesAtom, (states) => {
-    const prev = states[sessionId] ?? {
-      messages: [],
-      isTyping: false,
-      isCompacting: false,
-      compactionMarkers: [],
-      historyStart: 0,
-      hasMoreHistory: false,
-    }
-    const nextPatch = typeof patch === "function" ? patch(prev) : patch
-    return { ...states, [sessionId]: { ...prev, ...nextPatch } }
+    const prev = states[id]
+    if (!prev) return states
+    const change = typeof patch === "function" ? patch(prev) : patch
+    if (Object.keys(change).length === 0) return states
+    return { ...states, [id]: { ...prev, ...change } }
   })
 }
 
-export function initializeSplitSessionState(
-  sessionId: string,
-  history: {
-    messages: ChatMessage[]
-    start: number
-    hasMore: boolean
-    contextUsage?: ContextUsage
-  },
-) {
+export function removeSplitSessionState(sessionId: string) {
+  store.set(splitSessionStatesAtom, (states) => {
+    if (!(sessionId in states)) return states
+    const next = { ...states }
+    delete next[sessionId]
+    return next
+  })
+}
+
+export function pruneSplitSessionStates(keepSessionIds: ReadonlySet<string>) {
+  store.set(splitSessionStatesAtom, (states) => {
+    let changed = false
+    const next: Record<string, SplitSessionState> = {}
+    for (const [id, value] of Object.entries(states)) {
+      if (keepSessionIds.has(id)) {
+        next[id] = value
+      } else {
+        changed = true
+      }
+    }
+    return changed ? next : states
+  })
+}
+
+export function clearSplitSessionStates() {
   store.set(splitSessionStatesAtom, (states) =>
-    sessionId in states
-      ? states
-      : {
-          ...states,
-          [sessionId]: {
-            messages: history.messages,
-            isTyping: false,
-            isCompacting: false,
-            compactionMarkers: [],
-            historyStart: history.start,
-            hasMoreHistory: history.hasMore,
-            ...(history.contextUsage
-              ? { contextUsage: history.contextUsage }
-              : {}),
-          },
-        },
+    Object.keys(states).length === 0 ? states : {},
   )
 }
 

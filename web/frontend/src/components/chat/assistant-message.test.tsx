@@ -83,6 +83,76 @@ describe("AssistantMessage activity", () => {
     expect(screen.getByText('{"event_id":"saved"}')).toBeInTheDocument()
   })
 
+  it("uses full toolCall.input for tool display when function.arguments is truncated", () => {
+    const longContent = "x".repeat(400)
+    const fullInput = JSON.stringify({
+      content: longContent,
+      path: "src/components/chat/chat-page.tsx",
+    })
+    render(
+      <AssistantMessage
+        content=""
+        kind="tool_calls"
+        toolCalls={[
+          {
+            id: "call-trunc",
+            function: {
+              name: "write_file",
+              arguments: fullInput.slice(0, 300),
+            },
+            input: fullInput,
+            output: "ok",
+          },
+        ]}
+      />,
+    )
+
+    expect(
+      screen.getByRole("button", {
+        name: /Write file src\/components\/chat\/chat-page\.tsx/,
+      }),
+    ).toBeInTheDocument()
+  })
+
+  it("does not turn ordinary slash prose, markdown links, or HTML image attributes into file preview buttons", () => {
+    const onOpenFile = vi.fn()
+    render(
+      <AssistantMessage
+        content={
+          'Answer yes/no and/or input/output over TCP/IP in CI/CD on 2026/12/15. See [README.md](https://example.com) and <img src="foo/bar.png" alt="chart"> and src/store/chat.ts.'
+        }
+        onOpenFile={onOpenFile}
+      />,
+    )
+
+    // External markdown link remains an anchor, not a nested preview button.
+    const readmeLink = screen.getByRole("link", { name: "README.md" })
+    expect(readmeLink).toHaveAttribute("href", "https://example.com")
+
+    // Genuine path becomes a preview button.
+    const fileBtn = screen.getByRole("button", { name: "src/store/chat.ts" })
+    fireEvent.click(fileBtn)
+    expect(onOpenFile).toHaveBeenCalledWith("src/store/chat.ts")
+
+    // Slash prose must NOT become buttons.
+    for (const prose of [
+      "yes/no",
+      "and/or",
+      "input/output",
+      "TCP/IP",
+      "CI/CD",
+      "2026/12/15",
+    ]) {
+      expect(
+        screen.queryByRole("button", { name: prose }),
+      ).not.toBeInTheDocument()
+    }
+    expect(screen.getByRole("img", { name: "chart" })).toHaveAttribute(
+      "src",
+      "foo/bar.png",
+    )
+  })
+
   it("shows why a model call failed and which fallback answered", () => {
     render(
       <AssistantMessage

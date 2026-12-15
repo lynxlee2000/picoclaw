@@ -13,9 +13,15 @@ export interface SessionSummary {
 
 export interface SessionDetail {
   id: string
+  /** Display offset for search and fork navigation. */
   start: number
+  /** Exclusive source record cursor, zero at the beginning. */
+  next_before: number
+  history_epoch?: string
   total: number
   messages: {
+    id: string
+    index: number
     role: "user" | "assistant"
     content: string
     created_at?: string
@@ -55,6 +61,7 @@ export interface SessionDetail {
       }
       input?: string
       output?: string
+      state?: string
     }[]
   }[]
   summary: string
@@ -106,13 +113,20 @@ export interface SessionSearchResponse {
 export async function forkSession(
   id: string,
   messageIndex: number,
+  messageId?: string,
 ): Promise<{ id: string; forked_from: string; fork_index: number }> {
+  const payload: { message_index: number; message_id?: string } = {
+    message_index: messageIndex,
+  }
+  if (messageId) {
+    payload.message_id = messageId
+  }
   const res = await launcherFetch(
     `/api/sessions/${encodeURIComponent(id)}/fork`,
     {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ message_index: messageIndex }),
+      body: JSON.stringify(payload),
     },
   )
   if (!res.ok) throw new Error(`Failed to fork session: ${res.status}`)
@@ -138,13 +152,16 @@ export async function getSessions(
 export async function getSessionHistory(
   id: string,
   before?: number,
+  limit = 50,
+  signal?: AbortSignal,
 ): Promise<SessionDetail> {
-  const params = new URLSearchParams({ limit: "50" })
+  const params = new URLSearchParams({ limit: String(limit) })
   if (before !== undefined) {
     params.set("before", String(before))
   }
   const res = await launcherFetch(
     `/api/sessions/${encodeURIComponent(id)}?${params.toString()}`,
+    { signal },
   )
   if (!res.ok) {
     throw new Error(`Failed to fetch session ${id}: ${res.status}`)

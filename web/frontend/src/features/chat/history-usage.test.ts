@@ -11,9 +11,12 @@ describe("loadSessionMessages usage", () => {
     vi.mocked(getSessionHistory).mockResolvedValue({
       id: "session-1",
       start: 0,
+      next_before: 0,
       total: 1,
       messages: [
         {
+          id: "reply",
+          index: 0,
           role: "assistant",
           content: "hello",
           created_at: "2026-11-27T12:00:00Z",
@@ -50,9 +53,12 @@ describe("loadSessionMessages usage", () => {
     vi.mocked(getSessionHistory).mockResolvedValue({
       id: "session-1",
       start: 0,
+      next_before: 0,
       total: 1,
       messages: [
         {
+          id: "reply",
+          index: 0,
           role: "assistant",
           content: "hello",
           created_at: "2026-11-27T12:00:00Z",

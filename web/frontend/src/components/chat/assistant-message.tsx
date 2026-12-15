@@ -22,7 +22,7 @@ import {
   IconVolume,
   IconWorld,
 } from "@tabler/icons-react"
-import { type ReactNode, memo } from "react"
+import { type ReactNode, memo, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import ReactMarkdown from "react-markdown"
 import rehypeHighlight from "rehype-highlight"
@@ -38,6 +38,13 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible"
+import {
+  filePathMatches,
+  isFilePath,
+  linkifyMarkdownPaths,
+  resolveFilePath,
+} from "@/features/chat/file-links"
+import { getToolCallRawInput } from "@/features/chat/tool-calls"
 import { useCopyToClipboard } from "@/hooks/use-copy-to-clipboard"
 import { formatMessageTime } from "@/hooks/use-pico-chat"
 import { cn } from "@/lib/utils"
@@ -256,70 +263,10 @@ function safeWebUrl(value: unknown): URL | undefined {
   }
 }
 
-const FILE_REFERENCE_PATTERN =
-  /[A-Za-z]:\\[A-Za-z0-9._@+-]+(?:\\[A-Za-z0-9._@+-]+)*|(?:~\/|\/|\.{1,2}\/)[A-Za-z0-9._@+-]+(?:\/[A-Za-z0-9._@+-]+)*|(?:[A-Za-z0-9._@+-]+\/)+[A-Za-z0-9._@+-]+|[A-Za-z0-9_@+-]+\.(?:txt|md|yaml|yml|json|go|py|ts|tsx|js|jsx|css|html|toml|sh|pdf|csv|xml|sql|log|conf|mod|sum|env|lock|ini|cfg|rs|c|h|cpp|java)\b/gi
-
-function filePathMatches(value: string) {
-  const matches: Array<{ start: number; end: number; path: string }> = []
-  const pattern = new RegExp(FILE_REFERENCE_PATTERN.source, "gi")
-  for (const match of value.matchAll(pattern)) {
-    const start = match.index ?? 0
-    const before = value[start - 1]
-    if (before === ":" || before === "/") continue
-    const path = match[0].replace(/[.,;:!?]+$/, "")
-    if (path) matches.push({ start, end: start + path.length, path })
-  }
-  return matches
-}
-
-function isFilePath(value: string) {
-  const trimmed = value.trim()
-  const [match] = filePathMatches(trimmed)
-  return !!match && match.start === 0 && match.end === trimmed.length
-}
-
-function resolveFilePath(path: string, aliases?: Record<string, string>) {
-  return path.includes("/") || path.includes("\\")
-    ? path
-    : (aliases?.[path] ?? path)
-}
-
-function filePreviewLink(path: string, aliases?: Record<string, string>) {
-  const label = path.replace(/[\\[\]]/g, "\\$&")
-  const target = resolveFilePath(path, aliases)
-  return `[${label}](/api/files/preview?path=${encodeURIComponent(target)})`
-}
-
-function linkifyFileText(value: string, aliases?: Record<string, string>) {
-  let result = ""
-  let offset = 0
-  for (const { start, end, path } of filePathMatches(value)) {
-    const prefix = value.slice(0, start)
-    if (prefix.lastIndexOf("](") > prefix.lastIndexOf(")")) continue
-    result += value.slice(offset, start) + filePreviewLink(path, aliases)
-    offset = end
-  }
-  return offset > 0 ? result + value.slice(offset) : value
-}
-
-function linkifyMarkdownPaths(value: string, aliases?: Record<string, string>) {
-  return value
-    .split(/(```[\s\S]*?```|~~~[\s\S]*?~~~)/g)
-    .map((block) => {
-      if (block.startsWith("```") || block.startsWith("~~~")) return block
-      return block
-        .split(/(`+[^`\n]*`+)/g)
-        .map((segment) => {
-          if (!segment.startsWith("`")) return linkifyFileText(segment, aliases)
-          const code = segment.match(/^(`+)([\s\S]*)\1$/)
-          return code && isFilePath(code[2])
-            ? filePreviewLink(code[2].trim(), aliases)
-            : segment
-        })
-        .join("")
-    })
-    .join("")
-}
+const REMARK_PLUGINS = [remarkGfm]
+const REHYPE_PLUGINS = [rehypeRaw, rehypeSanitize, rehypeHighlight]
+const EMPTY_ATTACHMENTS: ChatAttachment[] = []
+const EMPTY_TOOL_CALLS: ChatToolCall[] = []
 
 function FilePathText({
   text,
@@ -503,12 +450,25 @@ function ToolCallItem({
 }) {
   const { t } = useTranslation()
   const name = toolCall.function?.name?.trim() ?? ""
-  const argumentsText = toolCall.function?.arguments?.trim() ?? ""
-  const display = getToolDisplay(name, argumentsText)
+  const rawInput = getToolCallRawInput(toolCall)
+  const display = useMemo(
+    () => getToolDisplay(name, rawInput),
+    [name, rawInput],
+  )
   const Icon = display.icon
-  const input = formatToolInput(toolCall.input ?? argumentsText)
+  const input = useMemo(() => formatToolInput(rawInput), [rawInput])
   const output = toolCall.output ?? ""
-  const triggerLabel = [display.label, display.detail].filter(Boolean).join(" ")
+  const outcome =
+    toolCall.state === "failed"
+      ? t("chat.toolFailed")
+      : toolCall.state === "denied"
+        ? t("chat.approval.denied")
+        : toolCall.state === "stopped"
+          ? t("chat.toolStopped")
+          : undefined
+  const triggerLabel = [display.label, display.detail, outcome]
+    .filter(Boolean)
+    .join(" ")
 
   return (
     <Collapsible className="group/tool min-w-0">
@@ -525,6 +485,9 @@ function ToolCallItem({
         <span className="text-foreground/80 shrink-0 text-[13px] leading-5 font-medium">
           {display.label}
         </span>
+        {outcome && (
+          <span className="text-destructive shrink-0 text-xs">{outcome}</span>
+        )}
         {display.detail && (
           <span
             className={cn(
@@ -685,14 +648,14 @@ function ModelFailoverItem({
 
 export const AssistantMessage = memo(function AssistantMessage({
   content,
-  attachments = [],
+  attachments = EMPTY_ATTACHMENTS,
   kind = "normal",
   modelName,
   isDefaultModel = false,
   onFork,
   onOpenFile,
   filePathAliases,
-  toolCalls = [],
+  toolCalls = EMPTY_TOOL_CALLS,
   failover,
   timestamp = "",
   usage,
@@ -720,6 +683,25 @@ export const AssistantMessage = memo(function AssistantMessage({
   const hasUsage =
     usage !== undefined &&
     (usage.total_tokens > 0 || usage.cost_usd !== undefined)
+  const markdownComponents = useMemo(
+    () => ({
+      pre: MarkdownCodeBlock,
+      a: ({ href, children }: { href?: string; children?: ReactNode }) => (
+        <MarkdownFileLink
+          href={href}
+          onOpenFile={onOpenFile}
+          filePathAliases={filePathAliases}
+        >
+          {children}
+        </MarkdownFileLink>
+      ),
+    }),
+    [onOpenFile, filePathAliases],
+  )
+  const linkifiedContent = useMemo(
+    () => linkifyMarkdownPaths(content, filePathAliases),
+    [content, filePathAliases],
+  )
 
   return (
     <div
@@ -761,22 +743,11 @@ export const AssistantMessage = memo(function AssistantMessage({
               )}
             >
               <ReactMarkdown
-                remarkPlugins={[remarkGfm]}
-                rehypePlugins={[rehypeRaw, rehypeSanitize, rehypeHighlight]}
-                components={{
-                  pre: MarkdownCodeBlock,
-                  a: ({ href, children }) => (
-                    <MarkdownFileLink
-                      href={href}
-                      onOpenFile={onOpenFile}
-                      filePathAliases={filePathAliases}
-                    >
-                      {children}
-                    </MarkdownFileLink>
-                  ),
-                }}
+                remarkPlugins={REMARK_PLUGINS}
+                rehypePlugins={REHYPE_PLUGINS}
+                components={markdownComponents}
               >
-                {linkifyMarkdownPaths(content, filePathAliases)}
+                {linkifiedContent}
               </ReactMarkdown>
             </div>
           )}
