@@ -5,16 +5,21 @@
   "urlSchemes": ["picobot"],
   "i18n": {"dir": "locales", "source": "en"},
   "icon": "resources/icon.png",
+  "macos": {
+    "entitlements": "entitlements.plist",
+    "infoPlist": {"NSMicrophoneUsageDescription": "PicoBot records your voice for dictation when you tap the microphone."}
+  },
   "ios": {
     "launchScreen": {"background": "#14294b", "image": "resources/icon.png"},
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "PicoBot connects to your personal Gateway.",
+      "NSMicrophoneUsageDescription": "PicoBot records your voice for dictation when you tap the microphone.",
       "NSCameraUsageDescription": "PicoBot uses the camera to pair with your Gateway.",
       "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}
     }
   },
   "android": {
-    "permissions": ["android.permission.INTERNET", "android.permission.CAMERA"],
+    "permissions": ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO"],
     "adaptiveIcon": {"foreground": "resources/icon.png", "background": "#14294b"},
     "splash": "#14294b"
   }
