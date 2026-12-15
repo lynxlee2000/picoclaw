@@ -355,7 +355,8 @@
       "status": {
         "starting": "Spouštění gateway...",
         "restarting": "Restartování gateway...",
-        "stopping": "Zastavování gateway..."
+        "stopping": "Zastavování gateway...",
+        "embedded": "Tuto gateway spravuje PicoBot. Chcete-li ji zastavit, ukončete PicoBot."
       },
       "restartRequired": "Změny konfigurace se projeví až po restartu gateway."
     }

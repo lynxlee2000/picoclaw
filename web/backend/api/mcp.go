@@ -138,22 +138,17 @@ func (h *Handler) fetchGatewayMCPStatus(
 	ctxRequest *http.Request,
 	cfg *config.Config,
 ) (picomcp.DashboardResponse, bool) {
-	if !h.gatewayAvailableForProxy() {
+	proxy := h.gatewayForProxy()
+	if proxy == nil || proxy.token == "" {
 		return picomcp.DashboardResponse{}, false
 	}
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
-	if pidData == nil || pidData.Token == "" {
-		return picomcp.DashboardResponse{}, false
-	}
-	target := h.gatewayProxyURL()
+	target := proxy.target
 	target.Path = gatewayMCPStatusPath
 	req, err := http.NewRequestWithContext(ctxRequest.Context(), http.MethodGet, target.String(), nil)
 	if err != nil {
 		return picomcp.DashboardResponse{}, false
 	}
-	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	req.Header.Set("Authorization", "Bearer "+proxy.token)
 	resp, err := gatewayMCPDo(req)
 	if err != nil {
 		return picomcp.DashboardResponse{}, false

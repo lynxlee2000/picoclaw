@@ -112,24 +112,17 @@ func (h *Handler) handleGetActiveSubagents(w http.ResponseWriter, r *http.Reques
 
 func (h *Handler) fetchGatewaySubagentStatus(r *http.Request) subagentActiveResponse {
 	result := subagentActiveResponse{Active: make([]subagentActiveTask, 0)}
-	if !h.gatewayAvailableForProxy() {
+	proxy := h.gatewayForProxy()
+	if proxy == nil || proxy.token == "" {
 		return result
 	}
-
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
-	if pidData == nil || pidData.Token == "" {
-		return result
-	}
-
-	target := h.gatewayProxyURL()
+	target := proxy.target
 	target.Path = gatewaySubagentsStatusPath
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, target.String(), nil)
 	if err != nil {
 		return result
 	}
-	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	req.Header.Set("Authorization", "Bearer "+proxy.token)
 
 	resp, err := gatewaySubagentsDo(req)
 	if err != nil {

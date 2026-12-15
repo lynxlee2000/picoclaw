@@ -125,14 +125,11 @@ func resetGatewayTestState(t *testing.T) {
 }
 
 func TestPicoGatewayProtocol(t *testing.T) {
-	resetGatewayTestState(t)
-
-	gateway.mu.Lock()
-	gateway.picoToken = "ui-token"
-	gateway.mu.Unlock()
-
-	if got := picoGatewayProtocol(); got != tokenPrefix+"ui-token" {
+	if got := picoGatewayProtocol("ui-token"); got != tokenPrefix+"ui-token" {
 		t.Fatalf("picoGatewayProtocol() = %q, want %q", got, tokenPrefix+"ui-token")
+	}
+	if picoGatewayProtocol("") != "" {
+		t.Fatal("empty token produced a websocket subprotocol")
 	}
 }
 
@@ -497,6 +494,76 @@ func TestValidateGatewayPidDataRejectsHealthPidMismatchWhenMatcherInconclusive(t
 	}
 	if !strings.Contains(reason, "health pid mismatch") {
 		t.Fatalf("validateGatewayPidData() reason = %q, want contains %q", reason, "health pid mismatch")
+	}
+}
+
+func TestEmbeddedGatewayIsDiscoverableButNotManaged(t *testing.T) {
+	resetGatewayTestState(t)
+	h := NewHandler(filepath.Join(t.TempDir(), "config.json"))
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	gatewayProcessMatcher = func(int) (bool, bool) { return false, true }
+	gatewayExecCommand = func(string, ...string) *exec.Cmd {
+		t.Fatal("launcher tried to start a second gateway")
+		return nil
+	}
+	host := startLongRunningProcess(t)
+	t.Cleanup(func() { _ = host.Process.Kill(); _ = host.Wait() })
+	data := ppid.PidFileData{PID: host.Process.Pid, Embedded: true, Host: "127.0.0.1", Port: 18790, Token: "first"}
+	path := writeTestPidFile(t, data)
+	gatewayHealthGet = func(string, time.Duration) (*http.Response, error) {
+		return mockGatewayHealthResponse(http.StatusOK, data.PID), nil
+	}
+	h.TryAutoStartGateway()
+	status := h.gatewayStatusData()
+	if status["gateway_status"] != "running" || status["gateway_embedded"] != true ||
+		status["gateway_start_allowed"] != false || status["pid"] != data.PID {
+		t.Fatalf("unexpected embedded status: %v", status)
+	}
+	gateway.mu.Lock()
+	managed := gateway.cmd != nil || gateway.owned
+	gateway.mu.Unlock()
+	if managed {
+		t.Fatal("launcher acquired a process handle for the desktop host")
+	}
+	for _, op := range []string{"start", "stop", "restart"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/gateway/"+op, nil))
+		if rec.Code < 400 || rec.Code >= 500 || !strings.Contains(rec.Body.String(), "PicoBot") {
+			t.Fatalf("%s: status %d, body %s", op, rec.Code, rec.Body.String())
+		}
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("removed a live desktop gateway's PID file:", err)
+	}
+	if _, _, ok := gatewayReloadTarget(); !ok {
+		t.Fatal("running host missing from reload targets")
+	}
+	data.Token = "replacement"
+	writeTestPidFile(t, data)
+	if _, _, ok := gatewayReloadTarget(); ok {
+		t.Fatal("used a previous host's reload target after a restart")
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.gatewayStatusData()["gateway_status"]; got != "stopped" {
+		t.Fatalf("stale embedded gateway status = %v", got)
+	}
+}
+
+func TestEmbeddedGatewayRequiresMatchingHealthPID(t *testing.T) {
+	resetGatewayTestState(t)
+	h := NewHandler(filepath.Join(t.TempDir(), "config.json"))
+	data := &ppid.PidFileData{PID: 123, Host: "127.0.0.1", Port: 18790, Embedded: true}
+	gatewayProcessMatcher = func(int) (bool, bool) { return true, true }
+	for _, pid := range []int{0, 456} {
+		gatewayHealthGet = func(string, time.Duration) (*http.Response, error) {
+			return mockGatewayHealthResponse(http.StatusOK, pid), nil
+		}
+		if ok, _, _ := h.validateGatewayPidData(data, nil); ok {
+			t.Fatalf("accepted health PID %d for %d", pid, data.PID)
+		}
 	}
 }
 

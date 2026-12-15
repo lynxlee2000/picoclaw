@@ -90,13 +90,11 @@ const (
 
 // picoGatewayProtocol returns the gateway-facing pico subprotocol that the
 // launcher should inject when proxying browser traffic upstream.
-func picoGatewayProtocol() string {
-	gateway.mu.Lock()
-	defer gateway.mu.Unlock()
-	if gateway.picoToken == "" {
+func picoGatewayProtocol(token string) string {
+	if token == "" {
 		return ""
 	}
-	return tokenPrefix + gateway.picoToken
+	return tokenPrefix + token
 }
 
 var (
@@ -264,11 +262,13 @@ func (h *Handler) validateGatewayPidData(
 		return false, true, "invalid pid data"
 	}
 
-	if gatewayProcess, inspected := gatewayProcessMatcher(pidData.PID); inspected {
-		if !gatewayProcess {
-			return false, true, "pid process command is not picoclaw gateway"
+	if !pidData.Embedded {
+		if gatewayProcess, inspected := gatewayProcessMatcher(pidData.PID); inspected {
+			if !gatewayProcess {
+				return false, true, "pid process command is not picoclaw gateway"
+			}
+			return true, true, ""
 		}
-		return true, true, ""
 	}
 
 	healthResp, statusCode, err := h.getGatewayHealthForPidData(pidData, cfg, 800*time.Millisecond)
@@ -278,10 +278,22 @@ func (h *Handler) validateGatewayPidData(
 	if statusCode != http.StatusOK {
 		return false, false, fmt.Sprintf("health endpoint returned status %d", statusCode)
 	}
+	if pidData.Embedded && (healthResp.PID == 0 || healthResp.Status != "ok") {
+		return false, false, "embedded gateway health did not confirm the host process"
+	}
 	if healthResp.PID > 0 && healthResp.PID != pidData.PID {
 		return false, true, fmt.Sprintf("health pid mismatch: pidFile=%d, health=%d", pidData.PID, healthResp.PID)
 	}
 	return true, true, ""
+}
+
+const embeddedGatewayReason = "The gateway runs inside PicoBot. Manage it from the desktop app."
+
+// An embedded Gateway can still be starting up. Its host is never a
+// launcher subprocess, even before the first successful health check.
+func embeddedGatewayPresent() bool {
+	data := ppid.ReadPidFileWithCheck(globalConfigDir())
+	return data != nil && data.Embedded
 }
 
 func (h *Handler) sanitizeGatewayPidData(pidData *ppid.PidFileData, cfg *config.Config) *ppid.PidFileData {
@@ -314,8 +326,11 @@ func (h *Handler) registerGatewayRoutes(mux *http.ServeMux) {
 // TryAutoStartGateway checks whether gateway start preconditions are met and
 // starts it when possible. Intended to be called by the backend at startup.
 func (h *Handler) TryAutoStartGateway() {
-	// Check PID file first to detect an already-running gateway.
-	pidData := h.sanitizeGatewayPidData(ppid.ReadPidFileWithCheck(globalConfigDir()), nil)
+	pidData := ppid.ReadPidFileWithCheck(globalConfigDir())
+	if pidData != nil && pidData.Embedded {
+		return
+	}
+	pidData = h.sanitizeGatewayPidData(pidData, nil)
 	if pidData != nil {
 		gateway.mu.Lock()
 		ready, reason, err := h.gatewayStartReady()
@@ -908,6 +923,16 @@ func gatewayStatusWithoutHealthLocked() string {
 		return "error"
 	}
 	if gateway.runtimeStatus == "running" {
+		if cached := gateway.pidData; cached != nil && cached.Embedded {
+			// No child-process waiter watches an embedded host. Reload callers
+			// can run between status polls, after the host exited or restarted.
+			current := ppid.ReadPidFileWithCheck(globalConfigDir())
+			if current != nil && current.Embedded && current.PID == cached.PID && current.Token == cached.Token {
+				return "running"
+			}
+			gateway.pidData = nil
+			return "stopped"
+		}
 		// For attached processes there is no waiter goroutine; degrade stale
 		// running state once the tracked process exits.
 		if !isCmdProcessAliveLocked(gateway.cmd) {
@@ -1200,8 +1225,12 @@ func (h *Handler) startGatewayLocked(initialStatus string, existingPid int) (int
 //
 //	POST /api/gateway/start
 func (h *Handler) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
-	// Check PID file first to detect an already-running gateway.
-	pidData := h.sanitizeGatewayPidData(ppid.ReadPidFileWithCheck(globalConfigDir()), nil)
+	pidData := ppid.ReadPidFileWithCheck(globalConfigDir())
+	if pidData != nil && pidData.Embedded {
+		http.Error(w, embeddedGatewayReason, http.StatusConflict)
+		return
+	}
+	pidData = h.sanitizeGatewayPidData(pidData, nil)
 	if pidData != nil {
 		pid := pidData.PID
 		gateway.mu.Lock()
@@ -1289,6 +1318,10 @@ func (h *Handler) handleGatewayStart(w http.ResponseWriter, r *http.Request) {
 //
 //	POST /api/gateway/stop
 func (h *Handler) handleGatewayStop(w http.ResponseWriter, r *http.Request) {
+	if embeddedGatewayPresent() {
+		http.Error(w, embeddedGatewayReason, http.StatusConflict)
+		return
+	}
 	gateway.mu.Lock()
 	defer gateway.mu.Unlock()
 
@@ -1317,6 +1350,9 @@ func (h *Handler) handleGatewayStop(w http.ResponseWriter, r *http.Request) {
 // that stops the current gateway (if running) and starts a new one.
 // Returns the PID of the new gateway process or an error.
 func (h *Handler) RestartGateway() (int, error) {
+	if embeddedGatewayPresent() {
+		return 0, &preconditionFailedError{reason: embeddedGatewayReason}
+	}
 	ready, reason, err := h.gatewayStartReady()
 	if err != nil {
 		return 0, fmt.Errorf("failed to validate gateway start conditions: %w", err)
@@ -1463,8 +1499,13 @@ func (h *Handler) gatewayStatusData() map[string]any {
 		}
 		setGatewayRuntimeStatusLocked("running")
 
-		// Attach if we don't already track this PID.
-		if gateway.cmd == nil || gateway.cmd.Process == nil || gateway.cmd.Process.Pid != pidData.PID {
+		// An embedded runtime is observable but its host must never become a
+		// process handle that the launcher can stop or restart.
+		if pidData.Embedded {
+			data["gateway_embedded"] = true
+			gateway.cmd, gateway.owned = nil, false
+			gateway.bootDefaultModel, gateway.bootConfigSignature = "", ""
+		} else if gateway.cmd == nil || gateway.cmd.Process == nil || gateway.cmd.Process.Pid != pidData.PID {
 			_ = attachToGatewayProcessLocked(pidData.PID, cfg)
 		}
 
@@ -1480,6 +1521,10 @@ func (h *Handler) gatewayStatusData() map[string]any {
 		// (startGatewayLocked) already handles liveness detection via
 		// pidFile polling and health fallback.
 		gateway.mu.Lock()
+		if gateway.pidData != nil && gateway.pidData.Embedded {
+			gateway.pidData = nil
+			setGatewayRuntimeStatusLocked("stopped")
+		}
 		status := gatewayStatusWithoutHealthLocked()
 		data["gateway_status"] = status
 		// Keep last known pidData while gateway is still in a transient
@@ -1502,6 +1547,11 @@ func (h *Handler) gatewayStatusData() map[string]any {
 		gatewayStatus,
 	)
 
+	if pidData != nil && pidData.Embedded {
+		data["gateway_start_allowed"] = false
+		data["gateway_start_reason"] = embeddedGatewayReason
+		return data
+	}
 	ready, reason, readyErr := h.gatewayStartReady()
 	if readyErr != nil {
 		data["gateway_start_allowed"] = false

@@ -13,7 +13,13 @@ import {
 
 export function useGateway() {
   const gateway = useAtomValue(gatewayAtom)
-  const { status: state, canStart, startReason, restartRequired } = gateway
+  const {
+    status: state,
+    canStart,
+    startReason,
+    restartRequired,
+    embedded,
+  } = gateway
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -42,6 +48,7 @@ export function useGateway() {
   }, [canStart])
 
   const stop = useCallback(async () => {
+    if (embedded) return
     setError(null)
     setLoading(true)
     beginGatewayStoppingTransition()
@@ -55,10 +62,10 @@ export function useGateway() {
       await refreshGatewayState({ force: true })
       setLoading(false)
     }
-  }, [])
+  }, [embedded])
 
   const restart = useCallback(async () => {
-    if (state !== "running") return
+    if (state !== "running" || embedded) return
 
     setError(null)
     setLoading(true)
@@ -75,12 +82,13 @@ export function useGateway() {
       await refreshGatewayState({ force: true })
       setLoading(false)
     }
-  }, [state])
+  }, [state, embedded])
 
   return {
     state,
     loading,
     canStart,
+    embedded,
     startReason,
     restartRequired,
     start,

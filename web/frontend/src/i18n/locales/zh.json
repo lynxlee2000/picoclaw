@@ -321,7 +321,8 @@
       "status": {
         "starting": "服务启动中...",
         "restarting": "服务重启中...",
-        "stopping": "服务停止中..."
+        "stopping": "服务停止中...",
+        "embedded": "此服务由 PicoBot 管理，退出 PicoBot 即可停止服务。"
       },
       "restartRequired": "配置变更后需要重启服务才能生效。"
     }

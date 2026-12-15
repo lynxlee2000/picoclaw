@@ -2,6 +2,8 @@
 
 PicoBot is the MyGo client for PicoClaw Gateway. On desktop it opens chat directly and attaches to the local Gateway or starts one in the background. Mobile restores a paired Gateway or lets you pair the device.
 
+When PicoBot starts the Gateway, the Web launcher can use the same local instance for chat. Quit PicoBot to stop that instance. If PicoBot connected to an existing standalone Gateway, quitting the app leaves it running.
+
 ## Main chat
 
 PicoBot opens **Main chat** on launch and after pairing. Devices connected to the same Gateway share this Pico conversation (`session_id=main`). Its history stays separate from the agent's fallback for system events. Opening an empty chat does not write a session to disk.

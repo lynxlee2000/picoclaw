@@ -303,7 +303,11 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 	}
 
 	// Enforce singleton: write PID file with generated token.
-	pidData, err := pid.WritePidFile(homePath, listenResult.ProbeHost, cfg.Gateway.Port)
+	writePID := pid.WritePidFile
+	if r.Embedded {
+		writePID = pid.WriteEmbeddedPidFile
+	}
+	pidData, err := writePID(homePath, listenResult.ProbeHost, cfg.Gateway.Port)
 	if err != nil {
 		logger.Warnf("write pid file failed: %v", err)
 		for _, ln := range listenResult.Listeners {

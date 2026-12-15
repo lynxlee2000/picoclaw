@@ -68,20 +68,12 @@ func (h *Handler) serveGatewayCron(
 	gatewayPath string,
 	body []byte,
 ) {
-	if !h.gatewayAvailableForProxy() {
+	proxy := h.gatewayForProxy()
+	if proxy == nil || proxy.token == "" {
 		writeCronProxyError(w, http.StatusServiceUnavailable, "gateway is not running")
 		return
 	}
-
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
-	if pidData == nil || pidData.Token == "" {
-		writeCronProxyError(w, http.StatusServiceUnavailable, "gateway is not running")
-		return
-	}
-
-	target := h.gatewayProxyURL()
+	target := proxy.target
 	target.Path = gatewayPath
 
 	var requestBody io.Reader
@@ -93,7 +85,7 @@ func (h *Handler) serveGatewayCron(
 		writeCronProxyError(w, http.StatusInternalServerError, "failed to build gateway request")
 		return
 	}
-	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	req.Header.Set("Authorization", "Bearer "+proxy.token)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

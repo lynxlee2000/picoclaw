@@ -5,6 +5,7 @@ import { launcherFetch } from "@/api/http"
 interface GatewayStatusResponse {
   gateway_status: "running" | "starting" | "restarting" | "stopped" | "error"
   gateway_start_allowed?: boolean
+  gateway_embedded?: boolean
   gateway_start_reason?: string
   gateway_restart_required?: boolean
   pid?: number

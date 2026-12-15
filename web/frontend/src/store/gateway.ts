@@ -14,6 +14,7 @@ export type GatewayState =
 export interface GatewayStoreState {
   status: GatewayState
   canStart: boolean
+  embedded?: boolean
   startReason?: string
   restartRequired: boolean
 }
@@ -58,6 +59,7 @@ function normalizeGatewayStoreState(
   if (
     next.status === prev.status &&
     next.canStart === prev.canStart &&
+    next.embedded === prev.embedded &&
     next.startReason === prev.startReason &&
     next.restartRequired === prev.restartRequired
   ) {
@@ -112,29 +114,28 @@ export function applyGatewayStatusToStore(
       GatewayStatusResponse,
       | "gateway_status"
       | "gateway_start_allowed"
+      | "gateway_embedded"
       | "gateway_start_reason"
       | "gateway_restart_required"
     >
   >,
 ) {
-  updateGatewayStore((prev) => ({
-    status:
-      prev.status === "stopping" && data.gateway_status === "running"
-        ? "stopping"
-        : (data.gateway_status ?? prev.status),
-    canStart:
-      prev.status === "stopping" && data.gateway_status === "running"
-        ? false
-        : (data.gateway_start_allowed ?? prev.canStart),
-    startReason:
-      prev.status === "stopping" && data.gateway_status === "running"
-        ? prev.startReason
-        : (data.gateway_start_reason ?? prev.startReason),
-    restartRequired:
-      prev.status === "stopping" && data.gateway_status === "running"
-        ? false
-        : (data.gateway_restart_required ?? prev.restartRequired),
-  }))
+  updateGatewayStore((prev) => {
+    if (
+      prev.status === "stopping" &&
+      data.gateway_status === "running" &&
+      !data.gateway_embedded
+    ) {
+      return prev
+    }
+    return {
+      status: data.gateway_status ?? prev.status,
+      embedded: data.gateway_embedded ?? false,
+      canStart: data.gateway_start_allowed ?? prev.canStart,
+      startReason: data.gateway_start_reason,
+      restartRequired: data.gateway_restart_required ?? prev.restartRequired,
+    }
+  })
 }
 
 function nextGatewayPollInterval() {

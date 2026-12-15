@@ -355,7 +355,8 @@
       "status": {
         "starting": "Starting Gateway...",
         "restarting": "Restarting Gateway...",
-        "stopping": "Stopping Gateway..."
+        "stopping": "Stopping Gateway...",
+        "embedded": "PicoBot manages this Gateway. Quit PicoBot to stop it."
       },
       "restartRequired": "Configuration changes require a gateway restart to take effect."
     }

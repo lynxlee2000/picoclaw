@@ -702,6 +702,55 @@ func TestHandleWebSocketProxyLoadsPidDataOnDemand(t *testing.T) {
 	}
 }
 
+func TestEmbeddedPicoProxyUsesTheLiveLocalEndpoint(t *testing.T) {
+	resetGatewayTestState(t)
+	h := NewHandler(filepath.Join(t.TempDir(), "config.json"))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/health":
+			_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok", "pid": os.Getpid()})
+		case "/pico/ws":
+			if r.Header.Get(protocolKey) != tokenPrefix+"test-local" {
+				t.Error("wrong websocket identity")
+			}
+			w.Header().Set(protocolKey, r.Header.Get(protocolKey))
+		case "/pico/media/test":
+			if r.Header.Get("Authorization") != "Bearer test-local" {
+				t.Error("wrong media identity")
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	writeTestPidFile(t, ppid.PidFileData{
+		PID: os.Getpid(), Embedded: true, Host: "127.0.0.1",
+		Port: mustGatewayTestPort(t, server.URL), Token: "test-local",
+	})
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	for _, path := range []string{"/pico/ws", "/pico/media/test"} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, newPicoProxyRequest(http.MethodGet, path))
+		if rec.Code != http.StatusOK || rec.Header().Get(protocolKey) != "" || rec.Header().Get("Authorization") != "" {
+			t.Fatalf("unexpected %s proxy response (status %d)", path, rec.Code)
+		}
+	}
+	// A missing route and an unreachable host must both prevent the caller
+	// from deleting a session directly from the live workspace.
+	checkDelete := func(want int) {
+		t.Helper()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodDelete, "/api/sessions/room", nil)
+		if !h.tryDeleteSessionViaGateway(rec, req, "room") || rec.Code != want {
+			t.Fatalf("delete was not handled by the proxy, status = %d, want %d", rec.Code, want)
+		}
+	}
+	checkDelete(http.StatusNotFound)
+	server.Close()
+	checkDelete(http.StatusServiceUnavailable)
+}
+
 func TestCreatePicoHTTPProxyInjectsGatewayAuth(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
 	h := NewHandler(configPath)
@@ -720,7 +769,7 @@ func TestCreatePicoHTTPProxyInjectsGatewayAuth(t *testing.T) {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
 
-	proxy := h.createPicoHTTPProxy("ui-token")
+	proxy := createPicoHTTPProxy(h.gatewayProxyURL(), "ui-token")
 	var capturedPath string
 	var capturedAuth string
 	proxy.Transport = roundTripFunc(func(req *http.Request) (*http.Response, error) {

@@ -46,6 +46,7 @@ export function AppSidebarControls() {
     state: gwState,
     loading: gwLoading,
     canStart,
+    embedded,
     startReason,
     restartRequired,
     start,
@@ -55,10 +56,11 @@ export function AppSidebarControls() {
   } = useGateway()
 
   const isRunning = gwState === "running"
-  const isStarting = gwState === "starting"
-  const isRestarting = gwState === "restarting"
-  const isStopping = gwState === "stopping"
+  const transitioning =
+    gwState === "starting" || gwState === "restarting" || gwState === "stopping"
   const isStopped = gwState === "stopped" || gwState === "unknown"
+  const gatewayDisabled =
+    embedded || gwLoading || transitioning || (!isRunning && !canStart)
   const [showStopDialog, setShowStopDialog] = React.useState(false)
   const [showLogoutDialog, setShowLogoutDialog] = React.useState(false)
 
@@ -68,9 +70,7 @@ export function AppSidebarControls() {
   }
 
   const handleGatewayToggle = () => {
-    if (gwLoading || isRestarting || isStopping || (!isRunning && !canStart)) {
-      return
-    }
+    if (gatewayDisabled) return
     if (isRunning) {
       setShowStopDialog(true)
     } else {
@@ -79,7 +79,7 @@ export function AppSidebarControls() {
   }
 
   const handleGatewayRestart = () => {
-    if (gwLoading || isRestarting || !restartRequired || !canStart) return
+    if (gatewayDisabled || !restartRequired || !canStart) return
     void restart()
   }
 
@@ -88,23 +88,18 @@ export function AppSidebarControls() {
     stop()
   }
 
-  const gatewayLabel = isRunning
-    ? t("header.gateway.action.stop")
-    : isStopping
-      ? t("header.gateway.status.stopping")
-      : isRestarting
-        ? t("header.gateway.status.restarting")
-        : isStarting
-          ? t("header.gateway.status.starting")
-          : t("header.gateway.action.start")
-  const gatewayDisabled =
-    gwLoading ||
-    isStarting ||
-    isRestarting ||
-    isStopping ||
-    (!isRunning && !canStart)
-  const gatewayTooltip =
-    gwError ?? (!canStart && startReason ? startReason : gatewayLabel)
+  const gatewayLabel = embedded
+    ? t("header.gateway.status.embedded")
+    : transitioning
+      ? t(`header.gateway.status.${gwState}`)
+      : t(
+          isRunning
+            ? "header.gateway.action.stop"
+            : "header.gateway.action.start",
+        )
+  const gatewayTooltip = embedded
+    ? gatewayLabel
+    : (gwError ?? (!canStart && startReason ? startReason : gatewayLabel))
   const docsLabel = t("tour.docs.title")
   const githubLabel = t("header.github")
   const languageLabel = t("header.language", { defaultValue: "Language" })
@@ -155,15 +150,15 @@ export function AppSidebarControls() {
       </AlertDialog>
 
       <div className="flex flex-wrap items-center justify-center gap-1 group-data-[collapsible=icon]:flex-col">
-        {restartRequired && (
+        {restartRequired && !embedded && (
           <Tooltip delayDuration={700}>
             <TooltipTrigger asChild>
               <Button
                 variant="secondary"
                 size="icon-sm"
-                className="bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300 dark:hover:bg-amber-500/25 size-8"
+                className="size-8 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300 dark:hover:bg-amber-500/25"
                 onClick={handleGatewayRestart}
-                disabled={gwLoading || isRestarting || isStopping || !canStart}
+                disabled={gatewayDisabled || !canStart}
                 aria-label={t("header.gateway.action.restart")}
                 title={t("header.gateway.action.restart")}
               >
@@ -182,31 +177,31 @@ export function AppSidebarControls() {
           <TooltipTrigger asChild>
             <span
               className={
-                !canStart && !isRunning && startReason
+                gatewayDisabled && startReason
                   ? "cursor-not-allowed"
                   : undefined
               }
-              tabIndex={!canStart && !isRunning && startReason ? 0 : undefined}
+              tabIndex={gatewayDisabled && startReason ? 0 : undefined}
             >
               <Button
                 variant={
-                  isRunning
-                    ? "destructive"
-                    : isStarting || isRestarting || isStopping
-                      ? "secondary"
+                  embedded || transitioning
+                    ? "secondary"
+                    : isRunning
+                      ? "destructive"
                       : "default"
                 }
                 size="icon-sm"
                 className={`size-8 ${
                   isStopped ? "bg-green-500 text-white hover:bg-green-600" : ""
-                } ${!canStart && !isRunning ? "pointer-events-none" : ""}`}
+                } ${gatewayDisabled ? "pointer-events-none" : ""}`}
                 data-tour="gateway-button"
                 onClick={handleGatewayToggle}
                 disabled={gatewayDisabled}
                 aria-label={gatewayLabel}
                 title={gatewayLabel}
               >
-                {gwLoading || isStarting || isRestarting || isStopping ? (
+                {gwLoading || transitioning ? (
                   <IconLoader2 className="size-4 animate-spin opacity-70" />
                 ) : isRunning ? (
                   <IconPower className="size-4 opacity-80" />

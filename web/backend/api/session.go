@@ -848,18 +848,15 @@ func (h *Handler) handleForkSession(w http.ResponseWriter, r *http.Request) {
 // plane so running turns are aborted, context engines are cleared, and live
 // clients refresh instead of racing with direct disk removal.
 func (h *Handler) tryDeleteSessionViaGateway(w http.ResponseWriter, r *http.Request, key string) bool {
-	if !h.gatewayAvailableForProxy() {
+	proxy := h.gatewayForProxy()
+	if proxy == nil || proxy.token == "" {
+		if embeddedGatewayPresent() {
+			http.Error(w, "embedded gateway is unavailable", http.StatusServiceUnavailable)
+			return true
+		}
 		return false
 	}
-
-	gateway.mu.Lock()
-	pidData := gateway.pidData
-	gateway.mu.Unlock()
-	if pidData == nil || pidData.Token == "" {
-		return false
-	}
-
-	target := h.gatewayProxyURL()
+	target := proxy.target
 	target.Path = "/v1/sessions/" + key
 	target.RawPath = "/v1/sessions/" + url.PathEscape(key)
 	target.RawQuery = "force=true"
@@ -869,7 +866,7 @@ func (h *Handler) tryDeleteSessionViaGateway(w http.ResponseWriter, r *http.Requ
 		http.Error(w, "failed to build gateway delete request", http.StatusInternalServerError)
 		return true
 	}
-	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	req.Header.Set("Authorization", "Bearer "+proxy.token)
 
 	resp, err := gatewaySessionDo(req)
 	if err != nil {
@@ -885,9 +882,9 @@ func (h *Handler) tryDeleteSessionViaGateway(w http.ResponseWriter, r *http.Requ
 		return true
 	case http.StatusNotFound:
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 8<<10))
-		// A plain-text 404 means the control plane route is not mounted on the
-		// gateway; allow offline disk deletion in that case.
-		if !strings.Contains(resp.Header.Get("Content-Type"), "json") {
+		// Older standalone gateways may not implement deletion. Never edit an
+		// embedded gateway's journal while the desktop app is using it.
+		if !proxy.embedded && !strings.Contains(resp.Header.Get("Content-Type"), "json") {
 			return false
 		}
 		http.Error(w, "session not found", http.StatusNotFound)

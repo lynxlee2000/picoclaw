@@ -175,6 +175,8 @@ Pico user messages in `GET /v1/sessions/{id}` include an `attachments` array, em
 
 The launcher serves the dashboard SPA and a REST API for everything the UI does. All routes require the dashboard session cookie except the public login/setup pages and `/api/auth/*`.
 
+When PicoBot hosts the local Gateway, `GET /api/gateway/status` reports `gateway_embedded: true` and `gateway_start_allowed: false`. The launcher checks the process ID against `/health` and connects over loopback. PicoBot owns the process, so the launcher disables start, stop and restart. Quit PicoBot to stop this Gateway.
+
 | Group | Representative endpoints | Purpose |
 | --- | --- | --- |
 | Auth | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/status` | Dashboard password lifecycle (public) |
@@ -194,7 +196,7 @@ The launcher serves the dashboard SPA and a REST API for everything the UI does.
 | QR flows | `/api/weixin/flows*`, `/api/wecom/flows*` | WeChat/WeCom QR binding |
 | System | `/api/system/launcher-config`, `/api/system/autostart`, `/api/system/version`, `POST /api/update` | Launcher settings and self-update |
 
-Unauthenticated requests behave as follows: dashboard pages redirect to `/launcher-login`, `/api/*` returns `401` JSON, and the `/pico/ws` proxy returns `401` plain text. The proxy injects the Pico token into upstream connections, so browser clients never handle it directly.
+Unauthenticated dashboard requests redirect to `/launcher-login`. The `/api/*` routes return `401` JSON and the `/pico/ws` proxy returns `401` plain text. The proxy supplies the configured Pico token for a standalone Gateway or the local runtime credential for an embedded Gateway. The browser receives neither credential.
 
 ## Availability Summary
 

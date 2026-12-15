@@ -82,7 +82,7 @@ func TestWritePidFile(t *testing.T) {
 	if err = json.Unmarshal(raw, &fileData); err != nil {
 		t.Fatalf("failed to unmarshal pid file: %v", err)
 	}
-	if fileData.PID != data.PID || fileData.Token != data.Token {
+	if fileData.PID != data.PID || fileData.Token != data.Token || fileData.Embedded {
 		t.Error("file data mismatch")
 	}
 
@@ -94,6 +94,16 @@ func TestWritePidFile(t *testing.T) {
 	perm := info.Mode().Perm()
 	if perm != 0o600 {
 		t.Errorf("file permission = %o, want 0600", perm)
+	}
+}
+
+func TestWriteEmbeddedPidFile(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := WriteEmbeddedPidFile(dir, "127.0.0.1", 18790); err != nil {
+		t.Fatal(err)
+	}
+	if data := ReadPidFileWithCheck(dir); data == nil || !data.Embedded || data.PID != os.Getpid() {
+		t.Fatal("embedded Gateway lost its host identity")
 	}
 }
 

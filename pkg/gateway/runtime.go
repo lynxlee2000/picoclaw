@@ -45,6 +45,7 @@ type ControlPlaneRegistrar func(context.Context, ControlPlaneOptions) (*ControlP
 type Runtime struct {
 	Home, ConfigPath              string
 	Debug, AllowEmpty, EnablePico bool
+	Embedded                      bool // Other processes can connect but must not stop the host application.
 	RegisterControlPlane          ControlPlaneRegistrar
 	SuppressBootstrapToken        bool
 	mu                            sync.Mutex

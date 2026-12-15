@@ -75,7 +75,7 @@ func (h *desktopHost) ConnectLocal(ctx context.Context, savedLocalToken string) 
 	}
 
 	instance := &gateway.Runtime{
-		Home: home, ConfigPath: configPath, AllowEmpty: true, EnablePico: true,
+		Home: home, ConfigPath: configPath, AllowEmpty: true, EnablePico: true, Embedded: true,
 		SuppressBootstrapToken: true, RegisterControlPlane: controlapi.Register,
 	}
 	// The startup action can cancel initialization. Once ready, the

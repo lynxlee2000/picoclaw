@@ -21,11 +21,12 @@ var errInvalidPidFile = errors.New("invalid pid file")
 
 // PidFileData is the JSON structure stored in the PID file.
 type PidFileData struct {
-	PID     int    `json:"pid"`
-	Token   string `json:"token"`
-	Version string `json:"version"`
-	Port    int    `json:"port"`
-	Host    string `json:"host"`
+	PID      int    `json:"pid"`
+	Token    string `json:"token"`
+	Version  string `json:"version"`
+	Port     int    `json:"port"`
+	Host     string `json:"host"`
+	Embedded bool   `json:"embedded,omitempty"` // The PID belongs to the application hosting the Gateway.
 }
 
 var pidMu sync.Mutex
@@ -49,6 +50,15 @@ func generateToken() string {
 // It returns an error if another gateway instance appears to be running
 // (a valid PID file exists with a live process).
 func WritePidFile(homePath, host string, port int) (*PidFileData, error) {
+	return writePidFile(homePath, host, port, false)
+}
+
+// WriteEmbeddedPidFile advertises a Gateway whose host owns its lifecycle.
+func WriteEmbeddedPidFile(homePath, host string, port int) (*PidFileData, error) {
+	return writePidFile(homePath, host, port, true)
+}
+
+func writePidFile(homePath, host string, port int, embedded bool) (*PidFileData, error) {
 	pidMu.Lock()
 	defer pidMu.Unlock()
 
@@ -80,10 +90,11 @@ func WritePidFile(homePath, host string, port int) (*PidFileData, error) {
 	}
 
 	data := &PidFileData{
-		PID:     os.Getpid(),
-		Version: config.GetVersion(),
-		Port:    port,
-		Host:    host,
+		PID:      os.Getpid(),
+		Version:  config.GetVersion(),
+		Port:     port,
+		Host:     host,
+		Embedded: embedded,
 	}
 
 	token := generateToken()
