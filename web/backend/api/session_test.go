@@ -2,20 +2,28 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/memory"
+	ppid "github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
+
+const handledToolResponseSummaryText = "Requested output delivered via tool attachment."
 
 func sessionsTestDir(t *testing.T, configPath string) string {
 	t.Helper()
@@ -51,9 +59,22 @@ func assertVisibleToolCallMessage(
 	return msg.ToolCalls[0]
 }
 
+func sessionTranscriptMessages(rows []transcript.Row, maxArgs int, thoughts bool) []sessionChatMessage {
+	h := projectHistory(rows, thoughts)
+	return h.render(maxArgs)
+}
+
+func testSessionRows(messages []providers.Message) []transcript.Row {
+	rows := make([]transcript.Row, len(messages))
+	for i, m := range messages {
+		rows[i] = transcript.Row{Message: m, Index: i}
+	}
+	return rows
+}
+
 func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 	argsJSON := `{"command":"pnpm test","extra":"abcdefghijklmnopqrstuvwxyz"}`
-	transcript := sessionTranscriptMessages([]providers.Message{
+	rows := testSessionRows([]providers.Message{
 		{
 			Role: "assistant",
 			ToolCalls: []providers.ToolCall{
@@ -85,7 +106,9 @@ func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 			},
 		},
 		{Role: "tool", ToolCallID: "call_exec", Content: "build result"},
-	}, 20, false)
+	})
+	rows[2].ToolState = "failed"
+	transcript := sessionTranscriptMessages(rows, 20, false)
 
 	if len(transcript) != 2 || len(transcript[0].ToolCalls) != 2 {
 		t.Fatalf(
@@ -94,6 +117,9 @@ func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 		)
 	}
 	execCall := transcript[0].ToolCalls[0]
+	if execCall.State != "failed" {
+		t.Fatalf("state = %q", execCall.State)
+	}
 	if execCall.Output != "test result" {
 		t.Fatalf("exec output = %q, want %q", execCall.Output, "test result")
 	}
@@ -109,7 +135,7 @@ func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 }
 
 func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
-	transcript := sessionTranscriptMessages([]providers.Message{{
+	transcript := sessionTranscriptMessages(testSessionRows([]providers.Message{{
 		Role:    "assistant",
 		Content: "answer",
 		Usage: &providers.UsageInfo{
@@ -126,7 +152,7 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 			ToolDurationMS:      3600,
 			AverageTTFTMS:       700,
 		},
-	}}, 0, false)
+	}}), 0, false)
 
 	if len(transcript) != 1 {
 		t.Fatalf("len(transcript) = %d, want 1", len(transcript))
@@ -157,11 +183,11 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 }
 
 func TestSessionTranscriptMessagesOmitsZeroUsage(t *testing.T) {
-	transcript := sessionTranscriptMessages([]providers.Message{{
+	transcript := sessionTranscriptMessages(testSessionRows([]providers.Message{{
 		Role:    "assistant",
 		Content: "answer",
 		Usage:   &providers.UsageInfo{},
-	}}, 0, false)
+	}}), 0, false)
 
 	if len(transcript) != 1 {
 		t.Fatalf("len(transcript) = %d, want 1", len(transcript))
@@ -296,6 +322,16 @@ func TestHandleListSessions_TransientThoughtDoesNotInflateMessageCount(t *testin
 	}
 	if items[0].MessageCount != 2 {
 		t.Fatalf("items[0].MessageCount = %d, want 2 after dropping transient thought", items[0].MessageCount)
+	}
+}
+
+func TestSessionListUsesGeneratedTitleAndKeepsPreview(t *testing.T) {
+	item := buildSessionListItem(
+		"chat",
+		memory.SessionMeta{Title: "生成的标题", Preview: "first message", DisplayCount: new(1)},
+	)
+	if item.Title != "生成的标题" || item.Preview != "first message" {
+		t.Fatalf("unexpected title or preview: %+v", item)
 	}
 }
 
@@ -565,7 +601,7 @@ func TestHandleGetSessionUsage_JSONLStorage(t *testing.T) {
 	}
 }
 
-func TestHandleGetSession_HidesHandledToolAttachmentsBackedByMediaRefs(t *testing.T) {
+func TestHandleGetSession_ProjectsHandledToolAttachmentsBackedByMediaRefs(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -576,7 +612,7 @@ func TestHandleGetSession_HidesHandledToolAttachmentsBackedByMediaRefs(t *testin
 	}
 
 	sessionKey := legacyPicoSessionPrefix + "attachment-history"
-	for _, msg := range []providers.Message{
+	history := []providers.Message{
 		{Role: "user", Content: "send me the report"},
 		{
 			Role:    "assistant",
@@ -588,11 +624,8 @@ func TestHandleGetSession_HidesHandledToolAttachmentsBackedByMediaRefs(t *testin
 				ContentType: "text/plain",
 			}},
 		},
-	} {
-		if err := store.AddFullMessage(nil, sessionKey, msg); err != nil {
-			t.Fatalf("AddFullMessage() error = %v", err)
-		}
 	}
+	addHandledHistory(t, store, sessionKey, history)
 
 	h := NewHandler(configPath)
 	mux := http.NewServeMux()
@@ -613,11 +646,9 @@ func TestHandleGetSession_HidesHandledToolAttachmentsBackedByMediaRefs(t *testin
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
 
-	if len(resp.Messages) != 1 {
-		t.Fatalf("len(resp.Messages) = %d, want 1", len(resp.Messages))
-	}
-	if resp.Messages[0].Role != "user" || resp.Messages[0].Content != "send me the report" {
-		t.Fatalf("message = %#v, want only user request", resp.Messages[0])
+	if len(resp.Messages) != 2 || resp.Messages[0].Content != "send me the report" || resp.Messages[1].Content != "" ||
+		len(resp.Messages[1].Attachments) != 1 || resp.Messages[1].Attachments[0].URL != "/pico/media/attachment-1" {
+		t.Fatalf("unexpected transcript: %#v", resp.Messages)
 	}
 }
 
@@ -632,7 +663,7 @@ func TestHandleGetSession_ExposesHandledToolAttachmentsWithDurableURL(t *testing
 	}
 
 	sessionKey := legacyPicoSessionPrefix + "attachment-history-durable"
-	for _, msg := range []providers.Message{
+	history := []providers.Message{
 		{Role: "user", Content: "send me the report"},
 		{
 			Role:    "assistant",
@@ -644,11 +675,8 @@ func TestHandleGetSession_ExposesHandledToolAttachmentsWithDurableURL(t *testing
 				ContentType: "text/plain",
 			}},
 		},
-	} {
-		if err := store.AddFullMessage(nil, sessionKey, msg); err != nil {
-			t.Fatalf("AddFullMessage() error = %v", err)
-		}
 	}
+	addHandledHistory(t, store, sessionKey, history)
 
 	h := NewHandler(configPath)
 	mux := http.NewServeMux()
@@ -1079,7 +1107,7 @@ func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSu
 	}
 
 	sessionKey := picoSessionPrefix + "detail-message-tool"
-	for _, msg := range []providers.Message{
+	history := []providers.Message{
 		{Role: "user", Content: "test"},
 		{
 			Role:      "assistant",
@@ -1098,11 +1126,8 @@ func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSu
 		},
 		{Role: "tool", Content: "Message sent to pico:pico:detail-message-tool", ToolCallID: "call_1"},
 		{Role: "assistant", Content: handledToolResponseSummaryText},
-	} {
-		if err := store.AddFullMessage(nil, sessionKey, msg); err != nil {
-			t.Fatalf("AddFullMessage() error = %v", err)
-		}
 	}
+	addHandledHistory(t, store, sessionKey, history)
 
 	h := NewHandler(configPath)
 	mux := http.NewServeMux()
@@ -1218,7 +1243,7 @@ func TestHandleListSessions_MessageCountUsesVisibleTranscript(t *testing.T) {
 	}
 
 	sessionKey := picoSessionPrefix + "list-visible-count"
-	for _, msg := range []providers.Message{
+	history := []providers.Message{
 		{Role: "user", Content: "test"},
 		{
 			Role: "assistant",
@@ -1235,11 +1260,8 @@ func TestHandleListSessions_MessageCountUsesVisibleTranscript(t *testing.T) {
 		},
 		{Role: "tool", Content: "Message sent to pico:pico:list-visible-count", ToolCallID: "call_1"},
 		{Role: "assistant", Content: handledToolResponseSummaryText},
-	} {
-		if err := store.AddFullMessage(nil, sessionKey, msg); err != nil {
-			t.Fatalf("AddFullMessage() error = %v", err)
-		}
 	}
+	addHandledHistory(t, store, sessionKey, history)
 
 	h := NewHandler(configPath)
 	mux := http.NewServeMux()
@@ -1678,7 +1700,7 @@ func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) 
 		t.Fatalf("len(resp.Messages) = %d, want at least 2", len(resp.Messages))
 	}
 
-	wantArgsPreview := visibleAssistantToolArgsPreview(providers.ToolCall{
+	wantArgsPreview := utils.VisibleToolCallArgumentsPreview(providers.ToolCall{
 		Function: &providers.FunctionCall{Arguments: argsJSON},
 	}, 20)
 	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
@@ -1755,7 +1777,7 @@ func TestHandleGetSession_FallsBackToLegacyToolArgumentsWhenExplanationMissing(t
 		t.Fatalf("len(resp.Messages) = %d, want at least 2", len(resp.Messages))
 	}
 
-	wantPreview := visibleAssistantToolArgsPreview(providers.ToolCall{
+	wantPreview := utils.VisibleToolCallArgumentsPreview(providers.ToolCall{
 		Function: &providers.FunctionCall{Arguments: argsJSON},
 	}, 20)
 	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
@@ -2165,5 +2187,614 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 	}
 	if len(items) != 0 {
 		t.Fatalf("len(items) = %d, want 0", len(items))
+	}
+}
+
+func TestPicoTranscriptPreservesTextAndProjectsWorkspaceUploads(t *testing.T) {
+	const id = "74743deb-1eb0-49c6-9daf-376bc2e599c3"
+	const ref = "/workspace/.artifacts/uploads/" + id + "/report.txt"
+	const literal = "[A2UI Action] Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + ref + "\",\"type\":\"file\"}]\n</uploaded_files>"
+	rows := sessionTranscriptMessages(testSessionRows([]providers.Message{
+		{Role: "user", Content: literal, Attachments: []providers.Attachment{}},
+		{Role: "user", Attachments: []providers.Attachment{{Type: "file", Filename: "report.txt", Ref: ref}}},
+		{Role: "user", Content: literal},
+	}), 100, true)
+	if len(rows) != 3 || rows[0].Content != literal || len(rows[0].Attachments) != 0 ||
+		rows[1].Content != "" || rows[2].Content != "[A2UI Action] Example" {
+		t.Fatalf("invalid history projection: %+v", rows)
+	}
+	for _, row := range rows[1:] {
+		if len(row.Attachments) != 1 || row.Attachments[0].URL != "/v1/workspace/uploads/"+id+"/report.txt" {
+			t.Fatalf("missing Gateway-relative URL: %+v", row)
+		}
+	}
+}
+
+// The last message is the model's private acknowledgement of tool output.
+func addHandledHistory(t *testing.T, store *memory.JSONLStore, key string, history []providers.Message) {
+	t.Helper()
+	for i, msg := range history {
+		add := store.AddFullMessage
+		if i == len(history)-1 {
+			add = store.AddModelMessage
+		}
+		if err := add(t.Context(), key, msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestSessionSearchAndDetailUseCommittedCards(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, configPath)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const key = legacyPicoSessionPrefix + "ui"
+	ctx := t.Context()
+	if err = store.AddMessage(ctx, key, "user", "compare"); err != nil {
+		t.Fatal(err)
+	}
+	op := a2ui.ServerMessage{
+		Version:       a2ui.Version,
+		CreateSurface: &a2ui.CreateSurface{SurfaceID: "options", CatalogID: a2ui.BasicCatalogID},
+	}
+	view, err := store.Present(
+		ctx,
+		key,
+		nil,
+		&transcript.Output{Text: "earlier options", CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{op}},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := a2ui.CardMessageID(view.Cards[0].Surface.InstanceID)
+	private := providers.Message{Role: "user", Content: "hidden form values"}
+	if err = store.AddModelMessage(ctx, key, private); err != nil {
+		t.Fatal(err)
+	}
+	op = a2ui.ServerMessage{
+		Version:         a2ui.Version,
+		UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "options", Path: "/value", Value: "done"},
+	}
+	if _, err = store.Present(
+		ctx,
+		key,
+		nil,
+		&transcript.Output{Text: "current options", CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{op}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	// The same words can legitimately be delivered as plain text.
+	if _, err = store.Present(
+		ctx,
+		key,
+		nil,
+		&transcript.Output{Text: handledToolResponseSummaryText, CreatedAt: time.Now()},
+	); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	get := func(url string, dst any) {
+		t.Helper()
+		recorder := httptest.NewRecorder()
+		mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, url, nil))
+		if recorder.Code != http.StatusOK || json.Unmarshal(recorder.Body.Bytes(), dst) != nil {
+			t.Fatalf("get %s: %d %s", url, recorder.Code, recorder.Body.String())
+		}
+	}
+	var detail struct {
+		Messages []sessionChatMessage `json:"messages"`
+	}
+	get("/api/sessions/ui", &detail)
+	msgs := detail.Messages
+	if len(msgs) != 3 || msgs[1].ID != id || msgs[1].Content != "current options" ||
+		msgs[2].Content != handledToolResponseSummaryText {
+		t.Fatalf("wrong card timeline: %+v", msgs)
+	}
+	for query, want := range map[string]int{"current": 1, "earlier": 0, "hidden": 0} {
+		var result sessionSearchResponse
+		get("/api/sessions/search?q="+query, &result)
+		if len(result.Results) != want || want > 0 && result.Results[0].MessageIndex != 1 {
+			t.Fatalf("search %q: %+v", query, result)
+		}
+	}
+}
+
+func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, configPath)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	key := legacyPicoSessionPrefix + "source"
+	ctx := t.Context()
+	add := func(msg providers.Message) {
+		t.Helper()
+		if cause := store.AddFullMessage(ctx, key, msg); cause != nil {
+			t.Fatal(cause)
+		}
+	}
+	add(providers.Message{Role: "user", Content: "compare"})
+	add(providers.Message{
+		Role:             "assistant",
+		ReasoningContent: "preparing",
+		Content:          "two options",
+		ToolCalls: []providers.ToolCall{
+			{ID: "one", Type: "function", Function: &providers.FunctionCall{Name: "render_ui", Arguments: "{}"}},
+		},
+	})
+	create := transcript.Output{CreatedAt: time.Now(), Text: "original"}
+	for _, id := range []string{"a", "b"} {
+		create.Operations = append(
+			create.Operations,
+			a2ui.ServerMessage{
+				Version:       a2ui.Version,
+				CreateSurface: &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID},
+			},
+		)
+	}
+	original, err := store.Present(ctx, key, nil, &create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	add(providers.Message{Role: "tool", ToolCallID: "one", Content: "shown"})
+	add(providers.Message{Role: "user", Content: "next"})
+	if _, err = store.Present(
+		ctx,
+		key,
+		nil,
+		&transcript.Output{CreatedAt: time.Now(), Text: "updated later", Operations: []a2ui.ServerMessage{
+			{Version: a2ui.Version, UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "b", Path: "/x", Value: "new"}},
+		}},
+	); err != nil {
+		t.Fatal(err)
+	}
+	if err = store.SetSummary(ctx, key, "summary from later"); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	NewHandler(configPath).RegisterRoutes(mux)
+	for i := range 2 {
+		t.Run(fmt.Sprintf("card %d", i), func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			body := fmt.Sprintf(`{"message_index":%d}`, 3+i)
+			mux.ServeHTTP(
+				rec,
+				httptest.NewRequest(http.MethodPost, "/api/sessions/source/fork", strings.NewReader(body)),
+			)
+			var response struct {
+				ID string `json:"id"`
+			}
+			if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &response) != nil || response.ID == "" {
+				t.Fatalf("fork: %d %s", rec.Code, rec.Body.String())
+			}
+			ref, findErr := NewHandler(configPath).findPicoJSONLSession(dir, response.ID)
+			if findErr != nil {
+				t.Fatal(findErr)
+			}
+			child := ref.Key
+			detail := httptest.NewRecorder()
+			mux.ServeHTTP(detail, httptest.NewRequest(http.MethodGet, "/api/sessions/"+response.ID, nil))
+			var navigation struct {
+				Parent string `json:"forked_from"`
+				Index  int    `json:"fork_index"`
+			}
+			if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &navigation) != nil ||
+				navigation.Parent != "source" ||
+				navigation.Index != 3+i {
+				t.Fatalf("fork opened at wrong parent row: %+v (status %d)", navigation, detail.Code)
+			}
+			history, cause := store.GetHistory(ctx, child)
+			if cause != nil || len(history) != 3 || history[2].ToolCallID != "one" {
+				t.Errorf("tool result not attached: %d %v", len(history), cause)
+			}
+			branch, cause := store.Present(ctx, child, nil, nil)
+			if cause != nil || len(branch.Cards) != 2 || branch.Epoch == original.Epoch ||
+				branch.Cards[1].Fallback != "original" {
+				t.Errorf("invalid batch in fork: %+v %v", branch, cause)
+			}
+			meta, _, cause := memory.ReadSessionMeta(dir, child)
+			if cause != nil || meta.ForkTitle != "original" || meta.Summary != "" || meta.ForkIndex != 3 ||
+				meta.ForkedFrom != key ||
+				meta.ForkRowID == "" ||
+				len(meta.Scope) == 0 {
+				t.Errorf("later information in fork: %q, %q, %v", meta.ForkTitle, meta.Summary, cause)
+			}
+		})
+	}
+}
+
+func TestWebForkByMessageIDRejectsDeletedCard(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, configPath)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	key := legacyPicoSessionPrefix + "source-id"
+	ctx := t.Context()
+	if err = store.AddFullMessage(ctx, key, providers.Message{Role: "user", Content: "compare"}); err != nil {
+		t.Fatal(err)
+	}
+	create := transcript.Output{CreatedAt: time.Now(), Text: "cards"}
+	for _, id := range []string{"a", "b"} {
+		create.Operations = append(create.Operations, a2ui.ServerMessage{
+			Version:       a2ui.Version,
+			CreateSurface: &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID},
+		})
+	}
+	created, err := store.Present(ctx, key, nil, &create)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cardAID := a2ui.CardMessageID(created.Cards[0].Surface.InstanceID)
+	cardBID := a2ui.CardMessageID(created.Cards[1].Surface.InstanceID)
+
+	// Delete card A so card B shifts into card A's previous display index.
+	if _, err := store.Present(ctx, key, nil, &transcript.Output{
+		CreatedAt: time.Now(),
+		Operations: []a2ui.ServerMessage{{
+			Version:       a2ui.Version,
+			DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "a"},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	mux := http.NewServeMux()
+	NewHandler(configPath).RegisterRoutes(mux)
+
+	// Stale fork targeting deleted card A must conflict rather than fork card B.
+	recDeleted := httptest.NewRecorder()
+	bodyDeleted := fmt.Sprintf(`{"message_index":1,"message_id":%q}`, cardAID)
+	mux.ServeHTTP(
+		recDeleted,
+		httptest.NewRequest(http.MethodPost, "/api/sessions/source-id/fork", strings.NewReader(bodyDeleted)),
+	)
+	if recDeleted.Code != http.StatusConflict {
+		t.Fatalf(
+			"forking deleted card status = %d, want %d (body=%s)",
+			recDeleted.Code,
+			http.StatusConflict,
+			recDeleted.Body.String(),
+		)
+	}
+
+	// Forking card B by message_id still succeeds even with its old index (2 -> now 1).
+	recSurviving := httptest.NewRecorder()
+	bodySurviving := fmt.Sprintf(`{"message_index":2,"message_id":%q}`, cardBID)
+	mux.ServeHTTP(
+		recSurviving,
+		httptest.NewRequest(http.MethodPost, "/api/sessions/source-id/fork", strings.NewReader(bodySurviving)),
+	)
+	if recSurviving.Code != http.StatusOK {
+		t.Fatalf(
+			"forking surviving card status = %d, want %d (body=%s)",
+			recSurviving.Code,
+			http.StatusOK,
+			recSurviving.Body.String(),
+		)
+	}
+	var resp struct {
+		ID        string `json:"id"`
+		ForkIndex int    `json:"fork_index"`
+	}
+	if err := json.Unmarshal(recSurviving.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode fork response: %v", err)
+	}
+	if resp.ID == "" || resp.ForkIndex != 1 {
+		t.Fatalf("unexpected fork response: %+v", resp)
+	}
+}
+
+func TestHandleDeleteSession_ForwardsToGatewayWhenRunning(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+
+	dir := sessionsTestDir(t, configPath)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatalf("NewJSONLStore() error = %v", err)
+	}
+	defer store.Close()
+
+	sessionKey := legacyPicoSessionPrefix + "live-delete"
+	if err = store.AddFullMessage(t.Context(), sessionKey, providers.Message{
+		Role:    "user",
+		Content: "active session",
+	}); err != nil {
+		t.Fatalf("AddFullMessage() error = %v", err)
+	}
+
+	var gotMethod, gotPath, gotQuery, gotAuth string
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotMethod = r.Method
+		gotPath = r.URL.Path
+		gotQuery = r.URL.RawQuery
+		gotAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer upstream.Close()
+
+	parsed, err := url.Parse(upstream.URL)
+	if err != nil {
+		t.Fatalf("url.Parse() error = %v", err)
+	}
+	port, err := strconv.Atoi(parsed.Port())
+	if err != nil {
+		t.Fatalf("Atoi(port) error = %v", err)
+	}
+
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		t.Fatalf("LoadConfig() error = %v", err)
+	}
+	cfg.Gateway.Host = parsed.Hostname()
+	cfg.Gateway.Port = port
+	if err := config.SaveConfig(configPath, cfg); err != nil {
+		t.Fatalf("SaveConfig() error = %v", err)
+	}
+
+	cmd := startGatewayLikeProcess(t)
+	t.Cleanup(func() {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+		}
+		_ = cmd.Wait()
+	})
+
+	origPidData := gateway.pidData
+	origCmd := gateway.cmd
+	origStatus := gateway.runtimeStatus
+	t.Cleanup(func() {
+		gateway.mu.Lock()
+		gateway.pidData = origPidData
+		gateway.cmd = origCmd
+		gateway.runtimeStatus = origStatus
+		gateway.mu.Unlock()
+	})
+
+	gateway.mu.Lock()
+	gateway.pidData = &ppid.PidFileData{PID: cmd.Process.Pid, Token: "session-delete-token"}
+	gateway.cmd = cmd
+	setGatewayRuntimeStatusLocked("running")
+	gateway.mu.Unlock()
+
+	mux := http.NewServeMux()
+	NewHandler(configPath).RegisterRoutes(mux)
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodDelete, "/api/sessions/live-delete", nil))
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d (body=%s)", rec.Code, http.StatusNoContent, rec.Body.String())
+	}
+	if gotMethod != http.MethodDelete || gotPath != "/v1/sessions/"+sessionKey || gotQuery != "force=true" ||
+		gotAuth != "Bearer session-delete-token" {
+		t.Fatalf("forwarded request = %s %s?%s auth=%q", gotMethod, gotPath, gotQuery, gotAuth)
+	}
+
+	// Handler must not have bypassed Gateway with direct os.Remove.
+	base := filepath.Join(dir, memory.SessionFileBase(sessionKey))
+	if _, err := os.Stat(base + ".jsonl"); err != nil {
+		t.Fatalf("expected direct disk file untouched when gateway handled delete, stat err = %v", err)
+	}
+}
+
+func TestWebAndGatewayUseSameRecordCursors(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	store, err := memory.NewJSONLStore(sessionsTestDir(t, configPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	const key = legacyPicoSessionPrefix + "pages"
+	ctx := t.Context()
+	for _, record := range []transcript.Entry{
+		{ID: "question", Message: providers.Message{Role: "user", Content: "go"}},
+		{ModelOnly: true, Message: providers.Message{Role: "user", Content: "hidden"}},
+		{ID: "batch", Message: providers.Message{Role: "assistant", Content: "reading", ReasoningContent: "plan", ToolCalls: []providers.ToolCall{{ID: "a", Function: &providers.FunctionCall{Name: "read_file", Arguments: "{}"}}}}},
+		{ToolState: "done", Message: providers.Message{Role: "tool", ToolCallID: "a", Content: "body"}},
+		{ID: "reply", Message: providers.Message{Role: "assistant", Content: "done"}},
+	} {
+		if err = store.AppendEntry(ctx, key, record); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	before := -1
+	for i, want := range [][]string{{"reply"}, {"batch:thought", "batch", "batch:tools"}, {"question"}} {
+		_, gateway, err := store.GetSessionPage(ctx, key, before, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		url := "/api/sessions/pages?limit=1"
+		if before >= 0 {
+			url += "&before=" + strconv.Itoa(before)
+		}
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
+		var page struct {
+			Messages []sessionChatMessage `json:"messages"`
+			Start    int                  `json:"start"`
+			Before   int                  `json:"next_before"`
+		}
+		if err = json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != 200 {
+			t.Fatalf("page %d: %s", i, rec.Body.String())
+		}
+		if page.Before != gateway.Start || page.Start != []int{4, 1, 0}[i] || len(page.Messages) != len(want) {
+			t.Fatalf("page %d: %+v gateway %d", i, page, gateway.Start)
+		}
+		for j, id := range want {
+			if page.Messages[j].ID != id || page.Messages[j].Index != gateway.Rows[0].Index {
+				t.Fatalf("identity: %+v", page.Messages)
+			}
+		}
+		if i == 1 && (len(page.Messages[2].ToolCalls) != 1 || page.Messages[2].ToolCalls[0].Output != "body") {
+			t.Fatalf("lost result: %+v", page.Messages)
+		}
+		before = page.Before
+	}
+}
+
+func TestSessionListUsesCommittedSummaryWithoutReadingBodies(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, configPath)
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	key := legacyPicoSessionPrefix + "summarized"
+	if err = store.SetHistory(t.Context(), key, []providers.Message{
+		{Role: "user", Content: "original"},
+		{Role: "assistant", Content: "visible", ReasoningContent: "thought"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// An equal-length body replacement makes an accidental transcript read
+	// observable while leaving the committed summary and file size intact.
+	path := filepath.Join(dir, memory.SessionFileBase(key)+".jsonl")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement := strings.Replace(string(data), "\"visible\"", "\"       \"", 1)
+	if replacement == string(data) {
+		t.Fatal("fixture did not change")
+	}
+	if err = os.WriteFile(path, []byte(replacement), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	h := NewHandler(configPath)
+	rec := httptest.NewRecorder()
+	h.handleListSessions(rec, httptest.NewRequest("GET", "/api/sessions?limit=1", nil))
+	var items []sessionListItem
+	if err = json.Unmarshal(
+		rec.Body.Bytes(),
+		&items,
+	); err != nil || len(items) != 1 || items[0].MessageCount != 2 ||
+		items[0].Preview != "original" {
+		t.Fatalf("summary: %s %v", rec.Body, err)
+	}
+}
+
+func TestListSessionOffsetsCountOnlyVisibleConversations(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, configPath)
+	for i, id := range []string{"blank", "one", "two", "three"} {
+		line := "{\"role\":\"user\",\"content\":\"" + id + "\"}\n"
+		if i == 0 {
+			line = "\n"
+		}
+		path := filepath.Join(dir, memory.SessionFileBase(legacyPicoSessionPrefix+id)+".jsonl")
+		if err := os.WriteFile(path, []byte(line), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		date := time.Unix(1700000000-int64(i), 0)
+		if err := os.Chtimes(path, date, date); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewHandler(configPath)
+	list := func(offset int) []string {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/sessions?offset=%d&limit=2", offset), nil)
+		h.handleListSessions(rec, req)
+		if rec.Code != 200 {
+			t.Fatal(rec.Code)
+		}
+		var out []sessionListItem
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		ids := make([]string, 0, len(out))
+		for _, x := range out {
+			ids = append(ids, x.ID)
+		}
+		return ids
+	}
+	a, b := list(0), list(2)
+	if strings.Join(a, ",") != "one,two" || strings.Join(b, ",") != "three" {
+		t.Errorf("page 1=%v page 2=%v", a, b)
+	}
+}
+
+func TestSessionDirectoryTracksCreateAppendAndRemoval(t *testing.T) {
+	cfg, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	dir := sessionsTestDir(t, cfg)
+	h := NewHandler(cfg)
+	s, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := t.Context()
+	const id = "changing"
+	key := legacyPicoSessionPrefix + id
+	for i := 0; i < 3; i++ {
+		if i > 0 {
+			if err = s.AddMessage(ctx, key, "user", "message"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		catalog, loadErr := h.sessionDirectory(dir)
+		if loadErr != nil {
+			t.Fatal(loadErr)
+		}
+		if i == 0 && len(catalog.refs) > 0 {
+			t.Fatal("new session directory was not empty")
+		}
+		if i > 0 {
+			ref, findErr := h.findPicoJSONLSession(dir, id)
+			if findErr != nil || ref.meta.MessageCount != i {
+				t.Fatalf("stale session summary: %+v %v", ref, findErr)
+			}
+		}
+	}
+	if err = s.DeleteSession(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = h.findPicoJSONLSession(dir, id); !os.IsNotExist(err) {
+		t.Fatalf("stale reference after deletion: %v", err)
+	}
+}
+
+func TestSplitReplyHasStableLiveAndRecordedParts(t *testing.T) {
+	entry := transcript.Entry{ID: "reply:msg", Split: true, Message: providers.Message{
+		Role: "assistant", ReasoningContent: "before", Content: "one <|[SPLIT]|> <|[SPLIT]|> two",
+		Usage: &providers.UsageInfo{TotalTokens: 11},
+	}}
+	record := entry.Record()
+	row, ok := record.ForTranscript(7)
+	if !ok || record.VisibleDelta() != 2 {
+		t.Fatal("incorrect display count")
+	}
+	rendered := projectHistory([]transcript.Row{row}, true).render(50)
+	if len(rendered) != 3 || rendered[1].ID != "reply:msg" || rendered[2].ID != "reply:msg:part:1" || rendered[1].Content != "one" || rendered[2].Content != "two" ||
+		rendered[1].Usage != nil || rendered[2].Usage == nil || rendered[2].Index != 7 {
+		t.Fatalf("split history: %+v", rendered)
+	}
+	entry.Split = false
+	row, _ = entry.Record().ForTranscript(8)
+	if parts := projectHistory([]transcript.Row{row}, true).parts; len(parts) != 2 || parts[1].Content != entry.Content {
+		t.Fatalf("literal marker was split: %+v", parts)
 	}
 }

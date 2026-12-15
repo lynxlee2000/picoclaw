@@ -17,6 +17,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/fileutil"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/web/backend/utils"
 )
@@ -163,7 +164,8 @@ func TestGatewayStartHelperProcess(t *testing.T) {
 		_, _ = io.WriteString(os.Stderr, err.Error())
 		os.Exit(2)
 	}
-	if err := os.WriteFile(envPath, raw, 0o600); err != nil {
+	// The parent treats file existence as the ready signal.
+	if err := fileutil.WriteFileAtomicNoSync(envPath, raw, 0o600); err != nil {
 		_, _ = io.WriteString(os.Stderr, err.Error())
 		os.Exit(2)
 	}
@@ -201,6 +203,34 @@ func newGatewayStartTestHandler(t *testing.T) *Handler {
 	return h
 }
 
+// Model the launcher's lock ownership and give the background waiter sole
+// ownership of Cmd.Wait, including when the test exits early.
+func startTestGateway(t *testing.T, h *Handler) string {
+	t.Helper()
+	gateway.mu.Lock()
+	pid, err := h.startGatewayLocked("starting", 0)
+	cmd, signature := gateway.cmd, gateway.bootConfigSignature
+	gateway.mu.Unlock()
+	if err != nil || pid <= 0 || cmd == nil {
+		t.Fatalf("startGatewayLocked() pid=%d, err=%v", pid, err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		deadline := time.Now().Add(3 * time.Second)
+		for time.Now().Before(deadline) {
+			gateway.mu.Lock()
+			done := gateway.cmd != cmd
+			gateway.mu.Unlock()
+			if done {
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Error("gateway child was not reaped")
+	})
+	return signature
+}
+
 func startGatewayAndCaptureEnv(t *testing.T, h *Handler) gatewayStartEnvSnapshot {
 	t.Helper()
 
@@ -217,13 +247,7 @@ func startGatewayAndCaptureEnv(t *testing.T, h *Handler) gatewayStartEnvSnapshot
 		)
 	}
 
-	pid, err := h.startGatewayLocked("starting", 0)
-	if err != nil {
-		t.Fatalf("startGatewayLocked() error = %v", err)
-	}
-	if pid <= 0 {
-		t.Fatalf("startGatewayLocked() pid = %d, want > 0", pid)
-	}
+	startTestGateway(t, h)
 
 	deadline := time.Now().Add(3 * time.Second)
 	for {
@@ -309,27 +333,7 @@ func TestStartGatewayLocked_UsesReloadedConfigForBootSignature(t *testing.T) {
 	}
 
 	originalSignature := computeConfigSignature(cfg)
-	pid, err := h.startGatewayLocked("starting", 0)
-	if err != nil {
-		t.Fatalf("startGatewayLocked() error = %v", err)
-	}
-	if pid <= 0 {
-		t.Fatalf("startGatewayLocked() pid = %d, want > 0", pid)
-	}
-
-	gateway.mu.Lock()
-	cmd := gateway.cmd
-	bootSignature := gateway.bootConfigSignature
-	gateway.mu.Unlock()
-	t.Cleanup(func() {
-		if cmd != nil && cmd.Process != nil {
-			_ = cmd.Process.Kill()
-		}
-		if cmd != nil {
-			_ = cmd.Wait()
-		}
-	})
-
+	bootSignature := startTestGateway(t, h)
 	updatedCfg, err := config.LoadConfig(configPath)
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)

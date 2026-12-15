@@ -32,7 +32,7 @@ func (h *Handler) handleListCommands(w http.ResponseWriter, r *http.Request) {
 			defs,
 			commands.LoadCustomCommands(cfg.WorkspacePath()),
 		)
-		if pico := cfg.Channels.Get(config.ChannelPico); pico != nil && !pico.CommandsAreEnabled() {
+		if pico := cfg.Channels.GetByType(config.ChannelPico); pico != nil && !pico.CommandsAreEnabled() {
 			defs = nil
 		}
 	}

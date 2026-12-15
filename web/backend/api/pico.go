@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
 )
@@ -26,6 +27,7 @@ func (h *Handler) registerPicoRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /pico/ws", h.handleWebSocketProxy())
 	mux.HandleFunc("GET /pico/media/{id}", h.handlePicoMediaProxy())
 	mux.HandleFunc("HEAD /pico/media/{id}", h.handlePicoMediaProxy())
+	mux.HandleFunc("GET "+protocol.PicoUploadsRoute+"{id}/{name}", h.handlePicoMediaProxy())
 }
 
 // createWsProxy creates a reverse proxy to the current gateway WebSocket endpoint.
@@ -212,25 +214,47 @@ func (h *Handler) handleGetPicoInfo(w http.ResponseWriter, r *http.Request) {
 //
 //	POST /api/pico/token
 func (h *Handler) handleRegenPicoToken(w http.ResponseWriter, r *http.Request) {
+	h.configMu.Lock()
 	cfg, err := config.LoadConfig(h.configPath)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
+		h.configMu.Unlock()
+		http.Error(w, "Failed to load config", http.StatusInternalServerError)
+		return
+	}
+
+	bc := cfg.Channels.GetByType(config.ChannelPico)
+	if bc == nil {
+		h.configMu.Unlock()
+		http.Error(w, "Pico channel is not configured", http.StatusNotFound)
+		return
+	}
+	decoded, err := bc.GetDecoded()
+	if err != nil || decoded == nil {
+		h.configMu.Unlock()
+		http.Error(w, "Failed to decode pico channel settings", http.StatusInternalServerError)
+		return
+	}
+	settings, ok := decoded.(*config.PicoSettings)
+	if !ok {
+		h.configMu.Unlock()
+		http.Error(w, "Invalid pico channel settings", http.StatusInternalServerError)
 		return
 	}
 
 	token := generateSecureToken()
-	if bc := cfg.Channels.GetByType(config.ChannelPico); bc != nil {
-		decoded, err := bc.GetDecoded()
-		if err == nil && decoded != nil {
-			if settings, ok := decoded.(*config.PicoSettings); ok {
-				settings.Token = *config.NewSecureString(token)
-			}
-		}
-	}
+	settings.Token = *config.NewSecureString(token)
 
 	if err := config.SaveConfig(h.configPath, cfg); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
+		h.configMu.Unlock()
+		http.Error(w, "Failed to save config", http.StatusInternalServerError)
 		return
+	}
+	h.configMu.Unlock()
+
+	// Synchronize the running Gateway before switching the proxy token so
+	// /pico/ws and /pico/media/* do not diverge from the Gateway's active secret.
+	if reloadErr := h.reloadGatewayAfterConfigSave(cfg); reloadErr != nil {
+		logger.Warnf("gateway reload after pico token rotation failed: %v", reloadErr)
 	}
 
 	gateway.mu.Lock()

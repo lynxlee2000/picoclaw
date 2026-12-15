@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type VisibleToolCall struct {
@@ -15,6 +16,7 @@ type VisibleToolCall struct {
 	ExtraContent *VisibleToolCallExtraContent `json:"extra_content,omitempty"`
 	Input        string                       `json:"input,omitempty"`
 	Output       string                       `json:"output,omitempty"`
+	State        string                       `json:"state,omitempty"`
 }
 
 type VisibleToolCallFunction struct {
@@ -36,37 +38,19 @@ func BuildVisibleToolCalls(
 
 	visible := make([]VisibleToolCall, 0, len(toolCalls))
 	for _, tc := range toolCalls {
-		name, _ := VisibleToolCallNameAndArguments(tc)
-		argsPreview := VisibleToolCallArgumentsPreview(tc, maxArgsLen)
+		name, args := transcript.VisibleToolCallNameAndArguments(tc)
+		if !transcript.ToolVisible(name) {
+			continue
+		}
 		explanation := ""
 		if tc.ExtraContent != nil {
 			explanation = strings.TrimSpace(tc.ExtraContent.ToolFeedbackExplanation)
 		}
-		if name == "" && explanation == "" && argsPreview == "" {
+		if name == "" && explanation == "" && args == "" {
 			continue
 		}
 
-		visibleCall := VisibleToolCall{
-			ID:    strings.TrimSpace(tc.ID),
-			Type:  strings.TrimSpace(tc.Type),
-			Input: VisibleToolCallArgumentsPreview(tc, 0),
-		}
-		if visibleCall.Type == "" {
-			visibleCall.Type = "function"
-		}
-		if name != "" || argsPreview != "" {
-			visibleCall.Function = &VisibleToolCallFunction{
-				Name:      name,
-				Arguments: argsPreview,
-			}
-		}
-		if explanation != "" {
-			visibleCall.ExtraContent = &VisibleToolCallExtraContent{
-				ToolFeedbackExplanation: explanation,
-			}
-		}
-
-		visible = append(visible, visibleCall)
+		visible = append(visible, FormatToolCall(tc.ID, tc.Type, name, args, explanation, maxArgsLen))
 	}
 
 	if len(visible) == 0 {
@@ -75,25 +59,36 @@ func BuildVisibleToolCalls(
 	return visible
 }
 
-func VisibleToolCallNameAndArguments(tc providers.ToolCall) (string, string) {
-	name := strings.TrimSpace(tc.Name)
-	argsJSON := ""
-	if tc.Function != nil {
-		if name == "" {
-			name = strings.TrimSpace(tc.Function.Name)
-		}
-		argsJSON = strings.TrimSpace(tc.Function.Arguments)
+// FormatToolCall uses the same input and preview formatting for live and
+// recorded tool calls. Format the full input only once.
+func FormatToolCall(id, kind, name, args, explanation string, maxLen int) VisibleToolCall {
+	call := VisibleToolCall{ID: strings.TrimSpace(id), Type: strings.TrimSpace(kind), Input: formatToolInput(args)}
+	if call.Type == "" {
+		call.Type = "function"
 	}
-	if argsJSON == "" && len(tc.Arguments) > 0 {
-		if encodedArgs, err := json.Marshal(tc.Arguments); err == nil {
-			argsJSON = string(encodedArgs)
+	if name != "" || call.Input != "" {
+		preview := call.Input
+		if maxLen > 0 {
+			preview = Truncate(preview, maxLen)
 		}
+		call.Function = &VisibleToolCallFunction{Name: name, Arguments: preview}
 	}
-	return name, strings.TrimSpace(argsJSON)
+	if explanation != "" {
+		call.ExtraContent = &VisibleToolCallExtraContent{ToolFeedbackExplanation: explanation}
+	}
+	return call
 }
 
 func VisibleToolCallArgumentsPreview(tc providers.ToolCall, maxLen int) string {
-	_, argsJSON := VisibleToolCallNameAndArguments(tc)
+	_, argsJSON := transcript.VisibleToolCallNameAndArguments(tc)
+	input := formatToolInput(argsJSON)
+	if maxLen > 0 {
+		return Truncate(input, maxLen)
+	}
+	return input
+}
+
+func formatToolInput(argsJSON string) string {
 	if argsJSON == "" {
 		return ""
 	}
@@ -101,9 +96,6 @@ func VisibleToolCallArgumentsPreview(tc providers.ToolCall, maxLen int) string {
 	var pretty bytes.Buffer
 	if err := json.Indent(&pretty, []byte(argsJSON), "", "  "); err == nil {
 		argsJSON = pretty.String()
-	}
-	if maxLen > 0 {
-		return Truncate(argsJSON, maxLen)
 	}
 	return argsJSON
 }

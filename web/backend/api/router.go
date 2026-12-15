@@ -4,12 +4,16 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 
+	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/web/backend/launcherconfig"
 )
 
 // Handler serves HTTP API requests.
 type Handler struct {
+	directory                  atomic.Pointer[sessionDirectory]
+	transcripts                memory.TranscriptReader
 	configPath                 string
 	serverPort                 int
 	serverPublic               bool

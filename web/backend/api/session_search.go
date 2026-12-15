@@ -1,14 +1,11 @@
 package api
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
-	"os"
 	"path/filepath"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,12 +14,12 @@ import (
 	"unicode/utf8"
 
 	"github.com/sipeed/picoclaw/pkg/memory"
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // Session search is designed to stay cheap even with many long conversations:
-//   - JSONL sessions are streamed line by line; only one message is decoded at
-//     a time, so memory stays bounded regardless of session length.
+//   - Model messages stream one at a time. Only card deliveries need a lookahead
+//     to resolve later edits and deletions at the original position.
 //   - Matching stops per session once a small number of hits is collected and
 //     globally once enough hits are gathered, so early hits short-circuit the
 //     scan.
@@ -38,7 +35,6 @@ const (
 	minSessionSearchQueryLen    = 2
 	sessionSearchSnippetRadius  = 80
 	sessionSearchTimeout        = 3 * time.Second
-	sessionSearchCancelCheck    = 64
 )
 
 type sessionSearchResultItem struct {
@@ -70,6 +66,7 @@ type sessionSearchHit struct {
 }
 
 type sessionSearchCandidate struct {
+	meta    memory.SessionMeta
 	id      string
 	key     string
 	path    string
@@ -82,18 +79,16 @@ type sessionSearchCandidate struct {
 type sessionSearchScanner struct {
 	query           string
 	queryLowerRunes []rune
-	maxArgs         int
 	perSessionLimit int
 	detailIndex     int
 	preview         string
 	hits            []sessionSearchHit
 }
 
-func newSessionSearchScanner(query string, maxArgs, perSessionLimit int) *sessionSearchScanner {
+func newSessionSearchScanner(query string, perSessionLimit int) *sessionSearchScanner {
 	return &sessionSearchScanner{
 		query:           query,
 		queryLowerRunes: []rune(strings.ToLower(query)),
-		maxArgs:         maxArgs,
 		perSessionLimit: perSessionLimit,
 		hits:            make([]sessionSearchHit, 0, perSessionLimit),
 	}
@@ -105,21 +100,18 @@ func (s *sessionSearchScanner) full() bool {
 
 // feed processes one persisted message, advancing the visible transcript index
 // exactly like handleGetSession does so returned indexes map to chat anchors.
-func (s *sessionSearchScanner) feed(msg providers.Message) {
+func (s *sessionSearchScanner) feed(msg transcript.Row) {
 	if s.preview == "" && msg.Role == "user" {
-		s.preview = truncateRunes(strings.TrimSpace(msg.Content), maxSessionTitleRunes)
+		s.preview = transcript.Preview(msg.Message)
 	}
 	if s.full() {
 		return
 	}
 
-	entries := detailSessionMessages([]providers.Message{msg}, s.maxArgs)
+	entries := projectHistory([]transcript.Row{msg}, true).parts
 	for j, entry := range entries {
 		if s.full() {
 			break
-		}
-		if entry.Role != "user" && entry.Role != "assistant" {
-			continue
 		}
 		if entry.Kind != "" && entry.Kind != "normal" {
 			continue
@@ -138,7 +130,7 @@ func (s *sessionSearchScanner) feed(msg providers.Message) {
 			len(s.queryLowerRunes),
 		)
 		s.hits = append(s.hits, sessionSearchHit{
-			Role:         entry.Role,
+			Role:         msg.Role,
 			Snippet:      snippet,
 			MatchStart:   matchStart,
 			MatchEnd:     matchEnd,
@@ -195,13 +187,9 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dir, maxArgs, err := h.sessionRuntimeSettings()
+	dir, err := h.sessionsDir()
 	if err != nil {
 		http.Error(w, "failed to resolve sessions directory", http.StatusInternalServerError)
-		return
-	}
-	if _, err := os.ReadDir(dir); err != nil {
-		writeResponse(nil, false, false)
 		return
 	}
 
@@ -259,7 +247,7 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 			go func(i int) {
 				defer wg.Done()
 				candidate := chunk[i]
-				scanner := newSessionSearchScanner(query, maxArgs, maxSessionSearchPerSession)
+				scanner := newSessionSearchScanner(query, maxSessionSearchPerSession)
 
 				scanErr := h.scanSessionFileJSONL(ctx, candidate.path, candidate.skip, scanner)
 				if scanErr != nil {
@@ -270,13 +258,21 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 		}
 		wg.Wait()
 
+		if ctx.Err() != nil {
+			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				truncated = true
+			} else {
+				return
+			}
+		}
+
 		for i := range chunk {
 			chunkResult := chunkResults[i]
 			if len(chunkResult.hits) == 0 {
 				continue
 			}
 			candidate := chunk[i]
-			title := chunkResult.preview
+			title := webSessionTitle(candidate.meta, chunkResult.preview)
 			if title == "" {
 				title = "(empty)"
 			}
@@ -317,28 +313,21 @@ func (h *Handler) handleSearchSessions(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) sessionSearchCandidates(dir string) []sessionSearchCandidate {
 	candidates := make([]sessionSearchCandidate, 0)
 
-	if refs, err := h.findPicoJSONLSessions(dir); err == nil {
-		for _, ref := range refs {
+	if catalog, err := h.sessionDirectory(dir); err == nil {
+		for _, ref := range catalog.refs {
 			path := filepath.Join(dir, memory.SessionFileBase(ref.Key)) + ".jsonl"
-			meta, _, _ := memory.ReadSessionMeta(dir, ref.Key)
+			meta := ref.meta
 
 			candidates = append(candidates, sessionSearchCandidate{
 				id:      ref.ID,
 				key:     ref.Key,
 				path:    path,
+				meta:    meta,
 				skip:    meta.Skip,
 				updated: meta.UpdatedAt,
 			})
 		}
 	}
-
-	// Most recent conversations first so early termination returns relevant hits.
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].updated.Equal(candidates[j].updated) {
-			return candidates[i].id < candidates[j].id
-		}
-		return candidates[i].updated.After(candidates[j].updated)
-	})
 
 	return candidates
 }
@@ -349,41 +338,10 @@ func (h *Handler) scanSessionFileJSONL(
 	skip int,
 	scanner *sessionSearchScanner,
 ) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-
-	lineScanner := bufio.NewScanner(file)
-	lineScanner.Buffer(make([]byte, 0, 64*1024), memory.MaxSessionJSONLLineSize)
-
-	seen := 0
-	processed := 0
-	for lineScanner.Scan() {
-		line := lineScanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		seen++
-		if seen <= skip {
-			continue
-		}
-		processed++
-		if processed%sessionSearchCancelCheck == 0 && ctx.Err() != nil {
-			return ctx.Err()
-		}
-
-		var msg providers.Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		scanner.feed(msg)
-		if scanner.full() {
-			return nil
-		}
-	}
-	return lineScanner.Err()
+	return memory.ScanTranscriptFile(ctx, path, skip, func(row transcript.Row) bool {
+		scanner.feed(row)
+		return !scanner.full()
+	})
 }
 
 // indexFold finds query inside content case-insensitively, returning the byte
