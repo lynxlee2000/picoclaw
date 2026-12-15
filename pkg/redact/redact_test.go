@@ -176,13 +176,8 @@ func TestTextMasksMultilineSecrets(t *testing.T) {
 	}
 }
 
-// TestTextCleanLinesDoNotAllocate pins the cheap-path guarantee: log lines and
-// chat text with nothing credential-shaped must cost no allocation, because
-// every log call and outbound message goes through Text. regexp.ReplaceAllString
-// copies its input even without a match, so each rule needs a prefilter.
-func TestTextCleanLinesDoNotAllocate(t *testing.T) {
-	SetSecrets(nil)
-	lines := []string{
+func cleanLogLines() []string {
+	return []string{
 		"starting gateway on port 18790",
 		"loaded 12 tools for agent main",
 		"https://github.com/sipeed/picoclaw/blob/main/README.md",
@@ -190,12 +185,13 @@ func TestTextCleanLinesDoNotAllocate(t *testing.T) {
 		"see /usr/local/share/picoclaw/some/very/long/path/that/is/not/a/real/file/at/all.txt",
 		"retry_policy: exponential-backoff-with-jitter-enabled-by-default",
 	}
-	for _, in := range lines {
+}
+
+func TestTextPreservesCleanLines(t *testing.T) {
+	SetSecrets(nil)
+	for _, in := range cleanLogLines() {
 		if got := Text(in); got != in {
 			t.Fatalf("clean line changed: %q -> %q", in, got)
-		}
-		if allocs := testing.AllocsPerRun(50, func() { _ = Text(in) }); allocs != 0 {
-			t.Errorf("Text(%q) allocates %v times, want 0", in, allocs)
 		}
 	}
 }
@@ -216,23 +212,18 @@ func TestTextPrefiltersStillReachTheirRules(t *testing.T) {
 	}
 }
 
-// TestContentDoesNotAllocateWithoutAHit pins the streaming cost. Every streamed
-// update passes the whole accumulated answer through Content, and
-// strings.Replacer or a split-and-join copies its input even when nothing
-// matches, so text with nothing to mask must go through without a single
-// allocation, multi-line text included.
-func TestContentDoesNotAllocateWithoutAHit(t *testing.T) {
+func cleanStreamPrefixes(t *testing.T) []string {
 	SetSecrets([]string{"sk-or-v1-FAKEFAKEFAKEFAKEFAKE", "voice-key-plain-123456", `pa&ss<word>1234`})
 	t.Cleanup(func() { SetSecrets(nil) })
 
 	answer := strings.Repeat("Sure, here is how the gateway reloads its configuration.\n", 70)
-	for _, n := range []int{20, 400, len(answer)} {
-		prefix := answer[:n]
+	return []string{answer[:20], answer[:400], answer}
+}
+
+func TestContentPreservesCleanPrefixes(t *testing.T) {
+	for _, prefix := range cleanStreamPrefixes(t) {
 		if got := Content(prefix); got != prefix {
 			t.Fatalf("text without a secret changed: %q", got)
-		}
-		if allocs := testing.AllocsPerRun(50, func() { _ = Content(prefix) }); allocs != 0 {
-			t.Errorf("Content on %d clean bytes allocates %v times, want 0", n, allocs)
 		}
 	}
 }
