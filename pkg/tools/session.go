@@ -202,14 +202,18 @@ func (s *ProcessSession) persist() {
 // overwrite it with the signal-derived status.
 func (s *ProcessSession) finish(exitCode int) {
 	s.mu.Lock()
-	s.finishLocked(exitCode)
+	changed := s.finishLocked(exitCode)
 	s.mu.Unlock()
-	s.persist()
+	// Kill already persisted the terminal state. A late Wait must not
+	// recreate a journal that has since been removed.
+	if changed {
+		s.persist()
+	}
 }
 
-func (s *ProcessSession) finishLocked(exitCode int) {
+func (s *ProcessSession) finishLocked(exitCode int) bool {
 	if s.Status == "done" || s.Status == "exited" || s.Status == "interrupted" {
-		return
+		return false
 	}
 	s.ExitCode = exitCode
 	s.Status = "done"
@@ -227,6 +231,7 @@ func (s *ProcessSession) finishLocked(exitCode int) {
 	if !s.PTY {
 		_ = s.spill.close()
 	}
+	return true
 }
 
 func (s *ProcessSession) ensureDoneLocked() {
@@ -324,9 +329,8 @@ func (s *ProcessSession) Tail(n int) string {
 
 func (s *ProcessSession) Write(data string) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
 	if s.Status != "running" {
+		s.mu.Unlock()
 		return ErrSessionDone
 	}
 
@@ -336,8 +340,10 @@ func (s *ProcessSession) Write(data string) error {
 	} else if s.stdinWriter != nil {
 		writer = s.stdinWriter
 	} else {
+		s.mu.Unlock()
 		return ErrNoStdin
 	}
+	s.mu.Unlock()
 
 	_, err := writer.Write([]byte(data))
 	return err
@@ -619,19 +625,42 @@ func (sm *SessionManager) KillMovedForSession(sessionKey string) int {
 // The window starts when the session exits, not when it started, so a long
 // job keeps its final output readable for the full period.
 func (sm *SessionManager) cleanupOldSessions() {
-	sm.mu.Lock()
-	defer sm.mu.Unlock()
+	sm.mu.RLock()
+	candidates := make([]*ProcessSession, 0, len(sm.sessions))
+	for _, session := range sm.sessions {
+		candidates = append(candidates, session)
+	}
+	sm.mu.RUnlock()
 
-	cutoff := time.Now().Add(-30 * time.Minute)
-	for id, session := range sm.sessions {
+	cutoff := time.Now().Add(-30 * time.Minute).Unix()
+	var expired []*ProcessSession
+	for _, session := range candidates {
 		done, ts := session.retentionTime()
-		if !done || ts >= cutoff.Unix() {
+		if done && ts < cutoff {
+			expired = append(expired, session)
+		}
+	}
+	if len(expired) == 0 {
+		return
+	}
+
+	sm.mu.Lock()
+	var store *sessionStore
+	removed := make([]*ProcessSession, 0, len(expired))
+	for _, session := range expired {
+		if sm.sessions[session.ID] != session {
 			continue
 		}
+		delete(sm.sessions, session.ID)
+		removed = append(removed, session)
+	}
+	store = sm.store
+	sm.mu.Unlock()
+
+	for _, session := range removed {
 		session.closeSpill()
-		delete(sm.sessions, id)
-		if sm.store != nil {
-			sm.store.remove(id)
+		if store != nil {
+			store.remove(session.ID)
 		}
 	}
 }
@@ -710,11 +739,20 @@ func (sm *SessionManager) persist(session *ProcessSession) {
 	}
 	sm.mu.RLock()
 	store := sm.store
+	owned := store != nil && sm.sessions[session.ID] == session
 	sm.mu.RUnlock()
-	if store == nil {
+	if !owned {
 		return
 	}
-	if err := store.save(recordFromSession(session)); err != nil {
+	record := recordFromSession(session)
+	// Serialize removal against the final persist without holding sm.mu across
+	// session.mu acquisition.
+	sm.mu.RLock()
+	defer sm.mu.RUnlock()
+	if sm.store != store || sm.sessions[session.ID] != session {
+		return
+	}
+	if err := store.save(record); err != nil {
 		logger.WarnCF("tools", "Failed to persist exec session", map[string]any{
 			"session_id": session.ID,
 			"error":      err.Error(),

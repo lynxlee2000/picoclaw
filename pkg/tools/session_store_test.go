@@ -118,3 +118,23 @@ func TestInterruptedSessionActionsAreRefused(t *testing.T) {
 
 	restarted.Remove(session.ID)
 }
+
+func TestLateProcessExitCannotRestoreRemovedJournal(t *testing.T) {
+	dir := t.TempDir()
+	original, session := seedRunningSession(t, dir, "late1234", "persisted")
+	reopened := newStoreManager(t, dir)
+	// Kill and cmd.Wait can both report the same exit. The original
+	// process must publish its terminal record only once.
+	session.finish(-1)
+	reopened.Remove(session.ID)
+	session.finish(0)
+	require.Equal(t, -1, session.GetExitCode())
+	require.NoFileExists(t, original.store.recordPath(session.ID))
+}
+
+func TestRemovedProcessCannotPersistAfterExit(t *testing.T) {
+	sm, session := seedRunningSession(t, t.TempDir(), "gone1234", "prior output")
+	sm.Remove(session.ID)
+	session.finish(0)
+	require.NoFileExists(t, sm.store.recordPath(session.ID))
+}
