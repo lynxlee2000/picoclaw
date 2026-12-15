@@ -81,6 +81,16 @@ func (p *MultiGatewayPool) ReconnectAll() {
 	}
 }
 
+// EnsureConnected wakes only disconnected event streams so healthy live
+// connections are never disrupted on window focus/activation.
+func (p *MultiGatewayPool) EnsureConnected() {
+	for _, entry := range p.List() {
+		if entry.Events != nil && !entry.Events.Connected() {
+			entry.Events.Reconnect()
+		}
+	}
+}
+
 func (p *MultiGatewayPool) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()

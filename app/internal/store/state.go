@@ -9,6 +9,7 @@ import (
 	"unicode"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -37,42 +38,48 @@ const (
 	SegPersona
 )
 
+// Transport acceptance and journal membership have different lifetimes.
+// Keep pending sends and active controls until the journal can replace them.
+type messageDelivery uint8
+
+const (
+	deliveryLive messageDelivery = iota
+	deliveryPending
+	deliveryAccepted
+	deliveryStored
+	deliveryTemporary
+)
+
 type ChatMessage struct {
-	ID, Kind, Text, Tag            string
-	ToolCard                       *ToolCard
-	FailoverInfo                   *FailoverInfo
-	ApprovalCard                   *ApprovalCard
-	ArtifactCard                   *ArtifactCard
+	delivery            messageDelivery
+	ID, Kind, Text, Tag string
+	contentSet          bool // an explicit empty live edit differs from a status-only frame
+	Sources             []Source
+	ToolCard            *ToolCard
+	FailoverInfo        *FailoverInfo
+	ApprovalCard        *ApprovalCard
+	ArtifactCard        *ArtifactCard
+	// A2UISurface is an immutable, revision-scoped snapshot shared by frames.
+	cardInstance                   string
+	A2UISurface                    *a2ui.Surface
+	A2UIPending                    bool
 	UsageMeta                      *UsageMeta
 	Media                          []protocol.Attachment
 	Queued, Steered, Done, Stopped bool
 	CreatedAt                      time.Time
 }
 
+type Source = protocol.Source
+
 type ToolCard struct {
-	CallID, MessageID  string
-	Name, Args, Output string
-	FilePath, State    string
+	CallID, MessageID    string
+	Name, Args, Output   string
+	Explanation, Summary string
+	FilePath, State      string
 }
 
-type FailoverInfo struct {
-	Failures            []FailoverFailure `json:"failures"`
-	FallbackProvider    string            `json:"fallback_provider"`
-	FallbackModel       string            `json:"fallback_model"`
-	FallbackDisplayName string            `json:"fallback_display_name"`
-	Exhausted           bool              `json:"exhausted"`
-}
-
-type FailoverFailure struct {
-	Provider    string `json:"provider"`
-	Model       string `json:"model"`
-	DisplayName string `json:"display_name"`
-	Reason      string `json:"reason"`
-	Status      int    `json:"status"`
-	Message     string `json:"message"`
-	Skipped     bool   `json:"skipped"`
-	DurationMS  int64  `json:"duration_ms"`
-}
+type FailoverInfo = protocol.FailoverInfo
+type FailoverFailure = protocol.FailoverFailure
 
 type ApprovalCard struct {
 	protocol.Approval
@@ -83,16 +90,7 @@ type ArtifactCard struct {
 	Title, FilePath, URL, MIMEType string
 }
 
-type UsageMeta struct {
-	protocol.UsageTotals
-	Model          string  `json:"model"`
-	ContextTokens  int     `json:"context_tokens"`
-	DurationMS     int64   `json:"duration_ms"`
-	ElapsedMS      int64   `json:"elapsed_ms"`
-	ToolDurationMS int64   `json:"tool_duration_ms"`
-	ToolCalls      int     `json:"tool_calls"`
-	AverageTTFTMS  float64 `json:"average_ttft_ms"`
-}
+type UsageMeta = protocol.UsageMeta
 
 type ActivityStep struct {
 	ID, Kind, Title string
@@ -142,6 +140,7 @@ type SessionNode struct {
 type GatewayNode struct {
 	SavedGateway
 	Info      protocol.GatewayInfo
+	Audio     *protocol.AudioModel
 	Sessions  []protocol.SessionSummary
 	Feed      []FeedEntry
 	Approvals []protocol.Approval

@@ -263,7 +263,7 @@ func TestReconnectCancelsStalledHandshake(t *testing.T) {
 
 func TestChatStreamRetryDedup(t *testing.T) {
 	received := make(chan protocol.PicoFrame, 8)
-	acks := make(chan protocol.PicoFrame, 8)
+	acks := make(chan protocol.PicoEvent, 8)
 	connections := make(chan int, 8)
 	var visits atomic.Int32
 	upgrader := websocket.Upgrader{}
@@ -291,21 +291,29 @@ func TestChatStreamRetryDedup(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	chat := newClient(t, srv.URL).Chat(t.Context(), "session one", func(f protocol.PicoFrame) { acks <- f }, nil)
+	chat := newClient(t, srv.URL).Chat(t.Context(), "session one", func(f protocol.PicoEvent) { acks <- f }, nil)
 	defer chat.Close()
 	waitFor(t, connections)
-	id, err := chat.Send("first", protocol.Attachment{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="})
+	stream := false
+	id, err := chat.SendRequest(ChatRequest{
+		Content: "first", Stream: &stream,
+		Attachments: []protocol.Attachment{{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="}},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	first := waitFor(t, received)
+	stream = true // A retry must replay the original request, not the caller's current preference.
 	chat.Reconnect()
 	waitFor(t, connections)
 	retry := waitFor(t, received)
 	if first.ID != id || retry.ID != id || retry.Payload["client_msg_id"] != id || retry.Payload["content"] != "first" {
 		t.Fatalf("retry did not preserve client ID: %+v, %+v", first, retry)
 	}
-	if frame := waitFor(t, acks); frame.Payload["deduplicated"] != true {
+	if first.Payload["stream"] != false || retry.Payload["stream"] != false || retry.Payload["attachments"] == nil {
+		t.Fatalf("retry lost non-streaming mode or attachments: %+v, %+v", first, retry)
+	}
+	if frame := waitFor(t, acks); !frame.Payload.Deduplicated {
 		t.Fatalf("missing duplicate acknowledgment: %+v", frame)
 	}
 
@@ -315,8 +323,8 @@ func TestChatStreamRetryDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next := waitFor(t, received); next.ID != newID || newID == id {
-		t.Fatalf("acknowledged message was replayed: %+v", next)
+	if next := waitFor(t, received); next.ID != newID || newID == id || next.Payload["stream"] != true {
+		t.Fatalf("wanted a fresh streaming message after reconnect: %+v", next)
 	}
 }
 

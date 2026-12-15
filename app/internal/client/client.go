@@ -185,13 +185,21 @@ func (c *GatewayClient) dial(ctx context.Context, route string) (*websocket.Conn
 func (c *GatewayClient) Media(ctx context.Context, route string) ([]byte, error) {
 	u, err := url.Parse(route)
 	if err != nil || u.Opaque != "" || u.User != nil || u.Fragment != "" ||
-		(u.IsAbs() && !sameOrigin(c.base, u)) || (!u.IsAbs() && u.Host != "") ||
-		!strings.HasPrefix(u.Path, "/pico/media/") {
+		(u.IsAbs() && !sameOrigin(c.base, u)) || (!u.IsAbs() && u.Host != "") {
 		return nil, errors.New("invalid Gateway media URL")
 	}
-	id := strings.TrimPrefix(u.Path, "/pico/media/")
-	if id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
-		return nil, errors.New("invalid Gateway media ID")
+	limit := 16 << 20
+	if upload, ok := strings.CutPrefix(u.Path, protocol.PicoUploadsRoute); ok {
+		id, name, found := strings.Cut(upload, "/")
+		if _, valid := protocol.PicoUploadPath(id, name); !found || !valid || u.RawQuery != "" || u.ForceQuery {
+			return nil, errors.New("invalid Gateway upload URL")
+		}
+		limit = protocol.MaxPicoFrameBytes
+	} else {
+		id, ok := strings.CutPrefix(u.Path, "/pico/media/")
+		if !ok || id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {
+			return nil, errors.New("invalid Gateway media ID")
+		}
 	}
 	target := u.String()
 	if !u.IsAbs() {
@@ -210,10 +218,9 @@ func (c *GatewayClient) Media(ctx context.Context, route string) ([]byte, error)
 	if res.StatusCode != http.StatusOK {
 		return nil, readAPIError(res)
 	}
-	const limit = 16 << 20
-	data, err := io.ReadAll(io.LimitReader(res.Body, limit+1))
+	data, err := io.ReadAll(io.LimitReader(res.Body, int64(limit)+1))
 	if err == nil && len(data) > limit {
-		return nil, errors.New("media exceeds 16 MiB")
+		return nil, errors.New("Gateway media exceeds the size limit")
 	}
 	return data, err
 }
@@ -278,6 +285,23 @@ func (c *GatewayClient) ListSessions(ctx context.Context, limit int) ([]protocol
 	return request[[]protocol.SessionSummary](c, ctx, http.MethodGet, withQuery("/v1/sessions", limitQuery(limit)), nil, "")
 }
 
+// PicoSession resolves a chat ID to the Gateway's storage key without creating
+// a conversation. Validate the response identity before attaching a socket.
+func (c *GatewayClient) PicoSession(ctx context.Context, chatID string) (protocol.SessionSummary, error) {
+	q := url.Values{protocol.ChatIDQuery: {chatID}}
+	items, err := request[[]protocol.SessionSummary](c, ctx, http.MethodGet, withQuery("/v1/sessions", q), nil, "")
+	if err != nil {
+		return protocol.SessionSummary{}, err
+	}
+	for _, item := range items {
+		if item.IsPico() && strings.TrimPrefix(item.ChatID, "pico:") == chatID && item.Key != "" {
+			item.ChatID = chatID
+			return item, nil
+		}
+	}
+	return protocol.SessionSummary{Channel: "pico", ChatID: chatID}, nil
+}
+
 func (c *GatewayClient) SearchSessions(ctx context.Context, query string, limit int) ([]protocol.SessionSummary, error) {
 	q := limitQuery(limit)
 	q.Set("q", query)
@@ -286,6 +310,8 @@ func (c *GatewayClient) SearchSessions(ctx context.Context, query string, limit 
 
 func (c *GatewayClient) GetSession(ctx context.Context, key string, limit int, before *int) (protocol.SessionDetail, error) {
 	q := limitQuery(limit)
+	q.Set("include_thoughts", "1")
+	q.Set("include_tools", "1")
 	if before != nil {
 		q.Set("before", strconv.Itoa(*before))
 	}
@@ -306,6 +332,11 @@ func (c *GatewayClient) ForkSession(ctx context.Context, key string, atIndex *in
 
 func (c *GatewayClient) StopSession(ctx context.Context, key string) error {
 	return c.action(ctx, http.MethodPost, sessionRoute(key)+"/stop", nil)
+}
+
+func (c *GatewayClient) StopChat(ctx context.Context, chatID string) error {
+	route := withQuery(protocol.StopChatRoute, url.Values{protocol.ChatIDQuery: {chatID}})
+	return c.action(ctx, http.MethodPost, route, nil)
 }
 
 func (c *GatewayClient) DeleteSession(ctx context.Context, key string) error {
@@ -330,4 +361,40 @@ func (c *GatewayClient) ResolveApproval(ctx context.Context, token string, appro
 
 func (c *GatewayClient) ListCommands(ctx context.Context) ([]protocol.SlashCommand, error) {
 	return request[[]protocol.SlashCommand](c, ctx, http.MethodGet, "/v1/commands", nil, "")
+}
+
+// Transcribe pins the provider selected before capture, including on retries.
+func (c *GatewayClient) Transcribe(ctx context.Context, wav []byte, provider string) (string, error) {
+	if provider != "local" && provider != "cloud" {
+		return "", errors.New("invalid dictation provider")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 160*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.endpoint(protocol.TranscriptionRoute), bytes.NewReader(wav))
+	if err != nil {
+		return "", err
+	}
+	c.authorize(req)
+	req.Header.Set("Content-Type", "audio/wav")
+	req.Header.Set(protocol.AudioProviderHeader, provider)
+	transport := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	res, err := transport.Do(req)
+	if err != nil {
+		return "", err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return "", readAPIError(res)
+	}
+	var result struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(io.LimitReader(res.Body, 1<<20)).Decode(&result); err != nil {
+		return "", err
+	}
+	text := strings.TrimSpace(result.Text)
+	if text == "" {
+		return "", errors.New("empty transcription")
+	}
+	return text, nil
 }

@@ -134,6 +134,137 @@ func waitSnapshot(t *testing.T, app *AppStore, changes <-chan struct{}, ready fu
 	}
 }
 
+func TestOfflineMessageSurvivesSwitch(t *testing.T) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(protocol.GatewayInfo{GatewayID: "test"})
+	})
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	s := NewAppStore(t.Context(), nil, nil)
+	defer s.Close()
+	gateway := await(t, s.ConnectRemote(srv.URL, "token"))
+	if err := s.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	first := s.Snapshot().ActiveSession
+	id, err := s.SendMessage("keep this")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	_, _, sessions := s.ChatSessions()
+	if len(s.Snapshot().Messages) != 0 || !slices.Contains(sessions, first) {
+		t.Fatal("pending chat missing or leaked")
+	}
+	if err = s.OpenSession(gateway.ID, first); err != nil {
+		t.Fatal(err)
+	}
+	if rows := s.Snapshot().Messages; len(rows) != 1 || rows[0].ID != id || !rows[0].Queued {
+		t.Fatalf("pending: %+v", rows)
+	}
+	if err = s.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	sent := make(chan string, 2)
+	mux.HandleFunc("/pico/ws", func(w http.ResponseWriter, r *http.Request) {
+		up := websocket.Upgrader{}
+		ws, err := up.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		var frame protocol.PicoFrame
+		if ws.ReadJSON(&frame) == nil {
+			_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeMessageAck, ID: frame.ID})
+			_, _, _ = ws.ReadMessage()
+			sent <- frame.ID
+		}
+	})
+	s.ReconnectAll()
+	select {
+	case got := <-sent:
+		if got != id {
+			t.Fatalf("replayed %s instead of %s", got, id)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("inactive chat did not send or close after ack")
+	}
+}
+
+func TestManualChatCancelsPendingMainLookup(t *testing.T) {
+	started, canceled := make(chan struct{}), make(chan struct{})
+	socketIDs := make(chan string, 4)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/info":
+			_ = json.NewEncoder(w).Encode(protocol.GatewayInfo{GatewayID: "test"})
+		case "/pico/ws":
+			ws, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer ws.Close()
+			socketIDs <- r.URL.Query().Get("session_id")
+			_, _, _ = ws.ReadMessage()
+		case "/v1/sessions":
+			if r.URL.Query().Get("pico_chat_id") != "main" {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			close(started)
+			<-r.Context().Done()
+			close(canceled)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	app := NewAppStore(t.Context(), nil, nil)
+	defer app.Close()
+	changes := make(chan struct{}, 1)
+	app.Notify = func(Change) {
+		select {
+		case changes <- struct{}{}:
+		default:
+		}
+	}
+	gateway := await(t, app.ConnectRemote(srv.URL, "test-token"))
+	if err := app.OpenMainChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("the history lookup did not start")
+	}
+	s := waitSnapshot(t, app, changes, func(s Snapshot) bool { return s.ChatConnected })
+	if !s.ChatLoading || s.CanSend || s.ActiveSession.ChatID != "main" || <-socketIDs != "main" {
+		t.Fatalf("unexpected state during lookup: %+v", s)
+	}
+	app.ApplyControlEvent(gateway.ID, protocol.ControlEvent{
+		Kind: "agent.turn.start", Scope: json.RawMessage(`{"channel":"slack","chat_id":"main","session_key":"other-channel"}`),
+	})
+	if key := app.Snapshot().ActiveSession.Key; key != "" {
+		t.Fatalf("event from a different channel took over the main chat: %s", key)
+	}
+	if err := app.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-canceled:
+	case <-time.After(4 * time.Second):
+		t.Fatal("switching chats did not cancel main history")
+	}
+	s = waitSnapshot(t, app, changes, func(s Snapshot) bool { return s.ChatConnected })
+	if id := s.ActiveSession.ChatID; id == "" || id == "main" || id != <-socketIDs || !s.CanSend || s.ChatLoading || s.HistoryFailed {
+		t.Fatalf("manual chat was affected by late history: %+v", s)
+	}
+}
+
 func TestIncrementalControlEvents(t *testing.T) {
 	var sessions, approvals, feed atomic.Int32
 	upgrader := websocket.Upgrader{}
@@ -187,7 +318,7 @@ func TestIncrementalControlEvents(t *testing.T) {
 	app := NewAppStore(t.Context(), registry, nil)
 	defer app.Close()
 	changes := make(chan struct{}, 1)
-	app.Notify = func() {
+	app.Notify = func(Change) {
 		select {
 		case changes <- struct{}{}:
 		default:
@@ -202,7 +333,7 @@ func TestIncrementalControlEvents(t *testing.T) {
 	scope, _ := json.Marshal(eventScope{ChatID: "pico:" + chatID, SessionKey: "agent:pico:active"})
 	event := protocol.ControlEvent{
 		ID: "req", Kind: "agent.approval.requested", Time: time.Now(), Scope: scope,
-		Payload: json.RawMessage(`{"token":"approval-token","command":"ls -la","reason":"review"}`),
+		Payload: json.RawMessage(`{"token":"approval-token","tool_call_id":"exec-1","command":"ls -la","reason":"review"}`),
 	}
 	app.ApplyControlEvent(saved.ID, event)
 	app.ApplyControlEvent(saved.ID, event)
@@ -215,6 +346,10 @@ func TestIncrementalControlEvents(t *testing.T) {
 		"message_id": "approval-pico", "kind": "approval", "content": "Review this request",
 		"approval": map[string]any{"token": "approval-token", "command": "ls -la", "expires_at": time.Now().Add(time.Minute).UnixMilli()},
 	}})
+	snapshot = app.Snapshot()
+	if len(snapshot.Approvals) != 1 || snapshot.Approvals[0].ToolCallID != "exec-1" || snapshot.Messages[0].ApprovalCard.ToolCallID != "exec-1" {
+		t.Fatal("a legacy frame without tool_call_id erased the control event's call identity")
+	}
 	event.ID, event.Kind = "resolved", "agent.approval.resolved"
 	event.Payload = json.RawMessage(`{"token":"approval-token","status":"denied"}`)
 	app.ApplyControlEvent(saved.ID, event)
@@ -309,13 +444,85 @@ func TestApplyPicoFrame(t *testing.T) {
 		t.Fatalf("structured messages failed to update: %+v", m)
 	}
 	if len(snapshot.Activity) != 6 || snapshot.Activity[0].Output != "complete" ||
-		snapshot.Activity[4].State != "stopped" || snapshot.Activity[5].Title != "Context compacted" {
+		snapshot.Activity[4].State != "stopped" || snapshot.Activity[5].Kind != "compaction" || snapshot.Activity[5].State != "done" {
 		t.Fatalf("unexpected activity %+v", snapshot.Activity)
 	}
 	u := snapshot.Usage
 	if u.Percent != 15 || u.UsedTokens != 1200 || u.TotalTokens != 8000 || u.Model != "primary" ||
 		u.CacheHitPct != 50 || u.CostUSD != 0.25 || u.Compacting || snapshot.Typing {
 		t.Fatalf("unexpected context usage %+v, typing=%v", u, snapshot.Typing)
+	}
+}
+
+func TestHistoryMessagesProjectsAssistantAttachments(t *testing.T) {
+	detail := protocol.SessionDetail{
+		SessionSummary: protocol.SessionSummary{Channel: "pico"},
+		Messages: []protocol.Message{
+			{ID: "m1", Role: "assistant", Attachments: []protocol.Attachment{{Type: "image", Filename: "cat.png", URL: "/pico/media/img-1", ContentType: "image/png"}}},
+			{ID: "m2", Role: "assistant", Attachments: []protocol.Attachment{{Type: "file", Filename: "report.txt", URL: "/pico/media/file-1", ContentType: "text/plain"}}},
+			{ID: "m3", Role: "assistant", Attachments: []protocol.Attachment{{Type: "audio", Filename: "voice.mp3", URL: "/pico/media/aud-1", ContentType: "audio/mpeg"}}},
+		},
+	}
+	rows := historyMessages(detail, "pico")
+	if len(rows) != 3 {
+		t.Fatalf("rows = %d, want 3", len(rows))
+	}
+	if rows[0].Kind != "assistant" || len(rows[0].Media) != 1 || rows[0].Media[0].URL != "/pico/media/img-1" {
+		t.Fatalf("unexpected image row: %+v", rows[0])
+	}
+	if rows[1].Kind != "artifact" || rows[1].ArtifactCard == nil || rows[1].ArtifactCard.Title != "report.txt" {
+		t.Fatalf("unexpected artifact row: %+v", rows[1])
+	}
+	if rows[2].Kind != "voice" || len(rows[2].Media) != 1 || rows[2].Media[0].URL != "/pico/media/aud-1" {
+		t.Fatalf("unexpected voice row: %+v", rows[2])
+	}
+}
+
+func TestThoughtFrameLifecycle(t *testing.T) {
+	app := NewAppStore(t.Context(), nil, nil)
+	defer app.Close()
+	app.chat = &conversation{ctx: app.ctx, cancel: func() {}}
+	apply := func(kind string, payload map[string]any) Snapshot {
+		app.ApplyPicoFrame(protocol.PicoFrame{Type: kind, ID: "step", Payload: payload})
+		return app.Snapshot()
+	}
+
+	start := map[string]any{"started_at": float64(1234)}
+	apply("typing.start", start)
+	s := apply("message.create", map[string]any{"kind": "thought", "content": "  "})
+	if !s.WaitingForReply || len(s.Messages) != 0 {
+		t.Fatalf("empty thought replaced waiting state: %+v", s.Messages)
+	}
+	apply("message.update", map[string]any{"thought": true, "content": "partial"})
+	app.chat.typing = false // socket disconnected mid-thought
+	if replay := apply("typing.start", start); !replay.Typing || replay.WaitingForReply || app.chat.turn != 1 {
+		t.Fatal("replayed typing.start created another turn")
+	}
+	apply("message.update", map[string]any{"kind": "thought", "content": "complete"})
+	s = apply("message.update", map[string]any{"done": true})
+	if s.WaitingForReply || len(s.Messages) != 1 || !s.Messages[0].Done || s.Messages[0].Text != "complete" ||
+		len(s.Activity) != 1 || s.Activity[0].Output != "complete" || s.Activity[0].State != "done" {
+		t.Fatalf("metadata-only update lost the thought: %+v, %+v", s.Messages, s.Activity)
+	}
+	apply("message.delete", nil)
+	apply("thought", map[string]any{"content": "in progress"})
+	s = apply("message.update", map[string]any{"stopped": true})
+	if len(s.Messages) != 1 || !s.Messages[0].Stopped || !s.Messages[0].Done ||
+		s.Messages[0].Text != "in progress" || s.Activity[0].State != "stopped" {
+		t.Fatalf("interrupted thought was not retained: %+v, %+v", s.Messages, s.Activity)
+	}
+	apply("message.delete", nil)
+	s = apply("typing.stop", nil)
+	if s.WaitingForReply || len(s.Messages) != 0 {
+		t.Fatalf("cancelled thought is still visible: %+v", s.Messages)
+	}
+	apply("message.create", map[string]any{"role": "user", "content": "another request"})
+	apply("typing.start", nil)
+	if !apply("error", map[string]any{"request_id": "different"}).WaitingForReply {
+		t.Fatal("unrelated request error interrupted the current turn")
+	}
+	if apply("error", map[string]any{"request_id": "step"}).WaitingForReply {
+		t.Fatal("failed request left a waiting indicator")
 	}
 }
 

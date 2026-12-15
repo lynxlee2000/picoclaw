@@ -179,6 +179,12 @@ func (c *GatewayClient) Events(ctx context.Context, receive func(protocol.EventF
 
 func (s *EventStream) Reconnect() { s.loop.reconnect() }
 
+func (s *EventStream) Connected() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.conn != nil
+}
+
 func (s *EventStream) Close() { s.loop.stop() }
 
 func (s *EventStream) Subscribe(kinds []string) error {

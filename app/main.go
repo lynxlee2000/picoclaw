@@ -36,7 +36,7 @@ func main() {
 	state := shell.New()
 	mygo.KeepState(state)
 
-	mygo.App.OnActivate(func(bool) { appStore.ReconnectAll() })
+	mygo.App.OnActivate(func(bool) { appStore.EnsureConnected() })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
 		appStore.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -64,7 +64,7 @@ func main() {
 		})
 		_ = win.SetIcon(appIcon)
 		appStore.Dispatch = win.Update
-		appStore.Notify = win.Invalidate
+		appStore.Notify = func(store.Change) { win.Invalidate() }
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)
