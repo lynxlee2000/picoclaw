@@ -3,6 +3,7 @@ package integrationtools
 import (
 	"context"
 	"strings"
+	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/audio/tts"
 	"github.com/sipeed/picoclaw/pkg/media"
@@ -10,8 +11,9 @@ import (
 )
 
 type SendTTSTool struct {
-	provider   tts.TTSProvider
-	mediaStore media.MediaStore
+	provider     tts.TTSProvider
+	mediaStoreMu sync.RWMutex
+	mediaStore   media.MediaStore
 }
 
 func NewSendTTSTool(provider tts.TTSProvider, store media.MediaStore) *SendTTSTool {
@@ -45,7 +47,16 @@ func (t *SendTTSTool) Parameters() map[string]any {
 }
 
 func (t *SendTTSTool) SetMediaStore(store media.MediaStore) {
+	t.mediaStoreMu.Lock()
 	t.mediaStore = store
+	t.mediaStoreMu.Unlock()
+}
+
+func (t *SendTTSTool) getMediaStore() media.MediaStore {
+	t.mediaStoreMu.RLock()
+	store := t.mediaStore
+	t.mediaStoreMu.RUnlock()
+	return store
 }
 
 func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
@@ -62,7 +73,7 @@ func (t *SendTTSTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	ref, err := tts.SynthesizeAndStore(
 		ctx,
 		t.provider,
-		t.mediaStore,
+		t.getMediaStore(),
 		text,
 		filename,
 		channel,

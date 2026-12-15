@@ -91,14 +91,14 @@ A user image is sent inline on the turn that carries it. In later turns the imag
 
 ## Media cleanup
 
-Inbound and outbound media files are stored in a shared media directory (`picoclaw_media` under the system temporary directory). A background cleaner deletes stale files so long-running gateways do not accumulate data.
+The Gateway saves generated images, synthesized speech and tool media in `$PICOCLAW_HOME/media/files/` (normally `~/.picoclaw/media/files/`). Each `media://` reference has a private record in `media/refs/`. After a restart the Gateway restores the same download links for files that still exist and match their recorded size and modification time. Links created before this index was introduced cannot be restored. Channel downloads in the system temporary directory can also be removed by the OS.
 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `tools.media_cleanup.enabled` | bool | `true` | Enable the media cleaner |
-| `tools.media_cleanup.max_age_minutes` | int | `30` | Delete media files older than this |
+| `tools.media_cleanup.max_age_minutes` | int | `30` | Expire a reference after 30 idle minutes by default. Resolving it restarts the timer. |
 | `tools.media_cleanup.interval_minutes` | int | `5` | How often the cleaner runs |
 
 Environment variables use the `PICOCLAW_MEDIA_CLEANUP_` prefix: `PICOCLAW_MEDIA_CLEANUP_ENABLED`, `PICOCLAW_MEDIA_CLEANUP_MAX_AGE`, `PICOCLAW_MEDIA_CLEANUP_INTERVAL`.
 
-The cleaner runs inside the gateway (and is rebuilt on hot reload). The agent's read allowlist automatically includes the media directory so tools and models can resolve `media://` references; other tools cannot read outside their sandbox.
+The Gateway checks expiry at startup and periodically while running. Cleanup removes a managed file when its last reference expires. For files sent from the workspace, cleanup removes the reference and preserves the original. To keep a generated image indefinitely, save a separate copy outside the managed directory.

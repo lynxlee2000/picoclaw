@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -24,10 +25,11 @@ import (
 )
 
 type ImageGenerateTool struct {
-	config      *config.Config
-	modelName   string
-	maxFileSize int
-	mediaStore  media.MediaStore
+	config       *config.Config
+	modelName    string
+	maxFileSize  int
+	mediaStoreMu sync.RWMutex
+	mediaStore   media.MediaStore
 }
 
 func NewImageGenerateTool(cfg *config.Config, maxFileSize int, store media.MediaStore) *ImageGenerateTool {
@@ -68,7 +70,18 @@ func (t *ImageGenerateTool) Parameters() map[string]any {
 	}
 }
 
-func (t *ImageGenerateTool) SetMediaStore(store media.MediaStore) { t.mediaStore = store }
+func (t *ImageGenerateTool) SetMediaStore(store media.MediaStore) {
+	t.mediaStoreMu.Lock()
+	t.mediaStore = store
+	t.mediaStoreMu.Unlock()
+}
+
+func (t *ImageGenerateTool) getMediaStore() media.MediaStore {
+	t.mediaStoreMu.RLock()
+	store := t.mediaStore
+	t.mediaStoreMu.RUnlock()
+	return store
+}
 
 func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *toolshared.ToolResult {
 	prompt, _ := args["prompt"].(string)
@@ -81,7 +94,8 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 			"configure tools.image_generate.model_name with an image generation model from model_list",
 		)
 	}
-	if t.mediaStore == nil {
+	store := t.getMediaStore()
+	if store == nil {
 		return toolshared.ErrorResult("media store not configured")
 	}
 	channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
@@ -138,7 +152,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 
 	// Write the decoded image straight to disk through a size-bounded sink, so
 	// the decoded bytes are never held in memory alongside the base64 payload.
-	file, err := os.CreateTemp("", "picoclaw-generated-*")
+	file, err := media.CreateGeneratedFile(store, "picoclaw-generated-*")
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("failed to create generated image file: %v", err))
 	}
@@ -170,7 +184,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	path = finalPath
 
 	scope := fmt.Sprintf("tool:image_generate:%s:%s", channel, chatID)
-	ref, err := t.mediaStore.Store(path, media.MediaMeta{
+	ref, err := store.Store(path, media.MediaMeta{
 		Filename:      "generated-image" + ext,
 		ContentType:   contentType,
 		Source:        "tool:image_generate",

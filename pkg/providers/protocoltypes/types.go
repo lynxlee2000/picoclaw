@@ -241,7 +241,7 @@ type Message struct {
 	ModelName        string         `json:"model_name,omitempty"`
 	CreatedAt        *time.Time     `json:"created_at,omitempty"`
 	Media            []string       `json:"media,omitempty"`
-	Attachments      []Attachment   `json:"attachments,omitempty"`
+	Attachments      []Attachment   `json:"attachments,omitzero"`
 	ReasoningContent string         `json:"reasoning_content,omitempty"`
 	SystemParts      []ContentBlock `json:"system_parts,omitempty"` // structured system blocks for cache-aware adapters
 	ToolCalls        []ToolCall     `json:"tool_calls,omitempty"`

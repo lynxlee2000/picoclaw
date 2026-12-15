@@ -3,9 +3,11 @@
 `pkg/media` manages the lifecycle of media files associated with a processing
 scope (an inbound message, a tool output, etc.).
 
-Files live on disk; the store only keeps an in-memory mapping from a
-`media://<uuid>` ref to the local path plus metadata. `Store` does **not** move
-or copy the file: the path must already exist.
+The Gateway uses `OpenFileMediaStore` to persist each `media://<uuid>` mapping
+under `$PICOCLAW_HOME/media/refs/`. Its modification time tracks idle expiry.
+On startup, missing or changed files lose their references. The in-memory
+constructors remain available for other callers. `Store` registers an existing
+file without moving or copying it.
 
 ## Cleanup policies
 
@@ -29,9 +31,9 @@ Channels register inbound media under a scope built by
 `channels.BuildMediaScope(channel, chatID, messageID)`, which is unique per
 message (a random id is used when the message id is empty).
 
-The agent releases the scope with `ReleaseAll(scope)` from its worker goroutine
-**after** the turn that consumes the media completes. Releasing earlier (for
-example in the dispatch loop) would delete the files before the LLM reads them.
+Use `ReleaseAll(scope)` for explicit cleanup. The Gateway keeps references
+across turns for follow-up questions and expires them after
+`tools.media_cleanup.max_age_minutes` idle minutes (30 by default).
 
 ## TTL cleanup
 
@@ -47,8 +49,8 @@ removed under the lock, then files are deleted without holding it. Shared paths
 are reference-counted so the file is removed only when the last owning ref is
 released or expires.
 
-## Temp directory
+## Media directories
 
-`TempDir()` returns `os.TempDir()/picoclaw_media`, the shared location where
-channels and tools are expected to place downloaded or generated media before
-registering it.
+`CreateGeneratedFile` puts generated images and speech in
+`$PICOCLAW_HOME/media/files/`. Channels can still stage downloads in
+`TempDir()` under the system temporary directory.

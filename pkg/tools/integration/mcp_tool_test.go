@@ -1382,7 +1382,7 @@ func TestMCPTool_Execute_PrunesStaleArtifacts(t *testing.T) {
 	if err := os.WriteFile(stale, []byte("stale"), 0o600); err != nil {
 		t.Fatalf("write stale: %v", err)
 	}
-	old := time.Now().Add(-48 * time.Hour)
+	old := time.Now().Add(-toolshared.DefaultArtifactMaxAge - time.Hour)
 	if err := os.Chtimes(stale, old, old); err != nil {
 		t.Fatalf("chtimes stale: %v", err)
 	}

@@ -7,6 +7,7 @@ import (
 	"hash/fnv"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -34,6 +35,7 @@ type MCPTool struct {
 	manager            MCPManager
 	serverName         string
 	tool               *mcp.Tool
+	mediaStoreMu       sync.RWMutex
 	mediaStore         media.MediaStore
 	workspace          string
 	maxInlineTextRunes int
@@ -61,7 +63,16 @@ func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool 
 }
 
 func (t *MCPTool) SetMediaStore(store media.MediaStore) {
+	t.mediaStoreMu.Lock()
 	t.mediaStore = store
+	t.mediaStoreMu.Unlock()
+}
+
+func (t *MCPTool) getMediaStore() media.MediaStore {
+	t.mediaStoreMu.RLock()
+	store := t.mediaStore
+	t.mediaStoreMu.RUnlock()
+	return store
 }
 
 func (t *MCPTool) SetWorkspace(workspace string) {
@@ -525,7 +536,8 @@ func (t *MCPTool) storeBinaryContent(
 			mimeType,
 		)
 	}
-	if t.mediaStore == nil {
+	store := t.getMediaStore()
+	if store == nil {
 		return "", fmt.Sprintf(
 			"[MCP returned %s content (%s); omitted from model context because media delivery is unavailable.]",
 			kind,
@@ -546,7 +558,7 @@ func (t *MCPTool) storeBinaryContent(
 	sanitizedServer := toolshared.SanitizeIdentifierComponent(t.serverName)
 	sanitizedTool := toolshared.SanitizeIdentifierComponent(t.tool.Name)
 	ref, err := toolshared.StoreTempMedia(toolshared.StoreTempMediaInput{
-		Store:      t.mediaStore,
+		Store:      store,
 		Data:       data,
 		MIMEType:   mimeType,
 		TempPrefix: "mcp-",

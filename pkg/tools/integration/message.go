@@ -139,7 +139,16 @@ func (t *MessageTool) ConfigureLocalMedia(
 }
 
 func (t *MessageTool) SetMediaStore(store media.MediaStore) {
+	t.mu.Lock()
 	t.mediaStore = store
+	t.mu.Unlock()
+}
+
+func (t *MessageTool) getMediaStore() media.MediaStore {
+	t.mu.Lock()
+	store := t.mediaStore
+	t.mu.Unlock()
+	return store
 }
 
 // ResetSentInRound resets the per-round send tracker for the given session key.
@@ -283,7 +292,8 @@ func (t *MessageTool) buildMediaParts(
 	if !t.localMediaEnabled {
 		return nil, fmt.Errorf("message media attachments are disabled")
 	}
-	if t.mediaStore == nil {
+	store := t.getMediaStore()
+	if store == nil {
 		return nil, fmt.Errorf("media store not configured")
 	}
 	if strings.TrimSpace(t.workspace) == "" {
@@ -314,7 +324,7 @@ func (t *MessageTool) buildMediaParts(
 		}
 		contentType := detectMessageMediaType(resolved)
 		partType := normalizeMessageMediaType(item.Type, filename, contentType)
-		ref, err := t.mediaStore.Store(resolved, media.MediaMeta{
+		ref, err := store.Store(resolved, media.MediaMeta{
 			Filename:      filename,
 			ContentType:   contentType,
 			Source:        "tool:message",

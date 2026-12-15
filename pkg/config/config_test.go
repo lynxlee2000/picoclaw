@@ -299,12 +299,14 @@ func TestDefaultConfig_MCPMaxInlineTextChars(t *testing.T) {
 
 func TestDefaultConfig_ArtifactRetention(t *testing.T) {
 	cfg := DefaultConfig()
+	if !cfg.Tools.MediaCleanup.Enabled || cfg.Tools.MediaCleanup.MaxAge != 30 {
+		t.Fatalf("default media retention = %+v, want 30 minutes", cfg.Tools.MediaCleanup)
+	}
 	if got := cfg.Tools.GetArtifactMaxFiles(); got != DefaultArtifactMaxFiles {
 		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxFiles() = %d, want %d", got, DefaultArtifactMaxFiles)
 	}
 	if got := cfg.Tools.GetArtifactMaxAge(); got != DefaultArtifactMaxAgeHours*time.Hour {
-		t.Fatalf("DefaultConfig().Tools.GetArtifactMaxAge() = %s, want %s",
-			got, DefaultArtifactMaxAgeHours*time.Hour)
+		t.Fatalf("default artifact retention = %s, want %s", got, DefaultArtifactMaxAgeHours*time.Hour)
 	}
 }
 

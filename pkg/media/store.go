@@ -1,14 +1,24 @@
 package media
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+)
+
+var (
+	// ErrMediaNotFound is returned when a media:// reference is not registered.
+	ErrMediaNotFound = errors.New("media store: unknown ref")
+	// ErrMediaChanged is returned when the underlying file for a registered
+	// reference is missing, no longer a regular file, or has been modified/replaced.
+	ErrMediaChanged = errors.New("media store: file changed or unavailable")
 )
 
 // CleanupPolicy controls how the MediaStore treats the underlying file when
@@ -26,10 +36,10 @@ const (
 
 // MediaMeta holds metadata about a stored media file.
 type MediaMeta struct {
-	Filename      string
-	ContentType   string
-	Source        string        // "telegram", "discord", "tool:image-gen", etc.
-	CleanupPolicy CleanupPolicy // defaults to CleanupPolicyDeleteOnCleanup
+	Filename      string        `json:"Filename"`
+	ContentType   string        `json:"ContentType"`
+	Source        string        `json:"Source"`        // "telegram", "discord", "tool:image-gen", etc.
+	CleanupPolicy CleanupPolicy `json:"CleanupPolicy"` // defaults to CleanupPolicyDeleteOnCleanup
 }
 
 // MediaStore manages the lifecycle of media files associated with processing scopes.
@@ -51,14 +61,25 @@ type MediaStore interface {
 	ReleaseAll(scope string) error
 }
 
-// mediaEntry holds the path and metadata for a stored media file.
+// MediaOpener is an optional interface implemented by MediaStore backends that
+// open registered files directly using root confinement and live file-identity
+// verification (regular file, inode, size, and mtime) to prevent TOCTOU swaps.
+type MediaOpener interface {
+	Open(ref string) (*os.File, os.FileInfo, MediaMeta, error)
+}
+
+// mediaEntry holds the path, metadata, and authorized file identity for a stored media file.
 type mediaEntry struct {
 	path     string
 	meta     MediaMeta
 	storedAt time.Time
-	// lastAccess is refreshed on every Resolve so TTL cleanup is idle-based and
+	// lastAccess is refreshed on every Resolve/Open so TTL cleanup is idle-based and
 	// cannot delete a file that is still being read.
 	lastAccess time.Time
+	// File identity captured at Store/restore time so later reads reject replacements.
+	info    os.FileInfo
+	size    int64
+	modTime time.Time
 }
 
 type pathRefState struct {
@@ -73,9 +94,9 @@ type MediaCleanerConfig struct {
 	Interval time.Duration
 }
 
-// FileMediaStore is a pure in-memory implementation of MediaStore.
-// Files are expected to already exist on disk (e.g. in /tmp/picoclaw_media/).
+// FileMediaStore indexes existing files. OpenFileMediaStore also persists the index.
 type FileMediaStore struct {
+	dir         string
 	mu          sync.RWMutex
 	refs        map[string]mediaEntry
 	scopeToRefs map[string]map[string]struct{}
@@ -104,22 +125,24 @@ func NewFileMediaStore() *FileMediaStore {
 
 // NewFileMediaStoreWithCleanup creates a FileMediaStore with TTL-based background cleanup.
 func NewFileMediaStoreWithCleanup(cfg MediaCleanerConfig) *FileMediaStore {
-	return &FileMediaStore{
-		refs:        make(map[string]mediaEntry),
-		scopeToRefs: make(map[string]map[string]struct{}),
-		refToScope:  make(map[string]string),
-		refToPath:   make(map[string]string),
-		pathStates:  make(map[string]pathRefState),
-		cleanerCfg:  cfg,
-		stop:        make(chan struct{}),
-		nowFunc:     time.Now,
-	}
+	s := NewFileMediaStore()
+	s.cleanerCfg = cfg
+	s.stop = make(chan struct{})
+	return s
 }
 
-// Store registers a local file under the given scope. The file must exist.
+// Store registers a local file under the given scope. The file must exist and
+// be a regular file (not a directory, device, or symlink).
 func (s *FileMediaStore) Store(localPath string, meta MediaMeta, scope string) (string, error) {
-	if _, err := os.Stat(localPath); err != nil {
+	if absPath, absErr := filepath.Abs(localPath); absErr == nil {
+		localPath = filepath.Clean(absPath)
+	}
+	info, err := os.Lstat(localPath)
+	if err != nil {
 		return "", fmt.Errorf("media store: %s: %w", localPath, err)
+	}
+	if !info.Mode().IsRegular() {
+		return "", fmt.Errorf("media store: %s: must be a regular file", localPath)
 	}
 
 	ref := "media://" + uuid.New().String()
@@ -129,11 +152,36 @@ func (s *FileMediaStore) Store(localPath string, meta MediaMeta, scope string) (
 	}
 	meta.CleanupPolicy = normalized
 
+	if s.dir != "" {
+		if err := s.saveRef(ref, localPath, meta, scope, info); err != nil {
+			return "", fmt.Errorf("persist media reference: %w", err)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.register(ref, localPath, meta, scope, info, s.nowFunc())
+	return ref, nil
+}
 
-	now := s.nowFunc()
-	s.refs[ref] = mediaEntry{path: localPath, meta: meta, storedAt: now, lastAccess: now}
+func (s *FileMediaStore) register(
+	ref, localPath string,
+	meta MediaMeta,
+	scope string,
+	info os.FileInfo,
+	now time.Time,
+) {
+	entry := mediaEntry{
+		path:       localPath,
+		meta:       meta,
+		storedAt:   now,
+		lastAccess: now,
+		info:       info,
+	}
+	if info != nil {
+		entry.size = info.Size()
+		entry.modTime = info.ModTime()
+	}
+	s.refs[ref] = entry
 	if s.scopeToRefs[scope] == nil {
 		s.scopeToRefs[scope] = make(map[string]struct{})
 	}
@@ -151,36 +199,87 @@ func (s *FileMediaStore) Store(localPath string, meta MediaMeta, scope string) (
 	}
 	pathState.refCount++
 	s.pathStates[localPath] = pathState
+}
 
-	return ref, nil
+func matchesMediaIdentity(entry mediaEntry, info os.FileInfo) bool {
+	if info == nil || !info.Mode().IsRegular() {
+		return false
+	}
+	if entry.info != nil && !os.SameFile(entry.info, info) {
+		return false
+	}
+	return info.Size() == entry.size && info.ModTime().Equal(entry.modTime)
+}
+
+func (s *FileMediaStore) touchAccess(ref string) {
+	s.mu.Lock()
+	entry, ok := s.refs[ref]
+	if !ok {
+		s.mu.Unlock()
+		return
+	}
+	now := s.nowFunc()
+	entry.lastAccess = now
+	s.refs[ref] = entry
+	dir := s.dir
+	s.mu.Unlock()
+
+	if dir != "" {
+		if err := os.Chtimes(s.refPath(ref), now, now); err != nil && !os.IsNotExist(err) {
+			logger.WarnCF("media", "failed to refresh media reference", map[string]any{"error": err.Error()})
+		}
+	}
 }
 
 // Resolve returns the local path for the given ref.
 func (s *FileMediaStore) Resolve(ref string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
-	entry, ok := s.refs[ref]
-	if !ok {
-		return "", fmt.Errorf("media store: unknown ref: %s", ref)
-	}
-	entry.lastAccess = s.nowFunc()
-	s.refs[ref] = entry
-	return entry.path, nil
+	path, _, err := s.ResolveWithMeta(ref)
+	return path, err
 }
 
-// ResolveWithMeta returns the local path and metadata for the given ref.
+// ResolveWithMeta returns the local path and metadata for the given ref after
+// verifying that the registered file has not been replaced or modified.
 func (s *FileMediaStore) ResolveWithMeta(ref string) (string, MediaMeta, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	s.mu.RLock()
 	entry, ok := s.refs[ref]
+	s.mu.RUnlock()
 	if !ok {
-		return "", MediaMeta{}, fmt.Errorf("media store: unknown ref: %s", ref)
+		return "", MediaMeta{}, fmt.Errorf("%w: %s", ErrMediaNotFound, ref)
 	}
-	entry.lastAccess = s.nowFunc()
-	s.refs[ref] = entry
+
+	info, err := os.Lstat(entry.path)
+	if err != nil || !matchesMediaIdentity(entry, info) {
+		return "", MediaMeta{}, fmt.Errorf("%w: %s", ErrMediaChanged, ref)
+	}
+
+	s.touchAccess(ref)
 	return entry.path, entry.meta, nil
+}
+
+// Open opens the file registered for ref using root confinement and verifies
+// the opened descriptor's identity (regular file, inode, size, mtime) against
+// what was authorized when the reference was stored.
+func (s *FileMediaStore) Open(ref string) (*os.File, os.FileInfo, MediaMeta, error) {
+	s.mu.RLock()
+	entry, ok := s.refs[ref]
+	s.mu.RUnlock()
+	if !ok {
+		return nil, nil, MediaMeta{}, fmt.Errorf("%w: %s", ErrMediaNotFound, ref)
+	}
+
+	file, err := os.OpenInRoot(filepath.Dir(entry.path), filepath.Base(entry.path))
+	if err != nil {
+		return nil, nil, MediaMeta{}, fmt.Errorf("%w: %s: %v", ErrMediaChanged, ref, err)
+	}
+
+	info, err := file.Stat()
+	if err != nil || !matchesMediaIdentity(entry, info) {
+		_ = file.Close()
+		return nil, nil, MediaMeta{}, fmt.Errorf("%w: %s", ErrMediaChanged, ref)
+	}
+
+	s.touchAccess(ref)
+	return file, info, entry.meta, nil
 }
 
 // ReleaseAll removes all files under the given scope and cleans up mappings.
@@ -199,6 +298,9 @@ func (s *FileMediaStore) ReleaseAll(scope string) error {
 	}
 
 	for ref := range refs {
+		if s.dir != "" {
+			paths = append(paths, s.refPath(ref))
+		}
 		fallbackPath := ""
 		if entry, exists := s.refs[ref]; exists {
 			fallbackPath = entry.path
@@ -263,6 +365,11 @@ func (s *FileMediaStore) CleanExpired() int {
 
 	// Phase 2: delete files without holding the lock
 	for _, e := range expired {
+		if s.dir != "" {
+			if err := os.Remove(s.refPath(e.ref)); err != nil && !os.IsNotExist(err) {
+				logger.WarnCF("media", "failed to remove expired reference", map[string]any{"error": err.Error()})
+			}
+		}
 		if e.deletePath == "" {
 			continue
 		}

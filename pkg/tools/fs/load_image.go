@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/h2non/filetype"
@@ -33,11 +34,12 @@ const (
 //   - SendFileTool  → MediaResult + WithResponseHandled() → sends file to user, ends turn
 //   - LoadImageTool → plain ToolResult with media:// in ForLLM  → LLM sees the image next turn
 type LoadImageTool struct {
-	workspace   string
-	restrict    bool
-	maxFileSize int
-	mediaStore  media.MediaStore
-	allowPaths  []*regexp.Regexp
+	workspace    string
+	restrict     bool
+	maxFileSize  int
+	mediaStoreMu sync.RWMutex
+	mediaStore   media.MediaStore
+	allowPaths   []*regexp.Regexp
 
 	defaultChannel string
 	defaultChatID  string
@@ -97,7 +99,16 @@ func (t *LoadImageTool) SetContext(channel, chatID string) {
 }
 
 func (t *LoadImageTool) SetMediaStore(store media.MediaStore) {
+	t.mediaStoreMu.Lock()
 	t.mediaStore = store
+	t.mediaStoreMu.Unlock()
+}
+
+func (t *LoadImageTool) getMediaStore() media.MediaStore {
+	t.mediaStoreMu.RLock()
+	store := t.mediaStore
+	t.mediaStoreMu.RUnlock()
+	return store
 }
 
 func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
@@ -111,7 +122,8 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 		return errResult
 	}
 
-	if t.mediaStore == nil {
+	store := t.getMediaStore()
+	if store == nil {
 		return ErrorResult("media store not configured")
 	}
 
@@ -121,7 +133,7 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 	)
 	if isRemoteURL(path) {
 		var err error
-		if resolved, mediaType, err = t.fetchImage(ctx, strings.TrimSpace(path)); err != nil {
+		if resolved, mediaType, err = t.fetchImage(ctx, store, strings.TrimSpace(path)); err != nil {
 			return ErrorResult(fmt.Sprintf("failed to load image from URL: %v", err))
 		}
 		// The file is ours (not the user's), so let the store delete it.
@@ -147,7 +159,7 @@ func (t *LoadImageTool) Execute(ctx context.Context, args map[string]any) *ToolR
 
 	scope := fmt.Sprintf("tool:load_image:%s:%s", channel, chatID)
 
-	ref, err := t.mediaStore.Store(resolved, media.MediaMeta{
+	ref, err := store.Store(resolved, media.MediaMeta{
 		Filename:      filename,
 		ContentType:   mediaType,
 		Source:        "tool:load_image",
@@ -187,7 +199,7 @@ func isRemoteURL(s string) bool {
 // private/link-local/CGNAT targets (DNS-rebinding safe); redirects are capped
 // and each hop is re-checked. The file is created only after a 200 whose first
 // bytes sniff as an image, and is removed again if the size cap is exceeded.
-func (t *LoadImageTool) fetchImage(ctx context.Context, rawURL string) (path, mediaType string, err error) {
+func (t *LoadImageTool) fetchImage(ctx context.Context, store media.MediaStore, rawURL string) (path, mediaType string, err error) {
 	if err = utils.ValidateSafeHTTPURL(rawURL, nil, t.allowPrivateHosts); err != nil {
 		return "", "", err
 	}
@@ -232,11 +244,7 @@ func (t *LoadImageTool) fetchImage(ctx context.Context, rawURL string) (path, me
 		return "", "", fmt.Errorf("response is not a supported image")
 	}
 
-	dir := media.TempDir()
-	if err = os.MkdirAll(dir, 0o700); err != nil {
-		return "", "", err
-	}
-	f, err := os.CreateTemp(dir, "load_image-*."+kind.Extension) // 0600
+	f, err := media.CreateGeneratedFile(store, "load_image-*."+kind.Extension)
 	if err != nil {
 		return "", "", err
 	}

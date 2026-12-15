@@ -6,6 +6,7 @@ import (
 	"mime"
 	"path/filepath"
 	"regexp"
+	"sync"
 
 	"github.com/h2non/filetype"
 
@@ -16,11 +17,12 @@ import (
 // SendFileTool allows the LLM to send a local file (image, document, etc.)
 // to the user on the current chat channel via the MediaStore pipeline.
 type SendFileTool struct {
-	workspace   string
-	restrict    bool
-	maxFileSize int
-	mediaStore  media.MediaStore
-	allowPaths  []*regexp.Regexp
+	workspace    string
+	restrict     bool
+	maxFileSize  int
+	mediaStoreMu sync.RWMutex
+	mediaStore   media.MediaStore
+	allowPaths   []*regexp.Regexp
 
 	defaultChannel string
 	defaultChatID  string
@@ -77,7 +79,16 @@ func (t *SendFileTool) SetContext(channel, chatID string) {
 }
 
 func (t *SendFileTool) SetMediaStore(store media.MediaStore) {
+	t.mediaStoreMu.Lock()
 	t.mediaStore = store
+	t.mediaStoreMu.Unlock()
+}
+
+func (t *SendFileTool) getMediaStore() media.MediaStore {
+	t.mediaStoreMu.RLock()
+	store := t.mediaStore
+	t.mediaStoreMu.RUnlock()
+	return store
 }
 
 func (t *SendFileTool) Execute(ctx context.Context, args map[string]any) *ToolResult {
@@ -91,7 +102,8 @@ func (t *SendFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 		return errResult
 	}
 
-	if t.mediaStore == nil {
+	store := t.getMediaStore()
+	if store == nil {
 		return ErrorResult("media store not configured")
 	}
 
@@ -108,7 +120,7 @@ func (t *SendFileTool) Execute(ctx context.Context, args map[string]any) *ToolRe
 	mediaType := detectMediaType(resolved)
 	scope := fmt.Sprintf("tool:send_file:%s:%s", channel, chatID)
 
-	ref, err := storeMediaRef(t.mediaStore, resolved, filename, mediaType, "tool:send_file", scope)
+	ref, err := storeMediaRef(store, resolved, filename, mediaType, "tool:send_file", scope)
 	if err != nil {
 		return ErrorResult(fmt.Sprintf("failed to register media: %v", err))
 	}

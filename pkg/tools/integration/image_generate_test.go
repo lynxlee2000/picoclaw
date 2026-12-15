@@ -233,7 +233,7 @@ func isolateTempDir(t *testing.T) string {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("TMP", dir)
 	t.Setenv("TEMP", dir)
-	return dir
+	return media.TempDir()
 }
 
 func generatedFiles(t *testing.T, dir string) []string {
@@ -301,6 +301,33 @@ func TestImageGenerateStoresFileWithDetectedExtension(t *testing.T) {
 	}
 	if files := generatedFiles(t, tmp); len(files) != 1 || files[0] != path {
 		t.Fatalf("temp files = %v, want only %q (no leftover before the rename)", files, path)
+	}
+}
+
+func TestImageGenerateSurvivesGatewayRestart(t *testing.T) {
+	tmp := isolateTempDir(t)
+	image := []byte("\x89PNG\r\n\x1a\npayload")
+	tool, _ := newProxiedImageTool(t, "openai/gpt-image-1", config.DefaultMaxMediaSize, imageResponse(image))
+	dir := t.TempDir()
+	store, err := media.OpenFileMediaStore(dir, media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool.SetMediaStore(store)
+	result := tool.Execute(toolshared.WithToolContext(t.Context(), "pico", "chat"), map[string]any{"prompt": "cat"})
+	if result.IsError || len(result.Media) != 1 {
+		t.Fatalf("generate image: %s", result.ForLLM)
+	}
+	reopened, err := media.OpenFileMediaStore(dir, media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path, meta, err := reopened.ResolveWithMeta(result.Media[0])
+	if err != nil || filepath.Dir(path) != filepath.Join(dir, "files") || meta.ContentType != "image/png" {
+		t.Fatalf("reopened image = %q, %+v, %v", path, meta, err)
+	}
+	if data, err := os.ReadFile(path); err != nil || !bytes.Equal(data, image) || len(generatedFiles(t, tmp)) != 0 {
+		t.Fatalf("stored image = %q, %v", data, err)
 	}
 }
 

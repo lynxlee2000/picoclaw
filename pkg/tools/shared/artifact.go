@@ -12,6 +12,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
@@ -21,11 +22,11 @@ import (
 const (
 	// DefaultArtifactMaxAge is the default maximum age of an artifact file
 	// before it is pruned. SetArtifactRetention overrides it.
-	DefaultArtifactMaxAge = 24 * time.Hour
+	DefaultArtifactMaxAge = config.DefaultArtifactMaxAgeHours * time.Hour
 	// DefaultArtifactMaxFiles is the default maximum number of files kept per
 	// artifact directory once age-based pruning has run. SetArtifactRetention
 	// overrides it.
-	DefaultArtifactMaxFiles = 128
+	DefaultArtifactMaxFiles = config.DefaultArtifactMaxFiles
 )
 
 const (
