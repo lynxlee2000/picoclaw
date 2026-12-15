@@ -5,7 +5,7 @@ import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { patchAppConfig, resetAppConfig } from "@/api/channels"
+import { getAppConfig, patchAppConfig, resetAppConfig } from "@/api/channels"
 import { launcherFetch } from "@/api/http"
 import { postLauncherDashboardSetup } from "@/api/launcher-auth"
 import { getModels } from "@/api/models"
@@ -33,11 +33,9 @@ import {
   EMPTY_LAUNCHER_FORM,
   type LauncherForm,
   type TurnProfileForm,
+  buildConfigPatch,
   buildFormFromConfig,
-  parseCIDRText,
-  parseFloatField,
-  parseIntField,
-  parseMultilineList,
+  buildLauncherConfigPatch,
 } from "@/components/config/form-model"
 import { PageHeader } from "@/components/page-header"
 import {
@@ -55,33 +53,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { refreshGatewayState } from "@/store/gateway"
-
-function buildTurnProfilePatch(
-  profile: TurnProfileForm,
-): Record<string, unknown> {
-  const result: Record<string, unknown> = {
-    enabled: profile.enabled,
-    history: { mode: profile.historyMode },
-    system_prompt: { mode: profile.systemPromptMode },
-    skills: { mode: profile.skillsMode },
-    tools: { mode: profile.toolsMode },
-  }
-
-  if (profile.skillsMode === "custom") {
-    result.skills = {
-      mode: "custom",
-      allow: parseMultilineList(profile.skillsAllowText),
-    }
-  }
-  if (profile.toolsMode === "custom") {
-    result.tools = {
-      mode: "custom",
-      allow: parseMultilineList(profile.toolsAllowText),
-    }
-  }
-
-  return result
-}
 
 export function ConfigPage() {
   const { t } = useTranslation()
@@ -177,14 +148,24 @@ export function ConfigPage() {
   }, [autoStartStatus])
 
   const primaryModelName = (modelsData?.default_model ?? "").trim()
-  const auxiliaryModelNames = Array.from(
+  const allModelNames = Array.from(
     new Set(
       (modelsData?.models ?? [])
         .filter((model) => !model.is_virtual)
         .map((model) => model.model_name.trim())
-        .filter((name) => name !== "" && name !== primaryModelName),
+        .filter((name) => name !== ""),
     ),
   ).sort((a, b) => a.localeCompare(b))
+  const auxiliaryModelNames = allModelNames.filter(
+    (name) => name !== primaryModelName,
+  )
+
+  useEffect(() => {
+    if (isLoading || typeof window === "undefined") return
+    const targetId = window.location.hash.replace(/^#/, "")
+    if (!targetId) return
+    document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" })
+  }, [isLoading])
 
   const configDirty = JSON.stringify(form) !== JSON.stringify(baseline)
   const launcherSettingsDirty =
@@ -240,7 +221,7 @@ export function ConfigPage() {
   const handleFactoryReset = async () => {
     try {
       await resetAppConfig()
-      const fresh = await launcherFetch("/api/config").then((r) => r.json())
+      const fresh = await getAppConfig()
       const parsed = buildFormFromConfig(fresh)
       setForm(parsed)
       setBaseline(parsed)
@@ -259,8 +240,12 @@ export function ConfigPage() {
   }
 
   const handleSave = async () => {
+    let configPatched = false
+    let refreshedGateway = false
     try {
       setSaving(true)
+
+      // Validate all dirty sections up front before mutating any config.
       const password = launcherForm.dashboardPassword.trim()
       const confirm = launcherForm.dashboardPasswordConfirm.trim()
       if (launcherPasswordDirty) {
@@ -275,163 +260,28 @@ export function ConfigPage() {
         }
       }
 
-      if (configDirty) {
-        const workspace = form.workspace.trim()
-        const dmScope = form.dmScope.trim()
+      const launcherSettingsPatch = launcherSettingsDirty
+        ? buildLauncherConfigPatch(launcherForm)
+        : null
 
-        if (!workspace) {
-          throw new Error("Workspace path is required.")
-        }
-        if (!dmScope) {
-          throw new Error("Session scope is required.")
-        }
+      if (autoStartDirty && !autoStartSupported) {
+        throw new Error(t("pages.config.autostart_unsupported"))
+      }
 
-        const maxTokens = parseIntField(form.maxTokens, "Max tokens", {
-          min: 1,
-        })
-        const contextWindow = form.contextWindow.trim()
-          ? parseIntField(form.contextWindow, "Context window", { min: 1 })
-          : undefined
-        const maxToolIterations = parseIntField(
-          form.maxToolIterations,
-          "Max tool iterations",
-          { min: 1 },
-        )
-        const toolFeedbackMaxArgsLength = parseIntField(
-          form.toolFeedbackMaxArgsLength,
-          "Tool feedback max args length",
-          { min: 0 },
-        )
-        const summarizeMessageThreshold = parseIntField(
-          form.summarizeMessageThreshold,
-          "Summarize message threshold",
-          { min: 1 },
-        )
-        const summarizeTokenPercent = parseIntField(
-          form.summarizeTokenPercent,
-          "Summarize token percent",
-          { min: 1, max: 100 },
-        )
-        const turnProfile = buildTurnProfilePatch(form.turnProfile)
-        const heartbeatInterval = parseIntField(
-          form.heartbeatInterval,
-          "Heartbeat interval",
-          { min: 1 },
-        )
-        const cronExecTimeoutMinutes = parseIntField(
-          form.cronExecTimeoutMinutes,
-          "Cron exec timeout",
-          { min: 0 },
-        )
-        const evolutionMinTaskCount = parseIntField(
-          form.evolutionMinTaskCount,
-          "Evolution minimum task count",
-          { min: 1 },
-        )
-        const evolutionMinSuccessRatio = parseFloatField(
-          form.evolutionMinSuccessRatio,
-          "Evolution minimum success ratio",
-          { min: 0.01, max: 1 },
-        )
-        const execConfigPatch: Record<string, unknown> = {
-          enabled: form.execEnabled,
-        }
+      const configPatch = configDirty ? buildConfigPatch(form) : null
 
-        if (form.execEnabled) {
-          execConfigPatch.allow_remote = form.allowRemote
-          execConfigPatch.enable_deny_patterns = form.enableDenyPatterns
-          execConfigPatch.custom_allow_patterns = parseMultilineList(
-            form.customAllowPatternsText,
-          )
-          execConfigPatch.custom_deny_patterns = parseMultilineList(
-            form.customDenyPatternsText,
-          )
-          execConfigPatch.timeout_seconds = parseIntField(
-            form.execTimeoutSeconds,
-            "Exec timeout",
-            { min: 0 },
-          )
-        }
-
-        await patchAppConfig({
-          agents: {
-            defaults: {
-              workspace,
-              restrict_to_workspace: form.restrictToWorkspace,
-              split_on_marker: form.splitOnMarker,
-              tool_feedback: {
-                enabled: form.toolFeedbackEnabled,
-                max_args_length: toolFeedbackMaxArgsLength,
-                separate_messages: form.toolFeedbackSeparateMessages,
-              },
-              max_tokens: maxTokens,
-              context_window: contextWindow,
-              auxiliary: {
-                compaction: form.auxiliaryCompaction.trim(),
-                vision: form.auxiliaryVision.trim(),
-              },
-              max_tool_iterations: maxToolIterations,
-              summarize_message_threshold: summarizeMessageThreshold,
-              summarize_token_percent: summarizeTokenPercent,
-              turn_profile: turnProfile,
-            },
-          },
-          session: {
-            dm_scope: dmScope,
-          },
-          evolution: {
-            enabled: form.evolutionEnabled,
-            mode: form.evolutionMode,
-            state_dir:
-              form.evolutionStateDir.trim() === ""
-                ? null
-                : form.evolutionStateDir.trim(),
-            min_task_count: evolutionMinTaskCount,
-            min_success_ratio: evolutionMinSuccessRatio,
-            cold_path_trigger: form.evolutionColdPathTrigger,
-            cold_path_times: parseMultilineList(
-              form.evolutionColdPathTimesText,
-            ),
-          },
-          tools: {
-            cron: {
-              allow_command: form.allowCommand,
-              exec_timeout_minutes: cronExecTimeoutMinutes,
-            },
-            exec: execConfigPatch,
-          },
-          heartbeat: {
-            enabled: form.heartbeatEnabled,
-            interval: heartbeatInterval,
-          },
-          devices: {
-            enabled: form.devicesEnabled,
-            monitor_usb: form.monitorUSB,
-          },
-        })
-
+      if (configPatch) {
+        await patchAppConfig(configPatch)
+        configPatched = true
         setBaseline(form)
         queryClient.invalidateQueries({ queryKey: ["config"] })
       }
 
-      let savedLauncherForm: LauncherForm | null = null
-      if (launcherSettingsDirty) {
-        const port = parseIntField(launcherForm.port, "Service port", {
-          min: 1,
-          max: 65535,
-        })
-        const allowedCIDRs = parseCIDRText(launcherForm.allowedCIDRsText)
-        const trustedProxyCIDRs = parseCIDRText(
-          launcherForm.trustedProxyCIDRsText,
+      if (launcherSettingsPatch) {
+        const savedLauncherConfig = await updateLauncherConfig(
+          launcherSettingsPatch,
         )
-        const savedLauncherConfig = await updateLauncherConfig({
-          port,
-          public: launcherForm.publicAccess,
-          allowed_cidrs: allowedCIDRs,
-          allow_localhost_bypass: launcherForm.allowLocalhostBypass,
-          trusted_proxy_cidrs: trustedProxyCIDRs,
-        })
-        const parsedLauncher: LauncherForm = {
+        const parsedLauncherBaseline: LauncherForm = {
           port: String(savedLauncherConfig.port),
           publicAccess: savedLauncherConfig.public,
           allowedCIDRsText: (savedLauncherConfig.allowed_cidrs ?? []).join(
@@ -445,9 +295,12 @@ export function ConfigPage() {
           dashboardPassword: "",
           dashboardPasswordConfirm: "",
         }
-        savedLauncherForm = parsedLauncher
-        setLauncherForm(parsedLauncher)
-        setLauncherBaseline(parsedLauncher)
+        setLauncherBaseline(parsedLauncherBaseline)
+        setLauncherForm({
+          ...parsedLauncherBaseline,
+          dashboardPassword: launcherForm.dashboardPassword,
+          dashboardPasswordConfirm: launcherForm.dashboardPasswordConfirm,
+        })
         queryClient.setQueryData(
           ["system", "launcher-config"],
           savedLauncherConfig,
@@ -460,21 +313,14 @@ export function ConfigPage() {
           throw new Error(result.error)
         }
 
-        const clearedLauncherForm = savedLauncherForm ?? {
-          ...launcherForm,
+        setLauncherForm((prev) => ({
+          ...prev,
           dashboardPassword: "",
           dashboardPasswordConfirm: "",
-        }
-        setLauncherForm(clearedLauncherForm)
-        if (savedLauncherForm) {
-          setLauncherBaseline(savedLauncherForm)
-        }
+        }))
       }
 
       if (autoStartDirty) {
-        if (!autoStartSupported) {
-          throw new Error(t("pages.config.autostart_unsupported"))
-        }
         const status = await updateAutoStartEnabled(autoStartEnabled)
         setAutoStartEnabled(status.enabled)
         setAutoStartBaseline(status.enabled)
@@ -482,6 +328,7 @@ export function ConfigPage() {
       }
 
       const gateway = await refreshGatewayState({ force: true })
+      refreshedGateway = true
       showSaveSuccessOrRestartToast(
         t,
         t("pages.config.save_success"),
@@ -489,6 +336,9 @@ export function ConfigPage() {
         gateway?.restartRequired === true,
       )
     } catch (err) {
+      if (configPatched && !refreshedGateway) {
+        await refreshGatewayState({ force: true }).catch(() => {})
+      }
       toast.error(
         err instanceof Error ? err.message : t("pages.config.save_error"),
       )
@@ -597,6 +447,7 @@ export function ConfigPage() {
                   form={form}
                   onFieldChange={updateField}
                   modelNames={auxiliaryModelNames}
+                  allModelNames={allModelNames}
                   primaryModelName={primaryModelName}
                   modelsLoading={isModelsLoading}
                   modelsError={Boolean(modelsError)}

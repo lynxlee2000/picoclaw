@@ -19,8 +19,8 @@ export interface CoreConfigForm {
   contextWindow: string
   auxiliaryCompaction: string
   auxiliaryVision: string
+  imageGenerateModelName: string
   maxToolIterations: string
-  summarizeMessageThreshold: string
   summarizeTokenPercent: string
   turnProfile: TurnProfileForm
   dmScope: string
@@ -109,8 +109,8 @@ export const EMPTY_FORM: CoreConfigForm = {
   contextWindow: "",
   auxiliaryCompaction: "",
   auxiliaryVision: "",
+  imageGenerateModelName: "",
   maxToolIterations: "50",
-  summarizeMessageThreshold: "20",
   summarizeTokenPercent: "75",
   turnProfile: {
     enabled: false,
@@ -221,6 +221,7 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
   const tools = asRecord(root.tools)
   const cron = asRecord(tools.cron)
   const exec = asRecord(tools.exec)
+  const imageGenerate = asRecord(tools.image_generate)
   const toolFeedback = asRecord(defaults.tool_feedback)
   const auxiliary = asRecord(defaults.auxiliary)
 
@@ -281,19 +282,16 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
       EMPTY_FORM.cronExecTimeoutMinutes,
     ),
     maxTokens: asNumberString(defaults.max_tokens, EMPTY_FORM.maxTokens),
-    contextWindow: asNumberString(
-      defaults.context_window,
-      EMPTY_FORM.contextWindow,
-    ),
+    contextWindow:
+      defaults.context_window === 0 || defaults.context_window === "0"
+        ? EMPTY_FORM.contextWindow
+        : asNumberString(defaults.context_window, EMPTY_FORM.contextWindow),
     auxiliaryCompaction: asString(auxiliary.compaction),
     auxiliaryVision: asString(auxiliary.vision),
+    imageGenerateModelName: asString(imageGenerate.model_name),
     maxToolIterations: asNumberString(
       defaults.max_tool_iterations,
       EMPTY_FORM.maxToolIterations,
-    ),
-    summarizeMessageThreshold: asNumberString(
-      defaults.summarize_message_threshold,
-      EMPTY_FORM.summarizeMessageThreshold,
     ),
     summarizeTokenPercent: asNumberString(
       defaults.summarize_token_percent,
@@ -428,4 +426,181 @@ export function parseJSONObjectField(
     result[key] = value
   }
   return result
+}
+
+export function buildTurnProfilePatch(
+  profile: TurnProfileForm,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = {
+    enabled: profile.enabled,
+    history: { mode: profile.historyMode },
+    system_prompt: { mode: profile.systemPromptMode },
+    skills: { mode: profile.skillsMode },
+    tools: { mode: profile.toolsMode },
+  }
+
+  if (profile.skillsMode === "custom") {
+    result.skills = {
+      mode: "custom",
+      allow: parseMultilineList(profile.skillsAllowText),
+    }
+  }
+  if (profile.toolsMode === "custom") {
+    result.tools = {
+      mode: "custom",
+      allow: parseMultilineList(profile.toolsAllowText),
+    }
+  }
+
+  return result
+}
+
+export function buildConfigPatch(
+  form: CoreConfigForm,
+): Record<string, unknown> {
+  const workspace = form.workspace.trim()
+  const dmScope = form.dmScope.trim()
+
+  if (!workspace) {
+    throw new Error("Workspace path is required.")
+  }
+  if (!dmScope) {
+    throw new Error("Session scope is required.")
+  }
+
+  const maxTokens = parseIntField(form.maxTokens, "Max tokens", {
+    min: 1,
+  })
+  const contextWindow = form.contextWindow.trim()
+    ? parseIntField(form.contextWindow, "Context window", { min: 1 })
+    : null
+  const maxToolIterations = parseIntField(
+    form.maxToolIterations,
+    "Max tool iterations",
+    { min: 1 },
+  )
+  const toolFeedbackMaxArgsLength = parseIntField(
+    form.toolFeedbackMaxArgsLength,
+    "Tool feedback max args length",
+    { min: 0 },
+  )
+  const summarizeTokenPercent = parseIntField(
+    form.summarizeTokenPercent,
+    "Summarize token percent",
+    { min: 1, max: 100 },
+  )
+  const turnProfile = buildTurnProfilePatch(form.turnProfile)
+  const heartbeatInterval = parseIntField(
+    form.heartbeatInterval,
+    "Heartbeat interval",
+    { min: 1 },
+  )
+  const cronExecTimeoutMinutes = parseIntField(
+    form.cronExecTimeoutMinutes,
+    "Cron exec timeout",
+    { min: 0 },
+  )
+  const evolutionMinTaskCount = parseIntField(
+    form.evolutionMinTaskCount,
+    "Evolution minimum task count",
+    { min: 1 },
+  )
+  const evolutionMinSuccessRatio = parseFloatField(
+    form.evolutionMinSuccessRatio,
+    "Evolution minimum success ratio",
+    { min: 0.01, max: 1 },
+  )
+  const execConfigPatch: Record<string, unknown> = {
+    enabled: form.execEnabled,
+  }
+
+  if (form.execEnabled) {
+    execConfigPatch.allow_remote = form.allowRemote
+    execConfigPatch.enable_deny_patterns = form.enableDenyPatterns
+    execConfigPatch.custom_allow_patterns = parseMultilineList(
+      form.customAllowPatternsText,
+    )
+    execConfigPatch.custom_deny_patterns = parseMultilineList(
+      form.customDenyPatternsText,
+    )
+    execConfigPatch.timeout_seconds = parseIntField(
+      form.execTimeoutSeconds,
+      "Exec timeout",
+      { min: 0 },
+    )
+  }
+
+  return {
+    agents: {
+      defaults: {
+        workspace,
+        restrict_to_workspace: form.restrictToWorkspace,
+        split_on_marker: form.splitOnMarker,
+        tool_feedback: {
+          enabled: form.toolFeedbackEnabled,
+          max_args_length: toolFeedbackMaxArgsLength,
+          separate_messages: form.toolFeedbackSeparateMessages,
+        },
+        max_tokens: maxTokens,
+        context_window: contextWindow,
+        auxiliary: {
+          compaction: form.auxiliaryCompaction.trim(),
+          vision: form.auxiliaryVision.trim(),
+        },
+        max_tool_iterations: maxToolIterations,
+        summarize_token_percent: summarizeTokenPercent,
+        turn_profile: turnProfile,
+      },
+    },
+    session: {
+      dm_scope: dmScope,
+    },
+    evolution: {
+      enabled: form.evolutionEnabled,
+      mode: form.evolutionMode,
+      state_dir:
+        form.evolutionStateDir.trim() === ""
+          ? null
+          : form.evolutionStateDir.trim(),
+      min_task_count: evolutionMinTaskCount,
+      min_success_ratio: evolutionMinSuccessRatio,
+      cold_path_trigger: form.evolutionColdPathTrigger,
+      cold_path_times: parseMultilineList(form.evolutionColdPathTimesText),
+    },
+    tools: {
+      cron: {
+        allow_command: form.allowCommand,
+        exec_timeout_minutes: cronExecTimeoutMinutes,
+      },
+      exec: execConfigPatch,
+      image_generate: {
+        model_name: form.imageGenerateModelName.trim(),
+      },
+    },
+    heartbeat: {
+      enabled: form.heartbeatEnabled,
+      interval: heartbeatInterval,
+    },
+    devices: {
+      enabled: form.devicesEnabled,
+      monitor_usb: form.monitorUSB,
+    },
+  }
+}
+
+export function buildLauncherConfigPatch(launcherForm: LauncherForm) {
+  const port = parseIntField(launcherForm.port, "Service port", {
+    min: 1,
+    max: 65535,
+  })
+  const allowedCIDRs = parseCIDRText(launcherForm.allowedCIDRsText)
+  const trustedProxyCIDRs = parseCIDRText(launcherForm.trustedProxyCIDRsText)
+
+  return {
+    port,
+    public: launcherForm.publicAccess,
+    allowed_cidrs: allowedCIDRs,
+    allow_localhost_bypass: launcherForm.allowLocalhostBypass,
+    trusted_proxy_cidrs: trustedProxyCIDRs,
+  }
 }

@@ -575,7 +575,7 @@
       "toolSchemaTransform": "Transformace schématu nástroje",
       "toolSchemaTransformHint": "Volitelná transformace kompatibility pro JSON schémata nástrojů. Ponechte prázdné pro nativní chování. Podporované hodnoty: simple.",
       "streamingEnabled": "Streamované výstupy",
-      "streamingEnabledHint": "Povolit tomuto modelu streamované požadavky. Musí být rovněž povoleno streamování v nastavení kanálu.",
+      "streamingEnabledHint": "Výchozí nastavení pro požadavky bez volby streamování. Chat Pico ve výchozím stavu žádá o streamování. Kanál musí streamování povolit.",
       "extraBody": "Další pole těla požadavku",
       "extraBodyHint": "Dodatečná JSON pole pro vložení do těla požadavku, např. {\"reasoning_split\": true}.",
       "customHeaders": "Vlastní hlavičky",
@@ -1051,6 +1051,7 @@
           "requires_spawn": "Před spuštěním nástroje subagent povolte `tools.spawn` nebo `tools.spawn_status`."
         },
         "automatic": "Automatické",
+        "open_config_settings": "Otevřít nastavení modelu",
         "self_write": {
           "label": "Povolit změny modelu",
           "hint": "Umožní modelu přepnout tuto relaci na jiný nakonfigurovaný model.",
@@ -1358,6 +1359,10 @@
       "auxiliary_missing_warning": "Tento model není v model_list; tento slot bude ignorován.",
       "auxiliary_models_loading": "Načítání modelů...",
       "auxiliary_models_load_error": "Načtení modelů se nezdařilo. Výběr modelu není k dispozici.",
+      "image_generate_model": "Model pro generování obrázků",
+      "image_generate_model_hint": "Model z model_list používaný nástrojem image_generate (OpenAI, Gemini nebo OpenRouter).",
+      "image_generate_unset": "Nenastaveno",
+      "image_generate_missing_warning": "Tento model není v model_list.",
       "max_tool_iterations": "Maximum iterací nástrojů",
       "max_tool_iterations_hint": "Maximální počet smyček volání nástrojů v jednom úkolu.",
       "summarize_threshold": "Práh pro sumarizaci zpráv",

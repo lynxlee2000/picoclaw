@@ -1,7 +1,9 @@
 import { useState } from "react"
 import type { ReactNode } from "react"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 
+import { launcherFetch } from "@/api/http"
 import {
   type CoreConfigForm,
   DM_SCOPE_OPTIONS,
@@ -359,6 +361,7 @@ interface AuxiliaryModelFieldsProps {
   form: CoreConfigForm
   onFieldChange: UpdateCoreField
   modelNames: string[]
+  allModelNames: string[]
   primaryModelName: string
   modelsLoading: boolean
   modelsError: boolean
@@ -368,6 +371,7 @@ export function AuxiliaryModelFields({
   form,
   onFieldChange,
   modelNames,
+  allModelNames,
   primaryModelName,
   modelsLoading,
   modelsError,
@@ -375,8 +379,10 @@ export function AuxiliaryModelFields({
   const { t } = useTranslation()
   const disabled = modelsLoading
 
-  const slotOptions = (value: string) =>
-    value && !modelNames.includes(value) ? [value, ...modelNames] : modelNames
+  const slotOptions = (value: string, availableNames: string[] = modelNames) =>
+    value && !availableNames.includes(value)
+      ? [value, ...availableNames]
+      : availableNames
 
   const slotError = (value: string) => {
     if (!value.trim() || modelsLoading || modelsError) return undefined
@@ -389,6 +395,14 @@ export function AuxiliaryModelFields({
     return undefined
   }
 
+  const imageGenerateError = (value: string) => {
+    if (!value.trim() || modelsLoading || modelsError) return undefined
+    if (!allModelNames.includes(value)) {
+      return t("pages.config.image_generate_missing_warning")
+    }
+    return undefined
+  }
+
   const hintFor = (key: string) => {
     if (modelsError) return t("pages.config.auxiliary_models_load_error")
     if (modelsLoading) return t("pages.config.auxiliary_models_loading")
@@ -397,7 +411,7 @@ export function AuxiliaryModelFields({
 
   return (
     <>
-      <div className="space-y-1 py-4">
+      <div id="auxiliary-models" className="scroll-mt-4 space-y-1 py-4">
         <div className="text-sm font-medium">
           {t("pages.config.sections.auxiliary")}
         </div>
@@ -471,6 +485,43 @@ export function AuxiliaryModelFields({
                 {name}
               </SelectItem>
             ))}
+          </SelectContent>
+        </Select>
+      </Field>
+
+      <Field
+        label={t("pages.config.image_generate_model")}
+        hint={hintFor("pages.config.image_generate_model_hint")}
+        error={imageGenerateError(form.imageGenerateModelName)}
+        layout="setting-row"
+      >
+        <Select
+          value={form.imageGenerateModelName || AUXILIARY_INHERIT_VALUE}
+          onValueChange={(next) =>
+            onFieldChange(
+              "imageGenerateModelName",
+              next === AUXILIARY_INHERIT_VALUE ? "" : next,
+            )
+          }
+          disabled={disabled}
+        >
+          <SelectTrigger
+            className="h-9"
+            aria-label={t("pages.config.image_generate_model")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={AUXILIARY_INHERIT_VALUE}>
+              {t("pages.config.image_generate_unset")}
+            </SelectItem>
+            {slotOptions(form.imageGenerateModelName, allModelNames).map(
+              (name) => (
+                <SelectItem key={name} value={name}>
+                  {name}
+                </SelectItem>
+              ),
+            )}
           </SelectContent>
         </Select>
       </Field>
@@ -638,11 +689,13 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
     matchedWhitelist: string | null
     matchedBlacklist: string | null
   } | null>(null)
+  const [testError, setTestError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(false)
 
   const testPatterns = async () => {
     if (!testCommand.trim()) {
       setTestResult(null)
+      setTestError(null)
       return
     }
 
@@ -656,12 +709,12 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
       .filter((p) => p.length > 0)
 
     setIsLoading(true)
+    setTestError(null)
     try {
-      const res = await fetch("/api/config/test-command-patterns", {
+      const res = await launcherFetch("/api/config/test-command-patterns", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "X-Requested-With": "XMLHttpRequest",
         },
         body: JSON.stringify({
           allow_patterns: allowPatterns,
@@ -669,15 +722,48 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
           command: testCommand,
         }),
       })
-      const data = await res.json()
+      if (!res.ok) {
+        let message = `API error: ${res.status} ${res.statusText}`.trim()
+        try {
+          const text = await res.text()
+          if (text.trim()) {
+            try {
+              const body = JSON.parse(text) as { error?: string }
+              message =
+                typeof body.error === "string" && body.error.trim()
+                  ? body.error.trim()
+                  : text.trim()
+            } catch {
+              message = text.trim()
+            }
+          }
+        } catch {
+          // Keep HTTP status fallback when response text cannot be read.
+        }
+        throw new Error(message)
+      }
+      const data = (await res.json()) as {
+        allowed?: boolean
+        blocked?: boolean
+        matched_whitelist?: string | null
+        matched_blacklist?: string | null
+      }
       setTestResult({
-        allowed: data.allowed,
-        blocked: data.blocked,
+        allowed: Boolean(data.allowed),
+        blocked: Boolean(data.blocked),
         matchedWhitelist: data.matched_whitelist ?? null,
         matchedBlacklist: data.matched_blacklist ?? null,
       })
-    } catch {
+    } catch (err) {
       setTestResult(null)
+      const message =
+        err instanceof Error && err.message
+          ? err.message
+          : t("pages.config.pattern_detector_error", {
+              defaultValue: "Failed to test command patterns.",
+            })
+      setTestError(message)
+      toast.error(message)
     } finally {
       setIsLoading(false)
     }
@@ -769,6 +855,14 @@ export function ExecSection({ form, onFieldChange }: ExecSectionProps) {
                   {t("pages.config.pattern_detector_test_button")}
                 </Button>
               </div>
+              {testError && (
+                <div
+                  role="alert"
+                  className="bg-destructive/10 text-destructive rounded-md p-2 text-sm"
+                >
+                  {testError}
+                </div>
+              )}
               {testResult && (
                 <div
                   className={`rounded-md p-2 text-sm ${

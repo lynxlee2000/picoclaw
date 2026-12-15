@@ -1,4 +1,5 @@
 import { IconSearch, IconSettings } from "@tabler/icons-react"
+import { Link } from "@tanstack/react-router"
 import { useTranslation } from "react-i18next"
 
 import type { ToolSupportItem } from "@/api/tools"
@@ -177,6 +178,7 @@ function ToolCard({
   const isDisabled = tool.status === "disabled"
   const isBlocked = tool.status === "blocked"
   const isWebSearchTool = tool.name === "web_search"
+  const isImageGenerateTool = tool.name === "image_generate"
 
   return (
     <Card
@@ -210,6 +212,25 @@ function ToolCard({
                 )}
               >
                 <IconSettings className="size-4" />
+              </Button>
+            )}
+            {isImageGenerateTool && (
+              <Button
+                variant="ghost"
+                size="icon"
+                asChild
+                className="text-muted-foreground hover:text-foreground hover:bg-muted/60 size-8 rounded-lg"
+              >
+                <Link
+                  to="/config"
+                  hash="auxiliary-models"
+                  aria-label={t(
+                    "pages.agent.tools.open_config_settings",
+                    "Configure in Config",
+                  )}
+                >
+                  <IconSettings className="size-4" />
+                </Link>
               </Button>
             )}
             {tool.read_only ? (

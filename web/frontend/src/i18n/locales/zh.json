@@ -540,7 +540,7 @@
       "toolSchemaTransform": "工具 Schema 转换",
       "toolSchemaTransformHint": "可选的工具 JSON Schema 兼容性转换。留空表示保持原生行为。当前支持值：simple。",
       "streamingEnabled": "流式输出",
-      "streamingEnabledHint": "允许此模型条目尝试 Provider 流式请求；还需要当前频道的流式开关同时开启。",
+      "streamingEnabledHint": "请求未指定流式偏好时使用此设置。Pico 对话默认请求流式输出，仍需频道允许。",
       "extraBody": "Extra Body",
       "extraBodyHint": "要注入到请求体中的额外 JSON 字段，例如 {\"reasoning_split\": true}。",
       "customHeaders": "Custom Headers",
@@ -1017,6 +1017,7 @@
           "requires_spawn": "需要先启用 `tools.spawn` 或 `tools.spawn_status`，`subagent` 工具才能运行。"
         },
         "automatic": "自动",
+        "open_config_settings": "前往模型配置",
         "self_write": {
           "label": "允许更改模型",
           "hint": "允许模型将当前会话切换到其他已配置的模型。",
@@ -1293,6 +1294,10 @@
       "auxiliary_missing_warning": "该模型不在 model_list 中；此槽位将被忽略。",
       "auxiliary_models_loading": "正在加载模型...",
       "auxiliary_models_load_error": "加载模型失败，无法选择模型。",
+      "image_generate_model": "生图模型",
+      "image_generate_model_hint": "供 image_generate 工具使用的 model_list 模型（支持 OpenAI、Gemini 或 OpenRouter）。",
+      "image_generate_unset": "未配置",
+      "image_generate_missing_warning": "该模型不在 model_list 中。",
       "max_tool_iterations": "最大工具迭代次数",
       "max_tool_iterations_hint": "单个任务中允许的工具调用循环上限",
       "summarize_threshold": "触发摘要的消息阈值",
