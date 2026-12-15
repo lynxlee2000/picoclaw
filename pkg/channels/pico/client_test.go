@@ -88,6 +88,12 @@ func testServer(t *testing.T, token string) *httptest.Server {
 			}
 
 			if msg.Type == TypeMessageSend {
+				if msg.Payload[PayloadKeyStream] != false {
+					t.Errorf(
+						"Pico client bridge must request a complete reply, got stream=%v",
+						msg.Payload[PayloadKeyStream],
+					)
+				}
 				reply := newMessage(TypeMessageCreate, msg.Payload)
 				reply.SessionID = msg.SessionID
 				if err := conn.WriteJSON(reply); err != nil {
@@ -183,6 +189,17 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 		t.Fatalf("Start: %v", err)
 	}
 	defer ch.Stop(ctx)
+
+	// A presentation event would return as a plain user prompt if the bridge
+	// serialized its fallback into message.send.
+	_, err = ch.Send(ctx, bus.OutboundMessage{
+		ChatID:  "pico_client:sess-echo",
+		Content: "card fallback",
+		Context: bus.InboundContext{Raw: map[string]string{bus.MessageKindKey: MessageKindA2UI}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	// Send a message; the echo server replies with message.create
 	_, err = ch.Send(ctx, bus.OutboundMessage{
@@ -596,7 +613,7 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresThought(t *testing.T) {
 	}
 }
 
-func TestPicoClientChannel_HandleServerMessage_IgnoresToolCards(t *testing.T) {
+func TestPicoClientChannel_HandleServerMessage_IgnoresPresentationEvents(t *testing.T) {
 	mb := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
 	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
@@ -613,6 +630,10 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresToolCards(t *testing.T) {
 		MessageKindToolCalls,
 		MessageKindToolResult,
 		MessageKindToolFeedback,
+		MessageKindA2UI,
+		MessageKindApproval,
+		MessageKindApprovalNotice,
+		MessageKindModelFailover,
 	} {
 		ch.handleServerMessage(pc, PicoMessage{
 			Type: TypeMessageCreate,
@@ -625,7 +646,7 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresToolCards(t *testing.T) {
 
 	select {
 	case msg := <-mb.InboundChan():
-		t.Fatalf("expected no inbound publish for tool card payload, got %+v", msg)
+		t.Fatalf("expected no inbound publish for presentation event, got %+v", msg)
 	case <-time.After(150 * time.Millisecond):
 	}
 }

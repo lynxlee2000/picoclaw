@@ -5,10 +5,19 @@ import (
 	"time"
 )
 
+const (
+	receiptRetryWindow = 5 * time.Minute
+	// A queued interaction can span multiple model calls. Release a lost
+	// completion well after the normal transport retry window.
+	actionReceiptTimeout = time.Hour
+)
+
 type messageReceipt struct {
-	done     chan struct{}
-	accepted bool // Read only after done closes.
-	expires  time.Time
+	timeout       *time.Timer
+	done          chan struct{}
+	accepted      bool // Read only after done closes.
+	expires       time.Time
+	actionPending bool // Protected by messageIDs.mu, separate from transport acceptance.
 }
 
 type messageIDs struct {
@@ -17,7 +26,7 @@ type messageIDs struct {
 	sweep    time.Time
 }
 
-func (m *messageIDs) reserve(session, id string) (*messageReceipt, bool) {
+func (m *messageIDs) reserve(session, id string, action bool) (*messageReceipt, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.sessions == nil {
@@ -64,18 +73,72 @@ func (m *messageIDs) reserve(session, id string) (*messageReceipt, bool) {
 		}
 		delete(ids, oldestID)
 	}
-	entry := &messageReceipt{done: make(chan struct{})}
+	entry := &messageReceipt{done: make(chan struct{}), actionPending: action}
 	ids[id] = entry
 	return entry, false
 }
 
-func (m *messageIDs) finish(session, id string, entry *messageReceipt) {
+func (c *PicoChannel) finishReceipt(session, id string, entry *messageReceipt) {
+	m := &c.messageIDs
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if entry.accepted {
-		entry.expires = time.Now().Add(5 * time.Minute)
-	} else {
-		delete(m.sessions[session], id)
+	defer close(entry.done)
+	if m.sessions[session][id] != entry {
+		return
 	}
-	close(entry.done)
+	if !entry.accepted {
+		delete(m.sessions[session], id)
+	} else if entry.actionPending {
+		entry.timeout = time.AfterFunc(actionReceiptTimeout, func() {
+			c.finishAction(session, id, entry)
+		})
+	} else {
+		entry.expires = time.Now().Add(receiptRetryWindow)
+	}
+}
+
+// Discard timers when a Gateway replaces this channel. In-flight publishers
+// still close their own receipt channels, but cannot arm another timer.
+func (m *messageIDs) reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, session := range m.sessions {
+		for _, entry := range session {
+			if entry.timeout != nil {
+				entry.timeout.Stop()
+			}
+		}
+	}
+	m.sessions = nil
+	m.sweep = time.Time{}
+}
+
+// An acknowledged interaction can outlive the socket and the retry window.
+// A late timer must not complete a newer delivery that reused the same ID.
+func (m *messageIDs) completeAction(session, id string, expected *messageReceipt) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry := m.sessions[session][id]
+	if entry == nil || !entry.actionPending || (expected != nil && entry != expected) {
+		return false
+	}
+	entry.actionPending = false
+	if entry.timeout != nil {
+		entry.timeout.Stop()
+		entry.timeout = nil
+	}
+	entry.expires = time.Now().Add(receiptRetryWindow)
+	return true
+}
+
+func (m *messageIDs) pendingActions(session string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var ids []string
+	for id, entry := range m.sessions[session] {
+		if entry.actionPending {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }

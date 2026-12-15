@@ -2,6 +2,7 @@ package channels
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -15,9 +16,39 @@ import (
 type ChannelFactory func(channelName, channelType string, cfg *config.Config, bus *bus.MessageBus) (Channel, error)
 
 var (
-	factoriesMu sync.RWMutex
-	factories   = map[string]ChannelFactory{}
+	factoriesMu         sync.RWMutex
+	factories           = map[string]ChannelFactory{}
+	sessionCapabilities = map[string]SessionCapabilities{}
 )
+
+// SessionCapabilities describes a transport's durable chat contract. Unlike
+// per-connection permissions, this is also needed when reading an offline
+// session or emitting activity from an asynchronous hook.
+type SessionCapabilities struct {
+	StructuredActivity bool
+	Attachments        bool
+	PublicChatID       func(chatID string) string
+	ResumeKey          func(chatID string) string
+}
+
+// RegisterSessionCapabilities declares session behavior alongside a channel factory.
+func RegisterSessionCapabilities(channelType string, caps SessionCapabilities) {
+	factoriesMu.Lock()
+	defer factoriesMu.Unlock()
+	sessionCapabilities[strings.ToLower(strings.TrimSpace(channelType))] = caps
+}
+
+// SessionCapabilitiesFor resolves named channel instances to their type.
+// Unknown channels receive no structured or private activity.
+func SessionCapabilitiesFor(cfg *config.Config, name string) SessionCapabilities {
+	name = strings.TrimSpace(name)
+	if cfg != nil {
+		name = cfg.Channels.TypeOf(name)
+	}
+	factoriesMu.RLock()
+	defer factoriesMu.RUnlock()
+	return sessionCapabilities[strings.ToLower(name)]
+}
 
 // RegisterFactory registers a named channel factory. Called from subpackage init() functions.
 func RegisterFactory(name string, f ChannelFactory) {

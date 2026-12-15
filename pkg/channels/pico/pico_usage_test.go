@@ -147,3 +147,48 @@ func TestStreamerEmitsUsageOnFinalize(t *testing.T) {
 		t.Fatalf("usage turn counters = %+v, want requests=2 context_tokens=60", usage)
 	}
 }
+
+func TestStreamerFinalizeEmitsFinalAndUsageWhenContentUnchanged(t *testing.T) {
+	var sent []PicoMessage
+	ch := &PicoChannel{}
+	ch.broadcastFn = func(_ string, msg PicoMessage) error {
+		sent = append(sent, msg)
+		return nil
+	}
+	s := &picoStreamer{channel: ch, chatID: "c1", recordID: "msg-1"}
+	ctx := context.Background()
+	if err := s.Update(ctx, "same answer"); err != nil {
+		t.Fatalf("Update: %v", err)
+	}
+	s.SetTurnUsage(bus.TokenUsage{InputTokens: 12, OutputTokens: 8, TotalTokens: 20, Requests: 1})
+	if err := s.Finalize(ctx, "same answer"); err != nil {
+		t.Fatalf("Finalize: %v", err)
+	}
+	if len(sent) != 2 {
+		t.Fatalf("expected 2 messages (create + final update), got %d", len(sent))
+	}
+	if sent[1].Type != TypeMessageUpdate {
+		t.Fatalf("second frame type = %q, want %q", sent[1].Type, TypeMessageUpdate)
+	}
+	if sent[1].Payload[PayloadKeyFinal] != true {
+		t.Fatalf("expected final=true in finalize update, got %+v", sent[1].Payload)
+	}
+	if _, ok := sent[1].Payload[PayloadKeyUsage].(map[string]any); !ok {
+		t.Fatalf("expected usage in finalize update, got %+v", sent[1].Payload)
+	}
+}
+
+func TestPicoAllowsInlineDisplayRejectsHTMLDisguisedAsImage(t *testing.T) {
+	if picoAllowsInlineDisplay("evil.png", "text/html") {
+		t.Fatal("text/html with .png extension must not be displayed inline")
+	}
+	if picoAllowsInlineDisplay("evil.png", "text/html; charset=utf-8") {
+		t.Fatal("text/html with charset and .png extension must not be displayed inline")
+	}
+	if picoAllowsInlineDisplay("vector.svg", "image/svg+xml") {
+		t.Fatal("SVG must not be displayed inline")
+	}
+	if !picoAllowsInlineDisplay("photo.png", "image/png") {
+		t.Fatal("image/png should be allowed inline")
+	}
+}

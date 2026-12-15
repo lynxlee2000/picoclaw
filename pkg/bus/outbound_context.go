@@ -1,6 +1,10 @@
 package bus
 
-import "strings"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // NewOutboundContext builds the minimal normalized addressing context required
 // to deliver an outbound text message or reply.
@@ -40,17 +44,13 @@ func NormalizeOutboundMessage(msg OutboundMessage) OutboundMessage {
 	if msg.Context.ReplyToMessageID == "" {
 		msg.Context.ReplyToMessageID = msg.ReplyToMessageID
 	}
-	msg.Scope = cloneOutboundScope(msg.Scope)
+	msg.Scope = msg.Scope.Clone()
 	return msg
 }
 
-// OutboundMessageIsToolFeedback reports whether the outbound message carries a
-// tool-feedback marker in its raw context.
+// OutboundMessageIsToolFeedback reports whether the message is tool progress.
 func OutboundMessageIsToolFeedback(msg OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_feedback")
+	return msg.Kind() == KindToolFeedback
 }
 
 // NormalizeOutboundMediaMessage ensures media outbound messages also carry a
@@ -71,23 +71,17 @@ func NormalizeOutboundMediaMessage(msg OutboundMediaMessage) OutboundMediaMessag
 	if msg.ChatID == "" {
 		msg.ChatID = msg.Context.ChatID
 	}
-	msg.Scope = cloneOutboundScope(msg.Scope)
+	msg.Scope = msg.Scope.Clone()
 	return msg
 }
 
-func cloneOutboundScope(scope *OutboundScope) *OutboundScope {
+// Clone detaches tool and channel metadata crossing an asynchronous boundary.
+func (scope *OutboundScope) Clone() *OutboundScope {
 	if scope == nil {
 		return nil
 	}
 	cloned := *scope
-	if len(scope.Dimensions) > 0 {
-		cloned.Dimensions = append([]string(nil), scope.Dimensions...)
-	}
-	if len(scope.Values) > 0 {
-		cloned.Values = make(map[string]string, len(scope.Values))
-		for key, value := range scope.Values {
-			cloned.Values[key] = value
-		}
-	}
+	cloned.Dimensions = slices.Clone(scope.Dimensions)
+	cloned.Values = maps.Clone(scope.Values)
 	return &cloned
 }

@@ -60,6 +60,11 @@ type StreamDelegate interface {
 	GetStreamer(ctx context.Context, channel, chatID, sessionKey string) (Streamer, bool)
 }
 
+// RecordStreamer binds the stream to the persisted reply before its first update.
+type RecordStreamer interface {
+	SetRecordID(id string)
+}
+
 // Streamer pushes incremental content to a streaming-capable channel.
 // Defined here so the agent loop can use it without importing pkg/channels.
 type Streamer interface {

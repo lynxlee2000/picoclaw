@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // TypingCapable — channels that can show a typing/thinking indicator.
@@ -34,6 +35,55 @@ const (
 // unaffected and never receive the state update as a chat message.
 type CompactionStateCapable interface {
 	SetCompactionState(ctx context.Context, chatID string, state CompactionState) error
+}
+
+// ApprovalResolvedCapable updates an existing approval prompt when it closes.
+type ApprovalResolvedCapable interface {
+	ApprovalResolved(chatID, token, status string)
+}
+
+// InteractionHandler checks that a verified control is still current when
+// its turn can start. An earlier turn may have retired it while it waited.
+type InteractionHandler interface {
+	InteractionCurrent(ctx context.Context, chatID string, interaction bus.Interaction) (bool, error)
+	FinishInteraction(chatID, requestID string)
+}
+
+// SessionView reads or atomically updates the view routed for an inbound
+// identity. Channels cannot choose an agent's storage key or filesystem path.
+type SessionView func(context.Context, bus.InboundMessage, *transcript.Output) (transcript.Commit, error)
+
+// RequestLookup is an optional preflight for retried client messages.
+type RequestLookup func(context.Context, bus.InboundMessage) (bool, error)
+
+type RequestLookupSetter interface {
+	SetRequestLookup(RequestLookup)
+}
+
+func WithRequestLookup(lookup RequestLookup) ManagerOption {
+	return func(m *Manager) { m.requestLookup = lookup }
+}
+
+type SessionViewSetter interface {
+	SetSessionView(view SessionView)
+}
+
+func WithSessionView(view SessionView) ManagerOption {
+	return func(m *Manager) { m.sessionView = view }
+}
+
+type SessionTitleCapable interface {
+	NotifySessionTitle(chatID string)
+}
+
+// SessionClearCapable publishes a committed reset to every open client.
+type SessionClearCapable interface {
+	NotifySessionCleared(chatID, requestID string)
+}
+
+// SessionViewCapable republishes the authoritative view after a history rewrite.
+type SessionViewCapable interface {
+	RefreshSessionView(ctx context.Context, chatID string)
 }
 
 // ContextUsageCapable — channels that can render live context-window usage.

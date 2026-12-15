@@ -549,17 +549,49 @@ func (c ChannelsConfig) GetForInbound(name string) *Channel {
 	return match
 }
 
-// GetByType returns the Channel for the given channel type, or nil if not found.
-func (c ChannelsConfig) GetByType(t string) *Channel {
-	if c == nil {
-		return nil
+// TypeOf resolves an instance without losing the configured name used for routing.
+func (c ChannelsConfig) TypeOf(name string) string {
+	if ch := c[name]; ch != nil && ch.Type != "" {
+		return ch.Type
 	}
-	for _, bc := range c {
-		if bc.Type == t {
-			return bc
+	return name
+}
+
+// InstanceName prefers the active instance of a singleton transport. Disabled
+// defaults may coexist with a renamed instance in a merged configuration.
+func (c ChannelsConfig) InstanceName(kind string) string {
+	var selected string
+	for name, ch := range c {
+		if ch == nil || c.TypeOf(name) != kind {
+			continue
+		}
+		if selected == "" {
+			selected = name
+			continue
+		}
+		if ch.Enabled != c[selected].Enabled {
+			if ch.Enabled {
+				selected = name
+			}
+			continue
+		}
+		if name == kind || selected != kind && name < selected {
+			selected = name
 		}
 	}
-	return nil
+	if selected == "" {
+		return kind
+	}
+	return selected
+}
+
+// GetByType returns the preferred instance of a channel type.
+func (c ChannelsConfig) GetByType(kind string) *Channel {
+	name := c.InstanceName(kind)
+	if c.TypeOf(name) != kind {
+		return nil
+	}
+	return c[name]
 }
 
 // SetEnabled sets the Enabled field on the Channel with the given name.

@@ -2,6 +2,7 @@ package bus
 
 import (
 	"maps"
+	"slices"
 	"strings"
 )
 
@@ -21,6 +22,7 @@ func NormalizeInboundMessage(msg InboundMessage) InboundMessage {
 		msg.Context.MessageID = msg.MessageID
 	}
 	msg.Context = normalizeInboundContext(msg.Context)
+	msg.Attachments = slices.Clone(msg.Attachments)
 	msg.Channel = msg.Context.Channel
 	msg.SenderID = msg.Context.SenderID
 	msg.ChatID = msg.Context.ChatID
@@ -45,6 +47,9 @@ func (ctx InboundContext) isZero() bool {
 		ctx.SenderID == "" &&
 		ctx.MessageID == "" &&
 		!ctx.Mentioned &&
+		ctx.Stream == nil &&
+		ctx.Capabilities == 0 && ctx.Interaction == nil &&
+		ctx.UserRecordID == "" && ctx.ReplyRecordID == "" &&
 		ctx.ReplyToMessageID == "" &&
 		ctx.ReplyToSenderID == "" &&
 		len(ctx.ReplyHandles) == 0 &&
@@ -64,6 +69,19 @@ func normalizeInboundContext(ctx InboundContext) InboundContext {
 	ctx.MessageID = strings.TrimSpace(ctx.MessageID)
 	ctx.ReplyToMessageID = strings.TrimSpace(ctx.ReplyToMessageID)
 	ctx.ReplyToSenderID = strings.TrimSpace(ctx.ReplyToSenderID)
+	return ctx.Clone()
+}
+
+// Clone detaches request options and metadata before crossing a queue or hook boundary.
+func (ctx InboundContext) Clone() InboundContext {
+	if ctx.Interaction != nil {
+		event := *ctx.Interaction
+		ctx.Interaction = &event
+	}
+	if ctx.Stream != nil {
+		stream := *ctx.Stream
+		ctx.Stream = &stream
+	}
 	ctx.ReplyHandles = cloneStringMap(ctx.ReplyHandles)
 	ctx.Raw = cloneStringMap(ctx.Raw)
 	return ctx

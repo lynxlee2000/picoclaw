@@ -20,6 +20,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
@@ -67,8 +68,95 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 		if got := inbound.Context.Raw["session_id"]; got != "sess-1" {
 			t.Fatalf("session_id raw = %q, want sess-1", got)
 		}
+		if inbound.Context.Stream != nil {
+			t.Fatal("omitting stream must preserve the model default")
+		}
 	case <-time.After(time.Second):
 		t.Fatal("expected inbound pico message")
+	}
+}
+
+func TestPicoWorkspaceUploadKeepsBodySeparate(t *testing.T) {
+	mb := bus.NewMessageBus()
+	defer mb.Close()
+	ch := newPicoChannel(&config.Channel{Enabled: true, Type: config.ChannelPico}, &config.PicoSettings{}, mb)
+	ch.ctx = t.Context()
+	ch.workspace = t.TempDir()
+	pc := &picoConn{id: "cx", sessionID: "uploads"}
+	payload := map[string]any{"attachments": []any{map[string]any{
+		"type": "file", "filename": "report.txt", "url": "data:text/plain;base64,SGVsbG8=",
+	}}}
+	msg := newMessage(TypeMessageSend, payload)
+	msg.ID = "upload"
+	ch.handleMessageSend(pc, msg)
+	ch.handleMessageSend(pc, msg)
+	select {
+	case received := <-mb.InboundChan():
+		if received.Content != "" || len(received.Attachments) != 1 || len(received.Media) > 0 {
+			t.Fatalf("unexpected upload: %+v", received)
+		}
+		file := received.Attachments[0]
+		data, err := os.ReadFile(file.Ref)
+		if err != nil || string(data) != "Hello" || file.Type != "file" || file.Filename != "report.txt" {
+			t.Fatalf("stored file: %+v, %v", file, err)
+		}
+		entries, err := os.ReadDir(filepath.Dir(filepath.Dir(file.Ref)))
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("retry saved a second copy: %v, %v", entries, err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("attachment-only message not published")
+	}
+}
+
+func TestHandleMessageSend_StreamIsPerRequest(t *testing.T) {
+	msgBus := bus.NewMessageBus()
+	defer msgBus.Close()
+	settings := &config.PicoSettings{}
+	settings.SetToken("test-token")
+	ch, err := NewPicoChannel(&config.Channel{Type: config.ChannelPico, Enabled: true}, settings, msgBus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.ctx = t.Context()
+	conn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	pc := &picoConn{id: "connection", conn: conn, sessionID: "room"}
+	ch.addConnForTest(pc)
+	for _, bad := range []any{"false", 0, nil} {
+		ch.handleMessageSend(pc, PicoMessage{Type: TypeMessageSend, ID: "bad", Payload: map[string]any{
+			PayloadKeyContent: "invalid", PayloadKeyStream: bad,
+		}})
+		frame := mustReceivePicoMessage(t, received)
+		if frame.Type != TypeError || frame.Payload["code"] != "invalid_message" ||
+			frame.Payload["request_id"] != "bad" {
+			t.Fatalf("invalid stream %v: %+v", bad, frame)
+		}
+		select {
+		case <-msgBus.InboundChan():
+			t.Fatal("invalid preference reached agent")
+		default:
+		}
+	}
+	for i, want := range []*bool{new(false), new(true), new(false), nil} {
+		id := fmt.Sprintf("msg-%d", i)
+		payload := map[string]any{PayloadKeyContent: "message", PayloadKeyClientMsgID: id}
+		if want != nil {
+			payload[PayloadKeyStream] = *want
+		}
+		ch.handleMessageSend(pc, newMessage(TypeMessageSend, payload))
+		select {
+		case m := <-msgBus.InboundChan():
+			if m.Context.MessageID != id {
+				t.Fatalf("client ID = %q, want %q", m.Context.MessageID, id)
+			}
+			got := m.Context.Stream
+			if (got == nil) != (want == nil) || got != nil && *got != *want {
+				t.Fatalf("request %d: unexpected streaming preference", i)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("no inbound message")
+		}
 	}
 }
 
@@ -359,6 +447,7 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 			ChatID:  "pico:sess-1",
 			Raw: map[string]string{
 				"message_kind":        MessageKindApproval,
+				PayloadKeyToolCallID:  "exec-call",
 				"approval_token":      "0123456789abcdef0123456789abcdef",
 				"approval_command":    `"docker ps"`,
 				"approval_reason":     "command is not in the risk table",
@@ -382,6 +471,9 @@ func TestSend_ApprovalMessageCarriesInteractivePrompt(t *testing.T) {
 		approval, ok := payload[PayloadKeyApproval].(map[string]any)
 		if !ok {
 			t.Fatalf("approval payload = %#v, want map", payload[PayloadKeyApproval])
+		}
+		if approval[PayloadKeyToolCallID] != "exec-call" {
+			t.Fatal("approval lost tool call ID")
 		}
 		if got := approval[ApprovalKeyToken]; got != "0123456789abcdef0123456789abcdef" {
 			t.Fatalf("approval token = %#v", got)
@@ -575,7 +667,7 @@ func TestSend_ToolResultMessageIncludesCallIDAndOutput(t *testing.T) {
 			ChatID:  "pico:sess-1",
 			Raw: map[string]string{
 				"message_kind":       MessageKindToolResult,
-				PayloadKeyToolCallID: "call_1",
+				PayloadKeyToolCallID: "call_1", bus.ToolBatchIDKey: "event:tools",
 			},
 		},
 	}); err != nil {
@@ -589,6 +681,9 @@ func TestSend_ToolResultMessageIncludesCallIDAndOutput(t *testing.T) {
 		}
 		if got := msg.Payload[PayloadKeyKind]; got != MessageKindToolResult {
 			t.Fatalf("kind = %#v, want %q", got, MessageKindToolResult)
+		}
+		if got := msg.Payload[bus.ToolBatchIDKey]; got != "event:tools" {
+			t.Fatalf("tool_batch_id=%v", got)
 		}
 		if got := msg.Payload[PayloadKeyToolCallID]; got != "call_1" {
 			t.Fatalf("tool_call_id = %#v, want call_1", got)
@@ -715,10 +810,11 @@ func TestBeginStream_CreatesAndUpdatesSameMessage(t *testing.T) {
 	defer cleanup()
 	ch.addConnForTest(&picoConn{id: "conn-1", conn: clientConn, sessionID: "sess-1"})
 
-	streamer, err := ch.BeginStream(context.Background(), "pico:sess-1")
+	streamer, err := ch.BeginStream(t.Context(), "pico:sess-1")
 	if err != nil {
 		t.Fatalf("BeginStream() error = %v", err)
 	}
+	streamer.(bus.RecordStreamer).SetRecordID("reply:msg-test")
 	if setter, ok := streamer.(interface{ SetModelName(modelName string) }); ok {
 		setter.SetModelName("gpt-5.4")
 	}
@@ -730,8 +826,8 @@ func TestBeginStream_CreatesAndUpdatesSameMessage(t *testing.T) {
 		t.Fatalf("first type = %q, want %q", first.Type, TypeMessageCreate)
 	}
 	msgID, _ := first.Payload["message_id"].(string)
-	if msgID == "" {
-		t.Fatalf("first message_id = %#v, want non-empty", first.Payload["message_id"])
+	if msgID != "reply:msg-test" {
+		t.Fatalf("first message_id = %#v, want reply:msg-test", first.Payload["message_id"])
 	}
 	if got := first.Payload[PayloadKeyContent]; got != "hello" {
 		t.Fatalf("first content = %#v, want hello", got)
@@ -1138,7 +1234,7 @@ func TestBroadcastToSession_SendsActivityToAllSessionsObserver(t *testing.T) {
 	}
 }
 
-func TestBroadcastToSession_ToolCardsDoNotEmitSessionActivity(t *testing.T) {
+func TestBroadcastToSession_PresentationDoesNotEmitSessionActivity(t *testing.T) {
 	ch := newTestPicoChannel(t)
 	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
 	defer cleanup()
@@ -1148,16 +1244,16 @@ func TestBroadcastToSession_ToolCardsDoNotEmitSessionActivity(t *testing.T) {
 		sessionID: allSessionsSessionID,
 	})
 
-	for _, kind := range []string{MessageKindToolCalls, MessageKindToolResult} {
+	for _, kind := range []string{MessageKindToolCalls, MessageKindToolResult, MessageKindA2UI, MessageKindThought} {
 		_ = ch.broadcastToSession("pico:s-target", newMessage(TypeMessageCreate, map[string]any{
 			PayloadKeyKind: kind,
 		}))
 	}
 
-	select {
-	case activity := <-observerMessages:
-		t.Fatalf("tool card emitted session activity: %+v", activity)
-	default:
+	// A subsequent lifecycle frame is a barrier for the async writer.
+	_ = ch.broadcastToSession("pico:s-target", newMessage(TypeTypingStop, nil))
+	if activity := mustReceivePicoMessage(t, observerMessages); activity.Payload[PayloadKeyEvent] != TypeTypingStop {
+		t.Fatalf("presentation emitted session activity: %+v", activity)
 	}
 }
 
@@ -1674,28 +1770,32 @@ func TestSendMedia_IncludesCaptionAndAttachmentsInSinglePayload(t *testing.T) {
 }
 
 func TestPicoDownloadURLForRef(t *testing.T) {
-	got, err := picoDownloadURLForRef("media://attachment-1")
-	if err != nil {
-		t.Fatalf("picoDownloadURLForRef() error = %v", err)
+	if got := protocol.PicoMediaURL("media://attachment-1"); got != "/pico/media/attachment-1" {
+		t.Fatalf("unexpected route %q", got)
 	}
-	if got != "/pico/media/attachment-1" {
-		t.Fatalf("picoDownloadURLForRef() = %q, want %q", got, "/pico/media/attachment-1")
+	for _, ref := range []string{"media://", "media://..", "media://dir/file", "file:///tmp/file"} {
+		if got := protocol.PicoMediaURL(ref); got != "" {
+			t.Errorf("invalid ref %q became %q", ref, got)
+		}
 	}
 }
 
 func TestHandleMediaDownload_ServesStoredFile(t *testing.T) {
 	ch := newTestPicoChannel(t)
-	store := media.NewFileMediaStore()
-	ch.SetMediaStore(store)
+	dir := t.TempDir()
+	store, err := media.OpenFileMediaStore(dir, media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
 
-	if err := ch.Start(context.Background()); err != nil {
-		t.Fatalf("Start() error = %v", err)
+	if startErr := ch.Start(context.Background()); startErr != nil {
+		t.Fatalf("Start() error = %v", startErr)
 	}
 	defer ch.Stop(context.Background())
 
 	localPath := filepath.Join(t.TempDir(), "report.txt")
-	if err := os.WriteFile(localPath, []byte("downloadable"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	if writeErr := os.WriteFile(localPath, []byte("downloadable"), 0o600); writeErr != nil {
+		t.Fatalf("WriteFile() error = %v", writeErr)
 	}
 
 	ref, err := store.Store(localPath, media.MediaMeta{
@@ -1706,6 +1806,12 @@ func TestHandleMediaDownload_ServesStoredFile(t *testing.T) {
 		t.Fatalf("Store() error = %v", err)
 	}
 
+	// The original link must work with a freshly opened Gateway store.
+	reopened, err := media.OpenFileMediaStore(dir, media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.SetMediaStore(reopened)
 	refID := strings.TrimPrefix(ref, "media://")
 	req := httptest.NewRequest("GET", "/pico/media/"+refID, nil)
 	req.Header.Set("Authorization", "Bearer test-token")
@@ -1721,6 +1827,54 @@ func TestHandleMediaDownload_ServesStoredFile(t *testing.T) {
 	}
 	if got := rec.Header().Get("Content-Type"); got != "text/plain" {
 		t.Fatalf("Content-Type = %q, want %q", got, "text/plain")
+	}
+}
+
+func TestHandleMediaDownload_RejectsReplacedOrSymlinkedFile(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	store := media.NewFileMediaStore()
+	ch.SetMediaStore(store)
+
+	if startErr := ch.Start(context.Background()); startErr != nil {
+		t.Fatalf("Start() error = %v", startErr)
+	}
+	defer ch.Stop(context.Background())
+
+	dir := t.TempDir()
+	localPath := filepath.Join(dir, "report.txt")
+	if err := os.WriteFile(localPath, []byte("original-data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	secretPath := filepath.Join(dir, "secret.txt")
+	if err := os.WriteFile(secretPath, []byte("top-secret-!!"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ref, err := store.Store(localPath, media.MediaMeta{
+		Filename:    "report.txt",
+		ContentType: "text/plain",
+	}, "test-scope")
+	if err != nil {
+		t.Fatalf("Store() error = %v", err)
+	}
+
+	// Replace with symlink pointing to secret file -> must return 404.
+	if err := os.Remove(localPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(secretPath, localPath); err != nil {
+		t.Fatal(err)
+	}
+
+	refID := strings.TrimPrefix(ref, "media://")
+	req := httptest.NewRequest("GET", "/pico/media/"+refID, nil)
+	req.Header.Set("Authorization", "Bearer test-token")
+	rec := httptest.NewRecorder()
+
+	ch.ServeHTTP(rec, req)
+
+	if rec.Code != 404 {
+		t.Fatalf("status after symlink swap = %d (body=%q), want 404", rec.Code, rec.Body.String())
 	}
 }
 
@@ -1801,4 +1955,142 @@ func newTestPicoWebSocket(t *testing.T) (*wsutil.Conn, <-chan PicoMessage, func(
 		server.Close()
 	}
 	return clientConn, received, cleanup
+}
+
+func TestToolSnapshotKeepsCallIdentityWithTrackedFeedback(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	if err := ch.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Stop(context.Background())
+	conn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	ch.addConnForTest(&picoConn{id: "conn-1", conn: conn, sessionID: "sess-1"})
+	ch.RecordToolFeedbackMessage("pico:sess-1", "progress", "reading")
+	_, err := ch.Send(t.Context(), bus.OutboundMessage{
+		ChatID: "pico:sess-1", Content: "partial output",
+		Context: bus.InboundContext{Channel: "pico", ChatID: "pico:sess-1", Raw: map[string]string{
+			bus.MessageKindKey: MessageKindToolResult, PayloadKeyToolCallID: "call", bus.ToolResultStateKey: "run",
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{TypeMessageCreate, TypeMessageDelete} {
+		select {
+		case msg := <-received:
+			if msg.Type != kind {
+				t.Fatalf("expected %s, got %+v", kind, msg)
+			}
+			if msg.Type == TypeMessageCreate &&
+				(msg.Payload[PayloadKeyKind] != MessageKindToolResult || msg.Payload[PayloadKeyToolCallID] != "call" || msg.Payload[PayloadKeyFinal] != false) {
+				t.Fatalf("missing tool identity or progress flag: %+v", msg)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing " + kind)
+		}
+	}
+}
+
+func TestCommittedClearBroadcastsTheOriginatingRequest(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	first, a, closeA := newTestPicoWebSocket(t)
+	defer closeA()
+	second, b, closeB := newTestPicoWebSocket(t)
+	defer closeB()
+	ch.addConnForTest(&picoConn{id: "first", conn: first, sessionID: "room"})
+	ch.addConnForTest(&picoConn{id: "second", conn: second, sessionID: "room", viewSubscribed: true})
+	ch.NotifySessionCleared("pico:room", "msg-clear")
+	for _, client := range []<-chan PicoMessage{a, b} {
+		frame := mustReceivePicoMessage(t, client)
+		if frame.Type != protocol.TypeSessionCleared || frame.SessionID != "room" ||
+			frame.Payload["request_id"] != "msg-clear" {
+			t.Fatalf("unexpected clear event: %+v", frame)
+		}
+	}
+}
+
+func TestRejectedUploadOnlyRollsBackItsOwnAttempt(t *testing.T) {
+	b := bus.NewMessageBus()
+	c := newPicoChannel(&config.Channel{}, &config.PicoSettings{}, b)
+	c.ctx, c.workspace = t.Context(), t.TempDir()
+	c.SetName("work")
+	root := t.TempDir()
+	store, err := media.OpenFileMediaStore(root, media.MediaCleanerConfig{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.SetMediaStore(store)
+	pc := &picoConn{id: "desktop", sessionID: "room"}
+	audio := map[string]any{"type": "audio", "url": "data:audio/wav;base64,UklGRg=="}
+	send := func(name string) string {
+		msg := PicoMessage{Type: TypeMessageSend, ID: "msg-retry", Payload: map[string]any{
+			"attachments": []any{audio, map[string]any{"type": "image", "url": "data:image/png;base64,AQ==", "filename": name}},
+		}}
+		code, _ := c.publishRequest(pc, msg, "room")
+		return code
+	}
+	if code := send("original.png"); code != "" {
+		t.Fatal(code)
+	}
+	first := <-b.InboundChan()
+	if first.Channel != "work" || len(first.Attachments) != 1 || len(first.Media) != 1 {
+		t.Fatal(first)
+	}
+	b.Close()
+	if code := send("invalid:name.png"); code != "upload_failed" {
+		t.Fatal(code)
+	}
+	if code := send("retry.png"); code != "delivery_failed" {
+		t.Fatal(code)
+	}
+	for _, dir := range []string{filepath.Join(root, "refs"), filepath.Join(root, "files"), filepath.Join(c.workspace, ".artifacts", "uploads")} {
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 {
+			t.Fatalf("after rollback %s has %d entries: %v", dir, len(entries), err)
+		}
+	}
+	if _, err = store.Resolve(first.Media[0]); err != nil {
+		t.Fatal("original media was released", err)
+	}
+	if _, err = os.Stat(first.Attachments[0].Ref); err != nil {
+		t.Fatal("original upload was removed", err)
+	}
+}
+
+func TestRecoveredReceiptPrecedesUploadAndActionValidation(t *testing.T) {
+	b := bus.NewMessageBus()
+	defer b.Close()
+	c := newPicoChannel(&config.Channel{}, &config.PicoSettings{}, b)
+	c.ctx = t.Context()
+	c.SetName("work")
+	c.SetRequestLookup(func(_ context.Context, msg bus.InboundMessage) (bool, error) {
+		if msg.Channel != "work" || msg.ChatID != "pico:room" || msg.Context.UserRecordID == "" {
+			t.Fatalf("missing lookup identity: %+v", msg)
+		}
+		return true, nil
+	})
+	conn, received, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	pc := &picoConn{id: "connection", conn: conn, sessionID: "room", viewSubscribed: true}
+	c.addConnForTest(pc)
+	for _, kind := range []string{TypeMessageSend, TypeA2UIAction} {
+		c.handleMessageSend(pc, PicoMessage{Type: kind, Payload: map[string]any{
+			PayloadKeyClientMsgID: "id-" + kind, "attachments": "retransmission",
+		}})
+		ack := mustReceivePicoMessage(t, received)
+		if ack.Type != TypeMessageAck || ack.Payload["deduplicated"] != true {
+			t.Fatal(ack)
+		}
+		if kind == TypeA2UIAction {
+			if done := mustReceivePicoMessage(t, received); done.Type != protocol.TypeA2UIActionDone {
+				t.Fatal(done)
+			}
+		}
+	}
+	select {
+	case <-b.InboundChan():
+		t.Fatal("retry reached the agent")
+	default:
+	}
 }

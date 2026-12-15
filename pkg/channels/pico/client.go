@@ -214,13 +214,7 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
 }
 
 func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
-	if isThoughtPayload(msg.Payload) {
-		return
-	}
-	if isToolCardPayload(msg.Payload) {
-		// Tool cards describe the remote agent's activity, not a message from
-		// the remote user. Relaying them would make the local agent answer its
-		// peer's tool output.
+	if isPresentationPayload(msg.Payload) {
 		return
 	}
 
@@ -276,6 +270,11 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
 	}
+	// message.send starts a peer turn. Apply the same presentation boundary
+	// in both directions, before dropping the original kind from the frame.
+	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindA2UI {
+		return nil, nil
+	}
 	c.mu.Lock()
 	pc := c.conn
 	c.mu.Unlock()
@@ -285,6 +284,9 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 
 	outMsg := newMessage(TypeMessageSend, map[string]any{
 		PayloadKeyContent: msg.Content,
+		// This bridge forwards message.create as a new inbound turn. It
+		// cannot consume subsequent edits to a partial answer.
+		PayloadKeyStream: false,
 	})
 	outMsg.SessionID = strings.TrimPrefix(msg.ChatID, "pico_client:")
 	return nil, pc.writeJSON(outMsg)

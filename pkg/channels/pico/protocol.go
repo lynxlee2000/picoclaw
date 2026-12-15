@@ -3,88 +3,92 @@ package pico
 import (
 	"strings"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
 // Protocol message types.
 const (
 	// TypeMessageSend is sent from client to server.
-	TypeMessageSend = "message.send"
-	TypeMediaSend   = "media.send"
-	TypePing        = "ping"
+	TypeMessageSend = protocol.TypeMessageSend
+	TypeMediaSend   = protocol.TypeMediaSend
+	TypeA2UIAction  = protocol.TypeA2UIAction
+	TypePing        = protocol.TypePing
 
-	// TypeMessageCreate is sent from server to client.
-	TypeMessageAck       = "message.ack"
-	TypeApprovalResolved = "approval.resolved"
-	TypeMessageCreate    = "message.create"
-	TypeMessageUpdate    = "message.update"
-	TypeMessageDelete    = "message.delete"
-	TypeMediaCreate      = "media.create"
-	TypeTypingStart      = "typing.start"
-	TypeTypingStop       = "typing.stop"
-	TypeSessionActivity  = "session.activity"
+	// TypeMessageAck acknowledges an accepted client request.
+	TypeMessageAck       = protocol.TypeMessageAck
+	TypeApprovalResolved = protocol.TypeApprovalResolved
+	TypeMessageCreate    = protocol.TypeMessageCreate
+	TypeMessageUpdate    = protocol.TypeMessageUpdate
+	TypeMessageDelete    = protocol.TypeMessageDelete
+	TypeMediaCreate      = protocol.TypeMediaCreate
+	TypeTypingStart      = protocol.TypeTypingStart
+	TypeTypingStop       = protocol.TypeTypingStop
+	TypeSessionActivity  = protocol.TypeSessionActivity
 	// TypeSessionCompaction is an ephemeral per-session UI state update. The
 	// payload carries PayloadKeyCompactionPhase as a channels.CompactionState
 	// value ("running", "completed", or "idle").
-	TypeSessionCompaction = "session.compaction"
+	TypeSessionCompaction = protocol.TypeSessionCompaction
 	// TypeContextUsage is an ephemeral per-session UI state update carrying a
 	// "context_usage" snapshot so clients can refresh the context ring while a
 	// turn is still running.
-	TypeContextUsage = "context.usage"
-	TypeError        = "error"
-	TypePong         = "pong"
+	TypeContextUsage = protocol.TypeContextUsage
+	TypeError        = protocol.TypeError
+	TypePong         = protocol.TypePong
 
-	PayloadKeyClientMsgID = "client_msg_id"
-	PayloadKeyContent     = "content"
-	PayloadKeyThought     = "thought"
-	PayloadKeyKind        = "kind"
-	PayloadKeyPlaceholder = "placeholder"
-	PayloadKeyToolCalls   = "tool_calls"
-	PayloadKeyToolCallID  = "tool_call_id"
-	PayloadKeyModelName   = "model_name"
-	PayloadKeyUsage       = "usage"
-	PayloadKeyEvent       = "event"
-	PayloadKeyFinal       = "final"
-	PayloadKeyApproval    = "approval"
+	PayloadKeyClientMsgID = protocol.PayloadKeyClientMsgID
+	PayloadKeyContent     = protocol.PayloadKeyContent
+	PayloadKeyStream      = protocol.PayloadKeyStream
+	PayloadKeyThought     = protocol.PayloadKeyThought
+	PayloadKeyKind        = protocol.PayloadKeyKind
+	PayloadKeyPlaceholder = protocol.PayloadKeyPlaceholder
+	PayloadKeyToolCalls   = protocol.PayloadKeyToolCalls
+	PayloadKeyToolCallID  = protocol.PayloadKeyToolCallID
+	PayloadKeyModelName   = protocol.PayloadKeyModelName
+	PayloadKeyUsage       = protocol.PayloadKeyUsage
+	PayloadKeyEvent       = protocol.PayloadKeyEvent
+	PayloadKeyFinal       = protocol.PayloadKeyFinal
+	PayloadKeyApproval    = protocol.PayloadKeyApproval
+	// PayloadKeyA2UI carries an array of A2UI server-to-client messages.
+	PayloadKeyA2UI = protocol.PayloadKeyA2UI
 	// PayloadKeyModelFailover carries the structured model failover details
 	// (failed candidates, reasons, and the fallback that answered).
-	PayloadKeyModelFailover = "model_failover"
+	PayloadKeyModelFailover = protocol.PayloadKeyModelFailover
 	// PayloadKeyStartedAt is the epoch-millisecond start time of an active
 	// typing/turn, replayed to clients that connect mid-turn.
-	PayloadKeyStartedAt = "started_at"
+	PayloadKeyStartedAt = protocol.PayloadKeyStartedAt
 	// PayloadKeyCompactionPhase is the channels.CompactionState value on
 	// TypeSessionCompaction.
-	PayloadKeyCompactionPhase = "phase"
+	PayloadKeyCompactionPhase = protocol.PayloadKeyCompactionPhase
 
-	MessageKindThought   = "thought"
-	MessageKindToolCalls = "tool_calls"
+	MessageKindThought   = bus.KindThought
+	MessageKindToolCalls = bus.KindToolCalls
 	// MessageKindToolResult is the final result of a tool call. A running
 	// foreground exec may also send throttled snapshots with the same
 	// tool_call_id; clients replace the call output in place.
-	MessageKindToolResult   = "tool_result"
-	MessageKindToolFeedback = "tool_feedback"
-	MessageKindApproval     = "approval"
+	MessageKindToolResult   = bus.KindToolResult
+	MessageKindToolFeedback = bus.KindToolFeedback
+	MessageKindApproval     = bus.KindApproval
 	// MessageKindApprovalNotice reports the outcome of an approval reply. It is
 	// UI-only: the notice belongs to the interrupted turn's activity and must
 	// not be treated as a final assistant reply.
-	MessageKindApprovalNotice = "approval_notice"
+	MessageKindApprovalNotice = bus.KindApprovalNotice
 	// MessageKindModelFailover reports a model candidate that failed and the
 	// fallback that answered instead. It is a UI-only activity card.
-	MessageKindModelFailover = "model_failover"
+	MessageKindModelFailover = bus.KindModelFailover
+	// MessageKindA2UI carries declarative A2UI messages for native rendering.
+	MessageKindA2UI = a2ui.PresentationType
 
-	ApprovalKeyToken     = "token"
-	ApprovalKeyCommand   = "command"
-	ApprovalKeyReason    = "reason"
-	ApprovalKeyExpiresAt = "expires_at"
+	ApprovalKeyToken     = protocol.ApprovalKeyToken
+	ApprovalKeyCommand   = protocol.ApprovalKeyCommand
+	ApprovalKeyReason    = protocol.ApprovalKeyReason
+	ApprovalKeyExpiresAt = protocol.ApprovalKeyExpiresAt
 )
 
 // PicoMessage is the wire format for all Pico Protocol messages.
-type PicoMessage struct {
-	Type      string         `json:"type"`
-	ID        string         `json:"id,omitempty"`
-	SessionID string         `json:"session_id,omitempty"`
-	Timestamp int64          `json:"timestamp,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
-}
+type PicoMessage = protocol.PicoFrame
 
 // newMessage creates a PicoMessage with the given type and payload.
 func newMessage(msgType string, payload map[string]any) PicoMessage {
@@ -107,18 +111,10 @@ func isThoughtPayload(payload map[string]any) bool {
 	return thought
 }
 
-// isToolCardPayload reports whether payload is a UI-only tool activity card
-// rather than a message from the remote user.
-func isToolCardPayload(payload map[string]any) bool {
+func isPresentationPayload(payload map[string]any) bool {
 	kind, _ := payload[PayloadKeyKind].(string)
-	switch {
-	case strings.EqualFold(strings.TrimSpace(kind), MessageKindToolCalls),
-		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolResult),
-		strings.EqualFold(strings.TrimSpace(kind), MessageKindToolFeedback):
-		return true
-	default:
-		return false
-	}
+	k := bus.ParseMessageKind(kind)
+	return isThoughtPayload(payload) || k == MessageKindA2UI || k.UIOnly()
 }
 
 func newErrorWithPayload(code, message string, extra map[string]any) PicoMessage {

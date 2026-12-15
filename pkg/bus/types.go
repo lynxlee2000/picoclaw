@@ -1,6 +1,22 @@
 package bus
 
-import "github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+import (
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
+)
+
+// ClientCapability is granted by the connection that accepted a request.
+type ClientCapability uint32
+
+const NativeCards ClientCapability = 1 << iota
+
+// Interaction identifies a control verified by the receiving transport.
+// Form data is user input; this reference grants no tool permissions.
+type Interaction struct {
+	InstanceID string
+	Revision   uint64
+	TargetID   string
+	Name       string
+}
 
 // SenderInfo provides structured sender identity information.
 type SenderInfo struct {
@@ -31,6 +47,17 @@ type InboundContext struct {
 
 	Mentioned bool `json:"mentioned,omitempty"`
 
+	// Stream is this request's reply preference. Nil uses the model default.
+	Stream *bool `json:"stream,omitempty"`
+
+	// Transcript IDs are assigned by the receiving channel after validating
+	// its client namespace. An empty ID lets storage allocate a fresh one.
+	UserRecordID  string `json:"-"`
+	ReplyRecordID string `json:"-"`
+
+	Capabilities ClientCapability `json:"-"`
+	Interaction  *Interaction     `json:"-"`
+
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 	ReplyToSenderID  string `json:"reply_to_sender_id,omitempty"`
 
@@ -39,13 +66,14 @@ type InboundContext struct {
 }
 
 type InboundMessage struct {
-	Context    InboundContext `json:"context"`
-	Sender     SenderInfo     `json:"sender"`
-	Content    string         `json:"content"`
-	Media      []string       `json:"media,omitempty"`
-	MediaScope string         `json:"media_scope,omitempty"` // media lifecycle scope
-	SessionKey string         `json:"session_key"`
-	AgentID    string         `json:"agent_id,omitempty"`
+	Context     InboundContext             `json:"context"`
+	Sender      SenderInfo                 `json:"sender"`
+	Content     string                     `json:"content"`
+	Media       []string                   `json:"media,omitempty"`
+	Attachments []protocoltypes.Attachment `json:"attachments,omitzero"`
+	MediaScope  string                     `json:"media_scope,omitempty"` // media lifecycle scope
+	SessionKey  string                     `json:"session_key"`
+	AgentID     string                     `json:"agent_id,omitempty"`
 
 	// Convenience mirrors derived from Context for runtime consumers.
 	Channel   string `json:"channel"`
@@ -60,6 +88,7 @@ type OutboundScope struct {
 	Version    int               `json:"version,omitempty"`
 	AgentID    string            `json:"agent_id,omitempty"`
 	Channel    string            `json:"channel,omitempty"`
+	Transport  string            `json:"transport,omitempty"`
 	Account    string            `json:"account,omitempty"`
 	Dimensions []string          `json:"dimensions,omitempty"`
 	Values     map[string]string `json:"values,omitempty"`
@@ -84,7 +113,15 @@ type ContextUsage struct {
 // the canonical accounting shape and this transport shape has a single owner.
 type TokenUsage = protocoltypes.TokenUsage
 
+// Presentation is a single, indivisible channel payload. Only a receiver
+// supporting its format interprets it. Content remains the text fallback.
+type Presentation interface {
+	PresentationType() string
+}
+
 type OutboundMessage struct {
+	HistoryID        string         `json:"-"`
+	Presentation     Presentation   `json:"-"`
 	Channel          string         `json:"channel"`
 	ChatID           string         `json:"chat_id"`
 	Context          InboundContext `json:"context"`
@@ -108,6 +145,7 @@ type MediaPart struct {
 
 // OutboundMediaMessage carries media attachments from Agent to channels via the bus.
 type OutboundMediaMessage struct {
+	HistoryID  string         `json:"-"`
 	Channel    string         `json:"channel"`
 	ChatID     string         `json:"chat_id"`
 	Context    InboundContext `json:"context"`

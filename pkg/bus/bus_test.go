@@ -57,9 +57,11 @@ func TestPublishInbound_NormalizesContext(t *testing.T) {
 	mb := NewMessageBus()
 	defer mb.Close()
 
+	stream := false
 	msg := InboundMessage{
 		Context: InboundContext{
 			Channel:          "slack",
+			Stream:           &stream,
 			Account:          "workspace-a",
 			ChatID:           "C456/1712",
 			ChatType:         "group",
@@ -78,7 +80,11 @@ func TestPublishInbound_NormalizesContext(t *testing.T) {
 		t.Fatalf("PublishInbound failed: %v", err)
 	}
 
+	stream = true
 	got := <-mb.InboundChan()
+	if got.Context.Stream == nil || *got.Context.Stream {
+		t.Fatal("queued message did not preserve its own stream=false")
+	}
 	if got.Context.Channel != "slack" {
 		t.Fatalf("expected context channel slack, got %q", got.Context.Channel)
 	}

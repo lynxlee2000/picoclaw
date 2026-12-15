@@ -250,19 +250,31 @@ func (c *BaseChannel) HandleInboundContext(
 	inboundCtx bus.InboundContext,
 	senderOpts ...bus.SenderInfo,
 ) error {
-	// Use SenderInfo-based allow check when available, else fall back to string
-	var sender bus.SenderInfo
+	msg := bus.InboundMessage{Context: inboundCtx, Content: content, Media: media}
 	if len(senderOpts) > 0 {
-		sender = senderOpts[0]
+		msg.Sender = senderOpts[0]
 	}
+	_, err := c.HandleInboundMessage(ctx, deliveryChatID, msg)
+	return err
+}
+
+// HandleInboundMessage applies the channel's admission and delivery policy to
+// a complete message, including any durable attachment references. It reports whether
+// the message reached the bus so transports can acknowledge the correct receipt.
+func (c *BaseChannel) HandleInboundMessage(
+	ctx context.Context,
+	deliveryChatID string,
+	msg bus.InboundMessage,
+) (bool, error) {
+	sender, inboundCtx, content := msg.Sender, msg.Context, msg.Content
 	senderID := strings.TrimSpace(inboundCtx.SenderID)
 	if sender.CanonicalID != "" || sender.PlatformID != "" {
 		if !c.IsAllowedSender(sender) {
-			return nil
+			return false, nil
 		}
 	} else {
 		if !c.IsAllowed(senderID) {
-			return nil
+			return false, nil
 		}
 	}
 
@@ -293,7 +305,7 @@ func (c *BaseChannel) HandleInboundContext(
 				"chat_id":   deliveryChatID,
 				"sender_id": senderKey,
 			})
-			return nil
+			return false, nil
 		}
 	}
 
@@ -305,14 +317,9 @@ func (c *BaseChannel) HandleInboundContext(
 		inboundCtx.SenderID = resolvedSenderID
 	}
 
-	scope := BuildMediaScope(c.name, deliveryChatID, inboundCtx.MessageID)
-
-	msg := bus.InboundMessage{
-		Context:    inboundCtx,
-		Sender:     sender,
-		Content:    content,
-		Media:      media,
-		MediaScope: scope,
+	msg.Context = inboundCtx
+	if msg.MediaScope == "" {
+		msg.MediaScope = BuildMediaScope(c.name, deliveryChatID, inboundCtx.MessageID)
 	}
 	msg = bus.NormalizeInboundMessage(msg)
 
@@ -354,9 +361,9 @@ func (c *BaseChannel) HandleInboundContext(
 			"chat_id": deliveryChatID,
 			"error":   err.Error(),
 		})
-		return err
+		return false, err
 	}
-	return nil
+	return true, nil
 }
 
 func (c *BaseChannel) SetRunning(running bool) {

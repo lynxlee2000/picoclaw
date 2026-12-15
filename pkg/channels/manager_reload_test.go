@@ -2,6 +2,8 @@ package channels
 
 import (
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -308,5 +310,117 @@ func TestReload_ReusesLifecycleContext(t *testing.T) {
 	}
 	if afterTask != beforeTask {
 		t.Fatal("reload replaced the lifecycle dispatch task")
+	}
+}
+
+// Channels started during Reload must receive the manager's long-lived
+// lifecycle context rather than the caller's short-lived reload context, so
+// canceling the reload context after Reload returns never kills the channel.
+func TestReload_StartedChannelContextOutlivesCallerContext(t *testing.T) {
+	const chName = "reload_ctx_unit_channel"
+	var startedCtx atomic.Pointer[context.Context]
+	RegisterFactory(chName, func(
+		_ string, _ string, _ *config.Config, _ *bus.MessageBus,
+	) (Channel, error) {
+		return &mockChannel{
+			startFn: func(ctx context.Context) error {
+				startedCtx.Store(&ctx)
+				return nil
+			},
+		}, nil
+	})
+
+	makeCfg := func(settings string) *config.Config {
+		cfg := config.DefaultConfig()
+		bc := &config.Channel{Enabled: true, Type: chName, Settings: config.RawNode(settings)}
+		bc.SetName(chName)
+		cfg.Channels = config.ChannelsConfig{chName: bc}
+		return cfg
+	}
+
+	m, err := NewManager(makeCfg(`{"v":1}`), bus.NewMessageBus(), nil)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	if err := m.StartAll(context.Background()); err != nil {
+		t.Fatalf("StartAll() error = %v", err)
+	}
+
+	reloadCtx, cancelReload := context.WithCancel(context.Background())
+	if err := m.Reload(reloadCtx, makeCfg(`{"v":2}`)); err != nil {
+		t.Fatalf("Reload() error = %v", err)
+	}
+	cancelReload()
+
+	chCtxPtr := startedCtx.Load()
+	if chCtxPtr == nil {
+		t.Fatal("reloaded channel Start() was not called")
+	}
+	if err := (*chCtxPtr).Err(); err != nil {
+		t.Fatalf("reloaded channel context canceled when reload ctx ended: %v", err)
+	}
+
+	if err := m.StopAll(context.Background()); err != nil {
+		t.Fatalf("StopAll() error = %v", err)
+	}
+	if err := (*chCtxPtr).Err(); !errors.Is(err, context.Canceled) {
+		t.Fatalf("reloaded channel context err after StopAll = %v, want context.Canceled", err)
+	}
+}
+
+// A channel whose Start fails during Reload must not be committed into
+// m.channelConfigs, so retrying Reload with the exact same configuration
+// re-attempts starting that channel.
+func TestReload_FailedChannelStartIsRetriedOnNextReload(t *testing.T) {
+	const chName = "reload_retry_unit_channel"
+	var attempts atomic.Int32
+	startErr := errors.New("transient dial failure")
+
+	RegisterFactory(chName, func(
+		_ string, _ string, _ *config.Config, _ *bus.MessageBus,
+	) (Channel, error) {
+		return &mockChannel{
+			startFn: func(context.Context) error {
+				if attempts.Add(1) == 1 {
+					return startErr
+				}
+				return nil
+			},
+		}, nil
+	})
+
+	emptyCfg := config.DefaultConfig()
+	emptyCfg.Channels = config.ChannelsConfig{}
+	m, err := NewManager(emptyCfg, bus.NewMessageBus(), nil)
+	if err != nil {
+		t.Fatalf("NewManager() error = %v", err)
+	}
+	if err := m.StartAll(context.Background()); err != nil {
+		t.Fatalf("StartAll() error = %v", err)
+	}
+	t.Cleanup(func() { _ = m.StopAll(context.Background()) })
+
+	enabledCfg := config.DefaultConfig()
+	bc := &config.Channel{Enabled: true, Type: chName, Settings: config.RawNode(`{"v":1}`)}
+	bc.SetName(chName)
+	enabledCfg.Channels = config.ChannelsConfig{chName: bc}
+
+	err = m.Reload(context.Background(), enabledCfg)
+	if !errors.Is(err, startErr) {
+		t.Fatalf("first Reload() error = %v, want %v", err, startErr)
+	}
+	if channelPresent(m, chName) {
+		t.Fatal("failed channel should not remain registered after Start failure")
+	}
+
+	// Reloading the exact same config must retry starting the failed channel.
+	if err := m.Reload(context.Background(), enabledCfg); err != nil {
+		t.Fatalf("second Reload() error = %v, want nil", err)
+	}
+	if !channelPresent(m, chName) || workerFor(t, m, chName) == nil {
+		t.Fatal("channel was not started on retry reload with identical config")
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("start attempts = %d, want 2", got)
 	}
 }

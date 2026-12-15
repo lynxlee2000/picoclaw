@@ -30,6 +30,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/redact"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
@@ -105,6 +106,8 @@ type Manager struct {
 	runtimeEvents             runtimeevents.Bus
 	runtimeStatus             sync.Map
 	picoAccess                PicoAccess
+	sessionView               SessionView
+	requestLookup             RequestLookup
 	config                    atomic.Pointer[config.Config]
 	mediaStore                media.MediaStore
 	dispatchTask              *asyncTask
@@ -206,46 +209,18 @@ func OutboundToolFeedbackIsTerminal(msg bus.OutboundMessage) bool {
 	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw[ToolFeedbackTerminalKey]), "true")
 }
 
-func outboundMessageIsToolCalls(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_calls")
-}
-
-func outboundMessageIsToolResult(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["message_kind"]), "tool_result")
-}
-
 func outboundMessageHasAuxiliaryKind(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	kind := strings.TrimSpace(msg.Context.Raw["message_kind"])
-	// Approval prompts are interactive control messages, not stream output, so
-	// a finalized stream must not suppress them.
-	return kind != "" && !strings.EqualFold(kind, "approval")
+	kind := msg.Kind()
+	return kind != "" && !kind.Interactive()
 }
 
 func outboundMessageIsFinal(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(msg.Context.Raw["outbound_kind"]), "final")
+	return msg.IsFinal()
 }
 
 func outboundMessageBypassesPlaceholderEdit(msg bus.OutboundMessage) bool {
-	if len(msg.Context.Raw) == 0 {
-		return false
-	}
-	kind := strings.TrimSpace(msg.Context.Raw["message_kind"])
-	return strings.EqualFold(kind, "thought") ||
-		strings.EqualFold(kind, "tool_calls") ||
-		strings.EqualFold(kind, "tool_result") ||
-		strings.EqualFold(kind, "approval")
+	kind := msg.Kind()
+	return kind.Interactive() || kind == bus.KindThought || kind == bus.KindToolCalls || kind == bus.KindToolResult
 }
 
 func outboundMessageEditPayload(msg bus.OutboundMessage, content string) map[string]any {
@@ -429,7 +404,7 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 	streamKey := streamSuppressionKey(name, chatID, msg.SessionKey)
 
 	isToolFeedback := bus.OutboundMessageIsToolFeedback(msg)
-	isToolCalls := outboundMessageIsToolCalls(msg)
+	isToolCalls := msg.Kind() == bus.KindToolCalls
 	isAuxiliaryMessage := outboundMessageHasAuxiliaryKind(msg)
 	isFinalMessage := outboundMessageIsFinal(msg)
 	separateToolFeedbackMessages := m.toolFeedbackSeparateMessagesEnabled()
@@ -475,7 +450,7 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 	// marker and placeholder.
 	// Tool calls and results must NOT be dropped as they represent new tool
 	// activity for the current turn that must be delivered to the UI.
-	if isAuxiliaryMessage && !isToolCalls && !outboundMessageIsToolResult(msg) {
+	if isAuxiliaryMessage && !isToolCalls && msg.Kind() != bus.KindToolResult {
 		if _, loaded := m.streamActive.Load(streamKey); loaded {
 			return nil, true
 		}
@@ -658,12 +633,21 @@ func NewManager(
 	// Register as streaming delegate so the agent loop can obtain streamers
 	messageBus.SetStreamDelegate(m)
 
-	if err := m.initChannels(&cfg.Channels); err != nil {
+	if _, err := m.initChannels(&cfg.Channels); err != nil {
 		return nil, err
 	}
 
-	// Snapshot initial channel configs for change detection on Reload.
-	m.channelConfigs = cfg.Channels
+	// Snapshot only disabled or successfully initialized channels so a failed
+	// initialization will be retried on a subsequent Reload.
+	m.channelConfigs = make(config.ChannelsConfig, len(cfg.Channels))
+	for name, bc := range cfg.Channels {
+		if bc != nil && bc.Enabled {
+			if _, ok := m.channels[name]; !ok {
+				continue
+			}
+		}
+		m.channelConfigs[name] = bc
+	}
 
 	return m, nil
 }
@@ -807,7 +791,9 @@ type splitMarkerStreamer struct {
 	current        bus.Streamer
 	reasoning      bus.ReasoningStreamer
 	begin          func(context.Context) (bus.Streamer, error)
-	completedParts int
+	completedParts int // includes empty marker ranges
+	sentParts      int // counts actual non-empty segments
+	recordID       string
 	finalized      bool
 	onFinalize     func(context.Context, string)
 	clearMarker    func()
@@ -854,6 +840,15 @@ func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content str
 	}
 	setStreamerModelName(s.reasoning, s.modelName)
 	return s.reasoning.FinalizeReasoning(ctx, redact.Content(content))
+}
+
+func (s *splitMarkerStreamer) SetRecordID(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.recordID = id
+	if stream, ok := s.current.(bus.RecordStreamer); ok {
+		stream.SetRecordID(transcript.SegmentID(id, s.sentParts))
+	}
 }
 
 func (s *splitMarkerStreamer) SetModelName(modelName string) {
@@ -931,6 +926,7 @@ func (s *splitMarkerStreamer) finalizeCompletedPartsLocked(
 				return err
 			}
 			s.current = nil
+			s.sentParts++
 		}
 		s.completedParts++
 	}
@@ -949,6 +945,9 @@ func (s *splitMarkerStreamer) ensureCurrentLocked(ctx context.Context) error {
 		return err
 	}
 	s.current = streamer
+	if identified, ok := streamer.(bus.RecordStreamer); ok && s.recordID != "" {
+		identified.SetRecordID(transcript.SegmentID(s.recordID, s.sentParts))
+	}
 	setStreamerModelName(s.current, s.modelName)
 	setStreamerTurnUsage(s.current, s.turnUsage)
 	return nil
@@ -1041,6 +1040,12 @@ func (s *finalizeHookStreamer) FinalizeReasoning(ctx context.Context, content st
 	return nil
 }
 
+func (s *finalizeHookStreamer) SetRecordID(id string) {
+	if stream, ok := s.Streamer.(bus.RecordStreamer); ok {
+		stream.SetRecordID(id)
+	}
+}
+
 func (s *finalizeHookStreamer) SetModelName(modelName string) {
 	setStreamerModelName(s.Streamer, strings.TrimSpace(modelName))
 }
@@ -1064,14 +1069,14 @@ func (s *finalizeHookStreamer) ClearFinalizedStreamMarker() {
 // initChannel is a helper that looks up a factory by type name and creates the channel.
 // typeName is the channel type used for factory lookup (e.g., "telegram").
 // channelName is the config map key used as the channel's runtime name (e.g., "my_telegram").
-func (m *Manager) initChannel(typeName, channelName string) {
+func (m *Manager) initChannel(typeName, channelName string) error {
 	f, ok := getFactory(typeName)
 	if !ok {
 		logger.WarnCF("channels", "Factory not registered", map[string]any{
 			"channel": channelName,
 			"type":    typeName,
 		})
-		return
+		return fmt.Errorf("channel %s: factory %q not registered", channelName, typeName)
 	}
 	logger.DebugCF("channels", "Attempting to initialize channel", map[string]any{
 		"channel": channelName,
@@ -1085,10 +1090,9 @@ func (m *Manager) initChannel(typeName, channelName string) {
 			"type":    typeName,
 			"error":   err.Error(),
 		})
+		return fmt.Errorf("channel %s: %w", channelName, err)
 	} else {
-		if setter, ok := ch.(interface{ SetPicoAccess(PicoAccess) }); ok {
-			setter.SetPicoAccess(m.picoAccess)
-		}
+		m.configureChannel(ch)
 		// Inject MediaStore if channel supports it
 		if m.mediaStore != nil {
 			if setter, ok := ch.(mediaStoreSetter); ok {
@@ -1147,6 +1151,7 @@ func (m *Manager) initChannel(typeName, channelName string) {
 			"type":    typeName,
 		})
 	}
+	return nil
 }
 
 func (m *Manager) getChannelConfigAndEnabled(channelName string) (*config.Channel, bool) {
@@ -1227,8 +1232,11 @@ func (m *Manager) getChannelConfigAndEnabled(channelName string) (*config.Channe
 
 // initChannels initializes all enabled channels based on the configuration.
 // It iterates config entries and uses bc.Type to look up the appropriate factory.
-func (m *Manager) initChannels(channels *config.ChannelsConfig) error {
+// It returns per-channel factory/init failures for ready channels (unready
+// channels are skipped without error).
+func (m *Manager) initChannels(channels *config.ChannelsConfig) (map[string]error, error) {
 	logger.InfoC("channels", "Initializing channel manager")
+	var initErrs map[string]error
 
 	for name, bc := range *channels {
 		if !bc.Enabled {
@@ -1242,14 +1250,19 @@ func (m *Manager) initChannels(channels *config.ChannelsConfig) error {
 		if typeName == "" {
 			typeName = name
 		}
-		m.initChannel(typeName, name)
+		if err := m.initChannel(typeName, name); err != nil {
+			if initErrs == nil {
+				initErrs = make(map[string]error)
+			}
+			initErrs[name] = err
+		}
 	}
 
 	logger.InfoCF("channels", "Channel initialization completed", map[string]any{
 		"enabled_channels": len(m.channels),
 	})
 
-	return nil
+	return initErrs, nil
 }
 
 // SetupHTTPServerListeners creates a shared HTTP server on pre-opened listeners.
@@ -1336,18 +1349,20 @@ func (m *Manager) StartAll(ctx context.Context) error {
 	dispatchCtx, cancel := context.WithCancel(ctx)
 	m.dispatchTask = &asyncTask{cancel: cancel}
 	m.dispatchCtx = dispatchCtx
-	failedStarts := make([]error, 0, len(m.channels))
-	failedNames := make([]string, 0, len(m.channels))
+	attempted := len(m.channels)
+	failedStarts := make([]error, 0, attempted)
+	failedNames := make([]string, 0, attempted)
 
 	for name, channel := range m.channels {
 		logger.InfoCF("channels", "Starting channel", map[string]any{
 			"channel": name,
 		})
-		if err := channel.Start(ctx); err != nil {
+		if err := channel.Start(dispatchCtx); err != nil {
 			logger.ErrorCF("channels", "Failed to start channel", map[string]any{
 				"channel": name,
 				"error":   err.Error(),
 			})
+			m.updateRuntimeStatus(name, "error", err.Error())
 			m.publishChannelEvent(
 				runtimeevents.KindChannelLifecycleStartFailed,
 				name,
@@ -1355,6 +1370,8 @@ func (m *Manager) StartAll(ctx context.Context) error {
 				runtimeevents.SeverityError,
 				ChannelLifecyclePayload{Type: channelTypeForEvent(m, name), Error: err.Error()},
 			)
+			delete(m.channels, name)
+			delete(m.channelConfigs, name)
 			failedStarts = append(failedStarts, fmt.Errorf("channel %s: %w", name, err))
 			failedNames = append(failedNames, name)
 			continue
@@ -1379,7 +1396,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		)
 	}
 
-	if len(m.channels) > 0 && len(m.workers) == 0 {
+	if attempted > 0 && len(m.workers) == 0 {
 		if m.dispatchTask != nil {
 			m.dispatchTask.cancel()
 			m.dispatchTask = nil
@@ -1393,7 +1410,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 
 		logger.ErrorCF("channels", "All enabled channels failed to start", map[string]any{
 			"failed":          len(failedNames),
-			"total":           len(m.channels),
+			"total":           attempted,
 			"failed_channels": failedNames,
 		})
 
@@ -1405,7 +1422,7 @@ func (m *Manager) StartAll(ctx context.Context) error {
 		logger.WarnCF("channels", "Some channels failed to start", map[string]any{
 			"failed":          len(failedNames),
 			"started":         len(m.workers),
-			"total":           len(m.channels),
+			"total":           attempted,
 			"failed_channels": failedNames,
 		})
 	}
@@ -1479,66 +1496,88 @@ func (m *Manager) StartAll(ctx context.Context) error {
 func (m *Manager) StopAll(ctx context.Context) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
-	m.mu.Lock()
-	defer m.mu.Unlock()
 
 	logger.InfoC("channels", "Stopping all channels")
 
-	// Shutdown shared HTTP server first
-	if m.httpServer != nil {
+	// Snapshot and detach under lock so blocking shutdown/drain operations never
+	// hold m.mu while HTTP handlers or workers may still acquire m.mu.RLock.
+	m.mu.Lock()
+	httpServer := m.httpServer
+	m.httpServer = nil
+	m.httpListeners = nil
+
+	dispatchTask := m.dispatchTask
+	m.dispatchTask = nil
+	m.dispatchCtx = nil
+
+	workers := make([]*channelWorker, 0, len(m.workers))
+	for _, w := range m.workers {
+		if w != nil {
+			workers = append(workers, w)
+		}
+	}
+	clear(m.workers)
+
+	type stoppingChannel struct {
+		name      string
+		channel   Channel
+		eventType string
+	}
+	channelsToStop := make([]stoppingChannel, 0, len(m.channels))
+	for name, channel := range m.channels {
+		channelsToStop = append(channelsToStop, stoppingChannel{
+			name:      name,
+			channel:   channel,
+			eventType: channelTypeForEvent(m, name),
+		})
+	}
+	m.mu.Unlock()
+
+	// Shutdown shared HTTP server first (outside m.mu)
+	if httpServer != nil {
 		shutdownCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		defer cancel()
-		if err := m.httpServer.Shutdown(shutdownCtx); err != nil {
+		if err := httpServer.Shutdown(shutdownCtx); err != nil {
 			logger.ErrorCF("channels", "Shared HTTP server shutdown error", map[string]any{
 				"error": err.Error(),
 			})
 		}
-		m.httpServer = nil
-		m.httpListeners = nil
 	}
 
 	// Cancel dispatcher
-	if m.dispatchTask != nil {
-		m.dispatchTask.cancel()
-		m.dispatchTask = nil
-	}
-	m.dispatchCtx = nil
-
-	// Signal all workers to stop and wait for them to drain
-	for _, w := range m.workers {
-		if w != nil {
-			w.shutdown()
-		}
-	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.done
-		}
-	}
-	for _, w := range m.workers {
-		if w != nil {
-			<-w.mediaDone
-		}
+	if dispatchTask != nil {
+		dispatchTask.cancel()
 	}
 
-	// Stop all channels
-	for name, channel := range m.channels {
+	// Signal all workers to stop and wait for them to drain before stopping channels
+	for _, w := range workers {
+		w.shutdown()
+	}
+	for _, w := range workers {
+		<-w.done
+	}
+	for _, w := range workers {
+		<-w.mediaDone
+	}
+
+	// Stop all channels outside m.mu
+	for _, item := range channelsToStop {
 		logger.InfoCF("channels", "Stopping channel", map[string]any{
-			"channel": name,
+			"channel": item.name,
 		})
-		if err := channel.Stop(ctx); err != nil {
+		if err := item.channel.Stop(ctx); err != nil {
 			logger.ErrorCF("channels", "Error stopping channel", map[string]any{
-				"channel": name,
+				"channel": item.name,
 				"error":   err.Error(),
 			})
 			continue
 		}
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStopped,
-			name,
-			runtimeevents.Scope{Channel: name},
+			item.name,
+			runtimeevents.Scope{Channel: item.name},
 			runtimeevents.SeverityInfo,
-			ChannelLifecyclePayload{Type: channelTypeForEvent(m, name)},
+			ChannelLifecyclePayload{Type: item.eventType},
 		)
 	}
 
@@ -1589,8 +1628,8 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			// consume the whole final message before any marker chunk leaks.
 			if m.finalizedStreamActiveForMessage(name, msg) {
 				chunks = []string{msg.Content}
-			} else if currentCfg := m.config.Load(); currentCfg != nil && currentCfg.Agents.Defaults.SplitOnMarker && !bus.OutboundMessageIsToolFeedback(msg) {
-				if markerChunks := SplitByMarker(msg.Content); len(markerChunks) > 1 {
+			} else if currentCfg := m.config.Load(); currentCfg != nil && currentCfg.Agents.Defaults.SplitOnMarker && msg.Presentation == nil && msg.Kind() == "" && strings.Contains(msg.Content, MessageSplitMarker) {
+				if markerChunks := SplitByMarker(msg.Content); len(markerChunks) > 0 {
 					for _, chunk := range markerChunks {
 						chunkMsg := msg
 						chunkMsg.Content = chunk
@@ -1611,9 +1650,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 				if i > 0 && !waitChunkSpacing(ctx) {
 					return
 				}
-				chunkMsg := msg
-				chunkMsg.Content = chunk
-				_, _ = m.sendWithRetry(ctx, name, w, chunkMsg)
+				_, _ = m.sendWithRetry(ctx, name, w, outboundChunk(msg, chunk, i, len(chunks)))
 			}
 		case <-w.stop:
 			if len(w.queue) == 0 {
@@ -1623,6 +1660,19 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			return
 		}
 	}
+}
+
+func outboundChunk(msg bus.OutboundMessage, content string, index, count int) bus.OutboundMessage {
+	msg.Content = content
+	msg.HistoryID = transcript.SegmentID(msg.HistoryID, index)
+	if index+1 < count {
+		msg.Usage, msg.ContextUsage = nil, nil
+		if outboundMessageIsFinal(msg) {
+			msg.Context = msg.Context.Clone()
+			delete(msg.Context.Raw, "outbound_kind")
+		}
+	}
+	return msg
 }
 
 func (m *Manager) finalizedStreamActiveForMessage(channelName string, msg bus.OutboundMessage) bool {
@@ -1640,6 +1690,10 @@ func (m *Manager) finalizedStreamActiveForMessage(channelName string, msg bus.Ou
 // splitOutboundMessageContent splits regular outbound content by maxLen, but
 // keeps tool feedback in a single message by truncating the explanation body.
 func splitOutboundMessageContent(msg bus.OutboundMessage, maxLen int) []string {
+	// Splitting the caption would apply the complete card batch once per chunk.
+	if msg.Presentation != nil {
+		return []string{msg.Content}
+	}
 	if maxLen > 0 {
 		if bus.OutboundMessageIsToolFeedback(msg) {
 			animationSafeLen := maxLen - MaxToolFeedbackAnimationFrameLength()
@@ -2039,16 +2093,14 @@ func (m *Manager) GetEnabledChannels() []string {
 func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	m.lifecycleMu.Lock()
 	defer m.lifecycleMu.Unlock()
-	m.mu.Lock()
-	var retired []*channelWorker
-	defer func() {
-		m.mu.Unlock()
-		for _, w := range retired {
-			<-w.done
-			<-w.mediaDone
-		}
-	}()
 
+	type retiredEntry struct {
+		name    string
+		channel Channel
+		worker  *channelWorker
+	}
+
+	m.mu.Lock()
 	// Save old config so we can revert on error.
 	oldConfig := m.config.Load()
 
@@ -2064,34 +2116,43 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 	if err != nil {
 		logger.ErrorC("channels", fmt.Sprintf("toChannelConfig error: %v", err))
 		m.config.Store(oldConfig)
+		m.mu.Unlock()
 		return err
 	}
 
+	// Detach removed channels under lock, then drain workers and stop channels
+	// outside m.mu so healthy channels keep dispatching and workers never call
+	// Send/SendMedia concurrently with channel.Stop.
+	retired := make([]retiredEntry, 0, len(removed))
 	for _, name := range removed {
 		channel := m.channels[name]
 		worker := m.workers[name]
-		logger.InfoCF("channels", "Stopping channel", map[string]any{
-			"channel": name,
-		})
-		if channel != nil {
-			if stopErr := channel.Stop(ctx); stopErr != nil {
-				logger.ErrorCF("channels", "Error stopping channel", map[string]any{
-					"channel": name,
-					"error":   stopErr.Error(),
-				})
-			}
-		}
 		if channel != nil && m.mux != nil {
 			m.unregisterChannelHTTPHandler(name, channel)
 		}
 		delete(m.channels, name)
 		delete(m.workers, name)
 		m.runtimeStatus.Delete(name)
-		if worker != nil {
-			worker.shutdown()
-			retired = append(retired, worker)
+		retired = append(retired, retiredEntry{name: name, channel: channel, worker: worker})
+	}
+	m.mu.Unlock()
+
+	for _, item := range retired {
+		m.retireChannelInstance(item.name, item.channel, item.worker)
+		if item.channel != nil {
+			logger.InfoCF("channels", "Stopping channel", map[string]any{
+				"channel": item.name,
+			})
+			if stopErr := item.channel.Stop(ctx); stopErr != nil {
+				logger.ErrorCF("channels", "Error stopping channel", map[string]any{
+					"channel": item.name,
+					"error":   stopErr.Error(),
+				})
+			}
 		}
 	}
+
+	m.mu.Lock()
 	// Reuse the manager lifecycle context so workers added during a reload are
 	// canceled by StopAll together with the startup dispatchers. Allocating a
 	// fresh context here would orphan the previous cancel func on every reload.
@@ -2105,7 +2166,7 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 		m.dispatchCtx = dispatchCtx
 		m.dispatchTask = &asyncTask{cancel: cancelCreated}
 	}
-	err = m.initChannels(cc)
+	initErrs, err := m.initChannels(cc)
 	if err != nil {
 		logger.ErrorC("channels", fmt.Sprintf("initChannels error: %v", err))
 		m.config.Store(oldConfig)
@@ -2114,67 +2175,127 @@ func (m *Manager) Reload(ctx context.Context, cfg *config.Config) error {
 			m.dispatchCtx = nil
 			m.dispatchTask = nil
 		}
+		m.mu.Unlock()
 		return err
 	}
+
+	type pendingStart struct {
+		name        string
+		channel     Channel
+		channelType string
+	}
+	toStart := make([]pendingStart, 0, len(added))
+	uncommitted := make(map[string]struct{})
+	var reloadErrs []error
 	for _, name := range added {
 		// An enabled channel can have a config hash without an instance when it
-		// failed its readiness check or its factory: initChannels skips it. A
-		// config-changing reload must not dereference that missing instance.
+		// failed its readiness check or its factory: initChannels skips it. Do
+		// not commit it to m.channelConfigs so a later reload retries it.
 		channel, ok := m.channels[name]
 		if !ok || channel == nil {
+			uncommitted[name] = struct{}{}
+			if initErr, failed := initErrs[name]; failed {
+				reloadErrs = append(reloadErrs, initErr)
+			}
 			logger.WarnCF("channels", "Channel not initialized, skipping start", map[string]any{
 				"channel": name,
 			})
 			continue
 		}
-		logger.InfoCF("channels", "Starting channel", map[string]any{
-			"channel": name,
-		})
-		if err := channel.Start(ctx); err != nil {
-			logger.ErrorCF("channels", "Failed to start channel", map[string]any{
-				"channel": name,
-				"error":   err.Error(),
-			})
-			m.publishChannelEvent(
-				runtimeevents.KindChannelLifecycleStartFailed,
-				name,
-				runtimeevents.Scope{Channel: name},
-				runtimeevents.SeverityError,
-				ChannelLifecyclePayload{Type: channelTypeForEvent(m, name), Error: err.Error()},
-			)
-			continue
-		}
-		// Lazily create worker only after channel starts successfully
 		channelType := name
 		if currentCfg := m.config.Load(); currentCfg != nil {
 			if bc := currentCfg.Channels.Get(name); bc != nil && bc.Type != "" {
 				channelType = bc.Type
 			}
 		}
-		w := newChannelWorker(name, channel, channelType)
-		m.workers[name] = w
-		go m.runWorker(dispatchCtx, name, w)
-		go m.runMediaWorker(dispatchCtx, name, w)
+		toStart = append(toStart, pendingStart{name: name, channel: channel, channelType: channelType})
+	}
+	m.mu.Unlock()
+
+	var canceledErr error
+	for _, item := range toStart {
+		if err := ctx.Err(); err != nil {
+			canceledErr = err
+			uncommitted[item.name] = struct{}{}
+			m.mu.Lock()
+			if m.channels[item.name] == item.channel {
+				delete(m.channels, item.name)
+			}
+			m.mu.Unlock()
+			continue
+		}
+		logger.InfoCF("channels", "Starting channel", map[string]any{
+			"channel": item.name,
+		})
+		// Start channels on the manager's long-lived lifecycle context (dispatchCtx),
+		// never on the short-lived reload ctx which is canceled as soon as Reload returns.
+		if err := item.channel.Start(dispatchCtx); err != nil {
+			logger.ErrorCF("channels", "Failed to start channel", map[string]any{
+				"channel": item.name,
+				"error":   err.Error(),
+			})
+			uncommitted[item.name] = struct{}{}
+			reloadErrs = append(reloadErrs, fmt.Errorf("channel %s: %w", item.name, err))
+			m.mu.Lock()
+			if m.channels[item.name] == item.channel {
+				delete(m.channels, item.name)
+			}
+			m.mu.Unlock()
+			m.updateRuntimeStatus(item.name, "error", err.Error())
+			m.publishChannelEvent(
+				runtimeevents.KindChannelLifecycleStartFailed,
+				item.name,
+				runtimeevents.Scope{Channel: item.name},
+				runtimeevents.SeverityError,
+				ChannelLifecyclePayload{Type: item.channelType, Error: err.Error()},
+			)
+			continue
+		}
+		// Lazily create worker only after channel starts successfully
+		w := newChannelWorker(item.name, item.channel, item.channelType)
+		m.mu.Lock()
+		m.workers[item.name] = w
+		if m.mux != nil {
+			m.registerChannelHTTPHandler(item.name, item.channel)
+		}
+		m.mu.Unlock()
+		go m.runWorker(dispatchCtx, item.name, w)
+		go m.runMediaWorker(dispatchCtx, item.name, w)
 		m.publishChannelEvent(
 			runtimeevents.KindChannelLifecycleStarted,
-			name,
-			runtimeevents.Scope{Channel: name},
+			item.name,
+			runtimeevents.Scope{Channel: item.name},
 			runtimeevents.SeverityInfo,
-			ChannelLifecyclePayload{Type: channelType},
+			ChannelLifecyclePayload{Type: item.channelType},
 		)
-		if m.mux != nil {
-			m.registerChannelHTTPHandler(name, channel)
-		}
 	}
 
-	// Commit config snapshot only on full success.
-	m.channelConfigs = cfg.Channels
+	// Commit only channels that are disabled, unchanged, or actually started so
+	// failed or canceled channels are retried by a subsequent Reload with the same config.
+	committed := make(config.ChannelsConfig, len(cfg.Channels))
+	for name, bc := range cfg.Channels {
+		if _, skip := uncommitted[name]; skip {
+			continue
+		}
+		committed[name] = bc
+	}
+	m.mu.Lock()
+	m.channelConfigs = committed
+	m.mu.Unlock()
+
+	if canceledErr != nil {
+		return canceledErr
+	}
+	if len(reloadErrs) > 0 {
+		return fmt.Errorf("failed to reload channels: %w", errors.Join(reloadErrs...))
+	}
 	return nil
 }
 
 func (m *Manager) RegisterChannel(name string, channel Channel) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.configureChannel(channel)
 	m.channels[name] = channel
 	if m.mux != nil {
 		m.registerChannelHTTPHandler(name, channel)
@@ -2241,9 +2362,7 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 			if i > 0 && !waitChunkSpacing(ctx) {
 				return ctx.Err()
 			}
-			chunkMsg := msg
-			chunkMsg.Content = chunk
-			if _, err := m.sendWithRetry(ctx, channelName, w, chunkMsg); err != nil {
+			if _, err := m.sendWithRetry(ctx, channelName, w, outboundChunk(msg, chunk, i, len(chunks))); err != nil {
 				return fmt.Errorf("send chunk %d/%d to %s:%s: %w",
 					i+1, len(chunks), channelName, outboundMessageChatID(msg), err)
 			}

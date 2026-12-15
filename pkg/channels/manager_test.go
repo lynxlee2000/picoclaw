@@ -152,12 +152,15 @@ func (m *modelTrackingReasoningStreamer) SetModelName(modelName string) {
 }
 
 type recordingStreamSegment struct {
+	recordID      string
 	updates       []string
 	finals        []string
 	finalUsage    *bus.ContextUsage
 	canceledCount int
 	modelNames    []string
 }
+
+func (s *recordingStreamSegment) SetRecordID(id string) { s.recordID = id }
 
 func (s *recordingStreamSegment) Update(_ context.Context, content string) error {
 	s.updates = append(s.updates, content)
@@ -2203,6 +2206,7 @@ func TestGetStreamer_SplitOnMarkerStreamsSeparateSegments(t *testing.T) {
 		t.Fatal("split streamer should preserve ContextUsageStreamer")
 	}
 
+	streamer.(bus.RecordStreamer).SetRecordID("reply:msg-1")
 	if err := streamer.Update(context.Background(), "hello"); err != nil {
 		t.Fatalf("Update(first) error = %v", err)
 	}
@@ -2223,6 +2227,9 @@ func TestGetStreamer_SplitOnMarkerStreamsSeparateSegments(t *testing.T) {
 
 	if len(segments) != 2 {
 		t.Fatalf("segments = %d, want 2", len(segments))
+	}
+	if segments[0].recordID != "reply:msg-1" || segments[1].recordID != "reply:msg-1:part:1" {
+		t.Fatalf("segment identities %q %q", segments[0].recordID, segments[1].recordID)
 	}
 	if got := segments[0].updates; len(got) != 1 || got[0] != "hello" {
 		t.Fatalf("segment 0 updates = %v, want [hello]", got)

@@ -37,6 +37,13 @@ type A2ASettings struct {
 	PushAllowPrivate bool `json:"push_allow_private,omitempty" yaml:"-"`
 }
 
+func (c *A2ASettings) StreamingConfig() StreamingConfig {
+	if c == nil {
+		return StreamingConfig{}
+	}
+	return c.Streaming
+}
+
 // A2AAgentConfig describes a remote A2A agent PicoClaw can call.
 type A2AAgentConfig struct {
 	URL          string        `json:"url"                    yaml:"-"`

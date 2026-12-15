@@ -1047,6 +1047,12 @@ type StreamingConfig struct {
 	MinGrowthChars  int  `json:"min_growth_chars,omitempty"`
 }
 
+// StreamingSettings is implemented by channel settings structs that support
+// streaming delivery configuration.
+type StreamingSettings interface {
+	StreamingConfig() StreamingConfig
+}
+
 func (c StreamingConfig) IsZero() bool {
 	return !c.Enabled && c.ThrottleSeconds == 0 && c.MinGrowthChars == 0
 }
@@ -1076,6 +1082,13 @@ type TelegramSettings struct {
 	Streaming         StreamingConfig `json:"streaming,omitzero"   yaml:"-"`
 	UseMarkdownV2     bool            `json:"use_markdown_v2"      yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_USE_MARKDOWN_V2"`
 	MediaGroupDelayMS int             `json:"media_group_delay_ms" yaml:"-"               env:"PICOCLAW_CHANNELS_TELEGRAM_MEDIA_GROUP_DELAY_MS"`
+}
+
+func (c *TelegramSettings) StreamingConfig() StreamingConfig {
+	if c == nil {
+		return StreamingConfig{}
+	}
+	return c.Streaming
 }
 
 type FeishuSettings struct {
@@ -1209,6 +1222,13 @@ func (c *WeComSettings) SetSecret(secret string) {
 	c.Secret = *NewSecureString(secret)
 }
 
+func (c *WeComSettings) StreamingConfig() StreamingConfig {
+	if c == nil {
+		return StreamingConfig{}
+	}
+	return c.Streaming
+}
+
 type WeixinSettings struct {
 	Token      SecureString `json:"token,omitzero"       yaml:"token,omitempty" env:"PICOCLAW_CHANNELS_WEIXIN_TOKEN"`
 	AccountID  string       `json:"account_id,omitempty" yaml:"-"               env:"PICOCLAW_CHANNELS_WEIXIN_ACCOUNT_ID"`
@@ -1235,6 +1255,13 @@ type PicoSettings struct {
 // SetToken sets the Pico token and marks it as dirty for security saving
 func (c *PicoSettings) SetToken(token string) {
 	c.Token = *NewSecureString(token)
+}
+
+func (c *PicoSettings) StreamingConfig() StreamingConfig {
+	if c == nil {
+		return StreamingConfig{}
+	}
+	return c.Streaming
 }
 
 type PicoClientSettings struct {
