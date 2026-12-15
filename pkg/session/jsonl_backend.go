@@ -10,6 +10,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
@@ -80,6 +81,55 @@ func (b *JSONLBackend) ResolveSessionKey(sessionKey string) string {
 	return resolved
 }
 
+func (b *JSONLBackend) RequestSeen(ctx context.Context, key, id string) (bool, error) {
+	store, ok := b.store.(RequestStore)
+	if !ok {
+		return false, nil
+	}
+	canonical, err := b.resolveSessionKey(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return store.RequestSeen(ctx, canonical, id)
+}
+
+func (b *JSONLBackend) ClaimRequest(ctx context.Context, key, id string) (bool, error) {
+	store, ok := b.store.(RequestStore)
+	if !ok {
+		return true, nil
+	}
+	canonical, err := b.resolveSessionKey(ctx, key)
+	if err != nil {
+		return false, err
+	}
+	return store.ClaimRequest(ctx, canonical, id)
+}
+
+func (b *JSONLBackend) Present(
+	ctx context.Context,
+	key string,
+	scope json.RawMessage,
+	out *transcript.Output,
+) (transcript.Commit, error) {
+	store, ok := b.store.(PresentationStore)
+	if !ok {
+		return transcript.Commit{}, fmt.Errorf("session: backing store does not support presentations")
+	}
+	canonical, err := b.resolveSessionKey(ctx, key)
+	if err != nil {
+		return transcript.Commit{}, err
+	}
+	return store.Present(ctx, canonical, scope, out)
+}
+
+func (b *JSONLBackend) AppendEntry(ctx context.Context, key string, entry transcript.Entry) error {
+	canonical, err := b.resolveSessionKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	return b.store.AppendEntry(ctx, canonical, entry)
+}
+
 // EnsureSessionMetadata persists scope and alias metadata for a session.
 func (b *JSONLBackend) EnsureSessionMetadata(sessionKey string, scope *SessionScope, aliases []string) {
 	metaStore, ok := b.store.(metaAwareStore)
@@ -137,27 +187,13 @@ func (b *JSONLBackend) GetSessionScope(sessionKey string) *SessionScope {
 }
 
 // AddMessage appends a simple role/content message to the session.
-func (b *JSONLBackend) AddMessage(ctx context.Context, sessionKey, role, content string) error {
-	sessionKey, err := b.resolveSessionKey(ctx, sessionKey)
-	if err != nil {
-		return err
-	}
-	if err := b.store.AddMessage(ctx, sessionKey, role, content); err != nil {
-		return fmt.Errorf("session: add message: %w", err)
-	}
-	return nil
+func (b *JSONLBackend) AddMessage(ctx context.Context, key, role, content string) error {
+	return b.AddFullMessage(ctx, key, providers.Message{Role: role, Content: content})
 }
 
 // AddFullMessage appends a complete message including tool calls.
-func (b *JSONLBackend) AddFullMessage(ctx context.Context, sessionKey string, msg providers.Message) error {
-	sessionKey, err := b.resolveSessionKey(ctx, sessionKey)
-	if err != nil {
-		return err
-	}
-	if err := b.store.AddFullMessage(ctx, sessionKey, msg); err != nil {
-		return fmt.Errorf("session: add full message: %w", err)
-	}
-	return nil
+func (b *JSONLBackend) AddFullMessage(ctx context.Context, key string, msg providers.Message) error {
+	return b.AppendEntry(ctx, key, transcript.Entry{Message: msg})
 }
 
 // GetHistory returns the message history for the session.
@@ -196,6 +232,18 @@ func (b *JSONLBackend) SetSummary(ctx context.Context, key, summary string) erro
 		return fmt.Errorf("session: set summary: %w", err)
 	}
 	return nil
+}
+
+func (b *JSONLBackend) EditHistory(ctx context.Context, key string, edit transcript.HistoryEdit) error {
+	return b.CommitHistory(ctx, key, edit)
+}
+
+func (b *JSONLBackend) CommitHistory(ctx context.Context, key string, edit transcript.HistoryEdit) error {
+	canonical, err := b.resolveSessionKey(ctx, key)
+	if err != nil {
+		return err
+	}
+	return b.store.EditHistory(ctx, canonical, edit)
 }
 
 // SetHistory replaces the full message history.

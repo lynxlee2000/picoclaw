@@ -42,9 +42,9 @@ func TestConcurrentBidirectionalPromoteAliasHistory(t *testing.T) {
 }
 
 func TestConcurrentSessionQueriesAndWrites(t *testing.T) {
-	store, err := NewJSONLStore(t.TempDir())
-	if err != nil {
-		t.Fatal(err)
+	store, openErr := NewJSONLStore(t.TempDir())
+	if openErr != nil {
+		t.Fatal(openErr)
 	}
 	defer store.Close()
 	ctx := t.Context()
@@ -84,5 +84,58 @@ func TestConcurrentSessionQueriesAndWrites(t *testing.T) {
 	meta, err := store.GetSessionMeta(ctx, key)
 	if err != nil || meta.Count != 21 {
 		t.Fatalf("source metadata after concurrent writes = %+v, %v", meta, err)
+	}
+}
+
+func TestSessionTitleClearFailureAndLateResult(t *testing.T) {
+	store, openErr := NewJSONLStore(t.TempDir())
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	defer store.Close()
+	ctx := t.Context()
+	begin := func() string {
+		t.Helper()
+		if err := store.AddMessage(ctx, "chat", "user", "first"); err != nil {
+			t.Fatal(err)
+		}
+		request, started, err := store.BeginSessionTitle("chat", "first", true)
+		if err != nil || !started || request == "" {
+			t.Fatalf("could not start title: %v", err)
+		}
+		if _, again, err := store.BeginSessionTitle("chat", "first", true); err != nil || again {
+			t.Fatalf("duplicate title claim: %v", err)
+		}
+		return request
+	}
+	old := begin()
+	if err := store.TruncateHistory(ctx, "chat", 0); err != nil {
+		t.Fatal(err)
+	}
+	current := begin()
+	if changed, err := store.FinishSessionTitle("chat", old, "stale"); err != nil || changed {
+		t.Fatalf("late result applied after clear: %v", err)
+	}
+	if changed, err := store.FinishSessionTitle("chat", current, ""); err != nil || changed {
+		t.Fatalf("failed generation changed title: %v", err)
+	}
+	meta, err := store.GetSessionMeta(ctx, "chat")
+	if err != nil || meta.Title != "first" || meta.TitleRequest != "" {
+		t.Fatalf("failed to retain preview: %+v %v", meta, err)
+	}
+	if err := store.SetHistory(ctx, "chat", nil); err != nil {
+		t.Fatal(err)
+	}
+	removed := begin()
+	if err := store.DeleteSession(ctx, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if changed, err := store.FinishSessionTitle(
+		"chat",
+		removed,
+		"stale",
+	); err != nil || changed ||
+		store.sessionExists("chat") {
+		t.Fatalf("late result recreated deleted session: %v", err)
 	}
 }

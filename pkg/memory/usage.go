@@ -72,13 +72,6 @@ func (r usageRecord) messageID(occurrences map[string]int) string {
 	return fmt.Sprintf("untimed|%s|%d", key, occurrences[key])
 }
 
-// sessionFile is one session of a sessions directory.
-type sessionFile struct {
-	key       string
-	meta      SessionMeta
-	jsonlPath string
-}
-
 // ReadSessionUsage reports the usage of every session stored under dir. It only
 // reads: it never repairs or rewrites files, so it can run while a gateway is
 // writing to the same directory. Sessions without counters are summed from
@@ -256,42 +249,6 @@ func sortForUsage(files []sessionFile) {
 		}
 		return files[i].key < files[j].key
 	})
-}
-
-// readSessionFiles lists the sessions of a directory from their metadata files.
-// A missing directory holds no sessions.
-func readSessionFiles(dir string) ([]sessionFile, error) {
-	entries, err := os.ReadDir(dir)
-	if os.IsNotExist(err) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("memory: read session directory: %w", err)
-	}
-
-	var files []sessionFile
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
-			continue
-		}
-		metaPath := filepath.Join(dir, entry.Name())
-		data, readErr := os.ReadFile(metaPath)
-		if readErr != nil {
-			log.Printf("memory: skipping unreadable meta %s: %v", entry.Name(), readErr)
-			continue
-		}
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil || meta.Key == "" {
-			log.Printf("memory: skipping corrupt meta %s", entry.Name())
-			continue
-		}
-		files = append(files, sessionFile{
-			key:       meta.Key,
-			meta:      meta,
-			jsonlPath: strings.TrimSuffix(metaPath, ".meta.json") + ".jsonl",
-		})
-	}
-	return files, nil
 }
 
 // backfillUsage initializes the counters of the sessions that lack them. It

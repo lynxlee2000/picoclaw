@@ -15,6 +15,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // ====================== Config & Constants ======================
@@ -833,6 +834,11 @@ func (e *ephemeralSessionStore) AddFullMessage(_ context.Context, _ string, msg 
 	return nil
 }
 
+// A subturn has only model history. It never publishes a chat transcript.
+func (e *ephemeralSessionStore) AppendEntry(ctx context.Context, key string, entry transcript.Entry) error {
+	return e.AddFullMessage(ctx, key, entry.Message)
+}
+
 func (e *ephemeralSessionStore) GetHistory(_ context.Context, _ string) ([]providers.Message, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -852,6 +858,10 @@ func (e *ephemeralSessionStore) SetSummary(_ context.Context, _, summary string)
 	defer e.mu.Unlock()
 	e.summary = summary
 	return nil
+}
+
+func (e *ephemeralSessionStore) EditHistory(ctx context.Context, key string, edit transcript.HistoryEdit) error {
+	return e.SetHistory(ctx, key, edit.Messages)
 }
 
 func (e *ephemeralSessionStore) SetHistory(_ context.Context, _ string, history []providers.Message) error {

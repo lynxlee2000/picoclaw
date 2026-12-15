@@ -11,6 +11,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // Compile-time interface satisfaction check.
@@ -456,5 +457,35 @@ func TestJSONLBackend_DeleteSessionDoesNotFollowAliases(t *testing.T) {
 	}
 	if got := mustGetHistory(t, b, "sk_canonical"); len(got) != 1 {
 		t.Fatalf("canonical session lost its history after deleting an alias: %v", got)
+	}
+}
+
+func TestModelOnlyInputStaysPrivateThroughStoreWrapper(t *testing.T) {
+	dir := t.TempDir()
+	store, err := memory.NewJSONLStore(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+	// Instrumentation and other adapters commonly embed only the store contract.
+	backend := session.NewJSONLBackend(struct{ memory.Store }{store})
+	ctx := t.Context()
+	msg := providers.Message{Role: "user", Content: "form input that belongs only to the model"}
+	if err = backend.AppendEntry(ctx, "chat", transcript.Entry{Message: msg, ModelOnly: true}); err != nil {
+		t.Fatal(err)
+	}
+	if err = backend.AppendEntry(ctx, "chat", transcript.Entry{Message: msg, ID: "public"}); err != nil {
+		t.Fatal(err)
+	}
+	history := mustGetHistory(t, backend, "chat")
+	if len(history) != 2 || history[0].Content != msg.Content {
+		t.Fatal("private input missing from model context")
+	}
+	if err = backend.SetHistory(ctx, "chat", history); err != nil {
+		t.Fatal(err)
+	}
+	rows, found, err := memory.ReadTranscript(dir, "chat", 0)
+	if err != nil || !found || len(rows) != 1 || rows[0].ID != "public" {
+		t.Fatalf("store wrapper changed message visibility: rows=%d error=%v", len(rows), err)
 	}
 }

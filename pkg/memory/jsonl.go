@@ -1,12 +1,13 @@
 package memory
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"log"
@@ -18,9 +19,11 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
@@ -48,18 +51,43 @@ const MaxSessionJSONLLineSize = maxLineSize
 // Scope is stored as raw JSON so pkg/memory can stay decoupled from the
 // higher-level session package while still preserving structured scope data.
 type SessionMeta struct {
-	Key        string          `json:"key"`
-	Summary    string          `json:"summary"`
-	ForkedFrom string          `json:"forked_from,omitempty"`
-	ForkIndex  int             `json:"fork_index,omitempty"`
-	ForkTitle  string          `json:"fork_title,omitempty"`
-	ForkDepth  int             `json:"fork_depth,omitempty"`
-	Skip       int             `json:"skip"`
-	Count      int             `json:"count"`
-	CreatedAt  time.Time       `json:"created_at"`
-	UpdatedAt  time.Time       `json:"updated_at"`
-	Scope      json.RawMessage `json:"scope,omitempty"`
-	Aliases    []string        `json:"aliases,omitempty"`
+	Key     string `json:"key"`
+	Summary string `json:"summary"`
+	// Count and Skip are physical record offsets. MessageCount excludes
+	// skipped history and presentation deltas.
+	MessageCount int `json:"message_count,omitempty"`
+	// The chat list excludes thoughts, includes tool batches and counts cards
+	// at creation. A missing value identifies metadata from older writers.
+	DisplayCount *int  `json:"display_count,omitempty"`
+	JournalBytes int64 `json:"journal_bytes,omitempty"`
+	// Recovery records a missing final newline. The next append supplies
+	// it in the same write as the new record, leaving earlier bytes intact.
+	Unterminated bool `json:"unterminated,omitempty"`
+	// Stable across appends. Rewriting the retained prefix invalidates all source cursors.
+	HistoryEpoch string `json:"history_epoch,omitempty"`
+	CardSequence uint64 `json:"card_sequence,omitempty"`
+	// Recent claims survive a rollback or compaction. The retained journal
+	// covers older requests without growing metadata with the conversation.
+	RecentRequests []string `json:"recent_requests,omitempty"`
+	Preview        string   `json:"preview,omitempty"`
+	Title          string   `json:"title,omitempty"`
+	TitleRequest   string   `json:"title_request,omitempty"`
+	ForkedFrom     string   `json:"forked_from,omitempty"`
+	ForkRowID      string   `json:"fork_row_id,omitempty"`
+	// ForkIndex is the exclusive source record cursor, before any trailing
+	// tool results copied to keep the group complete.
+	ForkIndex        int             `json:"fork_index,omitempty"`
+	ForkDisplayIndex int             `json:"fork_display_index,omitempty"`
+	ForkHistoryEpoch string          `json:"fork_history_epoch,omitempty"`
+	ForkCardSequence uint64          `json:"fork_card_sequence,omitempty"`
+	ForkTitle        string          `json:"fork_title,omitempty"`
+	ForkDepth        int             `json:"fork_depth,omitempty"`
+	Skip             int             `json:"skip"`
+	Count            int             `json:"count"`
+	CreatedAt        time.Time       `json:"created_at"`
+	UpdatedAt        time.Time       `json:"updated_at"`
+	Scope            json.RawMessage `json:"scope,omitempty"`
+	Aliases          []string        `json:"aliases,omitempty"`
 
 	// Usage is the cumulative provider-reported usage of the session. Truncation,
 	// compaction, and clearing do not reduce it. See usage.go.
@@ -68,6 +96,42 @@ type SessionMeta struct {
 	// before usage was tracked stays false until its counters are initialized
 	// from the session file.
 	UsageTracked bool `json:"usage_tracked,omitempty"`
+}
+
+func (m *SessionMeta) observeMessage(r transcript.Record) {
+	*m.DisplayCount = max(0, *m.DisplayCount+r.VisibleDelta())
+	if r.Delivery != nil {
+		if r.Delivery.Epoch != "" {
+			m.CardSequence = r.Delivery.Sequence
+		}
+		return
+	}
+	m.MessageCount++
+	if m.Preview == "" && !r.ModelOnly {
+		m.Preview = transcript.Preview(r.Message)
+	}
+}
+
+func (m *SessionMeta) summarizeRecords(records []transcript.Record) {
+	m.Count, m.Skip, m.MessageCount, m.Preview = len(records), 0, 0, ""
+	m.DisplayCount = new(int)
+	m.Unterminated = false
+	m.CardSequence = 0
+	m.HistoryEpoch = rand.Text()
+	for _, r := range records {
+		m.observeMessage(r)
+	}
+}
+
+// MatchesJournal detects an interrupted append and unindexed legacy metadata.
+func (m *SessionMeta) MatchesJournal(size int64) bool {
+	if m.DisplayCount == nil || m.HistoryEpoch == "" || m.JournalBytes != size {
+		return false
+	}
+	if size == 0 {
+		return m.Count == 0 && m.Skip == 0 && m.MessageCount == 0
+	}
+	return m.Count > 0 && m.Skip >= 0 && m.Count >= m.Skip+m.MessageCount
 }
 
 // sessionIndex caches canonical session keys and their aliases. The index is
@@ -142,44 +206,21 @@ func (ix *sessionIndex) load(dir, key string) (string, bool, error) {
 		return canonical, ok, nil
 	}
 
-	entries, err := os.ReadDir(dir)
+	files, err := readSessionFiles(dir)
 	if err != nil {
-		return "", false, fmt.Errorf("memory: read sessions dir: %w", err)
+		return "", false, err
 	}
-
-	metas := make([]SessionMeta, 0, len(entries))
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
-			continue
-		}
-
-		data, readErr := os.ReadFile(filepath.Join(dir, entry.Name()))
-		if readErr != nil {
-			log.Printf("memory: skipping unreadable meta %s: %v", entry.Name(), readErr)
-			continue
-		}
-
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil {
-			log.Printf("memory: skipping corrupt meta %s: %v", entry.Name(), err)
-			continue
-		}
-		if meta.Key == "" {
-			continue
-		}
-		metas = append(metas, meta)
+	canonical := make(map[string]string, len(files))
+	for i := range files {
+		id := files[i].key
+		canonical[id] = id
 	}
-
-	canonical := make(map[string]string, len(metas))
-	for _, meta := range metas {
-		canonical[meta.Key] = meta.Key
-	}
-	// Aliases take precedence over direct keys so an explicit metadata
-	// mapping wins over a legacy file with the same name.
-	for _, meta := range metas {
-		for _, alias := range meta.Aliases {
-			if alias != "" && alias != meta.Key {
-				canonical[alias] = meta.Key
+	// An explicit alias takes precedence over a legacy file with that key.
+	for i := range files {
+		file := &files[i]
+		for _, alias := range file.meta.Aliases {
+			if alias != "" && alias != file.key {
+				canonical[alias] = file.key
 			}
 		}
 	}
@@ -204,8 +245,9 @@ func (ix *sessionIndex) load(dir, key string) (string, bool, error) {
 // append-only, which is both fast and crash-safe.
 type JSONLStore struct {
 	dir   string
-	locks [numLockShards]sync.Mutex
 	index sessionIndex
+	views viewCache
+	pages TranscriptReader
 
 	// durableWrites keeps the original fsync-per-write durability. When
 	// false, message appends skip fsync and metadata files are replaced
@@ -214,6 +256,7 @@ type JSONLStore struct {
 	// power failure. Intended for flash-constrained devices where the
 	// per-message fsync cost and flash wear are not acceptable.
 	durableWrites bool
+	skipRepair    bool
 }
 
 // StoreOption configures a JSONLStore created by NewJSONLStore.
@@ -228,6 +271,12 @@ func WithDurableWrites(durable bool) StoreOption {
 	}
 }
 
+// WithStartupRepair controls the startup reconciliation pass. Short-lived
+// clients opening an existing directory can skip this full-history scan.
+func WithStartupRepair(enabled bool) StoreOption {
+	return func(s *JSONLStore) { s.skipRepair = !enabled }
+}
+
 // NewJSONLStore creates a new JSONL-backed store rooted at dir.
 func NewJSONLStore(dir string, opts ...StoreOption) (*JSONLStore, error) {
 	err := os.MkdirAll(dir, 0o755)
@@ -238,106 +287,70 @@ func NewJSONLStore(dir string, opts ...StoreOption) (*JSONLStore, error) {
 	for _, opt := range opts {
 		opt(s)
 	}
+	if s.skipRepair {
+		return s, nil
+	}
 	if err := s.repairSessionMetadata(); err != nil {
 		return nil, err
 	}
 	return s, nil
 }
 
-// repairSessionMetadata reconciles .meta.json files with the JSONL files they
-// describe. addMsg appends to the JSONL and updates metadata afterwards; a
-// crash between those writes leaves Count behind the real line count. Repairing
-// at startup keeps that drift from surviving the restart.
+// A completed append publishes the journal size with the summary. Reopen
+// only mismatched or legacy journals instead of replaying every session.
 func (s *JSONLStore) repairSessionMetadata() error {
-	entries, err := os.ReadDir(s.dir)
+	files, err := readSessionFiles(s.dir)
 	if err != nil {
-		return fmt.Errorf("memory: read session directory: %w", err)
+		return err
 	}
-	var files []sessionFile
-	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
+	for i := range files {
+		f := &files[i]
+		repaired, repairErr := s.repairSessionMeta(f.key, f.meta)
+		if repairErr != nil {
+			log.Printf("memory: repairing session %q failed: %v", f.key, repairErr)
 			continue
 		}
-		data, readErr := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if readErr != nil {
-			log.Printf("memory: skipping unreadable meta %s during repair: %v", entry.Name(), readErr)
-			continue
-		}
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil {
-			log.Printf("memory: skipping corrupt meta %s during repair: %v", entry.Name(), err)
-			continue
-		}
-		if meta.Key == "" {
-			continue
-		}
-		repaired, err := s.repairSessionMeta(meta.Key, meta)
-		if err != nil {
-			log.Printf("memory: repairing session %q failed: %v", meta.Key, err)
-		}
-		files = append(files, sessionFile{key: meta.Key, meta: repaired, jsonlPath: s.jsonlPath(meta.Key)})
+		f.meta = repaired
 	}
 	s.backfillUsage(files)
 	return nil
 }
 
-// repairSessionMeta rewrites metadata when its Count or Skip no longer match
-// the JSONL file. Callers must hold the session lock (or own the store before
-// it is shared). It returns the repaired metadata.
+// Callers hold the session lock or own the store before it is shared.
 func (s *JSONLStore) repairSessionMeta(key string, meta SessionMeta) (SessionMeta, error) {
-	rawCount, _, err := scanRetainedMessageLines(s.jsonlPath(key))
-	if err != nil {
-		return meta, err
-	}
-
-	changed := false
-	if meta.Key == "" {
-		meta.Key = key
-		changed = true
-	}
-	if meta.Count != rawCount {
-		meta.Count = rawCount
-		changed = true
-	}
-	if meta.Skip > meta.Count {
-		meta.Skip = meta.Count
-		changed = true
-	}
-	if meta.Skip < 0 {
-		meta.Skip = 0
-		changed = true
-	}
-	if rawCount > 0 && meta.CreatedAt.IsZero() {
-		if info, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
-			meta.CreatedAt = info.ModTime()
-			changed = true
-		}
-	}
-	if rawCount > 0 && meta.UpdatedAt.IsZero() {
-		if info, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
-			meta.UpdatedAt = info.ModTime()
-			changed = true
-		}
-	}
-	if !changed {
+	path := s.jsonlPath(key)
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		// A route lookup may precede the first message.
 		return meta, nil
 	}
-	if err := s.writeMeta(key, meta); err != nil {
+	if err != nil || meta.MatchesJournal(info.Size()) {
 		return meta, err
 	}
-	return meta, nil
+	if err = meta.recount(path); err != nil {
+		return meta, err
+	}
+	return meta, s.writeMeta(key, meta)
 }
+
+// A file-backed Web handler and the Gateway can open the same directory
+// independently. Serialize accesses to the same sanitized path in-process.
+var sessionLocks [numLockShards]sync.Mutex
 
 // sessionLock returns a mutex for the given session key.
 // Keys are mapped to a fixed pool of shards via FNV hash, so
 // memory usage is O(1) regardless of total session count.
 func (s *JSONLStore) sessionLock(key string) *sync.Mutex {
-	return &s.locks[shardIndex(key)]
+	return &sessionLocks[s.shardIndex(key)]
 }
 
-func shardIndex(key string) uint32 {
+func (s *JSONLStore) shardIndex(key string) uint32 {
+	return sessionShard(s.jsonlPath(key))
+}
+
+func sessionShard(path string) uint32 {
 	h := fnv.New32a()
-	h.Write([]byte(sanitizeKey(key)))
+	h.Write([]byte(path))
 	return h.Sum32() % numLockShards
 }
 
@@ -361,20 +374,11 @@ func sanitizeKey(key string) string {
 	return s
 }
 
-// readMeta loads the metadata file for a session.
-// Returns a zero-value sessionMeta if the file does not exist.
+// The store always addresses a key, including before its first write.
 func (s *JSONLStore) readMeta(key string) (SessionMeta, error) {
-	data, err := os.ReadFile(s.metaPath(key))
-	if os.IsNotExist(err) {
-		return SessionMeta{Key: key}, nil
-	}
+	meta, _, err := readMetaFile(s.metaPath(key))
 	if err != nil {
-		return SessionMeta{}, fmt.Errorf("memory: read meta: %w", err)
-	}
-	var meta SessionMeta
-	err = json.Unmarshal(data, &meta)
-	if err != nil {
-		return SessionMeta{}, fmt.Errorf("memory: decode meta: %w", err)
+		return SessionMeta{}, err
 	}
 	if meta.Key == "" {
 		meta.Key = key
@@ -386,6 +390,10 @@ func (s *JSONLStore) readMeta(key string) (SessionMeta, error) {
 // standard WriteFileAtomic (temp + fsync + rename). When durable writes are
 // disabled the file is still replaced atomically, but without fsync.
 func (s *JSONLStore) writeMeta(key string, meta SessionMeta) error {
+	return s.writeManifest(key, journalManifest{SessionMeta: meta})
+}
+
+func (s *JSONLStore) writeManifest(key string, meta journalManifest) error {
 	if strings.TrimSpace(meta.Key) == "" {
 		meta.Key = key
 	}
@@ -448,13 +456,14 @@ func (s *JSONLStore) sessionExists(key string) bool {
 // automatic session pruning.
 func (s *JSONLStore) DeleteSession(_ context.Context, sessionKey string) error {
 	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
+	if !validSessionFileBase(SessionFileBase(sessionKey)) {
 		return nil
 	}
 	l := s.sessionLock(sessionKey)
 	l.Lock()
 	defer l.Unlock()
 
+	s.views.drop(sessionKey)
 	var firstErr error
 	for _, path := range []string{s.jsonlPath(sessionKey), s.metaPath(sessionKey)} {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) && firstErr == nil {
@@ -502,14 +511,7 @@ func (s *JSONLStore) GetSessionMeta(_ context.Context, sessionKey string) (Sessi
 	if err != nil {
 		return SessionMeta{}, err
 	}
-	if meta, err = s.repairSessionMeta(sessionKey, meta); err != nil {
-		return SessionMeta{}, err
-	}
-	meta.Scope = cloneRawJSON(meta.Scope)
-	if len(meta.Aliases) > 0 {
-		meta.Aliases = append([]string(nil), meta.Aliases...)
-	}
-	return meta, nil
+	return s.repairSessionMeta(sessionKey, meta)
 }
 
 // UpsertSessionMeta stores structured session metadata while preserving
@@ -630,7 +632,7 @@ func isMainSessionAlias(alias string) bool {
 // once to resolve aliases or canonical metadata keys.
 func (s *JSONLStore) ResolveSessionKey(_ context.Context, sessionKey string) (string, bool, error) {
 	sessionKey = strings.TrimSpace(sessionKey)
-	if sessionKey == "" {
+	if !validSessionFileBase(SessionFileBase(sessionKey)) {
 		return "", false, nil
 	}
 
@@ -662,11 +664,15 @@ func (s *JSONLStore) ResolveSessionKey(_ context.Context, sessionKey string) (st
 }
 
 func (s *JSONLStore) lockSessionPair(keyA, keyB string) func() {
-	indexA, indexB := shardIndex(keyA), shardIndex(keyB)
+	return s.lockSessionPairAcross(s, keyA, keyB)
+}
+
+func (s *JSONLStore) lockSessionPairAcross(target *JSONLStore, keyA, keyB string) func() {
+	indexA, indexB := s.shardIndex(keyA), target.shardIndex(keyB)
 	if indexA > indexB {
 		indexA, indexB = indexB, indexA
 	}
-	lockA, lockB := &s.locks[indexA], &s.locks[indexB]
+	lockA, lockB := &sessionLocks[indexA], &sessionLocks[indexB]
 	lockA.Lock()
 	if lockA == lockB {
 		return lockA.Unlock
@@ -700,7 +706,7 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	if err != nil {
 		return false, err
 	}
-	aliasHistory, err := readMessages(s.jsonlPath(alias), aliasMeta.Skip)
+	aliasHistory, err := readRecords(s.jsonlPath(alias), aliasMeta.Skip)
 	if err != nil {
 		return false, err
 	}
@@ -722,10 +728,15 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	canonicalMeta.Aliases = normalizeAliases(sessionKey, aliases)
 	canonicalMeta.ForkedFrom = aliasMeta.ForkedFrom
 	canonicalMeta.ForkIndex = aliasMeta.ForkIndex
+	canonicalMeta.ForkDisplayIndex = aliasMeta.ForkDisplayIndex
+	canonicalMeta.ForkHistoryEpoch = aliasMeta.ForkHistoryEpoch
+	canonicalMeta.ForkCardSequence = aliasMeta.ForkCardSequence
+	canonicalMeta.ForkRowID = aliasMeta.ForkRowID
+	canonicalMeta.RecentRequests = slices.Clone(aliasMeta.RecentRequests)
 	canonicalMeta.ForkTitle = aliasMeta.ForkTitle
+	canonicalMeta.Title = aliasMeta.Title
 	canonicalMeta.ForkDepth = aliasMeta.ForkDepth
-	canonicalMeta.Skip = 0
-	canonicalMeta.Count = len(aliasHistory)
+	canonicalMeta.summarizeRecords(aliasHistory)
 	canonicalMeta.UpdatedAt = now
 	if aliasSummary != "" {
 		canonicalMeta.Summary = aliasSummary
@@ -737,7 +748,12 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	canonicalMeta.Usage = nonEmptyUsage(mergeUsage(usageOf(s.jsonlPath(sessionKey), canonicalMeta), moved))
 	canonicalMeta.UsageTracked = true
 
-	if err := s.rewriteJSONL(sessionKey, aliasHistory); err != nil {
+	data, err := encodeRecords(aliasHistory)
+	if err != nil {
+		return false, err
+	}
+	canonicalMeta.JournalBytes = int64(len(data))
+	if err := s.writeJournal(sessionKey, data); err != nil {
 		return false, err
 	}
 	if err := s.writeMeta(sessionKey, canonicalMeta); err != nil {
@@ -810,125 +826,25 @@ func (s *JSONLStore) restoreRawJSONL(sessionKey string, data []byte, existed boo
 	return nil
 }
 
-// readMessages reads valid JSON lines from a .jsonl file, skipping
-// the first `skip` lines without unmarshaling them. This avoids the
-// cost of json.Unmarshal on logically truncated messages.
-// Malformed trailing lines (e.g. from a crash) are silently skipped.
-func readMessages(path string, skip int) ([]providers.Message, error) {
-	msgs, _, err := readMessagesFile(path, skip)
-	return msgs, err
+func (s *JSONLStore) AddMessage(ctx context.Context, sessionKey, role, content string) error {
+	return s.AddFullMessage(ctx, sessionKey, providers.Message{Role: role, Content: content})
 }
 
-// readMessagesFile is readMessages plus whether the file exists, so callers
-// can distinguish a cleared session (empty file) from a missing one.
-func readMessagesFile(path string, skip int) ([]providers.Message, bool, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return []providers.Message{}, false, nil
-	}
-	if err != nil {
-		return nil, false, fmt.Errorf("memory: open jsonl: %w", err)
-	}
-	defer f.Close()
-
-	var msgs []providers.Message
-	scanner := bufio.NewScanner(f)
-	// Allow large lines for tool results (read_file, web search, etc.).
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-
-	lineNum := 0
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		lineNum++
-		if lineNum <= skip {
-			continue
-		}
-		var msg providers.Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			// Corrupt line — likely a partial write from a crash.
-			// Log so operators know data was skipped, but don't
-			// fail the entire read; this is the standard JSONL
-			// recovery pattern.
-			log.Printf("memory: skipping corrupt line %d in %s: %v",
-				lineNum, filepath.Base(path), err)
-			continue
-		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
-		}
-		msgs = append(msgs, msg)
-	}
-	if scanner.Err() != nil {
-		return nil, true, fmt.Errorf("memory: scan jsonl: %w", scanner.Err())
-	}
-
-	if msgs == nil {
-		msgs = []providers.Message{}
-	}
-	return msgs, true, nil
+func (s *JSONLStore) AddFullMessage(ctx context.Context, sessionKey string, msg providers.Message) error {
+	return s.AppendEntry(ctx, sessionKey, transcript.Entry{Message: msg})
 }
 
-// scanRetainedMessageLines returns the total number of non-empty raw JSONL
-// lines plus the raw line numbers that survive readMessages filtering.
-// TruncateHistory uses this to compute keepLast against retained messages
-// while preserving the raw-line skip offset stored in metadata.
-func scanRetainedMessageLines(path string) (int, []int, error) {
-	f, err := os.Open(path)
-	if os.IsNotExist(err) {
-		return 0, []int{}, nil
-	}
-	if err != nil {
-		return 0, nil, fmt.Errorf("memory: open jsonl: %w", err)
-	}
-	defer f.Close()
-
-	rawCount := 0
-	retained := make([]int, 0)
-	scanner := bufio.NewScanner(f)
-	scanner.Buffer(make([]byte, 0, 64*1024), maxLineSize)
-	for scanner.Scan() {
-		line := scanner.Bytes()
-		if len(line) == 0 {
-			continue
-		}
-		rawCount++
-
-		var msg providers.Message
-		if err := json.Unmarshal(line, &msg); err != nil {
-			continue
-		}
-		if messageutil.IsTransientAssistantThoughtMessage(msg) {
-			continue
-		}
-		retained = append(retained, rawCount)
-	}
-	if err := scanner.Err(); err != nil {
-		return 0, nil, err
-	}
-	return rawCount, retained, nil
+// AddModelMessage stores private input or a delivery acknowledgement.
+func (s *JSONLStore) AddModelMessage(ctx context.Context, key string, msg providers.Message) error {
+	return s.AppendEntry(ctx, key, transcript.Entry{Message: msg, ModelOnly: true})
 }
 
-func (s *JSONLStore) AddMessage(
-	_ context.Context, sessionKey, role, content string,
-) error {
-	return s.addMsg(sessionKey, providers.Message{
-		Role:    role,
-		Content: content,
-	})
+func (s *JSONLStore) AppendEntry(_ context.Context, sessionKey string, entry transcript.Entry) error {
+	return s.addRecord(sessionKey, entry.Record())
 }
 
-func (s *JSONLStore) AddFullMessage(
-	_ context.Context, sessionKey string, msg providers.Message,
-) error {
-	return s.addMsg(sessionKey, msg)
-}
-
-// addMsg is the shared implementation for AddMessage and AddFullMessage.
-func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
-	if messageutil.IsTransientAssistantThoughtMessage(msg) {
+func (s *JSONLStore) addRecord(sessionKey string, record transcript.Record) error {
+	if messageutil.IsTransientAssistantThoughtMessage(record.Message) {
 		return nil
 	}
 
@@ -936,60 +852,89 @@ func (s *JSONLStore) addMsg(sessionKey string, msg providers.Message) error {
 	l.Lock()
 	defer l.Unlock()
 
-	now := time.Now()
-
-	if msg.CreatedAt == nil {
-		msg.CreatedAt = &now
-	}
-
-	// Append the message as a single JSON line.
-	line, err := json.Marshal(msg)
-	if err != nil {
-		return fmt.Errorf("memory: marshal message: %w", err)
-	}
-	line = append(line, '\n')
-
-	f, err := os.OpenFile(
-		s.jsonlPath(sessionKey),
-		os.O_CREATE|os.O_WRONLY|os.O_APPEND,
-		0o644,
-	)
-	if err != nil {
-		return fmt.Errorf("memory: open jsonl for append: %w", err)
-	}
-	_, writeErr := f.Write(line)
-	if writeErr != nil {
-		f.Close()
-		return fmt.Errorf("memory: append message: %w", writeErr)
-	}
-	// Flush to physical storage before closing. This matches the
-	// durability guarantee of writeMeta and rewriteJSONL (which use
-	// WriteFileAtomic with fsync). Without Sync, a power loss could
-	// leave the append in the kernel page cache only — lost on reboot.
-	// The store drops the Sync when durable writes are disabled.
-	if s.durableWrites {
-		if syncErr := f.Sync(); syncErr != nil {
-			f.Close()
-			return fmt.Errorf("memory: sync jsonl: %w", syncErr)
-		}
-	}
-	if closeErr := f.Close(); closeErr != nil {
-		return fmt.Errorf("memory: close jsonl: %w", closeErr)
-	}
-
-	// Update metadata.
 	meta, err := s.readMeta(sessionKey)
 	if err != nil {
 		return err
 	}
-	if meta.Count == 0 && meta.CreatedAt.IsZero() {
-		meta.CreatedAt = now
-	}
-	meta.Count++
-	meta.UpdatedAt = now
-	s.recordUsage(sessionKey, &meta, msg)
+	return s.appendRecordLocked(sessionKey, record, &meta)
+}
 
-	return s.writeMeta(sessionKey, meta)
+func (s *JSONLStore) appendRecordLocked(sessionKey string, record transcript.Record, meta *SessionMeta) error {
+	now := time.Now()
+	if record.CreatedAt == nil {
+		record.CreatedAt = &now
+	}
+	line, err := encodeRecord(record)
+	if err != nil {
+		return err
+	}
+	path := s.jsonlPath(sessionKey)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o600)
+	created := os.IsNotExist(err)
+	if created {
+		f, err = os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY|os.O_APPEND, 0o600)
+	}
+	if err != nil {
+		return fmt.Errorf("memory: open jsonl for append: %w", err)
+	}
+	before, err := f.Stat()
+	if err != nil {
+		f.Close()
+		return fmt.Errorf("memory: stat jsonl: %w", err)
+	}
+	// Do not publish a new size over stale counters. Recovery uses the
+	// same file boundary as startup and does not write a second meta file.
+	if created {
+		meta.summarizeRecords(nil)
+	} else if !meta.MatchesJournal(before.Size()) {
+		if err = meta.recount(path); err != nil {
+			f.Close()
+			return err
+		}
+	}
+	if meta.Unterminated {
+		line = append([]byte{'\n'}, line...)
+		meta.Unterminated = false
+	}
+	n, writeErr := f.Write(line)
+	if writeErr == nil && s.durableWrites {
+		writeErr = f.Sync()
+	}
+	if closeErr := f.Close(); writeErr == nil {
+		writeErr = closeErr
+	}
+	if writeErr == nil {
+		if meta.Count == 0 && meta.CreatedAt.IsZero() {
+			meta.CreatedAt = now
+		}
+		meta.JournalBytes = before.Size() + int64(n)
+		meta.Count++
+		meta.observeMessage(record)
+		meta.UpdatedAt = now
+		s.recordUsage(sessionKey, meta, record.Message)
+		writeErr = s.writeMeta(sessionKey, *meta)
+	}
+	if writeErr == nil {
+		return nil
+	}
+
+	// Never report a failed tool call while leaving its delivery in history.
+	// Only undo this append. An external reader may have replaced the file.
+	cause := fmt.Errorf("memory: append session record: %w", writeErr)
+	current, err := os.Stat(path)
+	if os.IsNotExist(err) {
+		return cause
+	}
+	if err != nil {
+		return errors.Join(cause, err)
+	}
+	if !os.SameFile(before, current) || current.Size() != before.Size()+int64(n) {
+		return errors.Join(cause, errors.New("memory: log changed during rollback"))
+	}
+	if created {
+		return errors.Join(cause, os.Remove(path))
+	}
+	return errors.Join(cause, os.Truncate(path, before.Size()))
 }
 
 func (s *JSONLStore) GetHistory(
@@ -1065,6 +1010,7 @@ func (s *JSONLStore) TruncateHistory(
 	if scanErr != nil {
 		return scanErr
 	}
+	originalSkip := meta.Skip
 	meta.Count = rawCount
 	if meta.Skip > meta.Count {
 		meta.Skip = meta.Count
@@ -1074,26 +1020,52 @@ func (s *JSONLStore) TruncateHistory(
 		return retainedRawLines[i] > meta.Skip
 	})
 	activeRetainedCount := len(retainedRawLines) - activeStart
+	meta.MessageCount = min(max(keepLast, 0), activeRetainedCount)
 
 	switch {
 	case keepLast <= 0 || activeRetainedCount == 0:
 		meta.Skip = meta.Count
+		meta.Title, meta.TitleRequest, meta.Preview = "", "", ""
+		meta.DisplayCount = new(int)
+		meta.CardSequence = 0
 	case keepLast < activeRetainedCount:
 		activeRawLines := retainedRawLines[activeStart:]
 		meta.Skip = activeRawLines[activeRetainedCount-keepLast-1]
+		if err = meta.recount(s.jsonlPath(sessionKey)); err != nil {
+			return err
+		}
+	}
+	if originalSkip != meta.Skip {
+		meta.HistoryEpoch = rand.Text()
 	}
 	meta.UpdatedAt = time.Now()
 
-	return s.writeMeta(sessionKey, meta)
+	if err := s.writeMeta(sessionKey, meta); err != nil {
+		return err
+	}
+	s.views.drop(sessionKey)
+	return nil
 }
 
-func (s *JSONLStore) SetHistory(
-	_ context.Context,
-	sessionKey string,
-	history []providers.Message,
-) error {
-	history = messageutil.FilterInvalidHistoryMessages(history)
+func (s *JSONLStore) SetHistory(ctx context.Context, key string, history []providers.Message) error {
+	return s.EditHistory(ctx, key, transcript.HistoryEdit{Replace: true, Messages: history})
+}
 
+// EditHistory removes a contiguous range while preserving the record identities
+// of the remaining prefix and suffix. Only tool result contents may be pruned.
+func (s *JSONLStore) EditHistory(ctx context.Context, key string, edit transcript.HistoryEdit) error {
+	sessionKey := key
+	history := edit.Messages
+	var selection *transcript.HistoryEdit
+	if edit.Replace {
+		history = messageutil.FilterInvalidHistoryMessages(history)
+	} else {
+		if edit.Start < 0 || edit.End < edit.Start || edit.Start > len(history) ||
+			edit.End > edit.SourceCount || len(history)-edit.Start > edit.SourceCount-edit.End {
+			return errors.New("memory: invalid history edit")
+		}
+		selection = &edit
+	}
 	l := s.sessionLock(sessionKey)
 	l.Lock()
 	defer l.Unlock()
@@ -1101,6 +1073,10 @@ func (s *JSONLStore) SetHistory(
 	meta, err := s.readMeta(sessionKey)
 	if err != nil {
 		return err
+	}
+	previous := meta
+	if edit.Summary != nil {
+		meta.Summary = *edit.Summary
 	}
 	now := time.Now()
 	if meta.CreatedAt.IsZero() {
@@ -1110,26 +1086,35 @@ func (s *JSONLStore) SetHistory(
 	// before this call. Initializing them first keeps the spend of the messages
 	// this call drops.
 	s.ensureUsageTracked(sessionKey, &meta)
-	meta.Skip = 0
-	meta.Count = len(history)
-	meta.UpdatedAt = now
-
-	for i := range history {
-		if history[i].CreatedAt == nil {
-			history[i].CreatedAt = &now
-		}
-	}
-
-	// Write meta BEFORE rewriting the JSONL file. If we crash between
-	// the two writes, meta has Skip=0 and the old file is still intact,
-	// so GetHistory reads from line 1 — returning "too many" messages
-	// rather than losing data. The next SetHistory call corrects this.
-	err = s.writeMeta(sessionKey, meta)
+	records, err := s.recordsForHistory(ctx, sessionKey, meta.Skip, history, selection)
 	if err != nil {
 		return err
 	}
+	meta.summarizeRecords(records)
+	if len(history) == 0 {
+		meta.Title, meta.TitleRequest = "", ""
+	}
+	meta.UpdatedAt = now
 
-	return s.rewriteJSONL(sessionKey, history)
+	for i := range records {
+		if records[i].CreatedAt == nil {
+			records[i].CreatedAt = &now
+		}
+	}
+
+	if ctx != nil && ctx.Err() != nil {
+		return ctx.Err()
+	}
+	if err = s.commitJournal(sessionKey, previous, &meta, records); err != nil {
+		return err
+	}
+	// The journal rename already committed this update. Removing the
+	// previous metadata is housekeeping and must not make a caller retry
+	// a successful commit. The next metadata write also drops the old copy.
+	if cleanupErr := s.writeMeta(sessionKey, meta); cleanupErr != nil {
+		log.Printf("memory: finalize history metadata for %q: %v", sessionKey, cleanupErr)
+	}
+	return nil
 }
 
 // Compact physically rewrites the JSONL file, dropping all logically
@@ -1155,73 +1140,110 @@ func (s *JSONLStore) Compact(
 
 	// Read only the active messages, skipping truncated lines
 	// without unmarshaling them.
-	active, err := readMessages(s.jsonlPath(sessionKey), meta.Skip)
+	active, err := readRecords(s.jsonlPath(sessionKey), meta.Skip)
 	if err != nil {
 		return err
 	}
 
-	// Write meta BEFORE rewriting the JSONL file. If the process
-	// crashes between the two writes, meta has Skip=0 and the old
-	// (uncompacted) file is still intact, so GetHistory reads from
-	// line 1 — returning previously-truncated messages rather than
-	// losing data. The next Compact or TruncateHistory corrects this.
+	// A retained suffix can start with edits for an already trimmed card.
+	var replay a2ui.Replay
+	for i := range active {
+		if err = replay.Retain(active[i].Delivery, true); err != nil {
+			return err
+		}
+	}
+	if _, err = replay.Snapshot(); err != nil {
+		return err
+	}
+	previous := meta
 	s.ensureUsageTracked(sessionKey, &meta)
-	meta.Skip = 0
-	meta.Count = len(active)
+	meta.summarizeRecords(active)
 	meta.UpdatedAt = time.Now()
-
-	err = s.writeMeta(sessionKey, meta)
-	if err != nil {
-		return err
-	}
-
-	return s.rewriteJSONL(sessionKey, active)
+	// Compaction preserves the logical contents. A later append folds
+	// the equivalent layouts into one without an extra metadata write.
+	return s.commitJournal(sessionKey, previous, &meta, active)
 }
 
-// rewriteJSONL atomically replaces the JSONL file with the given messages
-// using the project's standard WriteFileAtomic (temp + fsync + rename).
-func (s *JSONLStore) rewriteJSONL(
-	sessionKey string, msgs []providers.Message,
+// A rewrite has one commit point: renaming the new journal. Until the
+// rename, readers select the previous metadata from the prepared manifest.
+// Ordinary append-only writes do not need to read or create a manifest.
+func (s *JSONLStore) commitJournal(
+	key string,
+	previous SessionMeta,
+	meta *SessionMeta,
+	records []transcript.Record,
 ) error {
-	msgs = messageutil.FilterInvalidHistoryMessages(msgs)
+	if len(records) > 0 {
+		records[0].Generation = meta.HistoryEpoch
+	}
+	data, err := encodeRecords(records)
+	if err != nil {
+		return err
+	}
+	meta.JournalBytes = int64(len(data))
+	if err = s.writeManifest(key, journalManifest{SessionMeta: *meta, Previous: &previous}); err != nil {
+		return err
+	}
+	if err = s.writeJournal(key, data); err != nil {
+		return errors.Join(err, s.writeMeta(key, previous))
+	}
+	return nil
+}
 
+func encodeRecords(records []transcript.Record) ([]byte, error) {
 	var buf bytes.Buffer
-	for i, msg := range msgs {
-		line, err := json.Marshal(msg)
+	for _, record := range records {
+		line, err := encodeRecord(record)
 		if err != nil {
-			return fmt.Errorf("memory: marshal message %d: %w", i, err)
+			return nil, err
 		}
 		buf.Write(line)
-		buf.WriteByte('\n')
 	}
-	return fileutil.WriteFileAtomic(s.jsonlPath(sessionKey), buf.Bytes(), 0o644)
+	return buf.Bytes(), nil
+}
+
+func (s *JSONLStore) writeJournal(key string, data []byte) error {
+	write := fileutil.WriteFileAtomic
+	if !s.durableWrites {
+		write = fileutil.WriteFileAtomicNoSync
+	}
+	if err := write(s.jsonlPath(key), data, 0o600); err != nil {
+		return err
+	}
+	s.views.drop(key)
+	return nil
 }
 
 // ListSessions returns all known session keys by reading .meta.json files.
 func (s *JSONLStore) ListSessions() []string {
+	var keys []string
+	_ = s.walkMetas(context.Background(), func(meta SessionMeta) { keys = append(keys, meta.Key) })
+	return keys
+}
+
+// Metadata writes are atomic replacements. Listing does not need to open
+// every transcript or repair it again after startup.
+func (s *JSONLStore) walkMetas(ctx context.Context, visit func(SessionMeta)) error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return nil
+		return err
 	}
-	var keys []string
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".meta.json") {
 			continue
 		}
-		// Read the meta file to get the original key
-		data, err := os.ReadFile(filepath.Join(s.dir, entry.Name()))
-		if err != nil {
-			continue
+		meta, found, err := readMetaFile(filepath.Join(s.dir, entry.Name()))
+		if err != nil && !found {
+			return err
 		}
-		var meta SessionMeta
-		if err := json.Unmarshal(data, &meta); err != nil {
-			continue
-		}
-		if meta.Key != "" {
-			keys = append(keys, meta.Key)
+		if err == nil && meta.Key != "" {
+			visit(meta)
 		}
 	}
-	return keys
+	return nil
 }
 
 func (s *JSONLStore) Close() error {

@@ -10,6 +10,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/providers"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type fakeSubagentStatusProvider struct {
@@ -433,7 +434,15 @@ func (f *fakeSessionStore) AddFullMessage(_ context.Context, _ string, msg provi
 	f.history = append(f.history, msg)
 	return nil
 }
+
+func (f *fakeSessionStore) AppendEntry(ctx context.Context, key string, entry transcript.Entry) error {
+	return f.AddFullMessage(ctx, key, entry.Message)
+}
 func (f *fakeSessionStore) SetSummary(context.Context, string, string) error { return nil }
+func (f *fakeSessionStore) EditHistory(ctx context.Context, key string, edit transcript.HistoryEdit) error {
+	return f.SetHistory(ctx, key, edit.Messages)
+}
+
 func (f *fakeSessionStore) SetHistory(_ context.Context, _ string, history []providers.Message) error {
 	f.history = append([]providers.Message(nil), history...)
 	return nil

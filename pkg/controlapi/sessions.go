@@ -13,7 +13,9 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/agent"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/controlapi/sessionview"
 	"github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -27,15 +29,29 @@ func pageSize(r *http.Request, fallback, maximum int) int {
 	return min(n, maximum)
 }
 
-func sessionSummary(meta memory.SessionMeta) protocol.SessionSummary {
+func (s *server) sessionSummary(meta memory.SessionMeta) protocol.SessionSummary {
 	var scope session.SessionScope
 	_ = json.Unmarshal(meta.Scope, &scope)
-	chat := scope.Values["chat"]
-	if scope.Channel == "pico" {
-		chat = strings.TrimPrefix(strings.TrimPrefix(chat, "direct:"), "pico:")
+	chat := scope.ChatID()
+	cfg := s.options.Agent.GetConfig()
+	transport := scope.ChannelType()
+	if cfg.Channels.Get(scope.Channel) != nil {
+		transport = cfg.Channels.TypeOf(scope.Channel)
 	}
-	return protocol.SessionSummary{Key: meta.Key, Title: meta.ForkTitle, ChatID: chat,
-		Channel: scope.Channel, UpdatedAt: meta.UpdatedAt, Count: meta.Count, ForkedFrom: meta.ForkedFrom, ForkIndex: meta.ForkIndex}
+	if publicID := channels.SessionCapabilitiesFor(nil, transport).PublicChatID; publicID != nil {
+		chat = publicID(chat)
+	}
+	return protocol.SessionSummary{
+		Key:        meta.Key,
+		Title:      session.Title(meta, ""),
+		ChatID:     chat,
+		Channel:    scope.Channel,
+		Transport:  transport,
+		UpdatedAt:  meta.UpdatedAt,
+		Count:      meta.MessageCount,
+		ForkedFrom: meta.ForkedFrom,
+		ForkIndex:  meta.ForkIndex,
+	}
 }
 
 func (s *server) backends() []*session.JSONLBackend {
@@ -95,7 +111,7 @@ func (s *server) listSessions(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, meta := range metas {
-			items = append(items, sessionSummary(meta))
+			items = append(items, s.sessionSummary(meta))
 		}
 	}
 	slices.SortStableFunc(items, func(a, b protocol.SessionSummary) int { return b.UpdatedAt.Compare(a.UpdatedAt) })
@@ -109,7 +125,12 @@ func (s *server) sessionError(w http.ResponseWriter, err error) {
 	case errors.Is(err, agent.ErrSessionBusy):
 		s.problemDetail(w, http.StatusConflict, "session_busy", "The session has an active turn.")
 	case errors.Is(err, memory.ErrInvalidFork):
-		s.problemDetail(w, http.StatusBadRequest, "invalid_fork", "The requested fork point is outside the session history.")
+		s.problemDetail(
+			w,
+			http.StatusBadRequest,
+			"invalid_fork",
+			"The requested fork point is outside the session history.",
+		)
 	case errors.Is(err, context.DeadlineExceeded):
 		s.problemDetail(w, http.StatusConflict, "session_busy", "The session has an active turn.")
 	default:
@@ -131,15 +152,27 @@ func (s *server) sessionDetail(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	meta, messages, next, err := b.JSONLStore().GetSessionPage(r.Context(), key, before, pageSize(r, 100, 500))
+	meta, page, err := b.JSONLStore().GetSessionPage(r.Context(), key, before, pageSize(r, 100, 500))
 	if err != nil {
 		s.sessionError(w, err)
 		return
 	}
-	result := protocol.SessionDetail{SessionSummary: sessionSummary(meta), NextBefore: next, Messages: make([]protocol.Message, 0, len(messages))}
-	for _, m := range messages {
-		result.Messages = append(result.Messages, protocol.Message{Role: m.Role, Content: m.Content})
+	result := protocol.SessionDetail{
+		SessionSummary: s.sessionSummary(meta),
+		NextBefore:     page.Start,
+		HistoryEpoch:   meta.HistoryEpoch,
+		CardEpoch:      page.Epoch,
+		CardSequence:   page.Sequence,
 	}
+	caps := channels.SessionCapabilitiesFor(nil, result.ChatTransport())
+	activity := caps.StructuredActivity && hasScope(principalFrom(r).Device, "chat")
+	query := r.URL.Query()
+	view := sessionview.Options{
+		Attachments: caps.Attachments,
+		Thoughts:    activity && query.Get("include_thoughts") == "1",
+		Tools:       activity && query.Get("include_tools") == "1",
+	}
+	result.Messages = view.Messages(page.Rows)
 	respond(w, http.StatusOK, result)
 }
 
@@ -156,7 +189,10 @@ func (s *server) sessionUsage(w http.ResponseWriter, r *http.Request) {
 	}
 	result := protocol.SessionUsage{UsageTotals: protocol.UsageTotals(summary.Totals)}
 	for _, model := range summary.Models {
-		result.Models = append(result.Models, protocol.ModelUsage{Model: model.Model, UsageTotals: protocol.UsageTotals(model.Totals)})
+		result.Models = append(
+			result.Models,
+			protocol.ModelUsage{Model: model.Model, UsageTotals: protocol.UsageTotals(model.Totals)},
+		)
 	}
 	respond(w, http.StatusOK, result)
 }
@@ -198,7 +234,7 @@ func (s *server) forkSession(w http.ResponseWriter, r *http.Request) {
 		s.sessionError(w, err)
 		return
 	}
-	summary := sessionSummary(meta)
+	summary := s.sessionSummary(meta)
 	summary.ChatID = chatID
 	respond(w, http.StatusCreated, summary)
 }
