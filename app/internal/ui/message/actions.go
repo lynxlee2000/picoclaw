@@ -14,14 +14,19 @@ type ActionOptions struct {
 	Active   bool
 }
 
+func ActionSize(c *ui.Context) float32 {
+	t := c.Theme()
+	if w, _ := c.Size(); w < t.Rem(32) {
+		return t.Rem(2.4)
+	}
+	return t.Rem(2)
+}
+
 // ActionButton renders an icon-only, keyboard-accessible message action and
 // returns the button element so callers can anchor popovers to it.
 func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element {
 	t := c.Theme()
-	size := t.Rem(2)
-	if w, _ := c.Size(); w < t.Rem(32) {
-		size = t.Rem(2.4)
-	}
+	size := ActionSize(c)
 	b := ui.ButtonBase(c).Label(label).Tooltip(label).KeepFocus().Disabled(o.Disabled).
 		Size(size, size).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
 	color := t.TextMuted

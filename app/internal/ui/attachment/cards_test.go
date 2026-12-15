@@ -1,6 +1,7 @@
 package attachment
 
 import (
+	"image"
 	"testing"
 	"time"
 
@@ -55,5 +56,40 @@ func TestPureAttachmentCards(t *testing.T) {
 	}
 	if !tester.HasText("00:03 / 00:15") {
 		t.Fatalf("missing audio clock: %q", tester.Texts())
+	}
+}
+
+func TestImageCardAndPreviewFit(t *testing.T) {
+	for _, tc := range []struct{ width, height, iw, ih int }{{760, 530, 600, 900}, {375, 812, 900, 600}, {375, 812, 700, 700}} {
+		bitmap := ui.NewBitmap(image.NewRGBA(image.Rect(0, 0, tc.iw, tc.ih)))
+		var viewer Viewer
+		saved := false
+		tester := ui.NewTester(func(c *ui.Context) {
+			ui.Column(c).FillWidth().Padding(24).Children(func() {
+				ImageCard(c, ImageCardProps{Label: "photo", Bitmap: bitmap, OnOpen: func() {
+					viewer = Viewer{open: true, label: "photo", content: Content{Image: bitmap}, save: func() { saved = true }}
+				}})
+			})
+			viewer.View(c, ViewerLabels{Title: "Preview", Save: "Save", Close: "Close"})
+		}, tc.width, tc.height)
+		if tc.width == 375 {
+			tester.UsePointer(ui.PointerTouch, 1)
+		}
+		tester.Frame()
+		card, ok := tester.AccessByRole(ui.RoleButton, "photo")
+		b := card.Bounds
+		expected := b.H * float32(tc.iw) / float32(tc.ih)
+		if !ok || b.H <= 0 || b.W > float32(tc.width-48) || b.W < expected-2 || b.W > expected+2 {
+			t.Fatalf("%dx%d image bounds %+v", tc.iw, tc.ih, b)
+		}
+		tester.Click("photo")
+		tester.Advance(time.Second)
+		tester.Click("Save")
+		tester.Frame()
+		tester.Click("Close")
+		tester.Frame()
+		if !saved || viewer.open {
+			t.Fatalf("saved=%v open=%v", saved, viewer.open)
+		}
 	}
 }

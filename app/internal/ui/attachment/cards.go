@@ -52,12 +52,15 @@ type ImageCardProps struct {
 func ImageCard(c *ui.Context, props ImageCardProps) {
 	t := c.Theme()
 	if props.Bitmap != nil {
-		frame := ui.Box(c).AlignSelf(ui.Start).MaxWidth(t.Rem(28)).MaxHeight(t.Rem(20)).
-			Radius(t.Radius).Background(t.Surface).Border(1, t.Border).Clip()
+		w, h := props.Bitmap.Size()
+		ratio := float32(w) / float32(h)
+		width := min(float32(w), t.Rem(28), t.Rem(20)*ratio)
+		frame := ui.Box(c).AlignSelf(ui.Start).Width(width).MaxWidthPercent(100).AspectRatio(ratio).
+			Radius(t.Radius).Clip()
 		frame.Children(func() {
-			btn := ui.ButtonBase(c.Key("open")).Label(props.Label).Tooltip(props.Label).Cursor(ui.CursorPointer)
+			btn := ui.ButtonBase(c.Key("open")).Fill().Label(props.Label).Tooltip(props.Label).Cursor(ui.CursorPointer)
 			btn.Children(func() {
-				ui.Image(c, props.Bitmap).Label(props.Label).Fit(ui.Contain).MaxWidth(t.Rem(28)).MaxHeight(t.Rem(20))
+				ui.Image(c, props.Bitmap).Label(props.Label).Fill().Fit(ui.Contain)
 			})
 			if btn.Clicked() && props.OnOpen != nil {
 				props.OnOpen()

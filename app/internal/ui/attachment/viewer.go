@@ -6,6 +6,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
 )
 
 type Content struct {
@@ -63,6 +64,14 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 	margin := t.Space(4)
 	width := min(w-left-right-2*margin, t.Rem(64))
 	height := min(h-top-bottom-2*margin, t.Rem(50))
+	if img := v.content.Image; img != nil {
+		iw, ih := img.Size()
+		inset := 2 * (t.Space(3) + 1)
+		header := message.ActionSize(c) + t.Space(2)
+		scale := min((width-inset)/float32(iw), (height-inset-header)/float32(ih))
+		width = min(width, max(t.Rem(12), float32(iw)*scale+inset))
+		height = float32(ih)*scale + inset + header
+	}
 	ui.DialogBase(c, &v.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .6)).Padding(top, right, bottom, left)
 		panel.Label(labels.Title).Width(width).Height(height).Radius(t.Radius).
@@ -80,11 +89,11 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 				}
 			}
 			if v.save != nil && labels.Save != "" {
-				if ui.Button(c.Key("save"), labels.Save).Clicked() {
+				if message.Action(c.Key("save"), "download", labels.Save, false) {
 					v.save()
 				}
 			}
-			if ui.Button(c, labels.Close).AutoFocus().Clicked() {
+			if message.ActionButton(c.Key("close"), "x", labels.Close, message.ActionOptions{}).AutoFocus().Clicked() {
 				v.open = false
 			}
 		})

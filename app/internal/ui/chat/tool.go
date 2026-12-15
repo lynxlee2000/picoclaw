@@ -5,8 +5,8 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
-	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
@@ -74,6 +74,23 @@ func toolStatus(c *ui.Context, state string, l locales.Messages) (string, string
 	}
 }
 
+// Mask the laid-out text so the sweep crosses the visible label and
+// description together, even when a long path is truncated in the middle.
+func toolSweep(row ui.Element, ink ui.Color) {
+	const radius = .26
+	center := row.Loop("sweep", 1500*time.Millisecond, ui.Linear)*(1+2*radius) - radius
+	stops := make([]ui.GradientStop, 0, 7)
+	for _, x := range []float32{0, center - radius, center - radius/2, center, center + radius/2, center + radius, 1} {
+		if x < 0 || x > 1 || (len(stops) > 0 && stops[len(stops)-1].At == x) {
+			continue
+		}
+		d := (x - center) / radius
+		light := max(float32(0), 1-d*d)
+		stops = append(stops, ui.GradientStop{At: x, Color: ink.Alpha(.58 + .42*light*light)})
+	}
+	row.MaskLinearGradient(ui.LinearGradient{Angle: 90, Stops: stops})
+}
+
 func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messages) {
 	t := c.Theme()
 	card := m.ToolCard
@@ -95,17 +112,25 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 	}
 	icon := icons.Tool(card.Name)
 	status, mark, color := toolStatus(c, card.State, l)
-	if card.State == "run" && p.awaitingApproval(card.CallID) {
+	waiting := card.State == "run" && p.awaitingApproval(card.CallID)
+	running := card.State == "run" && !waiting
+	if waiting {
 		status, mark, color = l.MessageToolWaiting(), "shield-clock", t.TextMuted
 	}
+	ink := t.TextMuted
+	if running {
+		ink = t.Text
+	}
 	if m.Tag == "tool_feedback" && card.Name == "" && card.Args == "" {
-		ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-			if card.State == "run" {
-				loading.Ring(c, loading.Options{Size: t.Rem(1), Color: t.TextMuted})
-			} else {
+		row := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2))
+		row.Children(func() {
+			if mark != "" {
 				icons.Draw(c, mark, t.Rem(1), color)
 			}
-			ui.Text(c, card.Output).FontSize(t.Rem(.92)).TextColor(t.TextMuted).Grow(1).MinWidth(0).MaxLines(2).Selectable()
+			feedback := ui.Text(c, card.Output).FontSize(t.Rem(.92)).TextColor(ink).Grow(1).MinWidth(0).MaxLines(2).Selectable()
+			if running {
+				toolSweep(feedback, ink)
+			}
 		})
 		return
 	}
@@ -121,10 +146,14 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 			icons.Draw(c, icon, t.Rem(1.1), t.TextMuted).Shrink(0)
 			// Only the description yields space to the state and the chevron.
 			// Cap long commands so the controls stay near the name on wide panes.
-			ui.Row(c).AlignItems(ui.Center).Gap(t.Space(1.5)).Shrink(1).MinWidth(0).MaxWidth(t.Rem(30)).Children(func() {
-				ui.Text(c, name).TextColor(t.TextMuted).FontSize(t.Rem(.92)).SingleLine().Shrink(0).MaxWidthPercent(100)
+			label := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(1.5)).Shrink(1).MinWidth(0).MaxWidth(t.Rem(30))
+			if running {
+				toolSweep(label, ink)
+			}
+			label.Children(func() {
+				ui.Text(c, name).TextColor(ink).FontSize(t.Rem(.92)).SingleLine().Shrink(0).MaxWidthPercent(100)
 				if summary != "" {
-					hint := ui.Text(c, summary).FontSize(t.Rem(.85)).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0)
+					hint := ui.Text(c, summary).FontSize(t.Rem(.85)).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
 					if card.FilePath != "" {
 						hint.TruncateMiddle()
 					}
@@ -133,12 +162,10 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 					}
 				}
 			})
-			if mark == "" {
-				loading.Ring(c, loading.Options{Size: t.Rem(.95), Color: t.TextMuted}).Shrink(0)
-			} else {
+			if mark != "" {
 				icons.Draw(c, mark, t.Rem(.95), color).Shrink(0)
 			}
-			if card.State != "done" {
+			if !running && card.State != "done" {
 				ui.Text(c, status).TextColor(color).FontSize(t.Rem(.82)).SingleLine().Shrink(0)
 			}
 			icons.Draw(c, "chev-r", t.Rem(.95), t.TextMuted).Shrink(0).Rotate(90 * fold.Progress())
@@ -159,7 +186,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 				}
 				if card.Output != "" {
 					toolBlock(c, l.MessageToolResult(), l.MessageToolCopyResult(), card.Output)
-				} else {
+				} else if !running {
 					label := status
 					if card.State == "done" {
 						label = l.MessageToolNoResult()

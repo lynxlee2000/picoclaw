@@ -255,17 +255,19 @@ func TestToolControlsFollowSummary(t *testing.T) {
 				map[string]any{"id": "three", "name": "read_file", "arguments": map[string]any{"path": "internal/very-long-directory-name/another-folder/chat/README.md"}},
 			}})
 			f.receive("tool_result", "second", map[string]any{"tool_call_id": "two", "content": "finished"})
+			f.Advance(1050 * time.Millisecond)
+			f.snapshot(t, fmt.Sprintf("tool-running-path-%d", width))
 			f.receive("tool_result", "third", map[string]any{"tool_call_id": "three", "content": "permission denied", "state": "failed"})
 			f.snapshot(t, fmt.Sprintf("tool-inline-%d", width))
 			running := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
 			done := f.bounds(t, ui.RoleDisclosure, "web_search · 已完成")
 			failed := f.bounds(t, ui.RoleDisclosure, "read_file · 执行失败")
-			status, _ := f.Find("执行中")
+			_, hasStatus := f.Find("执行中")
 			summary, _ := f.Find("go version")
 			name, _ := f.Find("web_search")
 			failure, _ := f.Find("执行失败")
-			if gap := status.X - summary.X - summary.W; gap < 0 || gap > 36 || running.W > 235 {
-				t.Fatalf("status detached from summary: %+v %+v %+v", running, summary, status)
+			if tail := running.X + running.W - summary.X - summary.W; hasStatus || tail < 12 || tail > 40 {
+				t.Fatalf("unexpected running controls: %+v %+v status=%t", running, summary, hasStatus)
 			}
 			if tail := done.X + done.W - name.X - name.W; tail < 30 || tail > 60 {
 				t.Fatalf("controls detached from tool without a summary: %+v %+v", done, name)
@@ -284,5 +286,37 @@ func TestToolControlsFollowSummary(t *testing.T) {
 				t.Fatal("space did not collapse focused tool")
 			}
 		})
+	}
+}
+
+func TestToolSweepMovesWithoutChangingLayout(t *testing.T) {
+	f := newHarness(t, 760, 530, true)
+	f.ready(t)
+	f.receive("tool_calls", "batch", map[string]any{"tool_calls": []any{map[string]any{"id": "one", "name": "exec", "arguments": map[string]any{"command": "go version"}}}})
+	f.Advance(400 * time.Millisecond)
+	bounds := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
+	before := f.Image()
+	f.Advance(600 * time.Millisecond)
+	if f.bounds(t, ui.RoleDisclosure, "exec · 执行中") != bounds {
+		t.Fatal("sweep shifted the tool row")
+	}
+	after := f.Image()
+	for _, text := range []string{"exec", "go version"} {
+		rect, ok := f.Find(text)
+		if !ok {
+			t.Fatalf("missing %q", text)
+		}
+		changed := false
+		for y := int(rect.Y); y < int(rect.Y+rect.H) && !changed; y++ {
+			for x := int(rect.X); x < int(rect.X+rect.W); x++ {
+				if before.At(x, y) != after.At(x, y) {
+					changed = true
+					break
+				}
+			}
+		}
+		if !changed {
+			t.Errorf("%q did not animate", text)
+		}
 	}
 }
