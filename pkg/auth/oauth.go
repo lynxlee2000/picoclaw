@@ -163,8 +163,8 @@ func LoginBrowserWithOptions(cfg OAuthProviderConfig, opts LoginBrowserOptions) 
 	manualCh := make(chan string, 1)
 	manualDone := make(chan struct{})
 	defer close(manualDone)
+	reader := bufio.NewReader(browserLoginInput)
 	go func() {
-		reader := bufio.NewReader(browserLoginInput)
 		input, _ := reader.ReadString('\n')
 		// When stdin is not a terminal (systemd unit, piped command, nohup),
 		// the read returns EOF immediately. Treating that as "canceled" used to
