@@ -1,0 +1,88 @@
+package composer
+
+import (
+	"fmt"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
+)
+
+// ContextRingProps describes the circular context-window meter shown in the
+// composer toolbar along with its breakdown popover.
+type ContextRingProps struct {
+	Percent int
+	Size    float32
+	Label   string
+	Title   string
+	Summary string
+	Items   []message.MetricItem
+}
+
+// ContextRing renders a crisp circular progress ring button inside the composer
+// toolbar and anchors a MetricPopover above it when opened.
+func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
+	if props.Percent <= 0 {
+		return
+	}
+	clamped := min(max(props.Percent, 0), 100)
+	t := c.Theme()
+	ringColor := t.TextMuted
+	if clamped >= 85 {
+		ringColor = t.Warning
+	}
+	if clamped >= 95 {
+		ringColor = t.Danger
+	}
+	trackColor := t.TextMuted.Alpha(0.25)
+	frac := float32(clamped) / 100
+	strokeW := t.Space(.5)
+
+	btn := ui.ButtonBase(c.Key("context-ring")).Label(props.Label).Tooltip(props.Label).KeepFocus().
+		Size(props.Size, props.Size).Radius(props.Size / 2).Center().Cursor(ui.CursorPointer)
+	if btn.Hovered() || btn.Focused() || *open {
+		btn.Background(t.SurfaceHover)
+	}
+	btn.Children(func() {
+		ringSize := t.Space(5)
+		ui.Box(c).Size(ringSize, ringSize).Draw(func(painter *ui.Painter, bounds ui.Rect) {
+			cx, cy := bounds.X+bounds.W/2, bounds.Y+bounds.H/2
+			r := min(bounds.W, bounds.H)/2 - strokeW
+			if r <= 0 {
+				return
+			}
+			painter.StrokePath(topCirclePath(cx, cy, r), strokeW, trackColor)
+			if frac > 0 {
+				arc := topCirclePath(cx, cy, r).Trim(0, frac).Cap(ui.RoundCap)
+				painter.StrokePath(arc, strokeW, ringColor)
+			}
+		})
+	})
+	if btn.Clicked() {
+		*open = !*open
+	}
+
+	message.MetricPopover(c.Key("context-popover"), btn, open, message.MetricPopoverOptions{
+		Title:  props.Title,
+		Anchor: ui.AnchorTopEnd,
+		Attach: ui.AnchorBottomEnd,
+		Width:  t.Rem(17),
+		Header: func(c *ui.Context) {
+			ui.Text(c, fmt.Sprintf("%d%%", clamped)).FontSize(t.Rem(1.15)).Bold().TextColor(ringColor)
+			if props.Summary != "" {
+				ui.Text(c, props.Summary).Font("monospace").FontSize(t.Rem(.82)).TextColor(t.TextMuted)
+			}
+		},
+		Items: props.Items,
+	})
+}
+
+func topCirclePath(cx, cy, r float32) *ui.Path {
+	const k = 0.5522847498
+	var p ui.Path
+	p.MoveTo(cx, cy-r)
+	p.CubeTo(cx+r*k, cy-r, cx+r, cy-r*k, cx+r, cy)
+	p.CubeTo(cx+r, cy+r*k, cx+r*k, cy+r, cx, cy+r)
+	p.CubeTo(cx-r*k, cy+r, cx-r, cy+r*k, cx-r, cy)
+	p.CubeTo(cx-r, cy-r*k, cx-r*k, cy-r, cx, cy-r)
+	return p.Close()
+}

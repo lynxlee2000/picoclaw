@@ -1,0 +1,270 @@
+package composer_test
+
+import (
+	"encoding/json"
+	"fmt"
+	"reflect"
+	"strings"
+	"testing"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+)
+
+func editor(scope string) *composer.Composer {
+	c := composer.New(scope)
+	c.Register('@', &composer.Provider{Kind: "file", Title: "File", Items: []composer.Item{
+		{ID: "app/README.md", Label: "README.md", Detail: "app", Caption: "app/README.md"},
+		{ID: "docs/README.md", Label: "README.md", Detail: "docs", Caption: "docs/README.md"},
+		{ID: "memory/周报.md", Label: "周报.md", Detail: "memory"},
+	}})
+	c.Register('$', &composer.Provider{Kind: "skill", Title: "Skill", Items: []composer.Item{
+		{ID: "summarize", Label: "总结"},
+		{ID: "review", Label: "代码审查"},
+	}})
+	c.Register('/', &composer.Provider{Kind: "command", Title: "Command", StartOnly: true, Items: []composer.Item{
+		{ID: "help", Label: "help"},
+	}})
+	return c
+}
+
+func tester(t *testing.T, c *composer.Composer, compact bool) (*ui.Tester, *int) {
+	t.Helper()
+	n := 0
+	width := 640
+	if compact {
+		width = 360
+	}
+	tt := ui.NewTester(func(ctx *ui.Context) {
+		ui.Column(ctx).Fill().Padding(12).Children(func() {
+			ui.Spacer(ctx)
+			if c.View(ctx, composer.Options{Label: "Message", SubmitLabel: "Send", EmptyText: "No matches", Compact: compact, EnterSends: true, CanSubmit: true}) {
+				n++
+			}
+		})
+	}, width, 540)
+	if compact {
+		tt.UsePointer(ui.PointerTouch, 1)
+	}
+	if err := tt.Click("Message"); err != nil {
+		t.Fatal(err)
+	}
+	return tt, &n
+}
+
+func TestSelectAndSubmit(t *testing.T) {
+	c := editor("one")
+	tt, sent := tester(t, c, false)
+	tt.Type("请用 $su")
+	if !tt.HasText("总结") {
+		t.Fatalf("skill missing: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyTab)
+	tt.Type(" 对照 @read")
+	tt.Key(0, ui.KeyDown)
+	tt.Key(0, ui.KeyEnter)
+	tt.Type(" 和 @app")
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("。")
+	if *sent != 0 {
+		t.Fatal("picking submitted a message")
+	}
+	want := composer.Draft{
+		{Text: "请用 "}, {Ref: &composer.Reference{Scope: "one", Kind: "skill", ID: "summarize", Label: "总结", Trigger: "$"}},
+		{Text: " 对照 "}, {Ref: &composer.Reference{Scope: "one", Kind: "file", ID: "docs/README.md", Label: "docs/README.md", Trigger: "@"}},
+		{Text: " 和 "}, {Ref: &composer.Reference{Scope: "one", Kind: "file", ID: "app/README.md", Label: "app/README.md", Trigger: "@"}},
+		{Text: "。"},
+	}
+	if !reflect.DeepEqual(c.Draft(), want) {
+		b, _ := json.Marshal(c.Draft())
+		t.Fatalf("unexpected parts: %s", b)
+	}
+	tt.Key(ui.Shift, ui.KeyEnter)
+	if *sent != 0 || !strings.HasSuffix(c.Draft().String(), "。\n") {
+		t.Fatalf("shift-enter: %d %q", *sent, c.Draft())
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if *sent != 1 {
+		t.Fatalf("submissions=%d", *sent)
+	}
+}
+
+func TestTouchPickAndAtomicUndo(t *testing.T) {
+	c := editor("one")
+	tt, sent := tester(t, c, true)
+	tt.SetDark(true)
+	tt.Type("Review")
+	for _, label := range []string{"$ Skill", "@ File", "/ Command", "@", "/", "$"} {
+		if _, ok := tt.Find(label); ok {
+			t.Fatalf("unexpected shortcut button %q", label)
+		}
+	}
+	tt.Type(" @")
+	if err := tt.Click("周报.md"); err != nil {
+		t.Fatal(err)
+	}
+	if parts := c.Draft(); len(parts) != 2 || parts[1].Ref == nil || parts[1].Ref.ID != "memory/周报.md" {
+		t.Fatalf("touch: %q", parts)
+	}
+	tt.Key(0, ui.KeyBackspace)
+	if text := c.Draft().String(); text != "Review " {
+		t.Fatalf("delete: %q", text)
+	}
+	tt.Command("undo")
+	if parts := c.Draft(); len(parts) != 2 || parts[1].Ref == nil || parts[1].Ref.ID != "memory/周报.md" {
+		t.Fatalf("undo: %q", parts)
+	}
+	if err := tt.Click("Send"); err != nil || *sent != 1 {
+		t.Fatalf("send: %v (%d)", err, *sent)
+	}
+	c.Restore(nil)
+	tt.Frame()
+	tt.Command("undo")
+	if len(c.Draft()) != 0 {
+		t.Fatal("undo resurrected a sent draft")
+	}
+}
+
+func TestAnotherProviderAndStableSelection(t *testing.T) {
+	c := editor("one")
+	issues := &composer.Provider{Kind: "issue", Title: "Issue", Status: "Loading"}
+	c.Register('#', issues)
+	tt, sent := tester(t, c, false)
+	tt.Type("跟进 #")
+	if !tt.HasText("Loading") {
+		t.Fatalf("missing status: %q", tt.Texts())
+	}
+	tt.Key(0, ui.KeyEnter)
+	if *sent != 0 {
+		t.Fatal("submitted incomplete reference")
+	}
+	for i := range 100 {
+		issues.Items = append(issues.Items, composer.Item{ID: fmt.Sprintf("org/project/%d", i), Label: fmt.Sprint(i)})
+	}
+	issues.Status = ""
+	tt.Frame()
+	tt.Key(0, ui.KeyEscape)
+	if tt.HasText("0") {
+		t.Fatal("escape did not close the picker")
+	}
+	tt.Type("4")
+	tt.Key(0, ui.KeyUp)
+	last := issues.Items[94]
+	issues.Items = append([]composer.Item{last}, issues.Items[:94]...)
+	tt.Frame()
+	tt.Key(0, ui.KeyEnter)
+	d := c.Draft()
+	if len(d) != 2 || d[1].Ref == nil || d[1].Ref.Kind != "issue" || d[1].Ref.ID != "org/project/94" {
+		t.Fatalf("selection lost after refresh: %q", d)
+	}
+}
+
+func TestLiteralTextAndIME(t *testing.T) {
+	for _, s := range []string{"lee@app", "https://example.org/@app", "abc /he", "\x60code @app", "\\@app"} {
+		t.Run(s, func(t *testing.T) {
+			c := editor("one")
+			tt, _ := tester(t, c, false)
+			tt.Type(s)
+			if tt.HasText("README.md") || tt.HasText("help") || tt.HasText("No matches") {
+				t.Fatalf("unexpected trigger %q", tt.Texts())
+			}
+			if d := c.Draft(); len(d) != 1 || d[0].Text != s {
+				t.Fatalf("literal: %q", d)
+			}
+		})
+	}
+	c := editor("one")
+	tt, n := tester(t, c, false)
+	tt.Type("请 $")
+	tt.Compose("zong", 4)
+	tt.Key(0, ui.KeyEnter)
+	if d := c.Draft(); *n > 0 || len(d) != 1 || d[0].Ref != nil {
+		t.Fatalf("IME confirmed picker or submission: %q (%d)", d, *n)
+	}
+	tt.Compose("", 0)
+	c.Restore(composer.Draft{{Text: "改 ，保留后文"}})
+	tt.Frame()
+	for range 5 {
+		tt.Key(0, ui.KeyLeft)
+	}
+	tt.Type("@周")
+	tt.Key(0, ui.KeyEnter)
+	if d := c.Draft(); len(d) != 3 || d[0].Text != "改 " || d[1].Ref == nil || d[1].Ref.ID != "memory/周报.md" || d[2].Text != "，保留后文" {
+		t.Fatalf("caret: %q", d)
+	}
+}
+
+func TestRestoreAndClipboard(t *testing.T) {
+	c := editor("one")
+	tt, _ := tester(t, c, false)
+	tt.Type("概括 @docs")
+	tt.Key(0, ui.KeyEnter)
+	tt.Command("selectAll")
+	tt.Key(ui.Cmd, ui.KeyC)
+	if got := tt.Clipboard(); got != "概括 @docs/README.md" {
+		t.Fatalf("keyboard copy dropped a reference: %q", got)
+	}
+	tt.Command("copy")
+	if got := tt.Clipboard(); got != "概括 @docs/README.md" {
+		t.Fatalf("plain text dropped a reference: %q", got)
+	}
+	tt.Key(ui.Cmd, ui.KeyX)
+	if len(c.Draft()) != 0 || tt.Clipboard() != "概括 @docs/README.md" {
+		t.Fatalf("cut: draft=%q clipboard=%q", c.Draft(), tt.Clipboard())
+	}
+	tt.Command("undo")
+	tt.Command("selectAll")
+	data, err := json.Marshal(c.Draft())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved composer.Draft
+	if err = json.Unmarshal(data, &saved); err != nil {
+		t.Fatal(err)
+	}
+	fresh := composer.New("one")
+	fresh.Register('%', &composer.Provider{Kind: "file", Title: "File", Items: []composer.Item{{ID: "docs/README.md", Label: "文档说明"}}})
+	fresh.Restore(saved)
+	if d := fresh.Draft(); len(d) != 2 || d[1].Ref == nil || d[1].Ref.Trigger != "%" || d[1].Ref.Label != "文档说明" {
+		t.Fatalf("restored: %q", d)
+	}
+	for _, other := range []*composer.Composer{editor("two"), composer.New("one")} {
+		other.Restore(saved)
+		if d := other.Draft(); len(d) != 1 || d[0].Text != tt.Clipboard() {
+			t.Fatalf("rebound unavailable or foreign reference: %q", d)
+		}
+	}
+	tt.Command("paste")
+	if d := c.Draft(); len(d) != 1 || d[0].Text != tt.Clipboard() {
+		t.Fatalf("paste inferred binding: %q", d)
+	}
+}
+
+func TestDictationRetainsReferencesAndUndo(t *testing.T) {
+	c := editor("voice")
+	tt, sent := tester(t, c, false)
+	tt.Type("说明 @")
+	if err := tt.Click("周报.md"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("前后")
+	tt.Key(0, ui.KeyLeft)
+	original := c.Draft()
+	c.InsertDictation("第一段")
+	tt.Frame()
+	first := c.Draft()
+	c.InsertDictation("第二段")
+	tt.Frame()
+	if !strings.HasSuffix(c.Draft().String(), "前第一段第二段后") || *sent != 0 {
+		t.Fatal(c.Draft().String())
+	}
+	tt.Command("undo")
+	if !reflect.DeepEqual(first, c.Draft()) {
+		t.Fatalf("undo second dictation = %+v, want %+v", c.Draft(), first)
+	}
+	tt.Command("undo")
+	if !reflect.DeepEqual(original, c.Draft()) {
+		t.Fatal("reference or typed content changed", c.Draft())
+	}
+}

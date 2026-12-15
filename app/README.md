@@ -1,21 +1,83 @@
 # PicoBot
 
-PicoBot is the MyGo client for PicoClaw Gateway. On a desktop, choose **Use this computer** to attach to a running local Gateway or start one. Add remote Gateways by URL and device token, or generate a pairing code from an existing connection and redeem it on another device.
+PicoBot is the MyGo client for PicoClaw Gateway. On desktop it opens chat directly and attaches to the local Gateway or starts one in the background. Mobile restores a paired Gateway or lets you pair the device.
+
+## Main chat
+
+PicoBot opens **Main chat** on launch and after pairing. Devices connected to the same Gateway share this Pico conversation (`session_id=main`). Its history stays separate from the agent's fallback for system events. Opening an empty chat does not write a session to disk.
+
+Choose **New chat** in the sidebar to start a separate conversation. In narrow windows and on phones, open the sidebar with the menu button. **Recent chats** lets you reopen saved conversations, including those from previous versions. Reconnecting keeps your current selection. Restarting returns to **Main chat**.
+
+PicoBot looks up the main chat with `GET /v1/sessions?pico_chat_id=main` and loads the latest 100 record groups when a match exists. Each group keeps a tool batch and its results together. The Gateway resolves that ID before pagination. Until a chat has a storage key, Stop uses POST /v1/sessions/stop with the same chat ID.
+
+Scroll to the top of a conversation and choose **Load earlier messages** for another page. Your draft and reading position stay in place. A failed request leaves the current messages available and offers **Retry**. On reconnection PicoBot refreshes the loaded pages, including messages sent from another device while the connection was down. Local sends still waiting for acknowledgement stay in the conversation.
+
+## Interactive cards and attachments
+
+With the default system prompt and `render_ui` enabled, you can ask a question such as “How did the shop do this week?” and include the daily figures. The agent can choose a chart, a comparison or a form without a special command. Ask for “text only” when you prefer a written answer. A card can accompany a detailed explanation. The Gateway exposes this tool when the active client subscribes to native cards. A button can start another turn with the usual tools and approval rules.
+
+PicoBot renders [A2UI 1.0](https://a2ui.org/roadmap/) directly in the native chat. Try the [interactive examples](examples/a2ui/) with `go run -tags goolm ./examples/a2ui` from this directory. Choose a dinner time and a menu, fill in the reservation form, or try the [native scenes](examples/a2ui/README.md#native-scenes) for forecasts, product comparisons, daily itineraries and dashboards. The [custom card](examples/a2ui/README.md#compose-a-custom-card) combines metrics, tabs, a form and an expandable checklist using the same native controls. The examples run offline without a model, Gateway, or real booking.
+
+The Gateway stores card deliveries in the session log alongside messages. Opening or reconnecting to a chat restores the latest saved cards without replaying tool calls. Each card stays at its original position when updated. A replacement card starts with fresh controls. While PicoBot is running, unsubmitted edits stay in memory when you switch chats. They return only on the same card instance, and a changed server value takes precedence. PicoBot holds further submissions until the card updates or that specific request ends. Deleting a chat or disconnecting a Gateway releases the associated drafts. A chat retains its most recent cards within the [snapshot limits](../docs/reference/gateway-api.md#interactive-cards).
+
+Saved uploads appear alongside the original message text. The client fetches previews through the authenticated Gateway connection. See the [Pico protocol](../docs/reference/gateway-api.md#interactive-cards) for message types and limits.
 
 ## Run on a desktop
 
 ```sh
 cd app
-GOFLAGS=-tags=goolm go tool mygo dev
+CGO_ENABLED=1 GOFLAGS=-tags=goolm go tool mygo dev
 ```
 
-Use **Settings → Models** to configure a default model on a new Gateway. **Activity** shows events and pending approvals across connected Gateways. **Explore** opens scheduled tasks, skills, evolution drafts, and channels.
+## Add context to a message
+
+Chat streams by default. For a single complete response, call `AppStore.SendChatRequest` with `client.ChatRequest.Stream` pointing to `false`. This only affects the current request. See the [Pico WebSocket protocol](../docs/reference/gateway-api.md#pico-websocket-protocol) for channel and provider requirements.
+
+PicoBot shows **Thinking…** while waiting for a reply. When the Gateway sends a `thought` message, its text appears as it streams and folds under **Reasoning** when the answer or a tool starts. Click or tap the heading to toggle it, or use Enter or Space. If the model supplies no reasoning, only the waiting indicator appears before the answer.
+
+Expand a tool row to inspect its arguments and result. When the answer starts, three or more consecutive successful tool calls fold into a group. Running or failed calls stay visible. Each block has its own copy action. **Sources** lists the distinct HTTP and HTTPS references in a finished answer. Open a title to follow the link, or copy the URL without visiting the site.
+
+Choose **Copy message** for the original Markdown or **Quote message** to reply. Selecting part of an answer offers both actions for just the selection. The quote stays above the editor as part of that conversation’s draft. Remove it with the close button, or send it with a follow-up. PicoBot sends a Markdown blockquote so other clients and the agent can read the same excerpt.
+
+For saved Pico conversations, PicoBot requests `GET /v1/sessions/{id}?include_thoughts=1&include_tools=1`. A supporting Gateway returns reasoning and tool metadata for devices with chat access. Older Gateways still load the answer.
+
+Assistant images load as their rows become visible. Each window runs at most two inline image loads at once and caches up to twelve scaled images for the current conversation. Previews and downloads resolve against the selected Gateway. Clearing a conversation releases its cached images and sent-message previews.
+
+The [message layout](internal/ui/message/slots.go) separates activity, quoted text, body, attachments, status, actions, sources and expanded details. Use `chat.Pane.MessageSlots` to override a slot while keeping the others. The editor has separate `composer.Options.Quote` and `Preview` slots so a quote and attachments can appear together.
+
+Type a trigger in the editor. Choose an item with the arrow keys and Enter or Tab, or tap it. Escape closes the picker. Enter sends on desktop and Shift+Enter inserts a line break. Selecting an item only edits the draft.
+
+- `@` references files offered by this Gateway's workspace catalog. The agent receives a workspace path, without uploading a second copy.
+- `$` selects installed skills. Pick as many as you need. The client sends them in order as `/use review,summarize <message>`, removing duplicates. Use a Gateway with multi-skill support for this syntax.
+- `/` at the start of a message finds built-in and custom commands. Type arguments after selecting a command.
+
+The reusable [composer](internal/ui/composer) stores each selected reference by scope, kind, and ID. Use `Register(trigger, provider)` once per source. Publish new candidate snapshots on the UI thread. Save `Draft()` and call `Restore` after loading the catalog to preserve references. PicoBot's [source registrations](internal/ui/chat/context.go) supply the trigger, localized title, loader, and mapping from a selected ID to the outgoing message.
 
 ## Connect to a remote Gateway
 
 Start a current PicoClaw build with the control plane enabled. Enable the Pico channel for chat. The Gateway defaults to a loopback listener. A phone needs a reachable LAN address or an HTTPS endpoint. Use HTTPS when connecting over a network you do not trust.
 
-An existing Pico token can authenticate during migration. A Gateway without one issues a bootstrap token at startup when no active device token exists. Create a pairing ticket, scan it on the phone, and revoke the bootstrap device after enrollment. Disabling the control plane or changing its authentication and event limits requires a Gateway restart.
+An existing Pico token can authenticate during migration. A Gateway without one issues a bootstrap token at startup when no active device token exists. Create a pairing ticket, choose **Pair device** on the phone, enter the server URL and code, and revoke the bootstrap device after enrollment. Disabling the control plane or changing its authentication and event limits requires a Gateway restart.
+
+## Dictation and stopping replies
+
+Tap the microphone to dictate. With no configured speech service, choose **Download and enable** on first use. Qwen3-ASR 0.6B and Silero VAD are stored on the connected Gateway. After installation, local dictation needs no API key or internet connection. A phone still needs to reach its paired Gateway. The dialog identifies the device that will store the model and process audio.
+
+Tap the check mark to transcribe, or the cross to discard. Recording also ends and starts transcription automatically at five minutes. Edit or undo the text inserted at the caret. Only **Send** submits the draft to the agent. The paperclip still sends audio attachments. Retry keeps the same recording in memory until success or cancellation. Switching conversations discards pending dictation. The stop button cancels the current reply and preserves the draft.
+
+Open **Speech recognition** in the sidebar or phone drawer to manage models and test the microphone or recognition. **Auto** uses a configured speech service first, including the existing `voice.model_name`, Whisper and ElevenLabs paths. **Local** keeps recordings on the Gateway. A failed local request never uses a cloud provider. See the [configuration guide](../docs/guides/configuration.md#picobot-dictation).
+
+Desktop installers built with `tools/package-desktop` include the verified [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0) libraries and licenses. Standalone and development Gateways fetch the pinned archive on the first confirmed install. Only developers building the recording client need a C compiler and `CGO_ENABLED=1` for malgo. Mobile builds already enable cgo.
+
+| Gateway target | Local recognition |
+| --- | --- |
+| macOS arm64 | Metal with CPU fallback |
+| macOS amd64 | CPU |
+| Windows amd64 | Vulkan with CPU fallback. The first confirmed install includes a verified 3.1 MiB Microsoft x64 runtime download. |
+| Linux amd64 and arm64 with glibc and libstdc++ | Vulkan with CPU fallback. Enable cgo or add `asr_native` to the existing build tags. |
+| Static Linux builds, other targets | Status reports `unsupported`. Cloud recognition and connections to voice-enabled Gateways remain available. |
+
+To build a Linux Gateway without a C compiler on a glibc target, run `CGO_ENABLED=0 go build -tags goolm,asr_native ./cmd/picoclaw` at the repository root. The default no-cgo Linux build keeps static linking for Alpine.
 
 ## Build and verify
 
@@ -23,8 +85,37 @@ An existing Pico token can authenticate during migration. A Gateway without one 
 cd app
 go test -race -tags goolm ./...
 GOFLAGS=-tags=goolm go tool mygo vet .
-GOFLAGS=-tags=goolm go tool mygo build -platform darwin/universal,windows/amd64
+go run -tags goolm ./tools/package-desktop
 go tool mygo doctor
 ```
+
+The desktop packaging command defaults to the build machine. Use `-platform windows/amd64` or another supported desktop target with a matching C toolchain for cross-compilation. Put MyGo installer flags such as `-sign` after `--`. The command downloads the platform runtime, checks SHA-256, stages libraries and license files as platform resources for signing, then removes the staging directory. Model weights are never packaged. Use `GOFLAGS=-tags=goolm go tool mygo build -platform ios/simulator` to build the remote client on macOS.
+
+### Optional live dictation test
+
+From `app/`, supply a canonical mono PCM16 WAV at 16 kHz, such as [Google FLEURS Chinese test item 1906](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/samples/fleurs-zh.wav). The test uses a real embedded Gateway and MyGo's headless tester, replacing the hardware capture boundary with the WAV. It starts without speech files or a chat model, confirms the download through the UI, checks for an empty history after dictation, edits the transcript and confirms the send. Use a fresh test directory and allow about 1 GiB of free space.
+
+```sh
+export PICOBOT_ASR_TEST_HOME="$(mktemp -d)"
+export PICOBOT_ASR_WAV="$PWD/fleurs-zh.wav"
+export PICOBOT_ASR_EXPECT="新篇章"
+go test -tags goolm -count=1 -timeout 45m -run '^TestLiveLocalDictation$' -v ./internal/ui/chat
+```
+
+To exercise an installed build, set `PICOBOT_ASR_TEST_APP` to the absolute path of the PicoBot executable before the test. The test starts its own instance, checks the PID and attaches to that instance's Gateway. On macOS the executable is inside `PicoBot.app/Contents/MacOS/`. Use an isolated OS user data directory as well as a fresh PicoClaw Home.
+
+For a cold offline restart, repeat the test with `PICOBOT_ASR_OFFLINE=1` and external networking disabled. Keep loopback available for PicoBot and the Gateway. Only a directory initialized by the online test is accepted. The offline test also pairs a second client in a phone layout, dictates against the same Gateway session and revokes the test device.
+
+### Optional live model test
+
+The ordinary suite uses scripted model replies. To test the configured default model from `app/`, run the following command. It makes billable requests. Use a current-version configuration and a Unix host with command approval support.
+
+```sh
+PICOBOT_LIVE_CONFIG="$HOME/.picoclaw/config.json" go test -count=1 -tags goolm ./internal/ui/chat -run '^TestLiveModelChat$' -timeout 8m -v
+```
+
+The test starts a temporary Gateway with its own chat and workspace. Only the test script `./report.sh` can run, once, after the headless client approves it. The test verifies a random code in the tool output and answer, copies a source, quotes the selection, sends a follow-up and reopens the chat. Set `PICOBOT_SNAPSHOT_DIR` to a private directory to save test screenshots.
+
+To compare DeepSeek on the same OpenAI-compatible relay, also set `PICOBOT_LIVE_DEEPSEEK_MODEL=deepseek-flash` for that command. Use a model ID served by the configured endpoint. The test uses the DeepSeek adapter with thinking enabled for that run only. It checks that a reasoning disclosure can expand and collapse, then verifies the saved conversation contains reasoning after reopening. The default model and endpoint stay unchanged.
 
 Desktop builds are written under `dist/`. Windows installers require NSIS. Mobile packages require the Android SDK and NDK or Xcode and iOS provisioning. The mobile client connects to an existing Gateway.

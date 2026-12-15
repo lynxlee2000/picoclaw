@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
@@ -11,16 +12,24 @@ import (
 
 func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 	t, l := c.Theme(), locales.In(c.Locale())
-	top, right, bottom, left := c.SafeArea()
-	ui.Column(c).Fill().Padding(top, right, bottom, left).Children(func() {
+	// Keep navigation available on tall tablets and with hardware keyboards.
+	// Reserve room for the composer and its picker in a short viewport.
+	_, height := c.Size()
+	top, _, bottom, _ := c.SafeArea()
+	contentHeight := height - top - bottom
+	minChatHeight := t.Rem(30)
+	dockHeight := theme.CircleSize + t.Space(7)
+	ui.Column(c).Fill().Children(func() {
 		ui.Box(c).Grow(1).MinHeight(0).FillWidth().Children(func() {
 			if slots.Content != nil {
 				slots.Content(c, p, true)
 			}
 		})
-		ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(1.5), t.Space(3), t.Space(3)).Children(func() {
-			mobileDock(c, p, s)
-		})
+		if s.Tab != store.TabChat || contentHeight >= minChatHeight+dockHeight {
+			ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(1.5), t.Space(3), t.Space(3)).Children(func() {
+				mobileDock(c, p, s)
+			})
+		}
 	})
 	mobile.Drawer(c, &s.DrawerOpen, mobile.DrawerOptions{Width: theme.LeftWidth}, func() {
 		if slots.Left != nil {

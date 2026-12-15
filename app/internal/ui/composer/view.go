@@ -1,0 +1,241 @@
+package composer
+
+import (
+	"strings"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/richtext"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+)
+
+// Options contains only frame-local presentation and input policy. Leave
+// SubmitLabel empty to use the editor without a submit button.
+type Options struct {
+	Label, Placeholder, EmptyText, SubmitLabel          string
+	Compact, AutoFocus, EnterSends, CanSubmit, ReadOnly bool
+	HasAttachments                                      bool
+	Quote, Preview                                      func()
+	LeadingAction, TrailingMeta, TrailingAction         func(size float32)
+	OnPaste                                             func(ui.Services) bool
+}
+
+func chip(ref Reference) *richtext.Attachment {
+	name := ref.Trigger + ref.Label
+	layout := ui.ShapeText(name, ui.Font{Size: 13}, 0)
+	w, h := layout.Size()
+	return &richtext.Attachment{
+		Name: name, Data: ref, Width: w + 14, Height: h + 4,
+		Draw: func(p *ui.Painter, r ui.Rect) {
+			t := p.Theme()
+			// Attachments stand on the baseline. Match the text's descent.
+			r.Y += 3
+			p.Fill(r, t.Accent.Alpha(0.12), 5)
+			p.Clip(r, 5, func() { p.TextLayout(layout, r.X+7, r.Y+(r.H-h)/2, t.Accent) })
+		},
+	}
+}
+
+// Message shows the submitted draft without re-interpreting typed text as
+// references. It remains selectable as a single paragraph.
+func Message(ctx *ui.Context, d Draft) ui.Element {
+	t := ctx.Theme()
+	spans := make([]ui.Span, 0, len(d))
+	for _, part := range d {
+		if r := part.Ref; r != nil {
+			spans = append(spans, ui.Span{Text: r.Trigger + r.Label, Color: t.Accent,
+				Background: t.Accent.Alpha(.11), Radius: 5, PaddingX: 5, PaddingY: 2})
+		} else {
+			spans = append(spans, ui.Span{Text: part.Text})
+		}
+	}
+	return ui.RichText(ctx, spans...).Selectable()
+}
+
+func (c *Composer) key(k ui.Key, mods ui.Modifiers, o Options, svc ui.Services) bool {
+	// A keyboard shortcut handled by the editor bypasses OnCommand.
+	if mods == ui.Cmd {
+		switch k {
+		case ui.KeyC:
+			return c.clipboard(svc, "copy", o)
+		case ui.KeyX:
+			return c.clipboard(svc, "cut", o)
+		case ui.KeyV:
+			return c.clipboard(svc, "paste", o)
+		}
+	}
+	if o.ReadOnly || (k != ui.KeyEnter && k != ui.KeyTab && k != ui.KeyUp && k != ui.KeyDown && k != ui.KeyEscape) {
+		return false
+	}
+	if mods == 0 {
+		q, items, i := c.choices()
+		if q.trigger != 0 {
+			if k == ui.KeyEscape {
+				c.dismissed = q
+				return true
+			}
+			if len(items) == 0 {
+				// Enter while a catalog is loading must not submit a partial token.
+				return k == ui.KeyEnter
+			}
+			switch k {
+			case ui.KeyUp:
+				i = (i + len(items) - 1) % len(items)
+			case ui.KeyDown:
+				i = (i + 1) % len(items)
+			case ui.KeyEnter, ui.KeyTab:
+				c.pick(q, items[i])
+				return true
+			}
+			c.selected = items[i].ID
+			c.list.ScrollIntoView(i)
+			return true
+		}
+	}
+	if k == ui.KeyEnter && (mods == ui.Cmd || (mods == 0 && o.EnterSends)) {
+		c.submit = o.CanSubmit
+		return true
+	}
+	return false
+}
+
+// MyGo's default plain-text clipboard representation omits attachments.
+// Copy reference labels as literal text, never as permission to bind a new
+// reference in another workspace.
+func (c *Composer) clipboard(s ui.Services, name string, o Options) bool {
+	if name == "paste" {
+		return !o.ReadOnly && o.OnPaste != nil && o.OnPaste(s)
+	}
+	if name != "copy" && (name != "cut" || o.ReadOnly) {
+		return false
+	}
+	a, z := c.doc.Selection()
+	selection := c.doc.Text().Slice(min(a, z), max(a, z))
+	if !strings.ContainsRune(selection.String(), richtext.ObjectReplacement) {
+		return false
+	}
+	s.WriteClipboard(parts(selection).String())
+	if name == "cut" {
+		c.doc.InsertText("")
+	}
+	return true
+}
+
+// View reports a submission once. The caller owns delivery and clears the
+// draft only when delivery succeeds.
+func (c *Composer) View(ctx *ui.Context, o Options) bool {
+	t := ctx.Theme()
+	svc := ctx.Services()
+	canSend := !o.ReadOnly && o.CanSubmit && (o.HasAttachments || strings.TrimSpace(c.doc.Text().String()) != "")
+	ui.Column(ctx.Key(c)).FillWidth().Gap(t.Space(2)).Children(func() {
+		if !o.ReadOnly && c.editor.Focused(ctx) {
+			if q, items, i := c.choices(); q.trigger != 0 {
+				c.picker(ctx, o, q, items, i)
+			}
+		}
+		box := ui.Column(ctx.Key("editor")).FillWidth().Gap(t.Space(1.5)).
+			Padding(t.Space(2.5), t.Space(2.5), t.Space(2)).
+			Background(t.Surface).Border(1, t.Border).Radius(t.Radius + t.Space(1))
+		if box.FocusWithin() {
+			box.BorderColor(t.Accent.Alpha(.7))
+		}
+		box.Children(func() {
+			if o.Quote != nil {
+				o.Quote()
+			}
+			if o.Preview != nil {
+				o.Preview()
+			}
+			editorHeight := t.Rem(2.8)
+			buttonSize := t.Space(9)
+			if o.Compact {
+				editorHeight = t.Rem(2.4)
+				buttonSize = t.Space(11)
+			}
+			edit := richtext.EditorBase(ctx, c.doc, richtext.EditorOptions{
+				Label: o.Label, Placeholder: o.Placeholder, NoMarkdown: true, ReadOnly: o.ReadOnly,
+				OnKey:     func(k ui.Key, mods ui.Modifiers) bool { return c.key(k, mods, o, svc) },
+				OnCommand: func(name string) bool { return c.clipboard(svc, name, o) },
+			}).Bind(&c.editor).FillWidth().Height(editorHeight).Padding(0, t.Space(1))
+			if o.AutoFocus {
+				edit.AutoFocus()
+			}
+			if o.LeadingAction != nil || o.TrailingMeta != nil || o.TrailingAction != nil || o.SubmitLabel != "" {
+				ui.Row(ctx.Key("actions")).FillWidth().AlignItems(ui.Center).Gap(t.Space(1.5)).Children(func() {
+					if o.LeadingAction != nil {
+						o.LeadingAction(buttonSize)
+					}
+					ui.Spacer(ctx)
+					if o.TrailingMeta != nil {
+						o.TrailingMeta(buttonSize)
+					}
+					if o.TrailingAction != nil {
+						o.TrailingAction(buttonSize)
+					}
+					if o.SubmitLabel != "" && (o.TrailingAction == nil || canSend) && sendButton(ctx, o.SubmitLabel, buttonSize, canSend) {
+						c.submit = true
+					}
+				})
+			}
+		})
+	})
+	submit := c.submit
+	c.submit = false
+	return submit && canSend
+}
+
+func sendButton(c *ui.Context, label string, size float32, enabled bool) bool {
+	t := c.Theme()
+	button := ui.PrimaryButton(c.Key("send"), "").Label(label).Tooltip(label).KeepFocus().
+		Size(size, size).Padding(0).Radius(size / 2).Center().Disabled(!enabled)
+	color := t.AccentText
+	if t.Dark {
+		color = t.Background
+	}
+	if !enabled {
+		button.Background(t.SurfaceHover)
+		color = t.TextMuted
+	}
+	button.Children(func() { icons.Draw(c, "arrow-up", t.Space(5), color) })
+	return button.Clicked()
+}
+
+func (c *Composer) picker(ctx *ui.Context, o Options, q query, items []Item, selected int) {
+	t := ctx.Theme()
+	ui.Column(ctx.Key("picker")).FillWidth().Background(t.Surface).Radius(t.Radius).
+		Border(1, t.Border).Padding(t.Space(1)).Children(func() {
+		if len(items) == 0 {
+			msg := c.providers[q.trigger].Status
+			if msg == "" {
+				msg = o.EmptyText
+			}
+			ui.Text(ctx, msg).TextColor(t.TextMuted).Padding(t.Space(2)).SingleLine()
+			return
+		}
+		_, h := ctx.Size()
+		top, _, bottom, _ := ctx.SafeArea()
+		rowHeight := t.Space(11)
+		maxHeight := max(rowHeight, min(rowHeight*5, (h-top-bottom)*.32))
+		c.list.Key = func(i int) any { return items[i].ID }
+		ui.List(ctx, &c.list, len(items), func(i int) {
+			it := items[i]
+			row := ui.ButtonBase(ctx).FillWidth().Height(rowHeight).KeepFocus().AccessSelected(i == selected).
+				Label(strings.TrimSpace(it.Label+" "+it.Detail)).AlignItems(ui.Center).Justify(ui.Start).Gap(t.Space(2)).
+				Padding(0, t.Space(2.5)).Radius(t.Radius - t.Space(1))
+			if i == selected {
+				row.Background(t.Accent.Alpha(.12))
+			} else if row.Hovered() {
+				row.Background(t.SurfaceHover)
+			}
+			row.Children(func() {
+				ui.Text(ctx, string(q.trigger)).TextColor(t.Accent).Bold()
+				ui.Text(ctx, it.Label).MaxWidthPercent(68).SingleLine().Bold()
+				if it.Detail != "" {
+					ui.Text(ctx, it.Detail).Grow(1).MinWidth(0).SingleLine().TextColor(t.TextMuted).FontSize(t.Rem(.85))
+				}
+			})
+			if row.Clicked() {
+				c.pick(q, it)
+			}
+		}).Label(c.providers[q.trigger].Title).Height(min(float32(len(items))*rowHeight, maxHeight)).FillWidth()
+	})
+}

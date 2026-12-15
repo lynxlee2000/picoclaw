@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/host"
 	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/ui/chat"
 	"github.com/sipeed/picoclaw/app/internal/ui/shell"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
@@ -34,10 +35,13 @@ func main() {
 	h := host.New(appIcon)
 	appStore := store.NewAppStore(context.Background(), store.NewRegistry(filepath.Join(dataDir, "gateways.json"), nil), h)
 	state := shell.New()
+	pane := chat.New(appStore, shell.Mobile)
+	slots := shell.WithChat(state, pane)
 	mygo.KeepState(state)
 
 	mygo.App.OnActivate(func(bool) { appStore.EnsureConnected() })
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) {
+		pane.Close()
 		appStore.Close()
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -46,6 +50,8 @@ func main() {
 		}
 	})
 	mygo.App.WhenReady(func() {
+		// Keep restored layout preferences, but always launch into chat.
+		state.Tab, state.DrawerOpen, state.SheetOpen = store.TabChat, false, false
 		if state.Language != "" {
 			mygo.App.SetLocale(state.Language)
 		}
@@ -60,11 +66,21 @@ func main() {
 			TitleBarHeight:       theme.TopBarHeight,
 			TrafficLightPosition: &mygo.Point{X: 12, Y: 14},
 			BackgroundColor:      "light-dark(#fcfcfd, #17171a)",
-			Content:              ui.View(func(c *ui.Context) { shell.View(c, state, shell.DefaultSlots(state)) }),
+			Content:              ui.View(func(c *ui.Context) { shell.View(c, state, slots) }),
 		})
 		_ = win.SetIcon(appIcon)
+		cancelVoice := func() { win.Update(pane.CancelVoice) }
+		win.OnHide(cancelVoice)
+		win.OnMinimize(cancelVoice)
 		appStore.Dispatch = win.Update
-		appStore.Notify = func(store.Change) { win.Invalidate() }
+		appStore.Notify = func(change store.Change) { pane.Update(change); win.Invalidate() }
+		pane.PickFiles = func(title string) ([]string, error) {
+			return mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: title, Multiple: true})
+		}
+		pane.SaveFile = func(title, filename string) (string, error) {
+			return mygo.Dialog.Save(mygo.SaveDialogOptions{Parent: win, Title: title, DefaultPath: filename})
+		}
+		pane.Start()
 	})
 	if err := mygo.App.Run(); err != nil {
 		log.Fatal(err)

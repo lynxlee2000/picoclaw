@@ -1,0 +1,618 @@
+// Package chat connects the native message composer to a PicoBot session.
+package chat
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/app/internal/store"
+	a2uiui "github.com/sipeed/picoclaw/app/internal/ui/a2ui"
+	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
+	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/theme"
+	"github.com/sipeed/picoclaw/app/locales"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/textutil"
+)
+
+type conversation struct{ gateway, chat string }
+
+type draft struct {
+	*composer.Composer
+	title             string
+	quote             string
+	sessionKey        string
+	cards             map[string]a2uiui.Draft
+	attachments       []draftAttachment
+	attachmentLoads   []attachmentLoad
+	attachmentScroll  ui.ScrollState
+	attachmentSerial  uint64
+	sending, stopping bool
+	problem           string
+	problemVersion    uint64
+}
+
+// conversationUI owns transient row and list state. Replacing it on a
+// switch retires all identities together while keeping drafts separate.
+type conversationUI struct {
+	sent               map[string]sentMessage
+	thoughts           map[any]*thoughtState
+	tools              map[any]*toolView
+	toolGroups         map[string]bool
+	sources            map[any]*sourceView
+	surfaces           map[string]*a2uiui.State
+	list               ui.ListState
+	failovers          map[any]bool
+	openStatsKey       any
+	contextPopoverOpen bool
+	dismissedChatErr   string
+}
+
+func newConversationUI() conversationUI {
+	return conversationUI{
+		list:     ui.ListState{FollowEnd: true},
+		sent:     make(map[string]sentMessage),
+		surfaces: make(map[string]*a2uiui.State),
+	}
+}
+
+type sentMessage struct {
+	retained bool
+	quote    string
+	text     composer.Draft
+	previews []attachment.Preview
+}
+
+func (d *draft) setProblem(problem string) {
+	d.problem, d.problemVersion = problem, d.Version()
+}
+
+// Pane is window-local. Only the layout state in shell.State is persisted
+// by MyGo, never a pairing code, live client, or editor.
+type Pane struct {
+	// PickFiles opens the platform dialog from a worker goroutine.
+	PickFiles func(title string) ([]string, error)
+
+	// SaveFile opens the platform save dialog from a worker goroutine.
+	SaveFile func(title, filename string) (string, error)
+
+	// ComposerSlots supplies conversation-specific content when there is no
+	// command waiting for a decision. It runs on the UI thread.
+	ComposerSlots func(*ui.Context) composer.Slots
+
+	// MessageSlots can replace or augment individual parts of a message.
+	MessageSlots func(store.ChatMessage, message.Slots) message.Slots
+
+	record                             recordFunc
+	recording                          *recording
+	speech                             *speechPanel
+	media                              mediaController
+	ui                                 conversationUI
+	store                              *store.AppStore
+	snapshot                           store.Snapshot
+	ctx                                context.Context
+	cancel, cancelLoad                 context.CancelFunc
+	gateway                            store.GatewayRef
+	catalog                            catalog
+	current                            conversation
+	input                              *draft
+	drafts                             map[conversation]*draft
+	phone                              bool
+	slots, approvalSlotsState          composer.SlotState
+	reviewToken                        string
+	approvals                          map[string]*approvalPrompt
+	viewer                             attachment.Viewer
+	md                                 markdown.Options
+	connecting, connectFailed, pairing bool
+	address, code                      string
+	frameNow                           time.Time
+	sidebarReady                       bool
+	sidebarGateway, sidebarSelected    string
+	sidebarSessions                    []protocol.SessionSummary
+}
+
+func (p *Pane) dispatch(fn func()) {
+	if p != nil && p.store != nil && p.store.Dispatch != nil {
+		p.store.Dispatch(fn)
+	}
+}
+
+func (p *Pane) clockNow() time.Time {
+	if !p.frameNow.IsZero() {
+		return p.frameNow
+	}
+	return time.Now()
+}
+
+func New(s *store.AppStore, phone bool) *Pane {
+	ctx, cancel := context.WithCancel(context.Background())
+	cat := newCatalog()
+	return &Pane{record: defaultRecorder(), phone: phone, store: s, ctx: ctx, cancel: cancel, catalog: cat, input: &draft{Composer: cat.editor("")},
+		drafts: make(map[conversation]*draft), ui: newConversationUI()}
+}
+
+func (p *Pane) Close() {
+	p.CancelVoice()
+	p.media.clear()
+	p.cancel()
+}
+
+// Update runs on the store's UI dispatcher, never as part of a layout pass.
+func (p *Pane) Update(change store.Change) {
+	if p.ctx.Err() != nil {
+		return
+	}
+	snapshot := p.store.Snapshot()
+	// Approval releases the original call. Keep the decision in the store,
+	// but remove its receipt from this pane before grouping adjacent tools.
+	snapshot.Messages = slices.DeleteFunc(snapshot.Messages, func(m *store.ChatMessage) bool {
+		return m.ApprovalCard != nil && m.ApprovalCard.Status == "approved"
+	})
+	p.bind(snapshot)
+	for _, gone := range change.Retired {
+		for key, entry := range p.drafts {
+			if key.gateway == gone.Gateway && (gone.SessionKey == "" || entry.sessionKey == gone.SessionKey || gone.ChatID != "" && key.chat == gone.ChatID) {
+				delete(p.drafts, key)
+			}
+		}
+	}
+	p.snapshot = snapshot
+	p.sidebarGateway, p.sidebarSelected, p.sidebarSessions = p.store.ChatSessions()
+	p.sidebarReady = true
+	p.syncSpeech(snapshot)
+	if snapshot.ChatError == nil {
+		p.ui.dismissedChatErr = ""
+	}
+	p.syncCards(snapshot)
+	p.syncApprovals(snapshot)
+	p.pruneConversationUI(snapshot)
+	p.media.sync(p, snapshot)
+}
+
+// pruneConversationUI drops transient row caches for cleared, deleted, or
+// evicted messages so full assistant texts and tool states do not accumulate.
+func (p *Pane) pruneConversationUI(snapshot store.Snapshot) {
+	if len(snapshot.Messages) == 0 {
+		clear(p.ui.sources)
+		clear(p.ui.thoughts)
+		clear(p.ui.tools)
+		clear(p.ui.toolGroups)
+		clear(p.ui.failovers)
+		return
+	}
+	if len(p.ui.sources) == 0 && len(p.ui.thoughts) == 0 && len(p.ui.tools) == 0 &&
+		len(p.ui.toolGroups) == 0 && len(p.ui.failovers) == 0 {
+		return
+	}
+	liveKeys := make(map[any]struct{}, len(snapshot.Messages))
+	liveGroups := make(map[string]struct{})
+	visible := p.timelineRows(snapshot.Messages)
+	for i, batch := range visible {
+		if len(batch) > 1 {
+			if id := batch[0].ID; id != "" {
+				liveGroups[id] = struct{}{}
+			}
+			for _, m := range batch {
+				if m.ID != "" {
+					liveKeys[m.ID] = struct{}{}
+				}
+			}
+			continue
+		}
+		if id := batch[0].ID; id != "" {
+			liveKeys[id] = struct{}{}
+		} else {
+			liveKeys[i] = struct{}{}
+		}
+	}
+	for k := range p.ui.sources {
+		if _, ok := liveKeys[k]; !ok {
+			delete(p.ui.sources, k)
+		}
+	}
+	for k := range p.ui.thoughts {
+		if _, ok := liveKeys[k]; !ok {
+			delete(p.ui.thoughts, k)
+		}
+	}
+	for k := range p.ui.tools {
+		if _, ok := liveKeys[k]; !ok {
+			delete(p.ui.tools, k)
+		}
+	}
+	for k := range p.ui.failovers {
+		if _, ok := liveKeys[k]; !ok {
+			delete(p.ui.failovers, k)
+		}
+	}
+	for k := range p.ui.toolGroups {
+		if _, ok := liveGroups[k]; !ok {
+			delete(p.ui.toolGroups, k)
+		}
+	}
+}
+
+func (p *Pane) bind(snapshot store.Snapshot) {
+	key := conversation{snapshot.ActiveGatewayID, snapshot.ActiveSession.ChatID}
+	// Installing the Gateway and opening its first chat are two separate
+	// notifications. Do not move an offline draft into the intermediate state.
+	if p.connecting && key.chat == "" {
+		return
+	}
+	gateway := snapshot.ActiveConnection
+	if p.gateway != gateway {
+		p.CancelVoice()
+		p.viewer.Close()
+		p.media.clear()
+		p.gateway = gateway
+		p.refresh()
+	}
+	if key == p.current {
+		p.input.sessionKey = snapshot.ActiveSession.Key
+		return
+	}
+	p.CancelVoice()
+	p.reviewToken = ""
+	p.slots, p.approvalSlotsState = composer.SlotState{}, composer.SlotState{}
+	p.viewer.Close()
+	for id, state := range p.ui.surfaces {
+		if d, ok := state.Draft(); ok {
+			if p.input.cards == nil {
+				p.input.cards = make(map[string]a2uiui.Draft)
+			}
+			p.input.cards[id] = d
+		}
+	}
+	if d := p.input.Draft(); len(d) > 0 || p.input.quote != "" || len(p.input.cards) > 0 || len(p.input.attachments) > 0 || p.input.sending || len(p.input.attachmentLoads) > 0 {
+		line, _, _ := strings.Cut(strings.TrimSpace(d.String()), "\n")
+		if line == "" {
+			line, _, _ = strings.Cut(p.input.quote, "\n")
+		}
+		if line == "" && len(p.input.attachments) > 0 {
+			line = p.input.attachments[0].Filename
+		}
+		p.input.title = textutil.TruncateRunes(line, 48)
+		p.drafts[p.current] = p.input
+	}
+	p.input = p.drafts[key]
+	delete(p.drafts, key)
+	if p.input == nil {
+		p.input = &draft{Composer: p.catalog.editor(key.gateway)}
+		// A draft started before connecting contains only literal text.
+		if p.current.gateway == "" && p.drafts[p.current] != nil {
+			p.input.Restore(p.drafts[p.current].Draft())
+			delete(p.drafts, p.current)
+		}
+	}
+	p.input.sessionKey = snapshot.ActiveSession.Key
+	p.current = key
+	p.ui = newConversationUI()
+	p.media.clear()
+}
+
+// Keep state across list virtualization but release retired instances even
+// when the last card disappears and the timeline is no longer built.
+func (p *Pane) syncCards(snapshot store.Snapshot) {
+	for _, m := range snapshot.Messages {
+		card := m.A2UISurface
+		if card == nil {
+			continue
+		}
+		id := card.InstanceID
+		state := p.ui.surfaces[id]
+		if state == nil {
+			state = p.input.cards[id].NewState()
+			delete(p.input.cards, id)
+			p.ui.surfaces[id] = state
+		}
+		state.Update(card)
+	}
+	// The snapshot may precede the history page containing the anchors.
+	for id := range p.input.cards {
+		if snapshot.CardRetired(id) {
+			delete(p.input.cards, id)
+		}
+	}
+	for id := range p.ui.surfaces {
+		if snapshot.CardRetired(id) {
+			delete(p.ui.surfaces, id)
+		}
+	}
+}
+
+func (p *Pane) send(l locales.Messages) {
+	p.ui.dismissedChatErr = ""
+	input := p.input
+	d := input.Draft()
+	text, err := p.catalog.prompt(input.Composer, d, input.quote, l)
+	if err != nil {
+		input.setProblem(err.Error())
+		return
+	}
+	if len(input.attachments) == 0 {
+		id, err := p.store.SendMessage(text)
+		p.finishSend(input, d, store.Result[string]{Value: id, Err: err}, l)
+		return
+	}
+	input.sending = true
+	input.setProblem("")
+	files := make([]protocol.Attachment, len(input.attachments))
+	for i, file := range input.attachments {
+		files[i] = file.Attachment
+	}
+	result := p.store.SendChatRequestAsync(client.ChatRequest{Content: text, Attachments: files})
+	go func() {
+		r := <-result
+		p.dispatch(func() {
+			if p.ctx.Err() == nil {
+				p.finishSend(input, d, r, l)
+			}
+		})
+	}()
+}
+
+func (p *Pane) finishSend(input *draft, d composer.Draft, result store.Result[string], l locales.Messages) {
+	input.sending = false
+	switch {
+	case errors.Is(result.Err, client.ErrChatFrameTooLarge):
+		input.setProblem(l.ChatAttachmentsTooLarge())
+	case result.Err != nil:
+		input.setProblem(l.ComposerSendFailed())
+	default:
+		input.setProblem("")
+		input.Restore(nil)
+		if p.input == input {
+			// A preview loader can capture a multi-megabyte data URL. Keep
+			// only the small thumbnail and bind the loader to the live row.
+			previews := input.previews()
+			for i := range previews {
+				previews[i].Load = nil
+			}
+			p.ui.sent[result.Value] = sentMessage{text: d, quote: input.quote, previews: previews}
+			p.ui.list.ScrollToEnd()
+		}
+		input.quote = ""
+		input.attachments = nil
+	}
+}
+
+// chatColumn keeps messages and the composer aligned without narrowing the scroll area.
+func chatColumn(c *ui.Context, narrow bool) ui.Element {
+	t := c.Theme()
+	gutter := t.Space(4)
+	col := ui.Column(c).FillWidth()
+	if !narrow {
+		col.MaxWidth(t.Rem(62) + 2*gutter).AlignSelf(ui.Center)
+		gutter += t.Space(3)
+	}
+	return col.PaddingX(gutter)
+}
+
+func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
+	p.frameNow = c.Now()
+	snapshot := p.snapshot
+	t, l := c.Theme(), locales.In(c.Locale())
+	input := p.input
+	connected := p.gateway.Available()
+	desktop := !p.phone
+	canAttach := snapshot.CanSend && !p.connecting && !input.sending && p.recording == nil
+	loadingAttachments := len(input.attachmentLoads) > 0
+	if input.problem != "" && input.Version() != input.problemVersion {
+		input.setProblem("")
+	}
+	for _, s := range p.catalog {
+		s.localize(connected, l)
+	}
+	if len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0 || snapshot.WaitingForReply || snapshot.Usage.Compacting {
+		p.timeline(c, snapshot, l, narrow)
+	} else {
+		chatColumn(c, narrow).Grow(1).MinHeight(0).Center().Gap(t.Space(3)).Clip().Children(func() {
+			switch {
+			case p.connecting || snapshot.ChatLoading:
+				ui.Text(c, l.ChatLoadingHistory()).TextColor(palette.TextMuted).Role(ui.RoleStatus)
+			case snapshot.HistoryFailed:
+				ui.Text(c, l.ChatHistoryFailed()).TextColor(t.Danger)
+				if ui.Button(c, l.ChatRetry()).Clicked() {
+					p.store.RetryHistory()
+				}
+			default:
+				ui.Text(c, l.ChatReady()).Bold().FontSize(t.Rem(1.25))
+			}
+			if !desktop && !connected && !p.connecting {
+				if ui.Button(c, l.ChatPair()).Clicked() {
+					p.pairing = true
+				}
+			}
+		})
+	}
+	chatColumn(c, narrow).OnUnmount(p.CancelVoice).MarginTop(t.Space(2)).Gap(t.Space(2)).Children(func() {
+		switch {
+		case p.recording != nil && p.recording.problem != "":
+			ui.Text(c, p.recording.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth().Role(ui.RoleStatus)
+		case input.problem != "":
+			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
+		case errors.Is(snapshot.CardError, a2ui.ErrStaleAction):
+			ui.Text(c, l.ChatCardExpired()).TextColor(t.Danger).Role(ui.RoleStatus)
+		case snapshot.CardError != nil:
+			ui.Text(c, l.ChatCardUnavailable()).TextColor(t.Danger).Role(ui.RoleStatus)
+		case p.connectFailed:
+			ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, l.ChatConnectFailed()).TextColor(t.Danger).FontSize(t.Rem(.9)).Grow(1).MinWidth(0)
+				if ui.Button(c, l.ChatRetry()).Disabled(p.connecting).Clicked() {
+					p.Start()
+				}
+			})
+		case snapshot.HistoryFailed && (len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0):
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
+				ui.Text(c, l.ChatHistoryFailed()).Grow(1).TextColor(t.Danger)
+				if ui.Button(c, l.ChatRetry()).KeepFocus().Clicked() {
+					p.store.RetryHistory()
+				}
+			})
+		case connected && !snapshot.ChatLoading && !snapshot.CanSend:
+			ui.Text(c, l.ChatReadOnly()).TextColor(palette.TextMuted)
+		case snapshot.CanSend && !snapshot.ChatConnected:
+			ui.Text(c, l.ChatReconnecting()).TextColor(palette.TextMuted)
+		case snapshot.ChatError != nil && !snapshot.HistoryFailed && snapshot.ChatError.Error() != p.ui.dismissedChatErr:
+			errMsg := snapshot.ChatError.Error()
+			if message.ErrorBanner(c, errMsg, l.ChatDismissError()) {
+				p.ui.dismissedChatErr = errMsg
+			}
+		}
+		pending := p.approvalSlots(c, l)
+		p.approvalSlotsState.View(c, p.phone, pending)
+		if pending.Key == "" && p.ComposerSlots != nil {
+			p.slots.View(c, p.phone, p.ComposerSlots(c))
+		}
+		submitLabel := l.ComposerSend()
+		if p.recording != nil {
+			submitLabel = ""
+		}
+		var stop func(float32)
+		if snapshot.Typing {
+			stop = func(size float32) { p.stopButton(c, l, size) }
+		}
+		if input.View(c, composer.Options{
+			Label: l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: submitLabel,
+			TrailingMeta: func(size float32) { p.contextUsageRing(c, snapshot.Usage, size, l) }, TrailingAction: stop,
+			Compact: narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
+			AutoFocus: desktop, EnterSends: desktop, HasAttachments: len(input.attachments) > 0,
+			Quote: func() {
+				if input.quote != "" {
+					quoteView(c, input.quote, input, l)
+				}
+			},
+			Preview: func() { input.attachmentPreviews(c, l, p.openAttachment) },
+			LeadingAction: func(size float32) {
+				if p.recording != nil && p.recording.test == "" {
+					p.recordingControls(c, l, size)
+					return
+				}
+				p.attachmentButton(c, l, size, !canAttach || loadingAttachments)
+				if p.record != nil && connected && canAttach && !loadingAttachments && !snapshot.Typing &&
+					actionButton(c, "mic", l.ChatRecord(), size, false, false) {
+					p.beginSpeech(l, false)
+				}
+			},
+			OnPaste: func(svc ui.Services) bool { return canAttach && p.pasteAttachments(svc, input, l) },
+		}) {
+			p.send(l)
+		}
+	})
+	p.speechDialog(c, l)
+	p.approvalDialog(c, l)
+	p.viewer.View(c, attachment.ViewerLabels{
+		Title: l.ChatPreviewTitle(), Close: l.ChatPreviewClose(), Copy: l.ChatPreviewCopy(),
+		Copied: l.ChatPreviewCopied(), Save: l.ChatSaveFile(), Loading: l.ChatPreviewLoading(), Unavailable: l.ChatPreviewUnavailable(),
+	})
+	if !desktop {
+		p.pairDialog(c, l)
+	}
+	p.media.flushToast(c)
+}
+
+func (p *Pane) openAttachment(item attachment.Preview) {
+	p.viewer.Show(p.ctx, item, p.dispatch)
+}
+
+type earlierRow struct{ before int }
+
+func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, narrow bool) {
+	t := c.Theme()
+	visible := p.timelineRows(s.Messages)
+	rows := len(visible)
+	if rows == 0 && s.HistoryBefore > 0 {
+		rows = 1
+	}
+	compactingIdx, waitingIdx := -1, -1
+	if s.Usage.Compacting {
+		compactingIdx = rows
+		rows++
+	}
+	if s.WaitingForReply {
+		waitingIdx = rows
+		rows++
+	}
+	p.ui.list.Key = func(i int) any {
+		if i == compactingIdx {
+			return compactingRow{}
+		}
+		if i == waitingIdx {
+			return waitingRow{}
+		}
+		if len(visible) == 0 {
+			return earlierRow{before: s.HistoryBefore}
+		}
+		if id := visible[i][0].ID; id != "" {
+			return id
+		}
+		return i
+	}
+	row := func(i int) {
+		// The top row keeps its message key while the previous page loads.
+		// A separate button row would disappear with the scroll anchor.
+		if i == 0 && s.HistoryBefore > 0 {
+			ui.Row(c.Key("earlier")).FillWidth().Justify(ui.Center).MarginBottom(t.Space(3)).Children(func() {
+				if s.HistoryBusy {
+					ui.Text(c, l.ChatLoadingHistory()).Role(ui.RoleStatus).TextColor(t.TextMuted)
+					return
+				}
+				if ui.Button(c, l.ChatEarlierMessages()).KeepFocus().Clicked() {
+					p.store.LoadEarlierHistory()
+				}
+			})
+			if len(visible) == 0 {
+				return
+			}
+		}
+		if i == compactingIdx {
+			message.CompactionDivider(c, l.ChatCompacting())
+			return
+		}
+		if i == waitingIdx {
+			ui.Row(c).Role(ui.RoleStatus).AlignItems(ui.Center).Gap(t.Space(1.5)).Padding(t.Space(1.5), 0).Children(func() {
+				thinkingLabel(c, l.ChatThinking())
+			})
+			return
+		}
+		batch := visible[i]
+		if len(batch) > 1 {
+			p.toolGroup(c, batch, l)
+			return
+		}
+		last := i == len(visible)-1
+		p.messageRow(c, *batch[0], p.ui.list.Key(i), s.Typing && last, p.phone || narrow || last, l)
+	}
+	list := ui.List(c, &p.ui.list, rows, func(i int) {
+		chatColumn(c, narrow).Children(func() { row(i) })
+	}).Grow(1).MinHeight(0).FillWidth().Gap(t.Space(4)).PaddingY(t.Space(2))
+	first, last := p.ui.list.Visible()
+	p.media.showImages(p, visible, first, last)
+	if !p.ui.list.AtEnd() {
+		label := l.ChatScrollToBottom()
+		button := ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label).KeepFocus().
+			AttachTo(list, ui.AnchorBottom, ui.AnchorBottom).Bottom(t.Space(2)).
+			Size(theme.CircleSize, theme.CircleSize).Padding(0).Radius(theme.PillRadius).Center()
+		button.Children(func() { icons.Draw(c, "arrow-down", t.Space(5), t.Text) })
+		if button.Clicked() {
+			p.ui.list.ScrollToEnd()
+		}
+	}
+}
+
+func messageMarkdown(c *ui.Context, text string, done bool, options *markdown.Options) ui.Element {
+	if done {
+		return markdown.View(c, text, options)
+	} else {
+		return markdown.Stream(c, text, options)
+	}
+}

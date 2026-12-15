@@ -1,0 +1,104 @@
+package message
+
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/locales"
+)
+
+// ActionOptions configures an icon-only message action button.
+type ActionOptions struct {
+	Disabled bool
+	Active   bool
+}
+
+// ActionButton renders an icon-only, keyboard-accessible message action and
+// returns the button element so callers can anchor popovers to it.
+func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element {
+	t := c.Theme()
+	size := t.Rem(2)
+	if w, _ := c.Size(); w < t.Rem(32) {
+		size = t.Rem(2.4)
+	}
+	b := ui.ButtonBase(c).Label(label).Tooltip(label).KeepFocus().Disabled(o.Disabled).
+		Size(size, size).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
+	color := t.TextMuted
+	if b.Hovered() || b.Pressed() || o.Active {
+		b.Background(t.SurfaceHover)
+		color = t.Text
+	}
+	if name == "check" {
+		color = t.Success
+	}
+	b.Children(func() { icons.Draw(c, name, t.Rem(1.08), color) })
+	return b
+}
+
+// Action is an icon-only, keyboard-accessible message action.
+func Action(c *ui.Context, name, label string, disabled bool) bool {
+	return ActionButton(c, name, label, ActionOptions{Disabled: disabled}).Clicked()
+}
+
+type copyState struct {
+	until  time.Time
+	failed bool
+}
+
+func Copy(c *ui.Context, text, label string) {
+	copyWith(c, text, label, Action)
+}
+
+// SelectionActions renders a vertical menu. Keep focus on the selected text
+// until the user chooses to quote it.
+func SelectionActions(c *ui.Context, text string, rowHeight float32, disabled bool) bool {
+	t, l := c.Theme(), locales.In(c.Locale())
+	item := func(c *ui.Context, name, label string, disabled bool) bool {
+		b := ui.ButtonBase(c).Label(label).KeepFocus().Disabled(disabled).
+			FillWidth().Height(rowHeight).PaddingX(t.Space(2.5)).Radius(t.Space(1.5)).
+			Justify(ui.Start).AlignItems(ui.Center).Gap(t.Space(2.5))
+		if b.Hovered() || b.Pressed() {
+			b.Background(t.SurfaceHover)
+		}
+		b.Children(func() {
+			color := t.TextMuted
+			if name == "check" {
+				color = t.Success
+			}
+			if name == "warning" {
+				color = t.Danger
+				b.Tooltip(label)
+			}
+			icons.Draw(c, name, t.Rem(1.1), color)
+			ui.Text(c, label).FontSize(t.Rem(.93)).TextColor(t.Text).SingleLine().MinWidth(0).Shrink(1)
+		})
+		return b.Clicked()
+	}
+	copyWith(c, text, l.MessageCopySelection(), item)
+	return item(c, "quote", l.MessageQuoteSelection(), disabled)
+}
+
+func copyWith(c *ui.Context, text, label string, button func(*ui.Context, string, string, bool) bool) {
+	l := locales.In(c.Locale())
+	box := ui.Box(c)
+	state := ui.Local(box, struct{}{}, func() copyState { return copyState{} })
+	now := c.Now()
+	icon := "copy"
+	if remaining := state.until.Sub(now); remaining > 0 {
+		c.After(remaining)
+		if state.failed {
+			icon, label = "warning", l.MessageCopyFailed()
+		} else {
+			icon, label = "check", l.MessageCopied()
+		}
+	}
+	box.Children(func() {
+		if button(c, icon, label, text == "") {
+			c.WriteClipboardThen(text, func(err error) {
+				state.failed = err != nil
+				state.until = now.Add(1600 * time.Millisecond)
+			})
+		}
+	})
+}

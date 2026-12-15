@@ -165,6 +165,79 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 	}
 }
 
+func TestDesktopRailHoverGlides(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		reduceMotion bool
+	}{
+		{name: "animated"},
+		{name: "reduced motion", reduceMotion: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := shell.New()
+			tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, shell.DefaultSlots(state)) }, 1160, 760)
+			tt.SetLocale("en")
+			tt.SetPreferences(ui.Preferences{ReduceMotion: tc.reduceMotion})
+			tt.Frame()
+			button := func(label string) ui.Rect {
+				t.Helper()
+				b, ok := tt.AccessByRole(ui.RoleButton, label)
+				if !ok {
+					t.Fatalf("missing %q rail button", label)
+				}
+				return b.Bounds
+			}
+			chat, feed, explore := button("Chat"), button("Feed"), button("Explore & Capabilities")
+			x := int(feed.X + 5)
+			chatY := int(chat.Y + chat.H/2)
+			feedY := int(feed.Y + feed.H/2)
+			exploreY := int(explore.Y + explore.H/2)
+			gapY := (feedY + exploreY) / 2
+			idle := tt.Image()
+
+			tt.Move(float32(x), float32(feedY))
+			tt.Advance(240 * time.Millisecond)
+			if tt.Image().RGBAAt(x, feedY) == idle.RGBAAt(x, feedY) {
+				t.Fatal("Feed did not get a hover background")
+			}
+			tt.Move(float32(x), float32(exploreY))
+			tt.Advance(70 * time.Millisecond)
+			crossing := tt.Image()
+			if inGap := crossing.RGBAAt(x, gapY) != idle.RGBAAt(x, gapY); inGap == tc.reduceMotion {
+				t.Fatalf("highlight painted between items = %v, reduce motion = %v", inGap, tc.reduceMotion)
+			}
+			if crossing.RGBAAt(x, chatY) != idle.RGBAAt(x, chatY) || state.Tab != store.TabChat {
+				t.Fatal("hover changed the selected tab")
+			}
+			tt.Advance(220 * time.Millisecond)
+			if tt.Image().RGBAAt(x, exploreY) == idle.RGBAAt(x, exploreY) {
+				t.Fatal("highlight did not reach Explore")
+			}
+			tt.Move(1, 1)
+			tt.Advance(240 * time.Millisecond)
+			if tt.Image().RGBAAt(x, exploreY) != idle.RGBAAt(x, exploreY) || tt.FramePending() {
+				t.Fatal("hover background did not fade out and settle after leaving the rail")
+			}
+		})
+	}
+}
+
+func TestTabTitleCrossfades(t *testing.T) {
+	state := shell.New()
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, shell.DefaultSlots(state)) }, 1160, 760)
+	tt.SetLocale("en")
+	tt.Frame()
+	state.Tab = store.TabFeed
+	tt.Frame()
+	if !tt.HasText("Feed") || !tt.FramePending() {
+		t.Fatal("changing tabs did not expose the new title and start a crossfade")
+	}
+	tt.Advance(200 * time.Millisecond)
+	if tt.FramePending() {
+		t.Fatal("title crossfade did not settle")
+	}
+}
+
 func TestRenderSkeletonSnapshots(t *testing.T) {
 	dir := os.Getenv("PICOBOT_SNAPSHOT_DIR")
 	if dir == "" {

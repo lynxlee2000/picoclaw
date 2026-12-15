@@ -3,6 +3,8 @@ package shell
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
+	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
@@ -57,28 +59,21 @@ func desktopRail(c *ui.Context, p theme.Palette, s *State, bar ui.TitleBar) {
 		// Equal Grow(1) spacers keep the three icon buttons centered vertically.
 		ui.Box(c).Grow(1).FillWidth().MinHeight(topClear)
 
-		ui.Column(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
+		navigation.Group(c.Key("rail-buttons"), p, func(style navigation.Style) {
 			for _, tab := range navTabs(c) {
 				active := s.Tab == tab.id
 				btn := ui.ButtonBase(c.Key(tab.id)).Size(theme.RailBtnSize, theme.RailBtnSize).
-					Radius(10).Center().AccessSelected(active).Label(tab.label).Tooltip(tab.label)
-				iconColor := p.TextMuted
-				if active {
-					btn.Background(p.Surface2).Border(1, p.LineStrong).Shadow(0, 1, 3, 0, p.Shadow)
-					iconColor = p.Text
-				} else if btn.Hovered() {
-					btn.Background(p.Surface2)
-					iconColor = p.Text
-				}
+					Center().AccessSelected(active).Label(tab.label).Tooltip(tab.label)
+				iconColor := style(btn, active)
 				btn.Children(func() {
-					icons.Draw(c, tab.icon, t.Space(4.5), iconColor)
+					motion.PressScale(btn, icons.Draw(c, tab.icon, t.Space(4.5), iconColor), iconPressScale)
 				})
 				if btn.Clicked() {
 					s.Tab = tab.id
 					s.DrawerOpen = false
 				}
 			}
-		})
+		}).AlignItems(ui.Center).Gap(t.Space(2))
 
 		ui.Box(c).Grow(1).FillWidth().MinHeight(topClear)
 	})

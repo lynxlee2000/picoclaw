@@ -4,13 +4,23 @@ package shell
 
 import (
 	"runtime"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
+
+// Mobile selects the input idiom independently of window width or the
+// availability of a local Gateway.
+const Mobile = runtime.GOOS == "ios" || runtime.GOOS == "android"
+
+const iconPressScale = 0.88
+
+var slotTitleFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseInOut}
 
 // Slots defines the three independent content regions of the application skeleton.
 type Slots struct {
@@ -78,7 +88,7 @@ func View(c *ui.Context, s *State, slots Slots) {
 	}
 	t, p := theme.Build(effectiveDark(c, s))
 	w, _ := c.Size()
-	narrow := runtime.GOOS == "ios" || runtime.GOOS == "android" || (w > 0 && w < theme.NarrowWidth)
+	narrow := Mobile || (w > 0 && w < theme.NarrowWidth)
 	ui.Themed(c, t).Fill().Background(p.Bg).Children(func() {
 		if narrow {
 			mobileView(c, p, s, slots)
@@ -91,23 +101,42 @@ func View(c *ui.Context, s *State, slots Slots) {
 // DefaultSlots returns clean structural placeholders for Left, Content, and Right
 // so each region can be redesigned and swapped in independently.
 func DefaultSlots(s *State) Slots {
+	return WithChat(s, nil)
+}
+
+// Chat supplies the conversation and its navigation. A selection in the
+// sidebar dismisses the mobile drawer.
+type Chat interface {
+	View(*ui.Context, theme.Palette, bool)
+	Sidebar(*ui.Context, theme.Palette, bool) bool
+	Title(locales.Messages) string
+}
+
+func WithChat(s *State, chat Chat) Slots {
 	return Slots{
 		Left: func(c *ui.Context, p theme.Palette, narrow bool) {
 			t, l := c.Theme(), locales.In(c.Locale())
+			sidebar := func() {
+				if s.Tab == store.TabChat && chat != nil {
+					if chat.Sidebar(c, p, narrow) {
+						s.DrawerOpen = false
+					}
+					return
+				}
+				slotPlaceholder(c, p, l.LeftTitle(), l.LeftHint()).MarginX(t.Space(3))
+			}
 			if !narrow {
 				topBand := desktopTopBandHeight(c.TitleBar())
 				ui.Column(c).Fill().Background(p.Bg).Children(func() {
 					ui.Box(c).FillWidth().Height(topBand).DragWindow()
-					ui.Column(c).Grow(1).FillWidth().Padding(0, t.Space(3), t.Space(3), t.Space(3)).Children(func() {
-						slotPlaceholder(c, p, l.LeftTitle(), l.LeftHint())
-					})
+					ui.Column(c).Grow(1).MinHeight(0).FillWidth().PaddingBottom(t.Space(3)).Children(sidebar)
 				})
 				return
 			}
-			ui.Column(c).Fill().Background(p.Bg).Padding(t.Space(4), t.Space(3), t.Space(3)).Gap(t.Space(3)).Children(func() {
-				ui.Text(c, l.Brand()).FontSize(t.Rem(1.15)).Bold().TextColor(p.Text).Padding(0, t.Space(1))
-				ui.Divider(c)
-				slotPlaceholder(c, p, l.LeftTitle(), l.LeftHint())
+			ui.Column(c).Fill().Background(p.Bg).Padding(t.Space(4), 0, t.Space(3)).Gap(t.Space(3)).Children(func() {
+				ui.Text(c, l.Brand()).FontSize(t.Rem(1.15)).Bold().TextColor(p.Text).PaddingX(t.Space(4))
+				ui.Divider(c).MarginX(t.Space(3))
+				sidebar()
 			})
 		},
 		Content: func(c *ui.Context, p theme.Palette, narrow bool) {
@@ -118,6 +147,19 @@ func DefaultSlots(s *State) Slots {
 				title = l.Feed()
 			case store.TabExplore:
 				title = l.Explore()
+			}
+			body := func() {
+				content := ui.Column(c).Grow(1).MinHeight(0).FillWidth()
+				if !narrow {
+					content.PaddingBottom(t.Space(4))
+				}
+				if s.Tab == store.TabChat && chat != nil {
+					content.Children(func() { chat.View(c, p, narrow) })
+					return
+				}
+				content.PaddingX(t.Space(4)).Children(func() {
+					slotPlaceholder(c, p, title, l.ContentHint())
+				})
 			}
 			if !narrow {
 				bar := c.TitleBar()
@@ -136,23 +178,27 @@ func DefaultSlots(s *State) Slots {
 							}
 						}
 					})
-					ui.Column(c).Grow(1).FillWidth().Padding(0, t.Space(4), t.Space(4), t.Space(4)).Children(func() {
-						slotPlaceholder(c, p, title, l.ContentHint())
-					})
+					body()
 				})
 				return
 			}
-			ui.Column(c).Fill().Background(p.Bg).Padding(t.Space(3), t.Space(4)).Gap(t.Space(3)).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+			ui.Column(c).Fill().Background(p.Bg).PaddingY(t.Space(3)).Gap(t.Space(3)).Children(func() {
+				ui.Row(c).FillWidth().PaddingX(t.Space(4)).AlignItems(ui.Center).Children(func() {
 					if circleIconButton(c, p, "menu", l.OpenMenu()).Clicked() {
 						s.DrawerOpen = true
 					}
-					ui.Spacer(c)
+					if s.Tab == store.TabChat && chat != nil {
+						ui.Row(c).Grow(1).MinWidth(0).Center().Padding(0, t.Space(2)).Children(func() {
+							ui.Text(c, chat.Title(l)).Bold().SingleLine().Ellipsis("…")
+						})
+					} else {
+						ui.Spacer(c)
+					}
 					if circleIconButton(c, p, "panel", l.ToggleRight()).Clicked() {
 						s.SheetOpen = true
 					}
 				})
-				slotPlaceholder(c, p, title, l.ContentHint())
+				body()
 			})
 		},
 		Right: func(c *ui.Context, p theme.Palette, narrow bool) {
@@ -200,7 +246,9 @@ func circleIconButton(c *ui.Context, p theme.Palette, icon, label string) ui.Ele
 	btn := ui.ButtonBase(c).Size(theme.CircleSize, theme.CircleSize).Radius(theme.PillRadius).
 		Background(p.Surface).Border(1, p.LineStrong).Shadow(0, 1, 3, 0, p.Shadow).
 		Center().Label(label).Tooltip(label)
-	btn.Children(func() { icons.Draw(c, icon, t.Space(4.5), p.Text) })
+	btn.Children(func() {
+		motion.PressScale(btn, icons.Draw(c, icon, t.Space(4.5), p.Text), iconPressScale)
+	})
 	return btn
 }
 
@@ -209,15 +257,18 @@ func compactIconButton(c *ui.Context, p theme.Palette, icon, label string) ui.El
 	btn := ui.ButtonBase(c).Size(30, 30).Radius(theme.PillRadius).
 		Background(p.Surface).Border(1, p.LineStrong).Shadow(0, 1, 2, 0, p.Shadow).
 		Center().Label(label).Tooltip(label)
-	btn.Children(func() { icons.Draw(c, icon, t.Space(4), p.Text) })
+	btn.Children(func() {
+		motion.PressScale(btn, icons.Draw(c, icon, t.Space(4), p.Text), iconPressScale)
+	})
 	return btn
 }
 
-func slotPlaceholder(c *ui.Context, p theme.Palette, title, hint string) {
+func slotPlaceholder(c *ui.Context, p theme.Palette, title, hint string) ui.Element {
 	t := c.Theme()
-	ui.Column(c).Grow(1).FillWidth().Center().Padding(t.Space(4)).Radius(t.Radius).
+	return ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Center().Padding(t.Space(4)).Radius(t.Radius).
 		Border(1, p.Line).BorderStyle(ui.BorderDashed).Gap(t.Space(1.5)).Children(func() {
-		ui.Text(c, title).FontSize(t.Rem(1.05)).Bold().TextColor(p.Text)
+		ui.Text(c, title).FontSize(t.Rem(1.05)).Bold().TextColor(p.Text).
+			ContentTransition(ui.ContentTransition{Animation: &slotTitleFade})
 		ui.Text(c, hint).FontSize(t.Rem(0.9)).TextColor(p.TextMuted)
 	})
 }
