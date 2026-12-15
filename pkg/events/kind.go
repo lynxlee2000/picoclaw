@@ -1,6 +1,7 @@
 package events
 
 const (
+	KindAudioModelUpdated            Kind = "audio.model.updated"
 	KindControlConfigUpdated         Kind = "control.config.updated"
 	KindControlWorkspaceUpdated      Kind = "control.workspace.file_updated"
 	KindControlSessionUpdated        Kind = "control.session.updated"
@@ -126,6 +127,7 @@ const (
 )
 
 var knownKinds = []Kind{
+	KindAudioModelUpdated,
 	KindControlConfigUpdated,
 	KindControlWorkspaceUpdated,
 	KindControlSessionUpdated,

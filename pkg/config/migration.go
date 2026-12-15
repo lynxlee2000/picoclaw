@@ -100,6 +100,9 @@ func parseControlConfig(data []byte, loadSecurity func(*Config) error) (*Config,
 	if err := cfg.ValidateTurnProfile(); err != nil {
 		return nil, err
 	}
+	if err := cfg.Voice.Validate(); err != nil {
+		return nil, err
+	}
 	if err := cfg.ValidateBudgetWarningRatio(); err != nil {
 		return nil, err
 	}

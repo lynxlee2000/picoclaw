@@ -673,7 +673,15 @@
     "monitor_usb": true
   },
   "voice": {
+    "provider": "auto",
     "model_name": "",
+    "local": {
+      "model": "qwen3-asr-0.6b-q8",
+      "device": "auto",
+      "idle_timeout_seconds": 300,
+      "vad_enabled": true,
+      "download_mirror": ""
+    },
     "echo_transcription": false
   },
   "hooks": {

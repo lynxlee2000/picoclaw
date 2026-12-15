@@ -1,5 +1,9 @@
 # Binaries
 # Go build artifacts
+/app/.mygo/
+/app/resources/*/speech-runtime-*/
+*.gguf
+*.gguf.part
 bin/
 build/
 *.exe

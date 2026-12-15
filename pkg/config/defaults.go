@@ -526,7 +526,7 @@ func DefaultConfig() *Config {
 		Devices: DevicesConfig{
 			MonitorUSB: true,
 		},
-		Voice: VoiceConfig{},
+		Voice: VoiceConfig{}.Effective(),
 		BuildInfo: BuildInfo{
 			Version:   Version,
 			GitCommit: GitCommit,

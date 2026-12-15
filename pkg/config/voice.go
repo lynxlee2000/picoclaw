@@ -1,0 +1,68 @@
+package config
+
+import (
+	"errors"
+	"net/url"
+	"strings"
+)
+
+const DefaultSpeechModel = "qwen3-asr-0.6b-q8"
+
+type LocalVoiceConfig struct {
+	Model              string `json:"model,omitempty"                env:"PICOCLAW_VOICE_LOCAL_MODEL"`
+	Device             string `json:"device,omitempty"               env:"PICOCLAW_VOICE_LOCAL_DEVICE"`
+	IdleTimeoutSeconds int    `json:"idle_timeout_seconds,omitempty" env:"PICOCLAW_VOICE_LOCAL_IDLE_TIMEOUT_SECONDS"`
+	VADEnabled         *bool  `json:"vad_enabled,omitempty"          env:"PICOCLAW_VOICE_LOCAL_VAD_ENABLED"`
+	DownloadMirror     string `json:"download_mirror,omitempty"      env:"PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR"`
+}
+
+// Effective keeps old configurations (including a zero-valued VoiceConfig)
+// on automatic selection, with VAD enabled unless explicitly disabled.
+func (v VoiceConfig) Effective() VoiceConfig {
+	if v.Provider == "" {
+		v.Provider = "auto"
+	}
+	if v.Local.Model == "" {
+		v.Local.Model = DefaultSpeechModel
+	}
+	if v.Local.Device == "" {
+		v.Local.Device = "auto"
+	}
+	if v.Local.IdleTimeoutSeconds == 0 {
+		v.Local.IdleTimeoutSeconds = 300
+	}
+	if v.Local.VADEnabled == nil {
+		v.Local.VADEnabled = new(true)
+	}
+	return v
+}
+
+func (v VoiceConfig) Validate() error {
+	v = v.Effective()
+	switch v.Provider {
+	case "auto", "local", "cloud":
+	default:
+		return errors.New("voice.provider must be auto, local or cloud")
+	}
+	switch v.Local.Device {
+	case "auto", "cpu", "gpu":
+	default:
+		return errors.New("voice.local.device must be auto, cpu or gpu")
+	}
+	if v.Local.Model != DefaultSpeechModel {
+		return errors.New("unknown voice.local.model")
+	}
+	if v.Local.IdleTimeoutSeconds < 1 || v.Local.IdleTimeoutSeconds > 86400 {
+		return errors.New("voice.local.idle_timeout_seconds must be between 1 and 86400")
+	}
+	if mirror := v.Local.DownloadMirror; mirror != "" {
+		u, err := url.Parse(mirror)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil ||
+			u.RawQuery != "" || u.ForceQuery || strings.Contains(mirror, "#") {
+			return errors.New(
+				"voice.local.download_mirror must be an HTTPS base URL without credentials, query or fragment",
+			)
+		}
+	}
+	return nil
+}

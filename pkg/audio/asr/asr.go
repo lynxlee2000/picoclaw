@@ -120,10 +120,10 @@ func fallbackTranscriberFromModelConfig(modelCfg *config.ModelConfig) Transcribe
 	return nil
 }
 
-// DetectTranscriber inspects cfg and returns the appropriate Transcriber, or
-// nil if no supported transcription provider is configured.
+// DetectTranscriber selects the existing network or audio-model provider.
+// Local dictation has its own Gateway lifecycle and never falls back to this path.
 func DetectTranscriber(cfg *config.Config) Transcriber {
-	if cfg == nil {
+	if cfg == nil || cfg.Voice.Provider == "local" {
 		return nil
 	}
 
