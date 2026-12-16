@@ -251,7 +251,7 @@ func (m *SessionMeta) recount(path string) error {
 // card update changes the row of its creation even across page boundaries.
 func ReadTranscript(dir, key string, skip int) ([]transcript.Row, bool, error) {
 	var rows []transcript.Row
-	_, found, err := scanTranscript(
+	found, err := scanTranscript(
 		context.Background(),
 		sessionBasePath(dir, key)+".jsonl",
 		skip,
@@ -266,7 +266,7 @@ func ReadTranscript(dir, key string, skip int) ([]transcript.Row, bool, error) {
 // ScanTranscriptFile visits the final visible version of each row in creation
 // order. Returning false stops the scan before decoding any more model messages.
 func ScanTranscriptFile(ctx context.Context, path string, skip int, visit func(transcript.Row) bool) error {
-	_, found, err := scanTranscript(ctx, path, skip, visit)
+	found, err := scanTranscript(ctx, path, skip, visit)
 	if !found && err == nil {
 		return os.ErrNotExist
 	}
@@ -302,19 +302,18 @@ func scanTranscript(
 	path string,
 	skip int,
 	visit func(transcript.Row) bool,
-) (transcript.Cursor, bool, error) {
-	var cursor transcript.Cursor
+) (bool, error) {
 	f, err := os.Open(path)
 	if os.IsNotExist(err) {
-		return cursor, false, nil
+		return false, nil
 	}
 	if err != nil {
-		return cursor, false, err
+		return false, err
 	}
 	defer f.Close()
 	info, err := f.Stat()
 	if err != nil {
-		return cursor, true, err
+		return true, err
 	}
 	reader := func() io.Reader { return io.NewSectionReader(f, 0, info.Size()) }
 	var edits []transcript.Row
@@ -334,20 +333,20 @@ func scanTranscript(
 			if cause != nil {
 				return cause
 			}
-			edits, cursor, loaded = p.Rows, p.Cursor, true
+			edits, loaded = p.Rows, true
 		}
 		for len(edits) > 0 && edits[0].Index == line {
 			row := edits[0]
 			edits = edits[1:]
 			row.Index = index
-			if (row.CardID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) &&
+			if (row.TurnStatus != "" || row.CardID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) &&
 				!visit(row) {
 				return io.EOF
 			}
 		}
 		return nil
 	})
-	return cursor, true, err
+	return true, err
 }
 
 // A plain replacement may restore an unmodified prefix (rollback). An
@@ -380,6 +379,9 @@ func (s *JSONLStore) recordsForHistory(
 				return nil
 			}
 			published = d
+			if edit != nil && edit.RevertCardsAfter != nil && source > *edit.RevertCardsAfter {
+				return nil
+			}
 			// A rollback discards every revision after the restored prefix.
 			// A middle edit must retain changes to cards outside the cut.
 			if !keep && edit == nil {

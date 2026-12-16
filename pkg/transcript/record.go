@@ -18,14 +18,28 @@ func PartID(recordID, part string) string {
 	return recordID + ":" + part
 }
 
+// TurnStatus belongs to the journal and the chat protocol, never to a
+// provider message. Intermediate entries have no terminal status.
+type TurnStatus string
+
+const (
+	TurnCompleted TurnStatus = "completed"
+	TurnStopped   TurnStatus = "stopped"
+	TurnFailed    TurnStatus = "failed"
+)
+
 // Both full replay and transcript indexing decode the same record shape.
 type logEntry[T any] struct {
-	Generation string           `json:"journal_generation,omitempty"`
-	Delivery   *a2ui.Changes[T] `json:"delivery,omitempty"`
-	ID         string           `json:"record_id,omitempty"`
-	ModelOnly  bool             `json:"model_only,omitempty"`
-	Split      bool             `json:"split_on_marker,omitempty"`
-	ToolState  string           `json:"tool_state,omitempty"`
+	Generation        string           `json:"journal_generation,omitempty"`
+	Delivery          *a2ui.Changes[T] `json:"delivery,omitempty"`
+	ID                string           `json:"record_id,omitempty"`
+	TurnID            string           `json:"turn_id,omitempty"`
+	TurnStatus        TurnStatus       `json:"turn_status,omitempty"`
+	CancelledInputIDs []string         `json:"cancelled_input_ids,omitempty"`
+	ModelOnly         bool             `json:"model_only,omitempty"`
+	Split             bool             `json:"split_on_marker,omitempty"`
+	ToolState         string           `json:"tool_state,omitempty"`
+	Steered           bool             `json:"steered,omitempty"`
 	protocoltypes.Message
 }
 
@@ -44,26 +58,60 @@ type HistoryEdit struct {
 	SourceCount int
 	Start, End  int
 	Messages    []protocoltypes.Message
+	// Revert card revisions published after this many model messages. An
+	// interrupted turn keeps its conversation, but not tentative controls.
+	RevertCardsAfter *int
 }
 
 // Entry is a stored model message. Only Message crosses the provider
 // boundary. Identity, visibility and execution status belong to the journal.
 type Entry struct {
 	protocoltypes.Message
-	ID        string
-	ToolState string
-	ModelOnly bool
-	Split     bool
+	ID                string
+	TurnID            string
+	TurnStatus        TurnStatus
+	CancelledInputIDs []string
+	ToolState         string
+	Steered           bool
+	ModelOnly         bool
+	Split             bool
+}
+
+// The model sees the stop boundary even when no answer text was produced.
+// The client receives the partial text and a structured status instead.
+const stopNote = "[The user stopped this turn. Work may be incomplete. Follow the latest request and verify uncertain effects before repeating any action.]"
+const cardStopNote = "[Any temporary UI changes from this turn were reverted. Earlier render_ui receipts do not describe the current cards.]"
+
+func StoppedReply(id, partial string, revertCards bool) Entry {
+	if strings.TrimSpace(partial) != "" {
+		partial += "\n\n"
+	} else {
+		partial = ""
+	}
+	if revertCards {
+		partial += cardStopNote + "\n\n"
+	}
+	return Entry{
+		ID: id, TurnStatus: TurnStopped,
+		Message: protocoltypes.Message{Role: "assistant", Content: partial + stopNote},
+	}
 }
 
 func (e Entry) Record() Record {
 	if e.ID == "" {
 		e.ID = rand.Text()
 	}
-	return Record{
-		Message: e.Message, ID: e.ID, ModelOnly: e.ModelOnly, ToolState: e.ToolState,
+	r := Record{
+		Message: e.Message, ID: e.ID, TurnID: e.TurnID, ModelOnly: e.ModelOnly, ToolState: e.ToolState,
+		TurnStatus: e.TurnStatus, CancelledInputIDs: e.CancelledInputIDs, Steered: e.Steered,
 		Split: e.Split && e.Role == "assistant" && strings.Contains(e.Content, MessageSplitMarker),
 	}
+	if e.TurnStatus == TurnFailed {
+		// A failed provider call has no assistant reply. Store the outcome
+		// as a display-only record without adding a message to the prompt.
+		r.Delivery = &a2ui.Delta{}
+	}
+	return r
 }
 
 func ModelRecord(msg protocoltypes.Message) Record {
@@ -84,24 +132,40 @@ func ToolVisible(name string) bool { return name != "render_ui" }
 // page cursor or fork position is independent of formatting and client type.
 type Row struct {
 	protocoltypes.Message
-	ID        string
-	Index     int
-	CardID    string
-	Delivery  bool
-	Split     bool
-	ToolState string
+	ID                string
+	TurnID            string
+	TurnStatus        TurnStatus
+	CancelledInputIDs []string
+	Index             int
+	CardID            string
+	Delivery          bool
+	Steered           bool
+	Split             bool
+	ToolState         string
 }
 
 // ForTranscript applies visibility before a record leaves session storage.
 // A private acknowledgement can carry public attachments. The model's
 // acknowledgement text, form input and private reasoning stay internal.
 func (r Record) ForTranscript(index int) (Row, bool) {
+	return logEntry[a2ui.Card](r).forTranscript(index)
+}
+
+func (r logEntry[T]) forTranscript(index int) (Row, bool) {
 	if r.Delivery != nil && r.Delivery.Epoch != "" {
 		return Row{}, false
 	}
 	m := r.Message
+	// The private suffix is never display text, even in a damaged record.
+	if m.Role == "assistant" && strings.HasSuffix(m.Content, stopNote) {
+		m.Content = strings.TrimSuffix(m.Content, stopNote)
+		m.Content = strings.TrimSuffix(m.Content, cardStopNote+"\n\n")
+		m.Content = strings.TrimSuffix(m.Content, "\n\n")
+	}
 	if r.ModelOnly {
-		if m.Role != "assistant" || len(m.Attachments) == 0 && len(m.Media) == 0 {
+		// A tool may have delivered the files or card in a separate row.
+		// Keep terminal metadata without exposing its private acknowledgement.
+		if m.Role != "assistant" || r.TurnStatus == "" && len(m.Attachments) == 0 && len(m.Media) == 0 {
 			return Row{}, false
 		}
 		m = protocoltypes.Message{
@@ -110,12 +174,16 @@ func (r Record) ForTranscript(index int) (Row, bool) {
 		}
 	}
 	return Row{
-		Message:   m,
-		ID:        r.ID,
-		Index:     index,
-		ToolState: r.ToolState,
-		Split:     r.Split,
-		Delivery:  r.Delivery != nil,
+		Message:           m,
+		ID:                r.ID,
+		TurnID:            r.TurnID,
+		TurnStatus:        r.TurnStatus,
+		Steered:           r.Steered,
+		CancelledInputIDs: r.CancelledInputIDs,
+		Index:             index,
+		ToolState:         r.ToolState,
+		Split:             r.Split,
+		Delivery:          r.Delivery != nil,
 	}, true
 }
 
@@ -136,15 +204,15 @@ func (r Record) OriginalRow(index int, id string) (Row, bool) {
 	if r.Delivery != nil {
 		for _, card := range r.Delivery.Created {
 			if card.Surface != nil && a2ui.CardMessageID(card.Surface.InstanceID) == id {
-				return cardRow(index, r.Message, card.Surface.InstanceID, card.Fallback), true
+				return cardRow(index, r.Message, r.TurnID, card.Surface.InstanceID, card.Fallback), true
 			}
 		}
 	}
 	return Row{}, false
 }
 
-func cardRow(index int, msg protocoltypes.Message, id, fallback string) Row {
-	row := Row{ID: a2ui.CardMessageID(id), CardID: id, Index: index, Message: msg, Delivery: true}
+func cardRow(index int, msg protocoltypes.Message, turnID, id, fallback string) Row {
+	row := Row{ID: a2ui.CardMessageID(id), TurnID: turnID, CardID: id, Index: index, Message: msg, Delivery: true}
 	row.Content = fallback
 	return row
 }
@@ -153,6 +221,7 @@ func cardRow(index int, msg protocoltypes.Message, id, fallback string) Row {
 type Output struct {
 	Attachments []protocoltypes.Attachment
 	ID          string
+	TurnID      string
 	Text        string
 	CreatedAt   time.Time
 	Operations  []a2ui.ServerMessage
@@ -166,7 +235,7 @@ type Commit struct {
 }
 
 func (out Output) Apply(previous a2ui.Snapshot) (a2ui.Snapshot, Record, error) {
-	record := Record{ID: out.ID, Message: protocoltypes.Message{Role: "assistant", CreatedAt: &out.CreatedAt}}
+	record := Record{ID: out.ID, TurnID: out.TurnID, Message: protocoltypes.Message{Role: "assistant", CreatedAt: &out.CreatedAt}}
 	if record.ID == "" {
 		record.ID = rand.Text()
 	}
@@ -198,6 +267,7 @@ func Rollback(published *a2ui.Delta) Record {
 // Neither a delayed action nor a live-frame cursor can cross a fork.
 func Rekey(records []Record) {
 	ids := make(map[string]string)
+	turns := make(map[string]string)
 	epoch := rand.Text()
 	remap := func(id string) string {
 		if ids[id] == "" {
@@ -207,7 +277,21 @@ func Rekey(records []Record) {
 	}
 	for i := range records {
 		r := &records[i]
-		r.ID = rand.Text()
+		r.CancelledInputIDs = nil // local drafts never follow a fork
+		// A turn is keyed by its initiating record. Preserve that equality
+		// and keep injected inputs distinct, even for a partial prefix.
+		root := r.TurnID != "" && r.ID == r.TurnID
+		if r.TurnID != "" {
+			if turns[r.TurnID] == "" {
+				turns[r.TurnID] = rand.Text()
+			}
+			r.TurnID = turns[r.TurnID]
+		}
+		if root {
+			r.ID = r.TurnID
+		} else {
+			r.ID = rand.Text()
+		}
 		d := r.Delivery
 		if d == nil || d.Epoch == "" {
 			continue

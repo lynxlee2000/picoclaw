@@ -34,14 +34,7 @@ func (p *DeliveryIndex) Clone() DeliveryIndex {
 // ForTranscript returns plain deliveries and model rows. Card rows use
 // the delivery index to resolve later revisions at the original position.
 func (r CaptionRecord) ForTranscript(index int) (Row, bool) {
-	rec := Record{ID: r.ID, Message: r.Message, ModelOnly: r.ModelOnly, Split: r.Split, ToolState: r.ToolState}
-	if r.Delivery != nil {
-		if r.Delivery.Epoch != "" {
-			return Row{}, false
-		}
-		rec.Delivery = &a2ui.Delta{}
-	}
-	return rec.ForTranscript(index)
+	return logEntry[caption](r).forTranscript(index)
 }
 
 func (p *DeliveryIndex) Append(position int, r CaptionRecord) error {
@@ -50,7 +43,9 @@ func (p *DeliveryIndex) Append(position int, r CaptionRecord) error {
 		return nil
 	}
 	if d.Epoch == "" {
-		p.Rows = append(p.Rows, Row{ID: r.ID, Index: position, Message: r.Message, Delivery: true})
+		if row, visible := r.ForTranscript(position); visible {
+			p.Rows = append(p.Rows, row)
+		}
 		return nil
 	}
 	if p.anchors == nil {
@@ -69,7 +64,7 @@ func (p *DeliveryIndex) Append(position int, r CaptionRecord) error {
 			return errors.New("invalid card creation in session")
 		}
 		p.anchors[id] = len(p.Rows)
-		p.Rows = append(p.Rows, cardRow(position, r.Message, id, card.Fallback))
+		p.Rows = append(p.Rows, cardRow(position, r.Message, r.TurnID, id, card.Fallback))
 	}
 	for _, card := range d.Updated {
 		if index, ok := p.anchors[card.Surface.InstanceID]; ok {
