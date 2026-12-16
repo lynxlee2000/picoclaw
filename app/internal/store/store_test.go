@@ -148,9 +148,15 @@ func TestOfflineMessageSurvivesSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	first := s.Snapshot().ActiveSession
+	if _, active, recent := s.ChatSessions(); active != first.ChatID || len(recent) != 0 {
+		t.Fatalf("empty chat: active=%q recent=%v", active, recent)
+	}
 	id, err := s.SendMessage("keep this")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if _, _, recent := s.ChatSessions(); len(recent) != 1 || recent[0] != first {
+		t.Fatalf("first queued message: recent=%v", recent)
 	}
 	if err = s.NewChat(gateway.ID); err != nil {
 		t.Fatal(err)

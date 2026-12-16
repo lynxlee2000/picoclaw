@@ -54,21 +54,29 @@ func (p *Pane) Sidebar(c *ui.Context, palette theme.Palette, narrow bool) bool {
 	if narrow {
 		create.MinHeight(theme.CircleSize)
 	}
+	unlisted := func(id string) bool {
+		return id != "" && id != store.MainChatID && !slices.ContainsFunc(sessions, func(s protocol.SessionSummary) bool { return s.ChatID == id })
+	}
 	if create.Clicked() {
+		if unlisted(selected) && !p.input.sending {
+			return true
+		}
+		// Resume an unsent draft through New Chat.
+		for key, d := range p.drafts {
+			if key.gateway == gateway && d.sessionKey == "" && !d.sending && unlisted(key.chat) {
+				p.connectFailed = p.store.OpenSession(gateway, protocol.SessionSummary{Channel: "pico", ChatID: key.chat}) != nil
+				return !p.connectFailed
+			}
+		}
 		p.connectFailed = p.store.NewChat(gateway) != nil
 		return !p.connectFailed
 	}
 	if gateway == "" || p.connecting {
 		return false
 	}
-	// A new chat with only a draft isn't in the Gateway's list yet. Keep it
-	// reachable without sending anything or allocating a second ID.
 	var drafts []protocol.SessionSummary
 	for key, draft := range p.drafts {
-		if key.gateway != gateway || key.chat == "" || key.chat == store.MainChatID || key.chat == selected {
-			continue
-		}
-		if !slices.ContainsFunc(sessions, func(s protocol.SessionSummary) bool { return s.ChatID == key.chat }) {
+		if key.gateway == gateway && draft.sessionKey != "" && key.chat != selected && unlisted(key.chat) {
 			drafts = append(drafts, protocol.SessionSummary{Channel: "pico", ChatID: key.chat, Title: draft.title})
 		}
 	}

@@ -344,15 +344,18 @@ func TestLaunchUsesMainChatUntilUserCreatesAnother(t *testing.T) {
 	if got := f.pane.input.Draft().String(); got != "留在主会话" {
 		t.Fatalf("main draft lost after returning: %q", got)
 	}
-	f.click(t, "新会话草稿")
+	if f.HasText("新会话草稿") {
+		t.Fatal("unsent draft appeared in recent chats")
+	}
+	f.click(t, "新建会话")
 	f.ready(t)
 	if f.pane.current.chat != separate.ActiveSession.ChatID || f.pane.input.Draft().String() != "新会话草稿" {
 		t.Fatal("the unsent draft in a manually created chat was lost")
 	}
 	f.click(t, "新建会话")
 	f.ready(t)
-	if id := f.pane.store.Snapshot().ActiveSession.ChatID; id == "" || id == "main" || id == separate.ActiveSession.ChatID {
-		t.Fatalf("manual new chat reused %q", id)
+	if id := f.pane.store.Snapshot().ActiveSession.ChatID; id == "" || id == "main" || id != separate.ActiveSession.ChatID || f.pane.input.Draft().String() != "新会话草稿" {
+		t.Fatalf("repeated new chat lost draft: %q", id)
 	}
 	f.pane.Close()
 	f.pane.store.Close()

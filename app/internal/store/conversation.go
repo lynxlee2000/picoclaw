@@ -87,7 +87,7 @@ func (s *AppStore) ChatSessions() (gatewayID, activeID string, recent []protocol
 			recent = append(recent, retry.session)
 		}
 	}
-	if activeID != "" && !seen[activeID] {
+	if activeID != "" && !seen[activeID] && (s.chat.session.Key != "" || len(s.chat.messages) > 0) {
 		recent = append([]protocol.SessionSummary{s.chat.session}, recent...)
 	}
 	return node.ID, activeID, recent
