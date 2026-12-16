@@ -109,6 +109,7 @@ type turnExecution struct {
 	messages         []providers.Message // built from ContextBuilder, grows per-iteration
 	loopWarnings     []providers.Message // turn-local warnings restored after context compaction
 	pendingMessages  steeringBatch       // steering/SubTurn messages awaiting injection
+	pendingReceipts  []toolReceipt       // executed calls awaiting journal commit, in call order
 	history          []providers.Message // from ContextManager.Assemble
 	summary          string
 	currentTurnStart int
@@ -269,6 +270,8 @@ type turnState struct {
 	gracefulTerminalUsed  bool
 	gracefulPrompt        string // overrides the default interrupt hint text
 	hardAbort             bool
+	userStopped           bool
+	cancelledInputIDs     []string
 	providerCancel        context.CancelFunc
 	turnCancel            context.CancelFunc
 
@@ -278,6 +281,7 @@ type turnState struct {
 	// holds part of this turn, so a rollback does not keep the aborted work.
 	restoreSummaryPinned bool
 	persistedMessages    []providers.Message
+	committedStatus      transcript.TurnStatus // terminal journal entry, owned by the turn goroutine
 
 	// SubTurn support (from HEAD)
 	depth          int                         // SubTurn depth (0 for root turn)
@@ -750,23 +754,42 @@ func (ts *turnState) markGracefulTerminalUsed() {
 }
 
 func (ts *turnState) requestHardAbort() bool {
-	ts.mu.Lock()
-	if ts.hardAbort {
-		ts.mu.Unlock()
+	cancel := ts.reserveCancellation(abortAndRollback, nil)
+	if cancel == nil {
 		return false
 	}
+	cancel()
+	return true
+}
+
+// Reserve the outcome while the scheduler still owns the admission lock.
+// Invoke context callbacks only after both locks have been released.
+func (ts *turnState) reserveCancellation(mode sessionControlMode, cancelledInputIDs []string) context.CancelFunc {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.hardAbort || mode == stopAndKeepProgress &&
+		(ts.phase == TurnPhaseFinalizing || ts.phase == TurnPhaseCompleted || ts.isFinished.Load()) {
+		return nil
+	}
 	ts.hardAbort = true
+	ts.userStopped = mode == stopAndKeepProgress
+	ts.cancelledInputIDs = cancelledInputIDs
 	turnCancel := ts.turnCancel
 	providerCancel := ts.providerCancel
-	ts.mu.Unlock()
+	return func() {
+		if providerCancel != nil {
+			providerCancel()
+		}
+		if turnCancel != nil {
+			turnCancel()
+		}
+	}
+}
 
-	if providerCancel != nil {
-		providerCancel()
-	}
-	if turnCancel != nil {
-		turnCancel()
-	}
-	return true
+func (ts *turnState) stoppedByUser() bool {
+	ts.mu.RLock()
+	defer ts.mu.RUnlock()
+	return ts.userStopped
 }
 
 func (ts *turnState) hardAbortRequested() bool {
@@ -847,6 +870,8 @@ func (ts *turnState) refreshRestorePointFromSession(agent *AgentInstance) error 
 }
 
 var errSessionWrite = errors.New("session write failed")
+var errJournalAppend = errors.New("journal append failed")
+var errAfterCommit = errors.New("turn already committed")
 
 // appendEntry is the only way a turn commits a message. Advance the rollback
 // boundary and the context projection only after the journal accepts it.
@@ -854,14 +879,26 @@ func (ts *turnState) appendEntry(ctx context.Context, al *AgentLoop, entry trans
 	if ts.opts.NoHistory {
 		return nil
 	}
+	// The initiating input's journal ID is stable across retries and reloads.
+	// Every injected input, intermediate step and final reply shares it.
+	entry.TurnID = ts.opts.Dispatch.UserRecordID()
 	if err := ts.agent.Sessions.AppendEntry(ctx, ts.sessionKey, entry); err != nil {
-		return fmt.Errorf("%w: append %s: %w", errSessionWrite, entry.Role, err)
+		return fmt.Errorf("%w: %w: append %s: %w", errSessionWrite, errJournalAppend, entry.Role, err)
+	}
+	if entry.TurnStatus == transcript.TurnFailed {
+		return nil // a display-only outcome, not an assistant prompt
 	}
 	ts.recordPersistedMessage(entry.Message)
 	if manager := al.contextManager; manager != nil {
 		if err := manager.Ingest(ctx, &IngestRequest{SessionKey: ts.sessionKey, Message: entry.Message}); err != nil {
+			if ts.stoppedByUser() && ctx.Err() != nil {
+				return nil // keepStoppedTurn reconciles this already committed entry
+			}
 			return fmt.Errorf("%w: ingest %s: %w", errSessionWrite, entry.Role, err)
 		}
+	}
+	if entry.TurnID != "" && entry.TurnStatus != "" {
+		ts.committedStatus = entry.TurnStatus
 	}
 	return nil
 }
@@ -1176,6 +1213,19 @@ func (ts *turnState) GetTurnUsage() *providers.UsageInfo {
 		usage.ByModel = append([]providers.ModelUsage(nil), ts.turnUsage.ByModel...)
 	}
 	return &usage
+}
+
+// A cancellation or provider error may precede the first token report.
+// Retain the clock even when no billing information was returned.
+func (ts *turnState) terminalUsage() *providers.UsageInfo {
+	ts.sealTurnUsage()
+	usage := ts.GetTurnUsage()
+	if usage == nil && ts.opts.Dispatch.UserRecordID() != "" {
+		ts.mu.RLock()
+		usage = &providers.UsageInfo{ElapsedMS: ts.timing.elapsed.Milliseconds()}
+		ts.mu.RUnlock()
+	}
+	return usage
 }
 
 // =============================================================================

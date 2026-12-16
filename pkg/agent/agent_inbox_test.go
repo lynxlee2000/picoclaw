@@ -550,7 +550,7 @@ func TestSteeringEventCarriesInjectedRequestIDs(t *testing.T) {
 	_, err := al.runAgentLoop(t.Context(), al.GetRegistry().GetDefaultAgent(), processOptions{
 		Dispatch: DispatchRequest{
 			SessionKey:     "injected",
-			InboundContext: &bus.InboundContext{MessageID: "original"},
+			InboundContext: &bus.InboundContext{MessageID: "original", UserRecordID: "input:original"},
 		},
 		InitialSteeringMessages: batch,
 		SkipInitialSteeringPoll: true,
@@ -560,7 +560,7 @@ func TestSteeringEventCarriesInjectedRequestIDs(t *testing.T) {
 	}
 	event := receiveRuntimeEvent(t, received)
 	p, ok := event.Payload.(SteeringInjectedPayload)
-	if !ok || p.Count != 3 || len(p.MessageIDs) != 2 || p.MessageIDs[0] != "msg-first" ||
+	if !ok || p.TurnID != "input:original" || p.InitialCount != 2 || p.Count != 3 || len(p.MessageIDs) != 2 || p.MessageIDs[0] != "msg-first" ||
 		p.MessageIDs[1] != "msg-third" {
 		t.Fatalf("steering event: %+v", event)
 	}

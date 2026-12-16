@@ -34,13 +34,14 @@ func toolOutcome(failed bool) string {
 
 func buildToolResultMessage(
 	msg bus.OutboundMessage,
-	toolCallID, output, state string,
+	batchID, toolCallID, output, state string,
 ) bus.OutboundMessage {
 	msg.Content = output
 	if msg.Context.Raw == nil {
 		msg.Context.Raw = make(map[string]string, 2)
 	}
 	msg.Context.Raw[metadataKeyMessageKind] = messageKindToolResult
+	msg.Context.Raw[bus.ToolBatchIDKey] = batchID
 	msg.Context.Raw[metadataKeyToolCallID] = toolCallID
 	msg.Context.Raw[bus.ToolResultStateKey] = state
 	return msg

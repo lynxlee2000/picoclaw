@@ -13,6 +13,7 @@ import (
 )
 
 var ErrSessionBusy = errors.New("session has an active turn")
+var ErrTurnChanged = errors.New("the requested turn is no longer active")
 
 func (al *AgentLoop) resolveSession(
 	ctx context.Context,
@@ -130,13 +131,25 @@ func (al *AgentLoop) refreshSessionView(ctx context.Context, channel, chatID str
 }
 
 func (al *AgentLoop) withIdleSession(ctx context.Context, key string, force bool, fn func() error) error {
-	_, err := al.controlSession(ctx, key, force, fn)
+	mode := requireIdle
+	if force {
+		mode = abortAndRollback
+	}
+	_, err := al.controlSession(ctx, key, "", mode, fn)
 	return err
 }
 
 // HardAbortAndWait waits for the turn to stop writing before returning.
 func (al *AgentLoop) HardAbortAndWait(ctx context.Context, key string) error {
-	return al.withIdleSession(ctx, key, true, func() error { return nil })
+	_, err := al.controlSession(ctx, key, "", abortAndRollback, func() error { return nil })
+	return err
+}
+
+// StopTurnAndWait cancels the current execution and waits until its progress
+// is available to the next prompt. An optional turnID guards against stale stops.
+func (al *AgentLoop) StopTurnAndWait(ctx context.Context, key, turnID string) error {
+	_, err := al.controlSession(ctx, key, turnID, stopAndKeepProgress, func() error { return nil })
+	return err
 }
 
 type sessionDeleter interface {

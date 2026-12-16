@@ -577,7 +577,8 @@ drainPicoActivity:
 		!strings.Contains(visibleCalls[0].Input, "saved in pico") {
 		t.Fatalf("unexpected pico MCP tool call: %+v", visibleCalls)
 	}
-	if toolResult.Context.Raw[metadataKeyToolCallID] != visibleCalls[0].ID ||
+	if toolCall.HistoryID == "" || toolResult.Context.Raw[bus.ToolBatchIDKey] != toolCall.HistoryID ||
+		toolResult.Context.Raw[metadataKeyToolCallID] != visibleCalls[0].ID ||
 		!strings.Contains(toolResult.Content, `"event_id":"saved"`) {
 		t.Fatalf("unexpected pico MCP tool result: %+v", toolResult)
 	}

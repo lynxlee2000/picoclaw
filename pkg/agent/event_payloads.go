@@ -12,6 +12,8 @@ const (
 	TurnEndStatusError TurnEndStatus = "error"
 	// TurnEndStatusAborted indicates the turn was hard-aborted and rolled back.
 	TurnEndStatusAborted TurnEndStatus = "aborted"
+	// TurnEndStatusStopped records a user interruption with retained progress.
+	TurnEndStatusStopped TurnEndStatus = "stopped"
 )
 
 // TurnStartPayload describes the start of a turn.
@@ -158,6 +160,8 @@ type ToolExecSkippedPayload struct {
 
 // SteeringInjectedPayload describes steering messages appended before the next LLM call.
 type SteeringInjectedPayload struct {
+	TurnID          string // Journal ID shared with the Pico turn lifecycle.
+	InitialCount    int    // Leading message IDs that started this execution together.
 	MessageIDs      []string
 	Count           int
 	TotalContentLen int

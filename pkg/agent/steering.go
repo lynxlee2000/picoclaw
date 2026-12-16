@@ -76,7 +76,9 @@ var closedSignal = func() chan struct{} {
 	return c
 }()
 
-func (slot *sessionSlot) full() bool { return len(slot.queue)+len(slot.waiting) >= MaxQueueSize }
+func (slot *sessionSlot) full() bool {
+	return len(slot.incoming)+len(slot.queue)+len(slot.waiting)+slot.held >= MaxQueueSize
+}
 
 func (slot *sessionSlot) readable() bool {
 	return slot != nil && len(slot.queue) > 0 && slot.queue[0].pending == nil
@@ -151,7 +153,7 @@ func (s *sessionScheduler) pushEntry(key string, msg transcript.Entry, senderID 
 		return 0, ErrSessionBusy
 	}
 	slot := s.slotLocked(key)
-	if slot.blocked || slot.worker != nil && slot.worker.phase == workerStopped {
+	if slot.blocksInput() || slot.worker != nil && slot.worker.phase == workerStopped {
 		return 0, ErrSessionBusy
 	}
 	if slot.full() {
@@ -175,7 +177,7 @@ func (s *sessionScheduler) requeue(key string, msgs steeringBatch) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slot := s.slotLocked(key)
-	if s.closed || slot.blocked || slot.worker != nil && slot.worker.phase == workerStopped {
+	if s.closed || slot.blocksInput() || slot.worker != nil && slot.worker.phase == workerStopped {
 		return
 	}
 	entries := make([]*steeringEntry, 0, len(msgs)+len(slot.queue))
@@ -183,12 +185,28 @@ func (s *sessionScheduler) requeue(key string, msgs steeringBatch) {
 		entries = append(entries, &steeringEntry{input: msg})
 	}
 	slot.queue = append(entries, slot.queue...)
+	slot.held = 0
 	slot.signalReady()
+}
+
+// Until injection succeeds, the cap can return this entire batch to the
+// queue. Keep its places reserved so that earlier tickets are still valid.
+func (s *sessionScheduler) steeringInjected(ts *turnState) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if slot := s.sessions[ts.sessionKey]; slot != nil && slot.active == ts {
+		slot.held = 0
+	}
 }
 
 func (s *sessionScheduler) dequeueScope(key string) steeringBatch {
 	s.mu.Lock()
 	entries := s.dequeueLocked(key)
+	if slot := s.sessions[key]; slot != nil && slot.worker != nil && slot.active == nil {
+		for _, e := range entries {
+			slot.worker.starting = append(slot.worker.starting, e.input.origin)
+		}
+	}
 	s.mu.Unlock()
 	if len(entries) == 0 {
 		return nil
@@ -213,6 +231,9 @@ func (s *sessionScheduler) dequeueLocked(key string) []*steeringEntry {
 	}
 	entries := slot.queue[:n:n]
 	slot.queue = slot.queue[n:]
+	if slot.active != nil {
+		slot.held += n
+	}
 	if len(slot.queue) == 0 {
 		slot.queue = nil
 		s.pruneLocked(key, slot)

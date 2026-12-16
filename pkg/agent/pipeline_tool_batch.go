@@ -5,6 +5,7 @@ package agent
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -68,8 +69,9 @@ type preparedCall struct {
 	outputRelay   *toolOutputStreamRelay // preparedRun, structured activity only
 	asyncCallback toolshared.AsyncCallback
 
-	result   *toolshared.ToolResult // set by run
-	duration time.Duration
+	result               *toolshared.ToolResult // set by run
+	duration             time.Duration
+	started, interrupted bool
 }
 
 // toolBatch executes the tool calls of one LLM response. A call goes through
@@ -139,7 +141,7 @@ func (b *toolBatch) recordDeniedCall(pc *preparedCall) bool {
 
 // persistSkippedToolCall emits the skip event, appends the synthetic tool
 // message to the turn and persists it to the session store.
-func (b *toolBatch) persistSkippedToolCall(tc providers.ToolCall, reason, message string) {
+func (b *toolBatch) persistSkippedToolCall(tc providers.ToolCall, reason, message, state string) {
 	b.al.emitEvent(
 		runtimeevents.KindAgentToolExecSkipped,
 		b.ts.eventMeta("runTurn", "turn.tool.skipped"),
@@ -149,7 +151,7 @@ func (b *toolBatch) persistSkippedToolCall(tc providers.ToolCall, reason, messag
 		Role:       "tool",
 		Content:    message,
 		ToolCallID: tc.ID,
-	}, tc.Name, "stopped")
+	}, tc.Name, state)
 }
 
 // abandon closes call i when the turn ends before it is finished (hard abort
@@ -157,31 +159,65 @@ func (b *toolBatch) persistSkippedToolCall(tc providers.ToolCall, reason, messag
 // open, and a tool message, so its tool_call ID is not left unanswered in the
 // history that a hook abort keeps.
 func (b *toolBatch) abandon(i int) {
-	b.persistSkippedToolCall(b.calls[i], "turn aborted", "No result recorded: the turn was aborted.")
+	if b.ts.stoppedByUser() {
+		b.persistSkippedToolCall(b.calls[i], "user stopped before execution", skippedByStop, "skipped")
+		return
+	}
+	b.persistSkippedToolCall(b.calls[i], "turn aborted", "No result recorded: the turn was aborted.", "stopped")
 }
 
 func (b *toolBatch) skipRemainingForLoop(start int) {
 	const reason = "critical repeated tool-call loop detected"
 	const message = "Skipped because a repeated tool-call loop was detected."
 	for j := start; j < len(b.calls); j++ {
-		b.persistSkippedToolCall(b.calls[j], reason, message)
+		b.persistSkippedToolCall(b.calls[j], reason, message, "stopped")
 	}
+}
+
+// A receipt is independent of the code that produced it. Retrying a journal
+// write cannot invoke a tool, run hooks again or deliver its media twice.
+type toolReceipt struct {
+	entry   transcript.Entry
+	output  string
+	visible bool
+}
+
+func (r toolReceipt) commit(ctx context.Context, al *AgentLoop, ts *turnState, batchID string) error {
+	if err := ts.appendEntry(ctx, al, r.entry); err != nil {
+		return err
+	}
+	if r.visible {
+		al.publishToolResult(ctx, ts, batchID, r.entry.ToolCallID, r.output, r.entry.ToolState)
+	}
+	return nil
 }
 
 // appendToolMessage adds msg to the turn and, unless the turn is history-less,
 // to the shared journal. The serial batch driver propagates the first failure.
 func (b *toolBatch) appendToolMessage(msg providers.Message, name, state string) {
-	if transcript.ToolVisible(name) {
-		b.al.publishToolResult(b.turnCtx, b.ts, b.id, msg.ToolCallID, msg.Content, state)
+	ctx := b.turnCtx
+	if b.ts.stoppedByUser() {
+		// The execution context is cancelled. The owner still has to record
+		// this batch, including results that arrived before its slowest call.
+		ctx = context.WithoutCancel(ctx)
 	}
+	output := msg.Content
 	b.toolMessages++
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
 	}
 	b.messages = append(b.messages, msg)
-	if b.writeErr == nil {
-		b.writeErr = b.ts.appendEntry(b.turnCtx, b.al, transcript.Entry{Message: msg, ToolState: state})
+	receipt := toolReceipt{
+		entry:  transcript.Entry{Message: msg, ToolState: state},
+		output: output, visible: transcript.ToolVisible(name),
 	}
+	if b.writeErr == nil {
+		b.writeErr = receipt.commit(ctx, b.al, b.ts, b.id)
+		if !errors.Is(b.writeErr, errJournalAppend) {
+			return // already committed, even if context ingestion failed
+		}
+	}
+	b.exec.pendingReceipts = append(b.exec.pendingReceipts, receipt)
 }
 
 // budgetNotice returns the iteration-budget checkpoint the first time the turn
@@ -252,6 +288,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			Tool:      pc.name,
 			Arguments: pc.args,
 		})
+		if ts.hardAbortRequested() {
+			exec.abortedByHardAbort = true
+			return nil, toolStepBreak
+		}
 		switch decision.normalizedAction() {
 		case HookActionContinue, HookActionModify:
 			if toolReq != nil {
@@ -299,6 +339,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 			Tool:       pc.name,
 			Arguments:  pc.args,
 		})
+		if ts.hardAbortRequested() {
+			exec.abortedByHardAbort = true
+			return nil, toolStepBreak
+		}
 		if !approval.Approved {
 			b.deny(
 				pc,
@@ -461,12 +505,18 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 // run executes the tool. It is the only phase that may overlap with other
 // calls, so it touches nothing but pc and the (thread-safe) tool registry.
 func (b *toolBatch) run(pc *preparedCall) {
-	start := time.Now()
 	if pc.outputRelay != nil {
 		// Stop live updates before finishRun publishes the final result, so a
 		// late snapshot can never overwrite it.
 		defer pc.outputRelay.close()
 	}
+	// Parallel calls may have waited for a slot since prepare. Once a call
+	// starts, its actual result wins even if cancellation races its return.
+	if pc.execCtx.Err() != nil || b.ts.hardAbortRequested() {
+		return
+	}
+	pc.started = true
+	start := time.Now()
 	pc.result = b.ts.agent.Tools.ExecuteAuthorizedWithContext(
 		pc.execCtx,
 		pc.name,
@@ -476,6 +526,8 @@ func (b *toolBatch) run(pc *preparedCall) {
 		pc.asyncCallback,
 	)
 	pc.duration = time.Since(start)
+	pc.interrupted = pc.execCtx.Err() != nil && pc.result != nil && pc.result.IsError &&
+		(pc.result.Err == nil || errors.Is(pc.result.Err, pc.execCtx.Err()))
 }
 
 // stillParallel reports whether the calls of a planned parallel segment are
@@ -503,7 +555,6 @@ func (b *toolBatch) runOne(i int) toolStep {
 	if pc.kind == preparedRun {
 		b.run(pc)
 		b.ts.recordToolDuration(pc.duration)
-		b.ts.recordToolCalls(1)
 	}
 	return b.conclude([]*preparedCall{pc})
 }
@@ -530,7 +581,6 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 			if pc.kind == preparedRun {
 				b.run(pc)
 				b.ts.recordToolDuration(pc.duration)
-				b.ts.recordToolCalls(1)
 			}
 			if step := b.conclude([]*preparedCall{pc}); step != toolStepContinue {
 				return step
@@ -542,7 +592,6 @@ func (b *toolBatch) runParallel(indexes []int, maxParallel int) toolStep {
 	start := time.Now()
 	tools.RunConcurrent(len(pcs), maxParallel, func(n int) { b.run(pcs[n]) })
 	b.ts.recordToolDuration(time.Since(start))
-	b.ts.recordToolCalls(len(pcs))
 	return b.conclude(pcs)
 }
 
@@ -657,6 +706,13 @@ func (b *toolBatch) spillForTurnBudgetIfNeeded(result *toolshared.ToolResult, to
 // once for the last of them: a parallel segment is atomic, its results exist
 // and every tool call needs its tool message.
 func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
+	started := 0
+	for _, pc := range pcs {
+		if pc.started {
+			started++
+		}
+	}
+	b.ts.recordToolCalls(started)
 	b.enforceTurnBudget(pcs)
 	critical := false
 	checkpoint := false
@@ -670,6 +726,10 @@ func (b *toolBatch) conclude(pcs []*preparedCall) toolStep {
 		}
 		critical = critical || c
 		checkpoint = checkpoint || pc.kind != preparedDenied
+	}
+	if b.ts.hardAbortRequested() {
+		b.exec.abortedByHardAbort = true
+		return toolStepBreak
 	}
 	last := pcs[len(pcs)-1].index
 	if critical {
@@ -711,7 +771,7 @@ func (b *toolBatch) checkpoint(i int) bool {
 					"reason":    skipReason,
 				})
 			for j := i + 1; j < len(b.calls); j++ {
-				b.persistSkippedToolCall(b.calls[j], skipReason, skipMessage)
+				b.persistSkippedToolCall(b.calls[j], skipReason, skipMessage, "stopped")
 			}
 		}
 		return true
@@ -814,15 +874,31 @@ func (b *toolBatch) deliverHandledMedia(result *toolshared.ToolResult) *toolshar
 	}
 	out := b.outboundMediaMessage(result.Media)
 	manager := b.mediaManager()
+	if b.ts.stoppedByUser() {
+		return toolshared.ErrorResult("Attachment prepared but not sent. The user stopped before delivery.").
+			WithError(context.Canceled)
+	}
 	if manager == nil {
-		if b.al.bus != nil {
-			b.al.bus.PublishOutboundMedia(b.ctx, out)
-			result.ResponseHandled = false
+		// A local invocation without a destination returns the artifact to
+		// the caller. Keep its references and leave delivery unconfirmed.
+		pending := *result
+		pending.ResponseHandled = false
+		if b.al.bus == nil || out.Channel == "" || out.ChatID == "" {
+			pending.ForLLM = "Attachment prepared locally. No delivery destination was available."
+			return &pending
 		}
-		return result
+		if err := b.al.bus.PublishOutboundMedia(b.turnCtx, out); err != nil {
+			return toolshared.ErrorResult(fmt.Sprintf("failed to queue attachment: %v", err)).WithError(err)
+		}
+		pending.ForLLM = "Attachment queued for delivery. Delivery has not been confirmed."
+		return &pending
 	}
 	out.HistoryID = rand.Text()
-	if err := manager.SendMedia(b.ctx, out); err != nil {
+	if err := manager.SendMedia(b.turnCtx, out); err != nil {
+		if b.ts.stoppedByUser() || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return toolshared.ErrorResult("Attachment delivery was interrupted. Check whether it arrived before retrying.").
+				WithError(err)
+		}
 		return toolshared.ErrorResult(fmt.Sprintf("failed to deliver attachment: %v", err)).WithError(err)
 	}
 	if b.ts.opts.NoHistory || b.writeErr != nil {
@@ -843,8 +919,9 @@ func (b *toolBatch) deliverHandledMedia(result *toolshared.ToolResult) *toolshar
 		b.exec.handledAttachments = append(b.exec.handledAttachments, files...)
 		return result
 	}
-	_, err := store.Present(b.turnCtx, b.ts.sessionKey, nil, &transcript.Output{
-		ID: out.HistoryID, CreatedAt: time.Now().UTC(), Attachments: files,
+	// Delivery has already happened. A concurrent stop must retain its receipt.
+	_, err := store.Present(context.WithoutCancel(b.turnCtx), b.ts.sessionKey, nil, &transcript.Output{
+		ID: out.HistoryID, TurnID: out.Context.UserRecordID, CreatedAt: time.Now().UTC(), Attachments: files,
 	})
 	if err != nil {
 		b.writeErr = fmt.Errorf("%w: record media delivery: %w", errSessionWrite, err)
@@ -922,8 +999,15 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
 
-	b.appendToolMessage(toolResultMsg, pc.tc.Name, toolOutcome(hookResult.IsError))
+	b.appendToolMessage(toolResultMsg, pc.tc.Name, b.resultState(pc, hookResult))
 	return b.recordLoopCall(toolName, toolArgs, contentForLLM, hookResult.IsError)
+}
+
+func (b *toolBatch) resultState(pc *preparedCall, result *toolshared.ToolResult) string {
+	if b.ts.stoppedByUser() && (pc.interrupted || errors.Is(result.Err, context.Canceled)) {
+		return "stopped"
+	}
+	return toolOutcome(result.IsError)
 }
 
 // finishRun completes an executed call: AfterTool hook, media and user
@@ -934,9 +1018,13 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 	toolName, toolArgs := pc.name, pc.args
 	toolResult, toolDuration := pc.result, pc.duration
 
-	if ts.hardAbortRequested() {
+	if ts.hardAbortRequested() && !ts.stoppedByUser() {
 		exec.abortedByHardAbort = true
 		return toolStepBreak, false
+	}
+	if !pc.started {
+		b.abandon(pc.index)
+		return toolStepContinue, false
 	}
 
 	if toolResult == nil {
@@ -944,7 +1032,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolResult = toolshared.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
 	}
 
-	if al.hooks != nil {
+	if al.hooks != nil && !ts.stoppedByUser() {
 		toolResp, decision := al.hooks.AfterTool(b.turnCtx, &ToolResultHookResponse{
 			Meta:      ts.eventMeta("runTurn", "turn.tool.after"),
 			Context:   cloneTurnContext(ts.turnCtx),
@@ -996,7 +1084,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		exec.allResponsesHandled = false
 	}
 
-	shouldSendForUser := !toolResult.Silent &&
+	shouldSendForUser := !ts.stoppedByUser() && !toolResult.Silent &&
 		toolResult.ForUser != "" &&
 		(ts.opts.SendResponse || toolResult.ResponseHandled)
 	if shouldSendForUser {
@@ -1036,7 +1124,11 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolErrorSummary(toolResult),
 		inferSkillNamesFromToolCall(ts, toolName, toolArgs),
 	)
-	b.appendToolMessage(toolResultMsg, pc.tc.Name, toolOutcome(toolResult.IsError))
+	state := b.resultState(pc, toolResult)
+	if pc.interrupted && ts.stoppedByUser() {
+		toolResultMsg.Content += "\n[Interrupted by the user. Verify any partial effects before retrying.]"
+	}
+	b.appendToolMessage(toolResultMsg, pc.tc.Name, state)
 	return toolStepContinue, b.recordLoopCall(pc.name, pc.loopArgs, contentForLLM, toolResult.IsError)
 }
 

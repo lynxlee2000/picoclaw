@@ -193,6 +193,10 @@ func isTruncatedFinishReason(reason string) bool {
 }
 
 func (al *AgentLoop) Run(ctx context.Context) error {
+	if mb, ok := al.bus.(*bus.MessageBus); ok {
+		untrack := mb.TrackInbound(al.reserveInput)
+		defer untrack()
+	}
 	al.running.Store(true)
 	al.startPlugins()
 	defer al.running.Store(false)
@@ -529,11 +533,11 @@ func (al *AgentLoop) runPreparedTurn(ctx context.Context, agent *AgentInstance, 
 
 	pipeline := al.pipelineFor(ctx)
 	result, err := al.runTurn(ctx, ts, pipeline)
-	if err != nil {
+	if err != nil && ts.committedStatus == "" {
 		return "", err
 	}
-	if result.status == TurnEndStatusAborted {
-		return "", nil
+	if result.status == TurnEndStatusAborted || result.status == TurnEndStatusStopped {
+		return "", err
 	}
 
 	for _, followUp := range result.followUps {
@@ -591,5 +595,5 @@ func (al *AgentLoop) runPreparedTurn(ctx context.Context, agent *AgentInstance, 
 			})
 	}
 
-	return result.finalContent, nil
+	return result.finalContent, err
 }

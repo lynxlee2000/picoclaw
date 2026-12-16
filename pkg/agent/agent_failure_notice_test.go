@@ -44,7 +44,7 @@ func TestPublishTurnFailureNoticeBypassesMessageToolSuppression(t *testing.T) {
 		t.Fatalf("message tool execute failed: %+v", result)
 	}
 
-	al.publishTurnFailureNotice(context.Background(), "telegram", "-100123", "session-1", "turn failed")
+	al.publishTurnFailureNotice(context.Background(), nil, "telegram", "-100123", "session-1", "turn failed")
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -63,7 +63,7 @@ func TestPublishTurnFailureNoticeSurvivesCanceledContext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	al.publishTurnFailureNotice(ctx, "telegram", "-100123", "session-1", "turn failed")
+	al.publishTurnFailureNotice(ctx, nil, "telegram", "-100123", "session-1", "turn failed")
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -79,7 +79,7 @@ func TestPublishTurnFailureNoticeSkipsInternalChannels(t *testing.T) {
 	al, _, msgBus, _, cleanup := newTestAgentLoop(t)
 	defer cleanup()
 
-	al.publishTurnFailureNotice(context.Background(), "cli", "chat-1", "session-1", "turn failed")
+	al.publishTurnFailureNotice(context.Background(), nil, "cli", "chat-1", "session-1", "turn failed")
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
@@ -94,6 +94,7 @@ func TestMaybePublishErrorUsesVisibleTurnFailureNotice(t *testing.T) {
 
 	if !al.maybePublishError(
 		context.Background(),
+		&bus.InboundContext{UserRecordID: "origin-turn", ReplyRecordID: "incomplete-answer"},
 		"telegram",
 		"-100123",
 		"session-1",
@@ -104,6 +105,9 @@ func TestMaybePublishErrorUsesVisibleTurnFailureNotice(t *testing.T) {
 
 	select {
 	case outbound := <-msgBus.OutboundChan():
+		if outbound.Context.UserRecordID != "origin-turn" || outbound.Context.ReplyRecordID != "" {
+			t.Fatalf("incorrect failure ownership: %+v", outbound.Context)
+		}
 		if !strings.Contains(outbound.Content, "Error processing message: provider exploded") {
 			t.Fatalf("outbound content = %q, want processing error", outbound.Content)
 		}

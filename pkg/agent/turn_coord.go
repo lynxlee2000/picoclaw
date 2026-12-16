@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/channels"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -42,6 +43,18 @@ func (al *AgentLoop) runTurn(
 		dispatch := ts.opts.Dispatch
 		ensureSessionMetadata(ts.agent.Sessions, ts.sessionKey, dispatch.SessionScope, dispatch.SessionAliases)
 		if err = ts.refreshRestorePointFromSession(ts.agent); err != nil {
+			// Registration already claimed the starting inputs. No journal
+			// entries or typing events exist yet to account for them.
+			if ts.parentTurnState == nil && ts.hardAbortRequested() {
+				unstarted := make(withdrawnInputs)
+				if len(ts.opts.InitialSteeringMessages) == 0 {
+					unstarted.add(dispatch.InboundContext)
+				}
+				for _, input := range ts.opts.InitialSteeringMessages {
+					unstarted.add(input.origin)
+				}
+				al.reportWithdrawals(unstarted)
+			}
 			return turnResult{}, err
 		}
 	}
@@ -57,18 +70,80 @@ func (al *AgentLoop) runTurn(
 	}()
 
 	turnStatus := TurnEndStatusCompleted
+	// Only a root execution owns the chat indicator. A queued request can
+	// become a steer, and subturns may share the parent's destination.
+	if id := ts.opts.Dispatch.UserRecordID(); id != "" && ts.parentTurnState == nil {
+		if reporter, ok := al.channel(ts.channel).(channels.TurnLifecycle); ok {
+			finish := reporter.BeginTurn(ts.chatID, id, ts.startedAt)
+			defer func() {
+				if recovered := recover(); recovered != nil {
+					finish(channels.TurnResult{Status: transcript.TurnFailed})
+					panic(recovered)
+				}
+				outcome := channels.TurnResult{Status: transcript.TurnCompleted}
+				if ts.stoppedByUser() {
+					outcome.CancelledInputIDs = ts.cancelledInputIDs
+				}
+				switch {
+				case turnStatus == TurnEndStatusAborted || turnStatus == TurnEndStatusStopped:
+					outcome.Status = transcript.TurnStopped
+				case turnStatus == TurnEndStatusError:
+					outcome.Status = transcript.TurnFailed
+				}
+				if usage := ts.terminalUsage(); usage != nil {
+					outcome.ElapsedMS = usage.ElapsedMS
+				}
+				finish(outcome)
+			}()
+		}
+	}
 	defer func() {
 		// Cancellation can surface as a setup, provider or finalization error.
-		// Restore once on the turn goroutine, after its last session write.
-		if turnStatus == TurnEndStatusAborted || ts.hardAbortRequested() {
-			turnStatus = TurnEndStatusAborted
-			result, err = al.abortTurn(ts)
+		// Settle once on the owner goroutine, after its last session write.
+		if turnStatus == TurnEndStatusAborted || !al.scheduler.beginFinalization(ts) {
+			if ts.stoppedByUser() {
+				turnStatus = TurnEndStatusStopped
+				err = al.keepStoppedTurn(context.WithoutCancel(turnCtx), ts, exec)
+				if err != nil {
+					turnStatus = TurnEndStatusError
+				}
+				result = turnResult{status: turnStatus}
+			} else {
+				turnStatus = TurnEndStatusAborted
+				result, err = al.abortTurn(ts)
+			}
 		} else if errors.Is(err, errSessionWrite) {
 			turnStatus = TurnEndStatusError
 			if len(ts.persistedMessagesSnapshot()) > 0 {
 				_, restoreErr := al.abortTurn(ts)
 				err = errors.Join(err, restoreErr)
 			}
+		} else if ts.committedStatus == "" && (err != nil || turnStatus == TurnEndStatusError) {
+			turnStatus = TurnEndStatusError
+			if ts.parentTurnState == nil && ts.opts.Dispatch.UserRecordID() != "" && len(ts.persistedMessagesSnapshot()) > 0 {
+				// Preserve a failed outcome without manufacturing model-visible
+				// text or exposing a provider error to the transcript.
+				failure := transcript.Entry{TurnStatus: transcript.TurnFailed, Message: providers.Message{
+					Role: "assistant", Usage: ts.terminalUsage(),
+				}}
+				if exec != nil {
+					failure.ModelName = exec.llmModelName
+				}
+				if writeErr := ts.appendEntry(context.WithoutCancel(turnCtx), al, failure); writeErr != nil {
+					err = errors.Join(err, writeErr)
+				}
+			}
+		}
+
+		// AppendEntry is durable. A subsequent compact or transport error
+		// belongs to the caller, not to the turn's history or live outcome.
+		if ts.committedStatus != "" && err != nil {
+			turnStatus = TurnEndStatusCompleted
+			if ts.committedStatus == transcript.TurnStopped {
+				turnStatus = TurnEndStatusStopped
+			}
+			result.status = turnStatus
+			err = fmt.Errorf("%w: %w", errAfterCommit, err)
 		}
 
 		// A SubTurn (and a CLI root turn) never ends before its async children,
@@ -153,7 +228,6 @@ func (al *AgentLoop) runTurn(
 
 	// Convenience references to exec fields used throughout the turn loop.
 	messages := exec.messages
-	pendingMessages := exec.pendingMessages
 	mediaOpts := mediaResolveOptionsFor(pipeline.Cfg)
 	finalContent := exec.finalContent
 
@@ -174,16 +248,8 @@ func (al *AgentLoop) runTurn(
 		ts.setIteration(iteration)
 		ts.setPhase(TurnPhaseRunning)
 
-		if iteration > 1 {
-			// The previous tool or model step already dequeued this batch.
-			if len(exec.pendingMessages) > 0 {
-				pendingMessages = exec.pendingMessages
-				exec.pendingMessages = nil
-			}
-		} else if !ts.opts.SkipInitialSteeringPoll {
-			if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
-				pendingMessages = append(pendingMessages, steerMsgs...)
-			}
+		if iteration == 1 && !ts.opts.SkipInitialSteeringPoll {
+			exec.pendingMessages = append(exec.pendingMessages, al.scheduler.dequeueScope(ts.sessionKey)...)
 		}
 
 		// Check if parent turn has ended (SubTurn support from HEAD)
@@ -210,31 +276,44 @@ func (al *AgentLoop) runTurn(
 				if ok && result != nil && result.ForLLM != "" {
 					content := al.GetConfig().FilterSensitiveData(result.ForLLM)
 					msg := subTurnResultPromptMessage(content)
-					pendingMessages = append(pendingMessages, turnInput{Entry: transcript.Entry{Message: msg}})
+					exec.pendingMessages = append(exec.pendingMessages, turnInput{Entry: transcript.Entry{Message: msg}})
 				}
 			default:
 				// No results available
 			}
 		}
 
-		// Inject pending steering messages
-		if len(pendingMessages) > 0 {
+		// Keep uncommitted inputs on the execution until each append succeeds.
+		// Stop can then withdraw the remaining suffix even if an append failed.
+		if pendingMessages := exec.pendingMessages; len(pendingMessages) > 0 {
 			pending := make([]providers.Message, len(pendingMessages))
 			for i, e := range pendingMessages {
 				pending[i] = e.Message
 			}
 			resolvedPending := resolveMediaRefsWithOptions(pending, al.getMediaStore(), mediaOpts, 0)
 			totalContentLen := 0
+			initialCount := 0
 			var messageIDs []string
 			for i, pm := range pendingMessages {
+				initial := iteration == 1 && i < len(ts.opts.InitialSteeringMessages)
 				if pm.origin != nil && pm.origin.MessageID != "" {
 					messageIDs = append(messageIDs, pm.origin.MessageID)
+					if initial {
+						initialCount++
+					}
 				}
 				messages = append(messages, userMessageForModel(resolvedPending[i]))
 				totalContentLen += len(pm.Content)
-				if err = ts.appendEntry(turnCtx, al, pm.Entry); err != nil {
-					return turnResult{}, err
+				if !initial {
+					pm.Entry.Steered = pm.origin != nil && pm.Role == "user"
+					if err = ts.appendEntry(turnCtx, al, pm.Entry); err != nil {
+						if !errors.Is(err, errJournalAppend) {
+							exec.pendingMessages = exec.pendingMessages[1:] // already journaled
+						}
+						return turnResult{}, err
+					}
 				}
+				exec.pendingMessages = exec.pendingMessages[1:]
 				logger.InfoCF("agent", "Injected steering message into context",
 					map[string]any{
 						"agent_id":    ts.agent.ID,
@@ -243,10 +322,13 @@ func (al *AgentLoop) runTurn(
 						"media_count": len(pm.Media),
 					})
 			}
+			al.scheduler.steeringInjected(ts)
 			al.emitEvent(
 				runtimeevents.KindAgentSteeringInjected,
 				ts.eventMeta("runTurn", "turn.steering.injected"),
 				SteeringInjectedPayload{
+					TurnID:          ts.opts.Dispatch.UserRecordID(),
+					InitialCount:    initialCount,
 					MessageIDs:      messageIDs,
 					Count:           len(pendingMessages),
 					TotalContentLen: totalContentLen,
@@ -277,7 +359,6 @@ func (al *AgentLoop) runTurn(
 			return turnResult{}, callErr
 		}
 		messages = exec.messages
-		pendingMessages = exec.pendingMessages
 		finalContent = exec.finalContent
 
 		switch ctrl {

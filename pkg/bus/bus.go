@@ -87,12 +87,17 @@ type ReasoningStreamer interface {
 	FinalizeReasoning(ctx context.Context, content string) error
 }
 
+type InboundReservation interface{ Release() }
+
+type ReserveInbound func(InboundMessage) (InboundReservation, error)
+
 type MessageBus struct {
-	inbound       chan InboundMessage
-	outbound      chan OutboundMessage
-	outboundMedia chan OutboundMediaMessage
-	audioChunks   chan AudioChunk
-	voiceControls chan VoiceControl
+	reserveInbound atomic.Pointer[ReserveInbound]
+	inbound        chan InboundMessage
+	outbound       chan OutboundMessage
+	outboundMedia  chan OutboundMediaMessage
+	audioChunks    chan AudioChunk
+	voiceControls  chan VoiceControl
 
 	closeOnce      sync.Once
 	done           chan struct{}
@@ -198,15 +203,34 @@ func publish[T any](
 	}
 }
 
+// TrackInbound lets the consumer account for identified inputs before a
+// transport can acknowledge them, even while the inbox reader is busy.
+func (mb *MessageBus) TrackInbound(reserve ReserveInbound) func() {
+	mb.reserveInbound.Store(&reserve)
+	return func() { mb.reserveInbound.CompareAndSwap(&reserve, nil) }
+}
+
 func (mb *MessageBus) PublishInbound(ctx context.Context, msg InboundMessage) error {
 	msg = NormalizeInboundMessage(msg)
 	if msg.Context.isZero() {
 		mb.publishFailure(StreamInbound, runtimeScopeFromInboundContext(msg.Context), ErrMissingInboundContext)
 		return ErrMissingInboundContext
 	}
+	msg.Reservation = nil
+	if reserve := mb.reserveInbound.Load(); reserve != nil && msg.Context.UserRecordID != "" {
+		var err error
+		msg.Reservation, err = (*reserve)(msg)
+		if err != nil {
+			return err
+		}
+	}
+	msg.Receipt = nil
 	if err := publish(ctx, mb, mb.inbound, msg, publishPolicy{
 		stream: StreamInbound,
 	}, runtimeScopeFromInboundContext(msg.Context)); err != nil {
+		if msg.Reservation != nil {
+			msg.Reservation.Release()
+		}
 		scope := runtimeScopeFromInboundContext(msg.Context)
 		if !errors.Is(err, ErrBusBackpressure) {
 			mb.publishFailure(StreamInbound, scope, err)

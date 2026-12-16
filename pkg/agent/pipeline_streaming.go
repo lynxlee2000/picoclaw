@@ -124,6 +124,13 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 	recordProviderDuration(response, time.Since(streamStart))
 	logConfiguredStreamingSummary(ts, exec, chunkCount, firstChunkAt, lastChunkAt, streamErr)
+	if ts.hardAbortRequested() {
+		// A stop cancels the model. Do not start a fallback request.
+		if ts.stoppedByUser() {
+			exec.streamingPublisher = publisher
+		}
+		return nil, true, context.Canceled
+	}
 	if streamErr == nil {
 		if updateErr := publisher.Err(); updateErr != nil {
 			logFields := map[string]any{
@@ -415,6 +422,7 @@ type streamingChunkPublisher struct {
 	modelName          string
 	published          bool
 	reasoningPublished bool
+	partial, reasoning string
 	err                error
 	ts                 *turnState
 }
@@ -436,6 +444,7 @@ func (p *streamingChunkPublisher) Update(ctx context.Context, accumulated string
 		return
 	}
 	p.published = true
+	p.partial = accumulated
 }
 
 func (p *streamingChunkPublisher) UpdateReasoning(ctx context.Context, accumulated string) {
@@ -459,6 +468,7 @@ func (p *streamingChunkPublisher) UpdateReasoning(ctx context.Context, accumulat
 		return
 	}
 	p.reasoningPublished = true
+	p.reasoning = accumulated
 }
 
 func (p *streamingChunkPublisher) Published() bool {
@@ -517,6 +527,7 @@ func (p *streamingChunkPublisher) FinalizeReasoning(ctx context.Context, content
 	if err := reasoningStreamer.FinalizeReasoning(ctx, content); err != nil {
 		return fmt.Errorf("stream reasoning finalize: %w", err)
 	}
+	p.reasoning = content
 	return nil
 }
 
@@ -534,4 +545,5 @@ func (p *streamingChunkPublisher) Cancel(ctx context.Context) {
 		return
 	}
 	p.streamer.Cancel(ctx)
+	p.partial, p.reasoning = "", ""
 }

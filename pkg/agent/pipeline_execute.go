@@ -242,19 +242,23 @@ toolLoop:
 
 	// No pending steering: finalize or break depending on allResponsesHandled
 	if exec.allResponsesHandled {
+		if !al.scheduler.beginFinalization(ts) {
+			exec.abortedByHardAbort = true
+			return ToolControlBreak, nil
+		}
 		ts.sealTurnUsage()
 		summaryMsg := providers.Message{
 			Role:        "assistant",
 			Content:     handledToolResponseSummary,
 			ModelName:   exec.llmModelName,
 			Attachments: exec.handledAttachments,
-			Usage:       ts.GetTurnUsage(),
+			Usage:       ts.terminalUsage(),
 		}
 		if !ts.opts.NoHistory {
-			if err := ts.appendEntry(turnCtx, al, transcript.Entry{Message: summaryMsg, ModelOnly: true}); err != nil {
+			if err := ts.appendEntry(turnCtx, al, transcript.Entry{Message: summaryMsg, ModelOnly: true, TurnStatus: transcript.TurnCompleted}); err != nil {
 				return ToolControlBreak, err
 			}
-			if err := ts.agent.Sessions.Save(ctx, ts.sessionKey); err != nil {
+			if err := ts.saveSession(ctx, al); err != nil {
 				return ToolControlBreak, err
 			}
 		}

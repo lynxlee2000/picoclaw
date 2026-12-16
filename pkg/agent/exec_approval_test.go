@@ -112,6 +112,18 @@ func requireUnixRiskClassifier(t *testing.T) {
 	}
 }
 
+// Deliver synchronously so assertions can inspect the outgoing reply.
+func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundMessage) bool {
+	origin, reply, handled := al.matchExecApproval(msg)
+	if !handled {
+		return false
+	}
+	if reply != "" {
+		al.sendExecApprovalReply(ctx, origin, reply)
+	}
+	return true
+}
+
 func TestExecUnknownApprovalKnownCommandsBypassPrompt(t *testing.T) {
 	t.Parallel()
 

@@ -2,6 +2,7 @@ package channels
 
 import (
 	"context"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/transcript"
@@ -12,6 +13,24 @@ import (
 // The stop function MUST be idempotent and safe to call multiple times.
 type TypingCapable interface {
 	StartTyping(ctx context.Context, chatID string) (stop func(), err error)
+}
+
+// TurnLifecycle reports execution rather than input arrival. A queued input
+// can join an existing turn, so it must not restart the typing indicator.
+type TurnLifecycle interface {
+	BeginTurn(chatID, turnID string, started time.Time) func(result TurnResult)
+}
+
+// InputCancellationReporter returns unconsumed inputs to their sender even
+// if there is no active turn or saving its outcome fails.
+type InputCancellationReporter interface {
+	InputsCancelled(chatID string, ids []string)
+}
+
+type TurnResult struct {
+	Status            transcript.TurnStatus
+	ElapsedMS         int64
+	CancelledInputIDs []string
 }
 
 // CompactionState is the lifecycle state reported for an in-conversation

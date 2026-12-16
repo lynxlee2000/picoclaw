@@ -20,11 +20,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
-func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, sessionKey string, err error) bool {
+func (al *AgentLoop) maybePublishError(ctx context.Context, origin *bus.InboundContext, channel, chatID, sessionKey string, err error) bool {
 	if errors.Is(err, context.Canceled) {
 		return false
 	}
-	al.publishTurnFailureNotice(ctx, channel, chatID, sessionKey, formatProcessingError(err))
+	al.publishTurnFailureNotice(ctx, origin, channel, chatID, sessionKey, formatProcessingError(err))
 	return true
 }
 
@@ -45,6 +45,7 @@ func (al *AgentLoop) maybePublishError(ctx context.Context, channel, chatID, ses
 // skipped to avoid noise.
 func (al *AgentLoop) publishTurnFailureNotice(
 	ctx context.Context,
+	origin *bus.InboundContext,
 	channel, chatID, sessionKey, notice string,
 ) {
 	if strings.TrimSpace(notice) == "" {
@@ -57,7 +58,12 @@ func (al *AgentLoop) publishTurnFailureNotice(
 		return
 	}
 
-	al.publishResponseIfNeeded(ctx, nil, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
+	// Failure notices have their own message identity. Carry the turn ID
+	// without using the ID of a streamed or already committed answer.
+	if origin != nil {
+		origin = &bus.InboundContext{UserRecordID: origin.UserRecordID, MessageID: origin.MessageID}
+	}
+	al.publishResponseIfNeeded(ctx, origin, channel, chatID, sessionKey, notice, nil, publishResponseOptions{
 		skipMessageToolSuppression: true,
 		surviveCanceledContext:     true,
 	})
@@ -71,7 +77,7 @@ func (al *AgentLoop) publishResponseOrError(
 	err error,
 ) {
 	if err != nil {
-		if !al.maybePublishError(ctx, channel, chatID, sessionKey, err) {
+		if !al.maybePublishError(ctx, inbound, channel, chatID, sessionKey, err) {
 			return
 		}
 		response = ""
@@ -432,12 +438,17 @@ func (al *AgentLoop) publishReasoningActivity(
 		raw["model_name"] = trimmedModelName
 	}
 
+	var turnID string
+	if ts := turnStateFromContext(ctx); ts != nil {
+		turnID = ts.opts.Dispatch.UserRecordID()
+	}
 	if err := al.bus.PublishOutbound(pubCtx, bus.OutboundMessage{
 		HistoryID: transcript.PartID(recordID, "thought"),
 		Context: bus.InboundContext{
-			Channel: channel,
-			ChatID:  chatID,
-			Raw:     raw,
+			UserRecordID: turnID,
+			Channel:      channel,
+			ChatID:       chatID,
+			Raw:          raw,
 		},
 		SessionKey: sessionKey,
 		Content:    reasoningContent,
@@ -569,14 +580,7 @@ func (al *AgentLoop) publishToolResult(
 		return
 	}
 
-	msg := buildToolResultMessage(
-		outboundMessageForTurn(ts, ""),
-		toolCallID,
-		output, state,
-	)
-	if batchID != "" {
-		msg.Context.Raw[bus.ToolBatchIDKey] = batchID
-	}
+	msg := buildToolResultMessage(outboundMessageForTurn(ts, ""), batchID, toolCallID, output, state)
 	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&

@@ -136,9 +136,7 @@ func TestActiveTurnCommands_RespectCommandsEnabled(t *testing.T) {
 		},
 		Content: "/stop",
 	})
-	if !al.tryHandleStopCommand(context.Background(), msg, "agent:main:telegram:chat-1") {
-		t.Fatal("disabled /stop was not consumed during an active turn")
-	}
+	al.acceptRequest(t.Context(), msg)
 	assertActiveTurnReply(t, msgBus, commandsDisabledReply)
 	if got := al.pendingSteeringCountForScope("agent:main:telegram:chat-1"); got != 0 {
 		t.Fatalf("disabled commands were queued as steering, depth = %d", got)

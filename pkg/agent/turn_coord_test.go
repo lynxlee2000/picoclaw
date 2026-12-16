@@ -8,11 +8,13 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels/pico"
 	"github.com/sipeed/picoclaw/pkg/config"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/routing"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 // =============================================================================
@@ -592,6 +594,56 @@ func TestPipeline_SetupTurn_UsesLightCandidateDisplayName(t *testing.T) {
 	}
 	if exec.llmModelName != "light-model" {
 		t.Fatalf("exec.llmModelName = %q, want %q", exec.llmModelName, "light-model")
+	}
+}
+
+func TestCommittedTurnSurvivesSaveError(t *testing.T) {
+	al, a, cleanup := newTurnCoordTestLoop(t, &simpleConvProvider{})
+	defer cleanup()
+	store := a.Sessions.(*session.JSONLBackend)
+	saveErr := errors.New("compaction failed")
+	a.Sessions = &saveFailingSessionStore{SessionStore: store, err: saveErr}
+	receipts := &cancellationRecorder{}
+	al.channelManager = &staticChannelManager{channel: receipts}
+	sub, ended, err := al.RuntimeEventBus().Channel().OfKind(runtimeevents.KindAgentTurnEnd).
+		SubscribeChan(t.Context(), runtimeevents.SubscribeOptions{Name: "committed", Buffer: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer sub.Close()
+	m := pico.SessionMessage("room", "msg-save")
+	opts := makeTestProcessOpts("session-save-after-append")
+	opts.Dispatch.InboundContext = &m.Context
+	answer, err := al.runAgentLoop(t.Context(), a, opts)
+	if !errors.Is(err, saveErr) || !errors.Is(err, errAfterCommit) || answer == "" {
+		t.Fatalf("answer=%q, err=%v", answer, err)
+	}
+	if receipts.terminal.Status != transcript.TurnCompleted {
+		t.Fatalf("wrong live outcome: %+v", receipts.terminal)
+	}
+	select {
+	case event := <-ended:
+		if event.Payload.(TurnEndPayload).Status != TurnEndStatusCompleted {
+			t.Fatalf("wrong runtime outcome: %+v", event.Payload)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("missing turn end")
+	}
+	_, page, err := store.JSONLStore().GetSessionPage(t.Context(), opts.Dispatch.SessionKey, -1, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	terminal := 0
+	for _, row := range page.Rows {
+		if row.TurnID == m.Context.UserRecordID && row.TurnStatus != "" {
+			terminal++
+			if row.TurnStatus != transcript.TurnCompleted || row.Content != answer {
+				t.Fatalf("inconsistent terminal entry: %+v", row)
+			}
+		}
+	}
+	if terminal != 1 {
+		t.Fatalf("expected exactly one terminal entry, got %d", terminal)
 	}
 }
 

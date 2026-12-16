@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 )
@@ -21,13 +22,29 @@ type sessionScheduler struct {
 }
 
 type sessionSlot struct {
+	incoming   map[*inputReservation]struct{} // acknowledged but not yet dispatched
 	active     *turnState
 	worker     *sessionWorker
 	waiting    []sessionRequest // whole requests, including interactions
 	queue      []*steeringEntry // one place per input, including work in preparation
+	held       int              // dequeued by the active turn, still eligible for requeue
 	ready      chan struct{}    // a tool is waiting for the head to become readable
 	completion *turnCompletion  // allocated only when a caller needs this turn’s result
-	blocked    bool             // an administrative operation owns admission
+	admission  sessionAdmission
+}
+
+// Admission and execution have different lifetimes. In particular a stop
+// may be draining a worker while administrative work still owns the slot.
+type sessionAdmission uint8
+
+const (
+	admissionOpen      sessionAdmission = iota
+	admissionStopping                   // a successor may wait behind the stopped worker
+	admissionExclusive                  // the administrative callback must also finish
+)
+
+func (slot *sessionSlot) blocksInput() bool {
+	return slot.admission == admissionExclusive || slot.admission == admissionStopping && slot.worker == nil
 }
 
 type sessionRequest struct {
@@ -43,12 +60,16 @@ type sessionWorker struct {
 	preparing   chan struct{}
 	phase       workerPhase
 	interaction bool
+	starting    []*bus.InboundContext // claimed but not yet registered as a turn
 }
 
 type workerPhase uint8
 
 const (
 	workerRunning workerPhase = iota
+	// A committed model answer can outlive its turn registration until
+	// runSession hands it to the outbound bus.
+	workerCommitting
 	workerPublishing
 	workerStopped
 )
@@ -66,8 +87,8 @@ func (s *sessionScheduler) slotLocked(key string) *sessionSlot {
 }
 
 func (s *sessionScheduler) pruneLocked(key string, slot *sessionSlot) {
-	if slot.active == nil && slot.worker == nil && !slot.blocked && slot.completion == nil && slot.ready == nil &&
-		len(slot.queue) == 0 && len(slot.waiting) == 0 {
+	if slot.active == nil && slot.worker == nil && !slot.blocksInput() && slot.completion == nil && slot.ready == nil &&
+		len(slot.queue) == 0 && len(slot.waiting) == 0 && len(slot.incoming) == 0 {
 		delete(s.sessions, key)
 	}
 }
@@ -82,6 +103,9 @@ func (slot *sessionSlot) claim(ctx context.Context) *sessionWorker {
 func (slot *sessionSlot) claimRequest(req sessionRequest) *sessionWorker {
 	w := slot.claim(req.ctx)
 	w.interaction = req.msg.Context.Interaction != nil
+	if req.msg.Context.UserRecordID != "" && !w.interaction {
+		w.starting = []*bus.InboundContext{&req.msg.Context}
+	}
 	return w
 }
 
@@ -94,7 +118,7 @@ func (s *sessionScheduler) claimContinuation(ctx context.Context, key string) *s
 		return nil
 	}
 	slot := s.slotLocked(key)
-	if slot.blocked || slot.worker != nil || slot.active != nil {
+	if slot.blocksInput() || slot.worker != nil || slot.active != nil {
 		return nil
 	}
 	w := slot.claim(ctx)
@@ -130,13 +154,38 @@ func (al *AgentLoop) registerActiveTurn(ctx context.Context, ts *turnState) bool
 		return false
 	}
 	slot := s.slotLocked(ts.sessionKey)
-	if slot.blocked || slot.active != nil && slot.active != ts {
+	if slot.blocksInput() || slot.active != nil && slot.active != ts {
 		return false
 	}
 	if w := slot.worker; w != nil && (w.phase == workerStopped || ctx.Value(sessionWorkerKey{}) != w) {
 		return false
 	}
+	if slot.worker != nil {
+		slot.worker.starting = nil
+	}
 	slot.active = ts
+	return true
+}
+
+// Once the owner starts committing a reply, later inputs belong to another
+// turn. A user stop cannot retract it between append and publication.
+func (s *sessionScheduler) beginFinalization(ts *turnState) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.hardAbort {
+		return false
+	}
+	if ts.phase != TurnPhaseCompleted {
+		ts.phase = TurnPhaseFinalizing
+		ts.lastActivity = time.Now()
+	}
+	if slot := s.sessions[ts.sessionKey]; slot != nil && slot.active == ts {
+		if w := slot.worker; w != nil && w.phase == workerRunning {
+			w.phase = workerCommitting
+		}
+	}
 	return true
 }
 
@@ -149,6 +198,7 @@ func (al *AgentLoop) releaseTurn(key string, ts *turnState, err error) {
 		return
 	}
 	slot.active = nil
+	slot.held = 0
 	// A completed turn cannot absorb any newly arriving inputs, even
 	// while its publisher or an interaction callback is still running.
 	if w := slot.worker; w != nil && w.phase == workerRunning {
@@ -196,6 +246,9 @@ func (s *sessionScheduler) drain(closing bool) {
 	var workers []*sessionWorker
 	var turns []*turnState
 	for _, slot := range s.sessions {
+		if closing {
+			slot.incoming = nil
+		}
 		if w := slot.worker; w != nil {
 			workers = append(workers, w)
 		}
@@ -222,12 +275,27 @@ func (al *AgentLoop) enqueue(key, agentID string, req sessionRequest) string {
 	readOnly := al.isReadOnlyCommand(msg)
 	s := &al.scheduler
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	if s.closed || ctx.Err() != nil {
+		s.mu.Unlock()
 		return "Session is busy. Please retry your request."
 	}
+	if ticket, ok := msg.Reservation.(*inputReservation); ok {
+		if ticket.key != key {
+			s.mu.Unlock()
+			return "Session routing changed. Please retry your request."
+		}
+		if !ticket.takeLocked(s, key) {
+			// A stop already withdrew this delivery and reported its ID.
+			s.mu.Unlock()
+			al.retireRequest(msg)
+			return ""
+		}
+		req.msg.Reservation = nil
+		msg.Reservation = nil
+	}
+	defer s.mu.Unlock()
 	slot := s.slotLocked(key)
-	if slot.blocked {
+	if slot.blocksInput() {
 		return "Session is busy. Please retry your request."
 	}
 	if slot.worker == nil && slot.active == nil {
@@ -267,6 +335,7 @@ func (al *AgentLoop) enqueue(key, agentID string, req sessionRequest) string {
 func (s *sessionScheduler) nextInput(key string, w *sessionWorker) (bool, <-chan struct{}) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	w.starting = nil
 	if w.phase == workerStopped {
 		return false, nil
 	}
@@ -274,8 +343,20 @@ func (s *sessionScheduler) nextInput(key string, w *sessionWorker) (bool, <-chan
 		w.phase = workerRunning
 		return true, nil
 	}
-	w.phase = workerPublishing
+	if w.phase != workerCommitting {
+		w.phase = workerPublishing
+	}
 	return false, w.preparing
+}
+
+// Once the final output has been handed off, the remaining preparation
+// (for example a pending voice transcription) is cancellable again.
+func (s *sessionScheduler) finishPublication(w *sessionWorker) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if w.phase == workerCommitting {
+		w.phase = workerPublishing
+	}
 }
 
 // Hand off ownership atomically. Requests received after /stop belong to the
@@ -296,11 +377,14 @@ func (al *AgentLoop) finishSession(key string, w *sessionWorker) {
 		slot.queue = nil
 	}
 	slot.worker = nil
+	if slot.admission == admissionStopping {
+		slot.admission = admissionOpen
+	}
 	slot.ready = nil
 	var retired []sessionRequest
 	if len(slot.waiting) > 0 {
 		next := slot.waiting[0]
-		if s.closed || slot.blocked || next.ctx.Err() != nil {
+		if s.closed || slot.blocksInput() || next.ctx.Err() != nil {
 			retired, slot.waiting = slot.waiting, nil
 		} else {
 			slot.waiting[0] = sessionRequest{}
@@ -321,26 +405,80 @@ func (al *AgentLoop) finishSession(key string, w *sessionWorker) {
 // references messages submitted after that boundary.
 type sessionControl struct {
 	active     *turnState
+	cancel     context.CancelFunc
 	worker     *sessionWorker
 	waiting    []sessionRequest
 	completion *turnCompletion
 	busy       bool
+	exclusive  bool
+	joinOnly   bool
+	cancelled  withdrawnInputs
 }
 
-func (s *sessionScheduler) pause(key string, force bool) (sessionControl, error) {
+func (s *sessionScheduler) pause(key, turnID string, mode sessionControlMode) (sessionControl, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.closed {
 		return sessionControl{}, ErrSessionBusy
 	}
-	slot := s.slotLocked(key)
-	busy := slot.active != nil || slot.worker != nil || len(slot.queue)+len(slot.waiting) > 0
-	if slot.blocked || !force && busy {
+	// Check exclusive ownership before checking the requested ID. There can
+	// be no active turn between a rollback and a subsequent delete, and a
+	// turn_changed response would incorrectly release a client's held sends.
+	slot := s.sessions[key]
+	if slot != nil && slot.admission == admissionExclusive {
 		return sessionControl{}, ErrSessionBusy
 	}
-	slot.blocked = true
+	if turnID != "" && (slot == nil || slot.active == nil || slot.active.opts.Dispatch.UserRecordID() != turnID) {
+		return sessionControl{}, ErrTurnChanged
+	}
+	if slot == nil {
+		slot = s.slotLocked(key)
+	}
+	// An HTTP stop can overtake the transport inbox. A /stop read from the
+	// inbox itself has already passed every earlier delivery.
+	includeIncoming := mode != stopInInbox
+	if mode == stopInInbox {
+		mode = stopAndKeepProgress
+	}
+	if slot.admission == admissionStopping {
+		if mode != stopAndKeepProgress {
+			return sessionControl{}, ErrSessionBusy
+		}
+		// Wait on the original stop. The queue now belongs to its successor.
+		return sessionControl{worker: slot.worker, completion: slot.completion, busy: true, joinOnly: true}, nil
+	}
+	busy := slot.active != nil || slot.worker != nil || len(slot.queue)+len(slot.waiting) > 0 || includeIncoming && len(slot.incoming) > 0
+	if mode == requireIdle && busy {
+		return sessionControl{}, ErrSessionBusy
+	}
+	if mode == stopAndKeepProgress && slot.worker != nil && slot.worker.phase == workerCommitting {
+		return sessionControl{}, ErrTurnChanged
+	}
 	c := sessionControl{active: slot.active, worker: slot.worker, waiting: slot.waiting, busy: busy}
+	// Capture every detached input before releasing the slot. Delivery of
+	// this receipt cannot depend on a turn starting or its journal write.
+	if mode != requireIdle {
+		c.cancelled = slot.pendingInputIDs(includeIncoming)
+	}
+	if slot.active != nil && mode != requireIdle {
+		dest := inputDestination{slot.active.channel, slot.active.chatID}
+		c.cancel = slot.active.reserveCancellation(mode, c.cancelled[dest])
+		if c.cancel == nil && mode == stopAndKeepProgress {
+			return sessionControl{}, ErrTurnChanged
+		}
+	}
+	// The stopped worker still owns the session until its last write. Let
+	// fresh messages enter waiting behind it, never its steering queue.
+	slot.admission = admissionExclusive
+	if mode == stopAndKeepProgress {
+		slot.admission = admissionStopping
+	}
+	c.exclusive = slot.blocksInput()
 	slot.waiting, slot.queue = nil, nil
+	slot.held = 0
+	if includeIncoming {
+		slot.incoming = nil
+	}
 	if slot.worker != nil {
 		slot.worker.phase = workerStopped
 	}
@@ -350,11 +488,51 @@ func (s *sessionScheduler) pause(key string, force bool) (sessionControl, error)
 	return c, nil
 }
 
+type inputDestination struct{ channel, chat string }
+
+// Group by destination because different channels can share a session. Only
+// IDs cross the boundary, never the text, form payload or attachments.
+type withdrawnInputs map[inputDestination][]string
+
+func (ids withdrawnInputs) add(origin *bus.InboundContext) {
+	if origin != nil && origin.Interaction == nil && origin.UserRecordID != "" {
+		dest := inputDestination{origin.Channel, origin.ChatID}
+		ids[dest] = append(ids[dest], origin.UserRecordID)
+	}
+}
+
+func (slot *sessionSlot) pendingInputIDs(includeIncoming bool) withdrawnInputs {
+	ids := make(withdrawnInputs)
+	if includeIncoming {
+		for ticket := range slot.incoming {
+			if ticket.id != "" {
+				ids[ticket.dest] = append(ids[ticket.dest], ticket.id)
+			}
+		}
+	}
+	if slot.worker != nil {
+		for _, origin := range slot.worker.starting {
+			ids.add(origin)
+		}
+	}
+	for _, e := range slot.queue {
+		if e.pending != nil {
+			ids.add(&e.pending.msg.Context)
+		} else {
+			ids.add(e.input.origin)
+		}
+	}
+	for _, req := range slot.waiting {
+		ids.add(&req.msg.Context)
+	}
+	return ids
+}
+
 func (s *sessionScheduler) resume(key string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	slot := s.sessions[key]
-	slot.blocked = false
+	slot.admission = admissionOpen
 	s.pruneLocked(key, slot)
 }
 

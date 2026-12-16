@@ -254,6 +254,8 @@ func (h *pluginMCPHook) publishToolCall(
 		})
 		return "", false
 	}
+	// Each hook publishes a single-call batch. Its ID is already globally unique.
+	msg.HistoryID = toolCallID
 	h.publishToolActivity(ctx, msg)
 	return toolCallID, true
 }
@@ -267,7 +269,7 @@ func (h *pluginMCPHook) publishToolResult(
 	if !ok || !h.al.supportsActivity(msg.Channel) {
 		return
 	}
-	msg = buildToolResultMessage(msg, toolCallID, output, state)
+	msg = buildToolResultMessage(msg, toolCallID, toolCallID, output, state)
 	h.publishToolActivity(ctx, msg)
 }
 

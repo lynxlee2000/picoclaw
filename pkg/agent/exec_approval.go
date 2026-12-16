@@ -333,6 +333,9 @@ func (h *execUnknownCommandApprovalHook) ask(
 		if !al.finishExecApproval(token, pending, status) {
 			return execApprovalDecision(<-pending.decision), nil
 		}
+		if status == approvalCanceled {
+			return ApprovalDecision{Reason: "approval cancelled"}, nil
+		}
 		al.sendExecApprovalReply(
 			ctx,
 			origin,
@@ -365,28 +368,41 @@ func formatExecApprovalCommand(command string) (string, bool) {
 	return fmt.Sprintf("%q", command), true
 }
 
-// tryHandleExecApproval consumes approval replies before they can enter
-// steering or the LLM, including while the original turn is blocked in the
-// approval hook. It reports whether the message was an approval reply.
-func (al *AgentLoop) tryHandleExecApproval(ctx context.Context, msg bus.InboundMessage) bool {
-	origin, reply, handled := al.matchExecApproval(msg)
-	if !handled {
-		return false
-	}
-	if reply != "" {
-		al.sendExecApprovalReply(ctx, origin, reply)
-	}
-	return true
+// Bind a short reply to the approval visible at admission. If it expires
+// while the reply waits in the inbox, it cannot decide a later request.
+type approvalReply struct {
+	action, token string
+	pending       int
 }
+
+func (*approvalReply) Release() {} // Control messages do not occupy a session slot.
 
 // matchExecApproval resolves a pending approval synchronously in memory and
 // returns the operational reply text so callers on hot admission paths can
 // deliver outbound notifications without head-of-line blocking.
 func (al *AgentLoop) matchExecApproval(msg bus.InboundMessage) (bus.InboundContext, string, bool) {
 	msg = bus.NormalizeInboundMessage(msg)
+	reply, ok := msg.Reservation.(*approvalReply)
+	if !ok && msg.Reservation == nil {
+		reply = al.parseExecApprovalReply(msg)
+	}
+	if reply == nil {
+		return bus.InboundContext{}, "", false
+	}
+	if reply.pending > 1 {
+		return msg.Context, fmt.Sprintf(
+			"%d approvals are pending; reply \"%s <token>\" with the token from the request.",
+			reply.pending, reply.action,
+		), true
+	}
+	return msg.Context, al.resolveApprovalReply(msg.Context, reply.token, reply.action), true
+}
+
+// Classification must not consume an approval before publication succeeds.
+func (al *AgentLoop) parseExecApprovalReply(msg bus.InboundMessage) *approvalReply {
 	parts := strings.Fields(strings.TrimSpace(msg.Content))
 	if len(parts) == 0 {
-		return bus.InboundContext{}, "", false
+		return nil
 	}
 	// Channel group triggers may leave a leading @mention in the text, so match
 	// the trailing pair instead of requiring exactly two words. A lone word is
@@ -396,38 +412,34 @@ func (al *AgentLoop) matchExecApproval(msg bus.InboundMessage) (bus.InboundConte
 		action, token = strings.ToLower(parts[len(parts)-2]), strings.ToLower(parts[len(parts)-1])
 	}
 	if action != "approve" && action != "deny" && action != "/approve" && action != "/deny" {
-		return bus.InboundContext{}, "", false
+		return nil
 	}
 	if token == "" {
 		// The short form answers the only live request addressed to this user.
 		// With none it is ordinary chat; with several the user must pick one.
-		var pending int
-		token, pending = al.soleExecApprovalToken(msg.Context)
+		token, pending := al.soleExecApprovalToken(msg.Context)
 		if pending == 0 {
-			return bus.InboundContext{}, "", false
+			return nil
 		}
-		if pending > 1 {
-			return msg.Context, fmt.Sprintf(
-				"%d approvals are pending; reply \"%s <token>\" with the token from the request.",
-				pending, action,
-			), true
-		}
+		return &approvalReply{action: action, token: token, pending: pending}
 	}
 	if len(token) != execApprovalTokenBytes*2 {
-		return bus.InboundContext{}, "", false
+		return nil
 	}
 	if decoded, err := hex.DecodeString(token); err != nil || len(decoded) != execApprovalTokenBytes {
-		return bus.InboundContext{}, "", false
+		return nil
 	}
+	return &approvalReply{action: action, token: token}
+}
 
+func (al *AgentLoop) resolveApprovalReply(incoming bus.InboundContext, token, action string) string {
 	response := "No pending approval for that token."
 	if value, ok := al.pendingExecApprovals.Load(token); ok {
 		pending, _ := value.(*pendingExecApproval)
 		if pending == nil {
 			al.pendingExecApprovals.Delete(token)
-			return msg.Context, "", true
+			return ""
 		}
-		incoming := msg.Context
 		origin := pending.origin
 		unexpired := time.Now().Before(pending.expires)
 		switch {
@@ -448,7 +460,7 @@ func (al *AgentLoop) matchExecApproval(msg bus.InboundMessage) (bus.InboundConte
 		}
 	}
 
-	return msg.Context, response, true
+	return response
 }
 
 // sameExecRequester reports whether both contexts identify the same user in the

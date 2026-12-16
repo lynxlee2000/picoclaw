@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 func TestPicoUploadsStayStructuredAcrossTurns(t *testing.T) {
@@ -134,6 +135,12 @@ func TestPicoHandledMediaPersistsBeforeSteering(t *testing.T) {
 				t.Fatal(err)
 			}
 			found := 0
+			if !steer {
+				last := page.Rows[len(page.Rows)-1]
+				if last.TurnStatus != transcript.TurnCompleted || last.Usage == nil || last.Content != "" || last.TurnID != msg.Context.UserRecordID {
+					t.Fatalf("media-only turn lost metadata or exposed model acknowledgement: %+v", last)
+				}
+			}
 			for _, r := range page.Rows {
 				if len(r.Attachments) > 0 {
 					found++

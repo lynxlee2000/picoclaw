@@ -4,12 +4,24 @@ package agent
 
 import (
 	"context"
+	"errors"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
+
+// JSONL appends are durable before Save compacts the journal. Report a
+// maintenance failure separately so the committed reply can still be sent.
+func (ts *turnState) saveSession(ctx context.Context, al *AgentLoop) error {
+	err := ts.agent.Sessions.Save(ctx, ts.sessionKey)
+	if err != nil {
+		al.emitEvent(runtimeevents.KindAgentError, ts.eventMeta("runTurn", "turn.error"),
+			ErrorPayload{Stage: "session_save", Message: err.Error()})
+	}
+	return err
+}
 
 // Finalize handles turn finalization, either:
 // - Early return when allResponsesHandled=true (ExecuteTools already finalized)
@@ -41,8 +53,11 @@ func (p *Pipeline) Finalize(
 		}, nil
 	}
 
-	ts.setPhase(TurnPhaseFinalizing)
+	if !al.scheduler.beginFinalization(ts) {
+		return turnResult{status: TurnEndStatusAborted}, nil
+	}
 	ts.setFinalContent(finalContent)
+	var saveErr error
 	if !ts.opts.NoHistory {
 		finalMsg := providers.Message{
 			Role:             "assistant",
@@ -50,32 +65,25 @@ func (p *Pipeline) Finalize(
 			ModelName:        exec.llmModelName,
 			ReasoningContent: responseReasoningContent(exec.response),
 			Attachments:      exec.handledAttachments,
-			Usage:            ts.GetTurnUsage(),
+			Usage:            ts.terminalUsage(),
 		}
 		entry := transcript.Entry{
-			Message: finalMsg,
-			ID:      ts.opts.Dispatch.ReplyRecordID(),
-			Split:   p.Cfg.Agents.Defaults.SplitOnMarker,
+			Message:    finalMsg,
+			ID:         ts.opts.Dispatch.ReplyRecordID(),
+			TurnStatus: transcript.TurnCompleted,
+			Split:      p.Cfg.Agents.Defaults.SplitOnMarker,
 		}
 		if err := ts.appendEntry(turnCtx, al, entry); err != nil {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
 			return turnResult{status: TurnEndStatusError}, err
 		}
-		if err := ts.agent.Sessions.Save(ctx, ts.sessionKey); err != nil {
-			al.emitEvent(
-				runtimeevents.KindAgentError,
-				ts.eventMeta("runTurn", "turn.error"),
-				ErrorPayload{
-					Stage:   "session_save",
-					Message: err.Error(),
-				},
-			)
+		if saveErr = ts.saveSession(ctx, al); saveErr != nil && ts.committedStatus == "" {
 			cancelConfiguredStreamingLLM(turnCtx, exec)
-			return turnResult{status: TurnEndStatusError}, err
+			return turnResult{status: TurnEndStatusError}, saveErr
 		}
 	}
 
-	if !ts.opts.NoHistory && ts.opts.EnableSummary {
+	if !ts.opts.NoHistory && ts.opts.EnableSummary && saveErr == nil {
 		// Post-turn compaction reshapes the shared session for later turns, so
 		// it sizes to the agent's own window, not to whichever model (a light
 		// tier, an escalation or a fallback) happened to answer this turn.
@@ -111,7 +119,7 @@ func (p *Pipeline) Finalize(
 			finalContent: finalContent,
 			status:       TurnEndStatusError,
 			followUps:    append([]bus.InboundMessage(nil), ts.followUps...),
-		}, streamErr
+		}, errors.Join(saveErr, streamErr)
 	}
 	ts.setPhase(TurnPhaseCompleted)
 	return turnResult{
@@ -119,5 +127,5 @@ func (p *Pipeline) Finalize(
 		modelName:    exec.llmModelName,
 		status:       turnStatus,
 		followUps:    append([]bus.InboundMessage(nil), ts.followUps...),
-	}, nil
+	}, saveErr
 }

@@ -65,7 +65,17 @@ type InboundContext struct {
 	Raw          map[string]string `json:"raw,omitempty"`
 }
 
+// InboundReceipt is filled synchronously at admission. Only the admitting
+// agent knows whether a short reply addresses an outstanding approval.
+type InboundReceipt struct {
+	Control string
+}
+
 type InboundMessage struct {
+	Receipt *InboundReceipt `json:"-"` // output for the publisher, never passed to the worker
+	// Reservation covers the interval between transport acceptance and the
+	// session scheduler taking ownership. It never leaves this process.
+	Reservation InboundReservation         `json:"-"`
 	Context     InboundContext             `json:"context"`
 	Sender      SenderInfo                 `json:"sender"`
 	Content     string                     `json:"content"`

@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 
@@ -27,6 +28,17 @@ func (al *AgentLoop) retireRequest(msg bus.InboundMessage) {
 	}
 }
 
+// Transport acceptance precedes scheduler admission. If admission fails,
+// return the input to its original chat, even if a reload changed the route.
+func (al *AgentLoop) rejectRequest(msg bus.InboundMessage) {
+	al.retireRequest(msg)
+	if msg.Context.Interaction == nil && msg.Context.UserRecordID != "" {
+		if ch, ok := al.channel(msg.Channel).(channels.InputCancellationReporter); ok {
+			ch.InputsCancelled(msg.ChatID, []string{msg.Context.UserRecordID})
+		}
+	}
+}
+
 func (al *AgentLoop) receiveTurns(ctx context.Context) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer al.scheduler.drain(false)
@@ -47,6 +59,9 @@ func (al *AgentLoop) receiveTurns(ctx context.Context) {
 }
 
 func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) {
+	if msg.Reservation != nil {
+		defer msg.Reservation.Release()
+	}
 	if msg.Context.Interaction == nil {
 		if origin, reply, handled := al.matchExecApproval(msg); handled {
 			if reply != "" {
@@ -57,14 +72,19 @@ func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) 
 	}
 	ctx, release, err := al.requests.enter(ctx)
 	if err != nil {
-		al.retireRequest(msg)
+		al.rejectRequest(msg)
 		return
 	}
 	defer release()
-	target := runtimeFrom(ctx).resolve(msg)
+	target := routeForInput(runtimeFrom(ctx), msg)
 	key, agentID := msg.SessionKey, msg.AgentID
 	if target != nil {
 		key, agentID = target.allocation.SessionKey, target.agent.ID
+	} else if msg.Reservation != nil {
+		// The route vanished during reload. Do not bypass the reservation
+		// and dispatch this identified input as an unrelated direct request.
+		al.rejectRequest(msg)
+		return
 	} else if msg.Channel != "system" || !session.IsExplicitSessionKey(key) {
 		al.requests.retain(ctx)
 		go func() {
@@ -87,7 +107,7 @@ func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) 
 		}
 	}
 	if notice := al.enqueue(key, agentID, sessionRequest{ctx: ctx, msg: msg, target: target}); notice != "" {
-		al.retireRequest(msg)
+		al.rejectRequest(msg)
 		al.requests.retain(ctx)
 		go func() {
 			defer al.requests.release(ctx)
@@ -139,8 +159,8 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 			if ctx.Err() != nil {
 				return
 			}
-			if err != nil {
-				al.maybePublishError(ctx, channel, chatID, key, err)
+			if err != nil && !errors.Is(err, errAfterCommit) {
+				al.maybePublishError(ctx, reply.origin, channel, chatID, key, err)
 				reply = sessionReply{}
 			}
 		}
@@ -156,6 +176,7 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 		if preparing == nil {
 			return
 		}
+		al.scheduler.finishPublication(w)
 		select {
 		case <-preparing:
 		case <-ctx.Done():
@@ -181,7 +202,7 @@ func (al *AgentLoop) executeSessionTurn(
 				"Session turn panicked",
 				map[string]any{"session_key": key, "panic": fmt.Sprint(r)},
 			)
-			al.publishTurnFailureNotice(ctx, channel, chatID, key, panicNoticeMessage)
+			al.publishTurnFailureNotice(ctx, &req.msg.Context, channel, chatID, key, panicNoticeMessage)
 		}
 	}()
 	select {
@@ -199,13 +220,13 @@ func (al *AgentLoop) executeSessionTurn(
 	msg := req.msg
 	if req.target != nil {
 		if claimed, err := al.claimInput(ctx, key, req.target.agent, msg); err != nil || !claimed {
-			return sessionReply{}, err
+			return sessionReply{origin: &msg.Context}, err
 		}
 	}
 	if handler := al.interactionHandler(msg); handler != nil {
 		current, err := handler.InteractionCurrent(ctx, msg.ChatID, *msg.Context.Interaction)
 		if err != nil {
-			return sessionReply{}, err
+			return sessionReply{origin: &msg.Context}, err
 		}
 		if !current {
 			al.publishActiveTurnCommandReply(
@@ -260,7 +281,7 @@ func (al *AgentLoop) prepareSteeringMessage(
 	defer func() {
 		if r := recover(); r != nil {
 			logger.RecoverPanicNoExit(r)
-			al.publishTurnFailureNotice(ctx, msg.Channel, msg.ChatID, key, panicNoticeMessage)
+			al.publishTurnFailureNotice(ctx, &msg.Context, msg.Channel, msg.ChatID, key, panicNoticeMessage)
 		}
 	}()
 	if msg.Channel == "system" {
@@ -271,7 +292,7 @@ func (al *AgentLoop) prepareSteeringMessage(
 	if msg.Context.UserRecordID != "" {
 		claimed, err := al.claimInput(ctx, key, al.viewFor(ctx).agent(agentID), msg)
 		if err != nil {
-			al.maybePublishError(ctx, msg.Channel, msg.ChatID, key, err)
+			al.maybePublishError(ctx, &msg.Context, msg.Channel, msg.ChatID, key, err)
 		}
 		if !claimed || err != nil {
 			return out, false

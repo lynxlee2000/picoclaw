@@ -934,6 +934,9 @@ func runApprovalHook(
 		}
 		return res.decision, true
 	case <-ctx.Done():
+		if parent.Err() == context.Canceled {
+			return ApprovalDecision{Reason: "approval cancelled"}, true
+		}
 		logger.WarnCF("hooks", "Approval hook timed out", map[string]any{
 			"hook":       name,
 			"stage":      stage,

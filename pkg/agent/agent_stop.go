@@ -6,21 +6,9 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/commands"
 )
-
-func (al *AgentLoop) tryHandleStopCommand(
-	ctx context.Context,
-	msg bus.InboundMessage,
-	sessionKey string,
-) bool {
-	reply, handled := al.matchStopCommand(msg, sessionKey)
-	if !handled {
-		return false
-	}
-	al.deliverStopCommandReply(ctx, msg, sessionKey, reply)
-	return true
-}
 
 func (al *AgentLoop) matchStopCommand(msg bus.InboundMessage, sessionKey string) (string, bool) {
 	cmdName, ok := commands.CommandName(msg.Content)
@@ -31,7 +19,12 @@ func (al *AgentLoop) matchStopCommand(msg bus.InboundMessage, sessionKey string)
 		return commandsDisabledReply, true
 	}
 
-	result, err := al.stopActiveTurnForSession(sessionKey)
+	// This command passed through the same FIFO as chat messages. Any
+	// undelivered reservations still in that FIFO follow the command.
+	result, err := al.controlSession(context.Background(), sessionKey, "", stopInInbox, nil)
+	if err == ErrTurnChanged {
+		err = nil
+	}
 	reply := commands.FormatStopReply(result)
 	if err != nil {
 		reply = "Failed to stop task: " + err.Error()
@@ -61,36 +54,54 @@ func (al *AgentLoop) stopActiveTurnForSession(sessionKey string) (commands.StopR
 		return commands.StopResult{}, fmt.Errorf("session key is required")
 	}
 
-	return al.controlSession(context.Background(), sessionKey, true, nil)
+	result, err := al.controlSession(context.Background(), sessionKey, "", stopAndKeepProgress, nil)
+	if err == ErrTurnChanged {
+		return commands.StopResult{}, nil
+	}
+	return result, err
 }
 
-// A command requests cancellation and returns immediately. Administrative
-// operations additionally wait for the owner and run while admission is closed.
-// Both detach exactly the inputs present when cancellation was requested.
+type sessionControlMode uint8
+
+const (
+	requireIdle sessionControlMode = iota
+	abortAndRollback
+	stopAndKeepProgress
+	stopInInbox
+)
+
+// A user stop preserves work and detaches the inputs pending at that instant.
+// Administrative operations hold admission closed through the history change.
 func (al *AgentLoop) controlSession(
 	ctx context.Context,
-	key string,
-	force bool,
+	key, turnID string,
+	mode sessionControlMode,
 	fn func() error,
 ) (commands.StopResult, error) {
 	var result commands.StopResult
 	if err := ctx.Err(); err != nil {
 		return result, err
 	}
-	control, err := al.scheduler.pause(key, force)
+	control, err := al.scheduler.pause(key, turnID, mode)
 	if err != nil {
 		return result, err
 	}
-	defer al.scheduler.resume(key)
-	if force {
-		result.Stopped = control.busy
+	if control.exclusive {
+		defer al.scheduler.resume(key)
+	}
+	result.Stopped = mode != requireIdle && control.busy
+	if mode != requireIdle && !control.joinOnly {
 		if ts := control.active; ts != nil {
 			result.TaskName = ts.snapshot().UserMessage
-			ts.abort()
+			if control.cancel != nil {
+				control.cancel()
+			}
+			ts.Finish(true)
 		}
 		if control.worker != nil {
 			control.worker.cancel()
 		}
+		al.reportWithdrawals(control.cancelled)
 		for _, req := range control.waiting {
 			al.retireRequest(req.msg)
 			al.requests.release(req.ctx)
@@ -107,6 +118,15 @@ func (al *AgentLoop) controlSession(
 		return result, err
 	}
 	return result, fn()
+}
+
+// Never call a channel while holding the scheduler or turn lock.
+func (al *AgentLoop) reportWithdrawals(inputs withdrawnInputs) {
+	for dest, ids := range inputs {
+		if ch, ok := al.channel(dest.channel).(channels.InputCancellationReporter); ok {
+			ch.InputsCancelled(dest.chat, ids)
+		}
+	}
 }
 
 // killMovedExecSessions stops foreground exec commands that were moved to a

@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/usage"
 )
 
 type configuredStreamingProvider struct {
@@ -736,18 +737,30 @@ func TestConfiguredStreamingFinalFlushFailureAfterVisibleOutputReturnsErrorWitho
 	provider := &configuredStreamingProvider{
 		streamPlan: []configuredStreamingCall{{
 			chunks:   []string{"partial stream"},
-			response: &providers.LLMResponse{Content: "stream response"},
+			response: &providers.LLMResponse{Content: "stream response", Usage: &providers.UsageInfo{PromptTokens: 13, CompletionTokens: 4, TotalTokens: 17}},
 		}},
 	}
 	al := NewAgentLoop(cfg, msgBus, provider)
+	defer al.Close()
+	agent := al.GetRegistry().GetDefaultAgent()
+	opts := configuredStreamingProcessOptions("pico")
+	opts.NoHistory = false
+	opts.Dispatch.InboundContext.UserRecordID = "msg-failed"
+	opts.Dispatch.InboundContext.ReplyRecordID = "reply:msg-failed"
 
 	_, err := al.runAgentLoop(
 		context.Background(),
-		al.GetRegistry().GetDefaultAgent(),
-		configuredStreamingProcessOptions("pico"),
+		agent,
+		opts,
 	)
 	if err == nil {
 		t.Fatal("expected final flush failure after visible output to return an error")
+	}
+	counts, err := agent.Sessions.(interface {
+		SessionUsage(context.Context, string) (usage.Summary, error)
+	}).SessionUsage(t.Context(), opts.Dispatch.SessionKey)
+	if err != nil || counts.Requests != 1 || counts.Turns != 1 || counts.TotalTokens != 17 {
+		t.Fatalf("failed final delivery counted the same request twice: %+v, err=%v", counts, err)
 	}
 	select {
 	case outbound := <-msgBus.OutboundChan():

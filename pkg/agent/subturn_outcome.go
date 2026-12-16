@@ -70,7 +70,7 @@ func classifySubTurnOutcome(err error, finalStatus TurnEndStatus, childTS *turnS
 		}
 	}
 	switch finalStatus {
-	case TurnEndStatusAborted:
+	case TurnEndStatusAborted, TurnEndStatusStopped:
 		return tools.SubTurnStatusCanceled, "aborted"
 	case TurnEndStatusError:
 		return tools.SubTurnStatusFailed, "turn_error"

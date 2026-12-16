@@ -27,13 +27,21 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			history = append([]providers.Message(nil), ts.opts.SeedHistory...)
 		}
 	} else {
+		// A continuation has already claimed these inputs. Record them before
+		// the potentially slow context assembly, then inject them once as
+		// current inputs (including their media) in the first iteration.
+		for _, input := range ts.opts.InitialSteeringMessages {
+			if err := ts.appendEntry(ctx, p.al, input.Entry); err != nil {
+				return nil, err
+			}
+		}
 		if resp, err := p.ContextManager.Assemble(ctx, &AssembleRequest{
 			tools:      ts.toolAccess(),
 			SessionKey: ts.sessionKey,
 			Budget:     ts.agent.ContextWindow,
 			MaxTokens:  ts.agent.MaxTokens,
 		}); err == nil && resp != nil {
-			history = resp.History
+			history = priorHistory(resp.History, ts.opts.InitialSteeringMessages)
 			summary = resp.Summary
 		} else if err != nil {
 			warnSessionStoreError(ts.sessionKey, "assemble", err)
@@ -46,9 +54,8 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		contextualSkills = ts.agent.ContextBuilder.ResolveActiveSkillsForContext(ts.activeSkills)
 	}
 	ts.recordSkillContextSnapshot(skillContextTriggerInitialBuild, contextualSkills)
-	rootMsg := userPromptMessage(ts.userMessage, ts.media)
-	rootMsg.Attachments = ts.opts.Dispatch.Attachments
-	current := userMessageForModel(rootMsg)
+	entry := ts.inputEntry()
+	current := userMessageForModel(entry.Message)
 	hasInput := strings.TrimSpace(current.Content) != "" || len(current.Media) > 0
 	initialPromptReq := promptBuildRequestForTurn(ts, history, summary, current.Content, current.Media, cfg)
 	initialPromptReq.ActiveSkills = append([]string(nil), contextualSkills...)
@@ -72,10 +79,11 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 			logger.WarnCF("agent", "Proactive compression: context budget exceeded before LLM call",
 				map[string]any{"session_key": ts.sessionKey})
 			if err := p.ContextManager.Compact(ctx, &CompactRequest{
-				tools:      ts.toolAccess(),
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonProactive,
-				Budget:     usableContextTokens(ts.agent),
+				tools:              ts.toolAccess(),
+				SessionKey:         ts.sessionKey,
+				Reason:             ContextCompressReasonProactive,
+				Budget:             usableContextTokens(ts.agent),
+				ActiveTurnMessages: len(ts.opts.InitialSteeringMessages),
 			}); err != nil {
 				logger.WarnCF("agent", "Proactive compact failed", map[string]any{
 					"session_key": ts.sessionKey,
@@ -92,7 +100,7 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 				Budget:     ts.agent.ContextWindow,
 				MaxTokens:  ts.agent.MaxTokens,
 			}); err == nil && resp != nil {
-				history = resp.History
+				history = priorHistory(resp.History, ts.opts.InitialSteeringMessages)
 				summary = resp.Summary
 			} else if err != nil {
 				warnSessionStoreError(ts.sessionKey, "assemble", err)
@@ -146,16 +154,11 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	}
 
 	if !ts.opts.NoHistory && hasInput {
-		entry := transcript.Entry{
-			Message:   rootMsg,
-			ID:        ts.opts.Dispatch.UserRecordID(),
-			ModelOnly: ts.opts.Dispatch.Interaction() != nil,
-		}
 		if err := ts.appendEntry(ctx, p.al, entry); err != nil {
 			return nil, err
 		}
 		if !entry.ModelOnly && len(history) == 0 && summary == "" {
-			p.al.startSessionTitle(ctx, ts, rootMsg)
+			p.al.startSessionTitle(ctx, ts, entry.Message)
 		}
 	}
 
@@ -203,4 +206,29 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.usedLight = usedLight
 
 	return exec, nil
+}
+
+// A budgeted history can contain only a suffix of the starting batch.
+// Compare the model projection because Seahorse stores uploads inline.
+func priorHistory(history []providers.Message, batch steeringBatch) []providers.Message {
+	for len(history) > 0 && len(batch) > 0 {
+		last := userMessageForModel(history[len(history)-1])
+		input := userMessageForModel(batch[len(batch)-1].Message)
+		if !messagesEquivalent(last, input) {
+			break
+		}
+		history = history[:len(history)-1]
+		batch = batch[:len(batch)-1]
+	}
+	return history
+}
+
+func (ts *turnState) inputEntry() transcript.Entry {
+	msg := userPromptMessage(ts.userMessage, ts.media)
+	msg.Attachments = ts.opts.Dispatch.Attachments
+	return transcript.Entry{
+		Message:   msg,
+		ID:        ts.opts.Dispatch.UserRecordID(),
+		ModelOnly: ts.opts.Dispatch.Interaction() != nil,
+	}
 }
