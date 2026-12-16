@@ -169,15 +169,15 @@ func (m *mediaController) sync(p *Pane, snapshot store.Snapshot) {
 // ui.ListState.Visible uses the last committed layout. The next pass picks
 // up any scroll or reflow. The authenticated Gateway reader also handles
 // inline images and keeps credentials scoped to this connection.
-func (m *mediaController) showImages(p *Pane, rows [][]*store.ChatMessage, first, last int) {
+func (m *mediaController) showImages(p *Pane, rows []timelineRow, first, last int) {
 	m.frame++
 	var pending [maxCachedImages]string
 	n := 0
 	for i := max(first, 0); i <= last && i < len(rows) && n < len(pending); i++ {
-		if len(rows[i]) != 1 || rows[i][0].Kind == "user" {
+		if rows[i].message == nil || rows[i].message.Kind == "user" {
 			continue
 		}
-		for _, file := range rows[i][0].Media {
+		for _, file := range rows[i].message.Media {
 			if file.Type != "image" || file.URL == "" {
 				continue
 			}

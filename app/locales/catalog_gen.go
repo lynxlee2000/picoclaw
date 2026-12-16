@@ -1320,6 +1320,36 @@ func (msgs Messages) ChatQueued() string {
 	return Catalog.Format(msgs.locale, "chatQueued", nil)
 }
 
+// ChatCancelled says "Cancelled"
+// in the language the app shows.
+func ChatCancelled() string { return In(i18n.Locale()).ChatCancelled() }
+
+// ChatCancelled says "Cancelled"
+// in the language of msgs.
+func (msgs Messages) ChatCancelled() string {
+	return Catalog.Format(msgs.locale, "chatCancelled", nil)
+}
+
+// ChatUnconfirmed says "Delivery unconfirmed"
+// in the language the app shows.
+func ChatUnconfirmed() string { return In(i18n.Locale()).ChatUnconfirmed() }
+
+// ChatUnconfirmed says "Delivery unconfirmed"
+// in the language of msgs.
+func (msgs Messages) ChatUnconfirmed() string {
+	return Catalog.Format(msgs.locale, "chatUnconfirmed", nil)
+}
+
+// ChatResend says "Resend"
+// in the language the app shows.
+func ChatResend() string { return In(i18n.Locale()).ChatResend() }
+
+// ChatResend says "Resend"
+// in the language of msgs.
+func (msgs Messages) ChatResend() string {
+	return Catalog.Format(msgs.locale, "chatResend", nil)
+}
+
 // MessageCopyUser says "Copy my message"
 // in the language the app shows.
 func MessageCopyUser() string { return In(i18n.Locale()).MessageCopyUser() }
@@ -1430,14 +1460,142 @@ func (msgs Messages) MessageCopyLink() string {
 	return Catalog.Format(msgs.locale, "messageCopyLink", nil)
 }
 
-// MessageToolGroup says "{count} tool calls"
+// ChatWorkingFor says "Working for {duration}"
 // in the language the app shows.
-func MessageToolGroup(count string) string { return In(i18n.Locale()).MessageToolGroup(count) }
+func ChatWorkingFor(duration string) string { return In(i18n.Locale()).ChatWorkingFor(duration) }
 
-// MessageToolGroup says "{count} tool calls"
+// ChatWorkingFor says "Working for {duration}"
 // in the language of msgs.
-func (msgs Messages) MessageToolGroup(count string) string {
-	return Catalog.Format(msgs.locale, "messageToolGroup", map[string]any{"count": count})
+func (msgs Messages) ChatWorkingFor(duration string) string {
+	return Catalog.Format(msgs.locale, "chatWorkingFor", map[string]any{"duration": duration})
+}
+
+// ChatWorkedFor says "Worked for {duration}"
+// in the language the app shows.
+func ChatWorkedFor(duration string) string { return In(i18n.Locale()).ChatWorkedFor(duration) }
+
+// ChatWorkedFor says "Worked for {duration}"
+// in the language of msgs.
+func (msgs Messages) ChatWorkedFor(duration string) string {
+	return Catalog.Format(msgs.locale, "chatWorkedFor", map[string]any{"duration": duration})
+}
+
+// ChatWorked says "Worked"
+// in the language the app shows.
+func ChatWorked() string { return In(i18n.Locale()).ChatWorked() }
+
+// ChatWorked says "Worked"
+// in the language of msgs.
+func (msgs Messages) ChatWorked() string {
+	return Catalog.Format(msgs.locale, "chatWorked", nil)
+}
+
+// ChatContinuedFor says "Continued for {duration}"
+// in the language the app shows.
+func ChatContinuedFor(duration string) string { return In(i18n.Locale()).ChatContinuedFor(duration) }
+
+// ChatContinuedFor says "Continued for {duration}"
+// in the language of msgs.
+func (msgs Messages) ChatContinuedFor(duration string) string {
+	return Catalog.Format(msgs.locale, "chatContinuedFor", map[string]any{"duration": duration})
+}
+
+// ChatContinued says "Continued"
+// in the language the app shows.
+func ChatContinued() string { return In(i18n.Locale()).ChatContinued() }
+
+// ChatContinued says "Continued"
+// in the language of msgs.
+func (msgs Messages) ChatContinued() string {
+	return Catalog.Format(msgs.locale, "chatContinued", nil)
+}
+
+// ChatWorkFailed says "Work failed"
+// in the language the app shows.
+func ChatWorkFailed() string { return In(i18n.Locale()).ChatWorkFailed() }
+
+// ChatWorkFailed says "Work failed"
+// in the language of msgs.
+func (msgs Messages) ChatWorkFailed() string {
+	return Catalog.Format(msgs.locale, "chatWorkFailed", nil)
+}
+
+// ChatWorkFailedAfter says "Failed after {duration}"
+// in the language the app shows.
+func ChatWorkFailedAfter(duration string) string {
+	return In(i18n.Locale()).ChatWorkFailedAfter(duration)
+}
+
+// ChatWorkFailedAfter says "Failed after {duration}"
+// in the language of msgs.
+func (msgs Messages) ChatWorkFailedAfter(duration string) string {
+	return Catalog.Format(msgs.locale, "chatWorkFailedAfter", map[string]any{"duration": duration})
+}
+
+// ChatMilliseconds says "{ms}ms"
+// in the language the app shows.
+func ChatMilliseconds(ms string) string { return In(i18n.Locale()).ChatMilliseconds(ms) }
+
+// ChatMilliseconds says "{ms}ms"
+// in the language of msgs.
+func (msgs Messages) ChatMilliseconds(ms string) string {
+	return Catalog.Format(msgs.locale, "chatMilliseconds", map[string]any{"ms": ms})
+}
+
+// ChatSeconds says "{seconds}s"
+// in the language the app shows.
+func ChatSeconds(seconds string) string { return In(i18n.Locale()).ChatSeconds(seconds) }
+
+// ChatSeconds says "{seconds}s"
+// in the language of msgs.
+func (msgs Messages) ChatSeconds(seconds string) string {
+	return Catalog.Format(msgs.locale, "chatSeconds", map[string]any{"seconds": seconds})
+}
+
+// ChatMinutesSeconds says "{minutes}m {seconds}s"
+// in the language the app shows.
+func ChatMinutesSeconds(minutes string, seconds string) string {
+	return In(i18n.Locale()).ChatMinutesSeconds(minutes, seconds)
+}
+
+// ChatMinutesSeconds says "{minutes}m {seconds}s"
+// in the language of msgs.
+func (msgs Messages) ChatMinutesSeconds(minutes string, seconds string) string {
+	return Catalog.Format(msgs.locale, "chatMinutesSeconds", map[string]any{"minutes": minutes, "seconds": seconds})
+}
+
+// ChatHoursMinutesSeconds says "{hours}h {minutes}m {seconds}s"
+// in the language the app shows.
+func ChatHoursMinutesSeconds(hours string, minutes string, seconds string) string {
+	return In(i18n.Locale()).ChatHoursMinutesSeconds(hours, minutes, seconds)
+}
+
+// ChatHoursMinutesSeconds says "{hours}h {minutes}m {seconds}s"
+// in the language of msgs.
+func (msgs Messages) ChatHoursMinutesSeconds(hours string, minutes string, seconds string) string {
+	return Catalog.Format(msgs.locale, "chatHoursMinutesSeconds", map[string]any{"hours": hours, "minutes": minutes, "seconds": seconds})
+}
+
+// ChatHoursSeconds says "{hours}h {seconds}s"
+// in the language the app shows.
+func ChatHoursSeconds(hours string, seconds string) string {
+	return In(i18n.Locale()).ChatHoursSeconds(hours, seconds)
+}
+
+// ChatHoursSeconds says "{hours}h {seconds}s"
+// in the language of msgs.
+func (msgs Messages) ChatHoursSeconds(hours string, seconds string) string {
+	return Catalog.Format(msgs.locale, "chatHoursSeconds", map[string]any{"hours": hours, "seconds": seconds})
+}
+
+// ChatHours says "{hours}h"
+// in the language the app shows.
+func ChatHours(hours string) string { return In(i18n.Locale()).ChatHours(hours) }
+
+// ChatHours says "{hours}h"
+// in the language of msgs.
+func (msgs Messages) ChatHours(hours string) string {
+	return Catalog.Format(msgs.locale, "chatHours", map[string]any{"hours": hours})
 }
 
 // MessageTool says "Tool call"
@@ -1508,6 +1666,16 @@ func MessageToolStopped() string { return In(i18n.Locale()).MessageToolStopped()
 // in the language of msgs.
 func (msgs Messages) MessageToolStopped() string {
 	return Catalog.Format(msgs.locale, "messageToolStopped", nil)
+}
+
+// MessageToolSkipped says "Not run"
+// in the language the app shows.
+func MessageToolSkipped() string { return In(i18n.Locale()).MessageToolSkipped() }
+
+// MessageToolSkipped says "Not run"
+// in the language of msgs.
+func (msgs Messages) MessageToolSkipped() string {
+	return Catalog.Format(msgs.locale, "messageToolSkipped", nil)
 }
 
 // MessageToolArgs says "Arguments"

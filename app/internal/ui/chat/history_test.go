@@ -143,3 +143,49 @@ func TestHistoryImagesLoadInViewAndRetireOnClear(t *testing.T) {
 		})
 	}
 }
+
+func TestEarlierHistoryExtendsOpenTurn(t *testing.T) {
+	f := testGateway(t, protocol.SessionSummary{Key: "old-turn", ChatID: "main", Channel: "pico"})
+	start := time.Date(2026, 11, 25, 14, 32, 0, 0, time.Local)
+	toolTime, end := start.Add(9*time.Second), start.Add(12*time.Second)
+	f.mux.HandleFunc("/v1/sessions/old-turn", func(w http.ResponseWriter, r *http.Request) {
+		page := protocol.SessionDetail{}
+		if r.URL.Query().Get("before") == "" {
+			// The first page begins in the middle of a turn.
+			page.NextBefore = 2
+			calls := protocol.Message{ID: "batch", TurnID: "q", Role: "assistant", CreatedAt: &toolTime}
+			for i := range 8 {
+				id := fmt.Sprint(i)
+				calls.ToolCalls = append(calls.ToolCalls, protocol.SessionToolCall{ID: id, Name: "read_" + id})
+			}
+			page.Messages = append(page.Messages, calls)
+			for _, call := range calls.ToolCalls {
+				page.Messages = append(page.Messages, protocol.Message{Role: "tool", TurnID: "q", ToolCallID: call.ID, ToolState: "done", Content: "output-" + call.ID})
+			}
+			page.Messages = append(page.Messages, protocol.Message{ID: "answer", TurnID: "q", TurnStatus: protocol.TurnCompleted, Role: "assistant", Content: "已核对。", CreatedAt: &end})
+		} else {
+			page.Messages = []protocol.Message{
+				{ID: "q", TurnID: "q", Role: "user", Content: "请核对文件。", CreatedAt: &start},
+				{ID: "first", TurnID: "q", Role: "assistant", ReasoningContent: "查看每个文件。"},
+			}
+		}
+		_ = json.NewEncoder(w).Encode(page)
+	})
+	f.start(t, 760, 530, true, nil)
+	f.ready(t)
+	if heading := f.openWork(t); heading != "工作了 3 秒" {
+		t.Fatalf("unexpected partial duration: %q", heading)
+	}
+	f.click(t, "read_0")
+	f.Advance(time.Second)
+	f.pane.ui.list.ScrollTo(0, ui.Start)
+	f.Frame()
+	f.Advance(time.Second)
+	f.click(t, "加载更早的消息")
+	f.wait(t, func() bool { return f.pane.snapshot.HistoryBefore == 0 && !f.pane.snapshot.HistoryBusy })
+	f.Advance(time.Second)
+	fold, ok := f.AccessByRole(ui.RoleDisclosure, "工作了 12 秒")
+	if !ok || !fold.Expanded || fold.Bounds.H == 0 || !f.HasText("思考过程") || !f.HasText("output-0") || !f.HasText("14:32") {
+		t.Fatalf("loading the prompt lost the open turn or tool: %+v %q", fold, f.Texts())
+	}
+}

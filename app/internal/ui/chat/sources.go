@@ -104,7 +104,8 @@ func (p *Pane) addSources(slots *message.Slots, key any, m store.ChatMessage, l 
 	slots.Sources = func(c *ui.Context) {
 		t := c.Theme()
 		label := l.MessageSources(strconv.Itoa(len(s.links)))
-		b := ui.ButtonBase(c).Label(label).Expanded(s.open).AlignItems(ui.Center).Gap(t.Space(1.5)).Padding(t.Space(1.25), t.Space(2.5)).
+		b := ui.ButtonBase(c).Label(label).Expanded(s.open).AlignItems(ui.Center).Gap(t.Space(1.5)).
+			Height(message.InlineActionHeight(c)).PaddingX(t.Space(2)).
 			Border(1, t.Border).Radius(t.Rem(2))
 		if b.Hovered() || s.open {
 			b.Background(t.SurfaceHover)
@@ -145,7 +146,7 @@ func sourceDetails(c *ui.Context, links []sourceLink, l locales.Messages, reveal
 				if i > 0 {
 					ui.Divider(c)
 				}
-				ui.Row(c.Key(link.URL)).FillWidth().AlignItems(ui.Center).Gap(t.Space(2.5)).PaddingY(t.Space(2.5)).Children(func() {
+				ui.Row(c.Key(link.URL)).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).PaddingY(t.Space(2)).Children(func() {
 					ui.Text(c, strconv.Itoa(i+1)).FontSize(t.Rem(.8)).TextColor(t.TextMuted)
 					ui.Column(c).Grow(1).MinWidth(0).Gap(t.Space(.75)).Children(func() {
 						ui.Link(c, link.Title, link.URL).Tooltip(link.URL).TextColor(t.Text).FontSize(t.Rem(.94)).SingleLine()

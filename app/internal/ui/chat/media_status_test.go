@@ -240,7 +240,7 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	}
 
 	// Failover card (collapsed -> expand -> details -> collapse).
-	f.receive("model_failover", "fo-1", map[string]any{
+	f.receive("message.create", "fo-1", map[string]any{"kind": "model_failover",
 		"model_failover": map[string]any{
 			"fallback_display_name": "GPT-5",
 			"failures": []map[string]any{

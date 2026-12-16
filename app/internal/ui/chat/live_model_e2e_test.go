@@ -256,6 +256,7 @@ func TestLiveModelChat(t *testing.T) {
 		t.Fatal("approval did not resolve to a single tool row")
 	}
 	t.Logf("LIVE code=%s verified in tool and model response, tools=%d thoughts=%d", code, tools, thoughts)
+	f.openWork(t)
 	if thoughts > 0 {
 		trigger, ok := f.AccessByRole(ui.RoleDisclosure, "思考过程")
 		if !ok || trigger.Expanded {
@@ -370,6 +371,7 @@ func TestLiveModelChat(t *testing.T) {
 	})
 	f.Advance(time.Second)
 	f.snapshot(t, "live-06-history")
+	f.openWork(t)
 	if !f.HasText("exec") || !f.HasText("来源（1）") || f.HasText("查看审批请求") {
 		t.Fatal("history lost the tool or source, or showed a duplicate receipt")
 	}

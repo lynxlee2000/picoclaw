@@ -20,7 +20,10 @@ func (*messageProvider) GetDefaultModel() string { return "test-messages" }
 func (p *messageProvider) Chat(_ context.Context, messages []providers.Message, _ []providers.ToolDefinition, _ string, _ map[string]any) (*providers.LLMResponse, error) {
 	last := messages[len(messages)-1]
 	if last.Role == "tool" {
-		return &providers.LLMResponse{Content: "本次使用 [Go 标准库](https://pkg.go.dev/std) 中的工具。"}, nil
+		return &providers.LLMResponse{
+			Content: "本次使用 [Go 标准库](https://pkg.go.dev/std) 中的工具。",
+			Usage:   &providers.UsageInfo{PromptTokens: 20, CompletionTokens: 10},
+		}, nil
 	}
 	if strings.Contains(last.Content, "继续说明") {
 		select {
@@ -47,6 +50,9 @@ func TestFullStackFailedToolAfterReopen(t *testing.T) {
 			return s.ChatConnected && !s.ChatLoading && !s.Typing && f.HasText("来源（1）")
 		})
 		ids := make(map[string]string)
+		if !f.HasText("read_file · 执行失败") || f.HasText("思考过程") {
+			t.Fatalf("failed call should remain outside the fold: %q", f.Texts())
+		}
 		for _, row := range f.pane.snapshot.Messages {
 			if row.ToolCard != nil && row.ToolCard.State != "failed" {
 				t.Fatalf("tool state = %q", row.ToolCard.State)
@@ -88,6 +94,7 @@ func TestFullStackMessageParts(t *testing.T) {
 	}
 	f.Type("帮我阅读项目说明。")
 	f.click(t, "发送")
+	var liveLabel string
 	check := func(stage string) {
 		t.Helper()
 		f.wait(t, func() bool {
@@ -96,6 +103,15 @@ func TestFullStackMessageParts(t *testing.T) {
 		})
 		f.Advance(time.Second)
 		f.snapshot(t, "full-"+stage)
+		if f.HasText("read_file") || f.HasText("思考过程") {
+			t.Fatalf("expected collapsed work (%s): %q", stage, f.Texts())
+		}
+		label := f.openWork(t)
+		if stage == "live" {
+			liveLabel = label
+		} else if label != liveLabel {
+			t.Fatalf("turn duration changed on reopen: %q -> %q", liveLabel, label)
+		}
 		if !f.HasText("思考过程") || !f.HasText("read_file") || !f.HasText("guide.txt") {
 			t.Fatalf("%s: %q", stage, f.Texts())
 		}

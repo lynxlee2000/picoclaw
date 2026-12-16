@@ -65,9 +65,10 @@ func TestApprovedCommandContinuesInToolRow(t *testing.T) {
 		return false
 	})
 	f.Advance(time.Second)
+	f.openWork(t)
 	calls := 0
-	for _, batch := range f.pane.timelineRows(f.pane.snapshot.Messages) {
-		for _, m := range batch {
+	for _, row := range f.pane.ui.rows {
+		if m := row.message; m != nil {
 			if m.Kind == "approval" || m.Kind == "approval_notice" {
 				t.Fatalf("approval receipt in conversation: %q", m.Text)
 			}
@@ -87,33 +88,70 @@ func TestApprovedCommandContinuesInToolRow(t *testing.T) {
 	f.snapshot(t, "approved-exec")
 }
 
-func TestApprovedRequestDoesNotSplitToolGroup(t *testing.T) {
+func TestApprovedRequestDoesNotSplitTurn(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("tool_calls", "tools", map[string]any{"tool_calls": []any{
-		map[string]any{"id": "a", "name": "read_file"},
-		map[string]any{"id": "b", "name": "web_search"},
-		map[string]any{"id": "c", "name": "exec"},
+	f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
+		testToolCall("a", "read_file", ""),
+		testToolCall("b", "web_search", ""),
+		testToolCall("c", "exec", ""),
 	}})
 	f.receive("message.create", "approval", map[string]any{
 		"kind": "approval", "approval": map[string]any{"token": "request", "command": "./report.sh"},
 	})
 	f.receive("approval.resolved", "decision", map[string]any{"token": "request", "status": "approved"})
 	for _, id := range []string{"a", "b", "c"} {
-		f.receive("tool_result", "result-"+id, map[string]any{"tool_call_id": id, "content": "done"})
+		f.receive("message.create", "result-"+id, map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": id, "content": "done"})
 	}
 	f.receive("message.create", "answer", map[string]any{"content": "完成。", "final": true})
-	if !f.HasText("3 次工具调用") || f.HasText("查看审批请求") {
+	if f.HasText("read_file") || f.HasText("查看审批请求") {
 		t.Fatalf("unexpected rows: %q", f.Texts())
+	}
+	f.openWork(t)
+	if !f.HasText("read_file") || !f.HasText("web_search") || !f.HasText("exec") {
+		t.Fatalf("turn lost tool calls: %q", f.Texts())
+	}
+}
+
+func TestStopWhileAwaitingApprovalIsNotADenial(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the exec risk classifier is Unix-only")
+	}
+	f, _, al := fullStackChatWithConfig(t, approvalProvider{}, func(cfg *config.Config) { cfg.Tools.Exec.AllowRemote = true })
+	dir := al.GetConfig().WorkspacePath()
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "report.sh"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	s := f.pane.store
+	if _, err := s.SendMessage("等待审批"); err != nil {
+		t.Fatal(err)
+	}
+	f.wait(t, func() bool { return f.HasText("允许一次") && f.HasText("exec · 待审批") })
+	if r := <-s.StopTurn(s.Snapshot().CurrentTurnID); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	for _, stage := range []string{"live", "history"} {
+		if stage == "history" {
+			reopenTurn(t, f)
+		}
+		f.wait(t, func() bool { return !f.pane.snapshot.Typing && f.HasText("exec · 未执行") })
+		for _, m := range s.Snapshot().Messages {
+			if strings.Contains(m.Text, "the command was denied") || m.ToolCard != nil && m.ToolCard.State == "denied" {
+				t.Fatalf("%s: cancellation was reported as a denial", stage)
+			}
+		}
 	}
 }
 
 func TestPendingApprovalMatchesToolByID(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("tool_calls", "calls", map[string]any{"tool_calls": []any{
-		map[string]any{"id": "one", "name": "exec", "arguments": map[string]any{"command": "./report.sh"}},
-		map[string]any{"id": "two", "name": "exec", "arguments": map[string]any{"command": "./report.sh"}},
+	f.receive("message.create", "calls", map[string]any{"kind": "tool_calls", "tool_calls": []any{
+		testToolCall("one", "exec", `{"command":"./report.sh"}`),
+		testToolCall("two", "exec", `{"command":"./report.sh"}`),
 	}})
 	f.receive("message.create", "approval", map[string]any{
 		"kind": "approval", "approval": map[string]any{"token": "request", "tool_call_id": "two", "command": "./report.sh"},

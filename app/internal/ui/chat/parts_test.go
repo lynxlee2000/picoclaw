@@ -42,18 +42,21 @@ func TestMessageParts(t *testing.T) {
 				f.SetInsets(44, 0, 34, 0)
 			}
 			f.receive("message.create", "user", map[string]any{"role": "user", "content": "帮我比较一下这两个 Go 包的适用场景"})
-			f.receive("typing.start", "", nil)
-			f.receive("thought", "think", map[string]any{"content": "先核对两个包各自负责的功能，再比较它们的接口。"})
-			f.receive("tool_calls", "tools", map[string]any{"tool_calls": []any{
+			f.beginTurn("user")
+			f.receive("message.create", "think", map[string]any{"kind": "thought", "content": "先核对两个包各自负责的功能，再比较它们的接口。"})
+			f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
 				map[string]any{"id": "search", "function": map[string]any{"name": "web_search", "arguments": `{"query":"Go net/http 和 net/url"}`}},
 			}})
-			f.receive("tool_result", "result", map[string]any{"tool_call_id": "search", "content": "找到两份包文档。"})
+			f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "search", "content": "找到两份包文档。"})
 			f.receive("message.create", "reply", map[string]any{"content": "**发送请求**用 [net/http](https://pkg.go.dev/net/http)，**解析地址**用 [net/url](https://pkg.go.dev/net/url)。\n\n如果要先处理查询参数、再访问接口，可以把两者组合起来。", "final": true})
-			f.receive("typing.stop", "", nil)
+			f.completeTurn("user")
 			f.snapshot(t, "parts-"+size.name)
+			heading := f.openWork(t)
 			if !f.HasText("来源（2）") || !f.HasText("思考过程") || !f.HasText("web_search") || f.HasText("找到两份包文档。") {
 				t.Fatalf("parts: %q", f.Texts())
 			}
+			f.click(t, heading)
+			f.Advance(time.Second)
 			f.click(t, "来源（2）")
 			f.Advance(time.Second)
 			f.snapshot(t, "sources-"+size.name)
@@ -78,8 +81,8 @@ func TestToolDisclosure(t *testing.T) {
 	f.ready(t)
 	f.SetDark(true)
 	const args = `{"command":"go version","working_dir":"."}`
-	f.receive("typing.start", "", nil)
-	f.receive("tool_calls", "tools", map[string]any{"tool_calls": []any{
+	f.beginTurn("cmd")
+	f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
 		map[string]any{"id": "command", "function": map[string]any{"name": "exec", "arguments": "short…"}, "input": args},
 		map[string]any{"id": "other", "function": map[string]any{"name": "read_file", "arguments": `{}`}, "extra_content": map[string]any{"tool_feedback_explanation": "检查项目依赖"}},
 	}})
@@ -92,12 +95,12 @@ func TestToolDisclosure(t *testing.T) {
 	if f.Clipboard() != args {
 		t.Fatalf("expected exact input, got %q, %q", f.Clipboard(), f.Texts())
 	}
-	f.receive("tool_result", "result", map[string]any{"tool_call_id": "command", "content": "partial", "final": false})
+	f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "command", "content": "partial", "final": false})
 	if !f.HasText("partial") {
 		t.Fatalf("partial output: %q", f.Texts())
 	}
-	f.receive("message.update", "result", map[string]any{"content": "go version go1.27.4 darwin/arm64", "final": true})
-	f.receive("tool_result", "r2", map[string]any{"tool_call_id": "other", "content": "permission denied", "is_error": true})
+	f.receive("message.create", "final", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "command", "content": "go version go1.27.4 darwin/arm64", "final": true})
+	f.receive("message.create", "r2", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "other", "content": "permission denied", "state": "failed"})
 	f.snapshot(t, "tool-details")
 	if !f.HasText("执行失败") || f.HasText("permission denied") || f.HasText("partial") {
 		t.Fatalf("incorrect state: %q", f.Texts())
@@ -354,8 +357,8 @@ func TestToolDisclosureAtEnd(t *testing.T) {
 	f.SetInsets(44, 0, 330, 0)
 	f.UsePointer(ui.PointerTouch, 1)
 	f.receive("message.create", "older", map[string]any{"content": strings.Repeat("上文。\n\n", 30), "final": true})
-	f.receive("tool_calls", "read", map[string]any{"tool_name": "read_file", "tool_call_id": "call", "args": `{"path":"very-long-file-name-with-many-words.md"}`})
-	f.receive("tool_result", "output", map[string]any{"tool_call_id": "call", "content": strings.Repeat("大段内容\n", 140)})
+	f.receive("message.create", "read", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("call", "read_file", `{"path":"very-long-file-name-with-many-words.md"}`)}})
+	f.receive("message.create", "output", map[string]any{"kind": "tool_result", "tool_batch_id": "read", "tool_call_id": "call", "content": strings.Repeat("大段内容\n", 140)})
 	f.click(t, "read_file")
 	f.Advance(time.Second)
 	f.snapshot(t, "tool-at-bottom")
@@ -374,7 +377,7 @@ func TestMessageSourcesAndActionsFollowStream(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	f.SetLocale("en")
-	f.receive("typing.start", "", nil)
+	f.beginTurn("sources")
 	f.receive("message.create", "answer", map[string]any{"content": "A [source](https://example.org/", "sources": []any{map[string]any{"url": "https://example.org/path", "title": "From the server", "snippet": "A short extract."}}})
 	if f.HasText("Copy message") || f.HasText("Quote message") || f.HasText("Sources (1)") {
 		t.Fatal("premature actions")
@@ -419,32 +422,31 @@ func TestMessageQuoteRoundTrip(t *testing.T) {
 	}
 }
 
-func TestMessageToolGroup(t *testing.T) {
+func TestTurnFoldKeepsIndividualDisclosures(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
 	f.SetDark(true)
 	f.receive("message.create", "question", map[string]any{"role": "user", "content": "这个项目发送 HTTP 请求要装第三方库吗？"})
-	f.receive("typing.start", "", nil)
-	f.receive("thought", "before", map[string]any{"content": "先查看项目依赖，再核对 Go 标准库的接口。"})
-	f.receive("tool_calls", "batch", map[string]any{"tool_calls": []any{
-		map[string]any{"id": "a", "name": "web_search", "arguments": map[string]any{"query": "Go 标准库"}},
-		map[string]any{"id": "b", "name": "read_file", "arguments": map[string]any{"path": "README.md"}},
-		map[string]any{"id": "c", "name": "web_fetch", "arguments": map[string]any{"url": "https://pkg.go.dev/std"}},
+	f.beginTurn("question")
+	f.receive("message.create", "before", map[string]any{"kind": "thought", "content": "先查看项目依赖，再核对 Go 标准库的接口。"})
+	f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{
+		testToolCall("a", "web_search", `{"query":"Go 标准库"}`),
+		testToolCall("b", "read_file", `{"path":"README.md"}`),
+		testToolCall("c", "web_fetch", `{"url":"https://pkg.go.dev/std"}`),
 	}})
 	results := map[string]string{"a": "Go 标准库索引", "b": "HTTP 客户端使用标准库 net/http。", "c": "Package http provides HTTP client and server implementations."}
 	for _, id := range []string{"b", "a", "c"} {
-		f.receive("tool_result", "r-"+id, map[string]any{"tool_call_id": id, "content": results[id]})
+		f.receive("message.create", "r-"+id, map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": id, "content": results[id]})
 	}
-	if !f.HasText("read_file") || f.HasText("3 次工具调用") {
+	if !f.HasText("read_file") || f.HasText("工作了 ") {
 		t.Fatal("hid tool progress before answer")
 	}
 	f.receive("message.create", "reply", map[string]any{"content": "**不用安装。** 项目已经使用 [net/http](https://pkg.go.dev/net/http)。要设置超时，可以配置 `http.Client` 的 `Timeout` 字段。", "final": true})
-	f.receive("typing.stop", "", nil)
-	if f.HasText("read_file") || !f.HasText("3 次工具调用") {
+	f.completeTurn("question")
+	if f.HasText("read_file") || f.HasText("思考过程") {
 		t.Fatalf("activity not compacted: %q", f.Texts())
 	}
-	f.click(t, "3 次工具调用")
-	f.Advance(time.Second)
+	heading := f.openWork(t)
 	f.click(t, "read_file")
 	f.Advance(time.Second)
 	if !f.HasText(results["b"]) || f.HasText(results["a"]) {
@@ -459,17 +461,17 @@ func TestMessageToolGroup(t *testing.T) {
 	f.snapshot(t, "reasoning-group")
 	f.click(t, "思考过程")
 	f.Advance(time.Second)
-	f.click(t, "3 次工具调用")
+	f.click(t, heading)
 	f.Advance(time.Second)
 	if f.HasText(results["b"]) {
 		t.Fatal("group still visible")
 	}
-	f.click(t, "3 次工具调用")
+	f.click(t, heading)
 	f.Advance(time.Second)
 	if !f.HasText(results["b"]) {
 		t.Fatal("individual disclosure lost on reopen")
 	}
-	f.click(t, "3 次工具调用")
+	f.click(t, heading)
 	f.Advance(time.Second)
 	f.click(t, "来源（1）")
 	f.Advance(time.Second)
@@ -479,17 +481,22 @@ func TestMessageToolGroup(t *testing.T) {
 	f.snapshot(t, "reply-and-sources")
 }
 
-func TestMessageToolGroupKeepsFailuresVisible(t *testing.T) {
+func TestTurnFoldKeepsFailuresVisible(t *testing.T) {
 	p := new(Pane)
 	for _, state := range []string{"run", "denied", "stopped", "failed", "recorded"} {
-		rows := []*store.ChatMessage{
-			{Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
-			{Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: state}},
-			{Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
-			{Kind: "assistant", Text: "done", Done: true},
+		calls := []*store.ChatMessage{
+			{ID: "one", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
+			{ID: "other", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: state}},
+			{ID: "two", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
+			{ID: "answer", Kind: "assistant", Text: "done", Done: true},
 		}
-		if len(p.timelineRows(rows)) != 4 {
-			t.Errorf("hid %s in a batch", state)
+		rows := p.timelineRows(store.Snapshot{Messages: calls})
+		if state == "run" {
+			if len(rows) != 4 || rows[0].header != nil {
+				t.Fatal("collapsed an active turn")
+			}
+		} else if len(rows) != 3 || rows[0].header == nil || rows[1].message != calls[1] || rows[2].message != calls[3] {
+			t.Errorf("unexpected rows for %s: %+v", state, rows)
 		}
 	}
 }

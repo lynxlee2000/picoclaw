@@ -15,37 +15,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
-// Keep a slice of the immutable snapshot for each virtual row. Only compact
-// a run of successful tools after an answer has started. An active call,
-// interruption, card or approval always retains its own position.
-func (p *Pane) timelineRows(messages []*store.ChatMessage) [][]*store.ChatMessage {
-	rows := make([][]*store.ChatMessage, 0, len(messages))
-	for i := 0; i < len(messages); {
-		m := messages[i]
-		if p.pendingApproval(m.ApprovalCard) {
-			i++
-			continue
-		}
-		end := i
-		for end < len(messages) && completedTool(messages[end]) {
-			end++
-		}
-		if end-i >= 3 && end < len(messages) && (messages[end].Kind == "assistant" || messages[end].Kind == "normal") {
-			rows = append(rows, messages[i:end])
-			i = end
-			continue
-		}
-		for stop := max(end, i+1); i < stop; i++ {
-			rows = append(rows, messages[i:i+1])
-		}
-	}
-	return rows
-}
-
-func completedTool(m *store.ChatMessage) bool {
-	return m.Kind == "tool" && m.ToolCard != nil && m.Tag == "tool_result" && m.ToolCard.State == "done"
-}
-
 func (p *Pane) messageRow(c *ui.Context, m store.ChatMessage, key any, active, showActions bool, l locales.Messages) {
 	slots := p.messageParts(m, key, active, l)
 	if p.MessageSlots != nil {
@@ -140,7 +109,7 @@ func (p *Pane) markdownBody(m store.ChatMessage) message.Slot {
 func (p *Pane) messageActions(text, copyLabel, quoteLabel string, extra ...message.Slot) message.Slot {
 	return func(c *ui.Context) {
 		message.Copy(c, text, copyLabel)
-		if message.Action(c, "quote", quoteLabel, p.input.sending) {
+		if message.InlineAction(c, "quote", quoteLabel, p.input.sending) {
 			p.quote(c, text)
 		}
 		for _, slot := range extra {
@@ -181,10 +150,19 @@ func (p *Pane) userParts(m store.ChatMessage, l locales.Messages) message.Slots 
 			attachment.Strip(c, previews, attachment.Options{OnOpen: p.openAttachment})
 		}
 	}
-	if m.Stopped || m.Queued || m.Steered {
+	if m.Stopped || m.Queued || m.Steered || m.Unconfirmed() {
 		slots.Status = func(c *ui.Context) {
 			t := c.Theme()
 			switch {
+			case m.Cancelled():
+				ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
+					ui.Text(c, l.ChatCancelled()).TextColor(t.TextMuted).FontSize(t.Rem(.85))
+					if ui.Button(c, l.ChatResend()).KeepFocus().Clicked() {
+						p.resendCancelled(m.ID, l)
+					}
+				})
+			case m.Unconfirmed():
+				ui.Text(c, l.ChatUnconfirmed()).TextColor(t.TextMuted).FontSize(t.Rem(.85))
 			case m.Stopped:
 				ui.Text(c, l.ChatFailed()).TextColor(t.Danger)
 			case m.Queued:
@@ -195,4 +173,26 @@ func (p *Pane) userParts(m store.ChatMessage, l locales.Messages) message.Slots 
 		}
 	}
 	return slots
+}
+
+func (p *Pane) resendCancelled(id string, l locales.Messages) {
+	result := p.store.ResendCancelled(id)
+	input := p.input
+	go func() {
+		r := <-result
+		p.dispatch(func() {
+			if p.ctx.Err() != nil || p.input != input {
+				return
+			}
+			if r.Err != nil {
+				input.setProblem(l.ComposerSendFailed())
+				return
+			}
+			if original, ok := p.ui.sent[id]; ok {
+				delete(p.ui.sent, id)
+				p.ui.sent[r.Value] = original
+			}
+			p.ui.list.ScrollToEnd()
+		})
+	}()
 }

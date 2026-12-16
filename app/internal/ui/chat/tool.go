@@ -3,7 +3,6 @@ package chat
 import (
 	"bytes"
 	"encoding/json"
-	"strconv"
 	"strings"
 	"time"
 
@@ -18,44 +17,6 @@ type toolView struct {
 	open, revealing bool
 }
 
-func (p *Pane) toolGroup(c *ui.Context, calls []*store.ChatMessage, l locales.Messages) {
-	t := c.Theme()
-	id := calls[0].ID
-	if p.ui.toolGroups == nil {
-		p.ui.toolGroups = make(map[string]bool)
-	}
-	open, seen := p.ui.toolGroups[id]
-	// Preserve an explicitly expanded call as the assistant starts replying.
-	if !seen {
-		for _, m := range calls {
-			if st := p.ui.tools[m.ID]; st != nil && st.open {
-				open = true
-				break
-			}
-		}
-	}
-	group := ui.Column(c).FillWidth()
-	group.Children(func() {
-		fold := ui.CollapsibleBase(c, &open)
-		fold.Trigger.AlignSelf(ui.Start).AlignItems(ui.Center).Gap(t.Space(1.5)).Padding(t.Space(1.5), 0).Children(func() {
-			icons.Draw(c, "wrench", t.Rem(1.08), t.TextMuted)
-			ui.Text(c, l.MessageToolGroup(strconv.Itoa(len(calls)))).FontSize(t.Rem(.92)).TextColor(t.TextMuted)
-			icons.Draw(c, "chev-r", t.Rem(.95), t.TextMuted).Rotate(90 * fold.Progress())
-		})
-		if open && (fold.Trigger.Changed() || fold.Progress() < 1) {
-			group.ScrollIntoView()
-		}
-		fold.Panel(func() {
-			ui.Column(c).FillWidth().PaddingStart(t.Space(3)).Gap(t.Space(1)).Children(func() {
-				for _, call := range calls {
-					p.messageRow(c.Key(call.ID), *call, call.ID, false, true, l)
-				}
-			})
-		})
-	})
-	p.ui.toolGroups[id] = open
-}
-
 func toolStatus(c *ui.Context, state string, l locales.Messages) (string, string, ui.Color) {
 	t := c.Theme()
 	switch state {
@@ -67,6 +28,8 @@ func toolStatus(c *ui.Context, state string, l locales.Messages) (string, string
 		return l.MessageToolDenied(), "x", t.Warning
 	case "stopped":
 		return l.MessageToolStopped(), "x", t.TextMuted
+	case "skipped":
+		return l.MessageToolSkipped(), "x", t.TextMuted
 	case "failed":
 		return l.MessageToolFailed(), "warning", t.Danger
 	default:
@@ -122,10 +85,13 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 		ink = t.Text
 	}
 	if m.Tag == "tool_feedback" && card.Name == "" && card.Args == "" {
-		row := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2))
+		row := ui.Row(c).AlignItems(ui.Center).MinHeight(t.Space(7)).PaddingX(t.Space(workInset)).Gap(t.Space(workGap))
+		if mark == "" {
+			row.PaddingStart(t.Space(workLabelInset))
+		}
 		row.Children(func() {
 			if mark != "" {
-				icons.Draw(c, mark, t.Rem(1), color)
+				workIcon(c, mark, color)
 			}
 			feedback := ui.Text(c, card.Output).FontSize(t.Rem(.92)).TextColor(ink).Grow(1).MinWidth(0).MaxLines(2).Selectable()
 			if running {
@@ -136,14 +102,10 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 	}
 	group := ui.Column(c).FillWidth()
 	group.Children(func() {
-		fold := ui.CollapsibleBase(c, &state.open)
-		trigger := fold.Trigger.AlignSelf(ui.Start).MaxWidthPercent(100).AlignItems(ui.Center).Gap(t.Space(1.5)).
-			Padding(t.Space(1.5), 0).PaddingEnd(t.Space(1.5)).Radius(t.Space(2)).Label(name + " · " + status)
-		if trigger.Hovered() {
-			trigger.Background(t.SurfaceHover)
-		}
+		fold := p.workEntry(c, &state.open)
+		trigger := fold.Trigger.Label(name + " · " + status)
 		trigger.Children(func() {
-			icons.Draw(c, icon, t.Rem(1.1), t.TextMuted).Shrink(0)
+			workIcon(c, icon, t.TextMuted)
 			// Only the description yields space to the state and the chevron.
 			// Cap long commands so the controls stay near the name on wide panes.
 			label := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(1.5)).Shrink(1).MinWidth(0).MaxWidth(t.Rem(30))
@@ -180,7 +142,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 			state.revealing = fold.Progress() < 1
 		}
 		fold.Panel(func() {
-			ui.Column(c).FillWidth().PaddingStart(t.Space(3)).Gap(t.Space(2)).Children(func() {
+			workDetails(c).PaddingBottom(t.Space(3.5)).Gap(t.Space(2)).Children(func() {
 				if card.Args != "" {
 					toolBlock(c, l.MessageToolArgs(), l.MessageToolCopyArgs(), card.Args)
 				}
@@ -201,7 +163,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 // Render tool data as inert text. Indenting JSON never changes the copied bytes.
 func toolBlock(c *ui.Context, title, copyLabel, raw string) {
 	t := c.Theme()
-	block := ui.Column(c.Key(title)).FillWidth().Padding(t.Space(1), t.Space(3), t.Space(3)).Background(t.Surface).Radius(t.Radius).Border(1, t.Border)
+	block := ui.Column(c.Key(title)).FillWidth().Padding(t.Space(1), t.Space(2), t.Space(2)).Background(t.Surface).Radius(t.Radius).Border(1, t.Border)
 	type formatted struct{ raw, text string }
 	value := ui.Local(block, struct{}{}, func() formatted { return formatted{} })
 	if value.raw != raw {

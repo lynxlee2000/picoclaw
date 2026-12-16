@@ -24,6 +24,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels/pico"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/gateway"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
@@ -271,6 +272,11 @@ func newFullStackChat(t *testing.T, provider providers.LLMProvider) (*harness, t
 
 func fullStackChatWithConfig(t *testing.T, provider providers.LLMProvider, configure func(*config.Config)) (*harness, testLocalWithToken, *agent.AgentLoop) {
 	t.Helper()
+	return fullStackChatWithHTTP(t, provider, configure, nil)
+}
+
+func fullStackChatWithHTTP(t *testing.T, provider providers.LLMProvider, configure func(*config.Config), wrap func(http.Handler) http.Handler) (*harness, testLocalWithToken, *agent.AgentLoop) {
+	t.Helper()
 	homeDir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = filepath.Join(homeDir, "workspace")
@@ -322,6 +328,10 @@ func fullStackChatWithConfig(t *testing.T, provider providers.LLMProvider, confi
 		t.Fatal(err)
 	}
 	cm.RegisterChannel("pico", picoCh)
+	// Match the configured Gateway channel. RegisterChannel alone skips
+	// the typing lifecycle connected by the production channel factory.
+	picoCh.SetOwner(picoCh)
+	picoCh.SetPlaceholderRecorder(cm)
 	if err := cm.StartAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
@@ -333,7 +343,11 @@ func fullStackChatWithConfig(t *testing.T, provider providers.LLMProvider, confi
 	go func() { _ = al.Run(runCtx) }()
 
 	mux := http.NewServeMux()
-	mux.Handle("/v1/", cp.Handler)
+	var control http.Handler = cp.Handler
+	if wrap != nil {
+		control = wrap(control)
+	}
+	mux.Handle("/v1/", control)
 	mux.Handle("/pico/", picoCh)
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
@@ -621,4 +635,97 @@ type testLocalWithToken struct {
 func (testLocalWithToken) LocalAvailable() bool { return true }
 func (l testLocalWithToken) ConnectLocal(context.Context, string) (*client.GatewayClient, error) {
 	return client.New(l.url, l.token)
+}
+
+// Stop while the model is waiting after a card mutation. A previous card must
+// return to its original position, and the next prompt must explain why the
+// tool receipt no longer describes the screen.
+type interruptedCardProvider struct {
+	scriptedA2UIProvider
+	ready chan string
+	next  chan []providers.Message
+}
+
+func (p *interruptedCardProvider) Chat(ctx context.Context, ms []providers.Message, tools []providers.ToolDefinition,
+	model string, opts map[string]any,
+) (*providers.LLMResponse, error) {
+	last := ms[len(ms)-1]
+	switch {
+	case last.Role == "user" && strings.Contains(last.Content, redirect):
+		p.next <- ms
+		return &providers.LLMResponse{Content: "继续"}, nil
+	case last.Role == "user" && strings.Contains(last.Content, "暂时删除"):
+		args := map[string]any{
+			"fallback_text": "临时删除审批单",
+			"messages":      []any{map[string]any{"version": a2ui.Version, "deleteSurface": map[string]any{"surfaceId": "release-approval"}}},
+		}
+		raw, _ := json.Marshal(args)
+		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{
+			ID: "delete-card", Name: "render_ui", Type: "function", Arguments: args,
+			Function: &providers.FunctionCall{Name: "render_ui", Arguments: string(raw)},
+		}}}, nil
+	case last.Role == "tool" && last.ToolCallID == "delete-card":
+		p.ready <- last.Content
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return p.scriptedA2UIProvider.Chat(ctx, ms, tools, model, opts)
+}
+
+func TestFullStackStopRestoresDeletedCard(t *testing.T) {
+	p := &interruptedCardProvider{ready: make(chan string, 1), next: make(chan []providers.Message, 1)}
+	f, _, _ := newFullStackChat(t, p)
+	s := f.pane.store
+	card := func() (string, int) {
+		for i, m := range f.pane.snapshot.Messages {
+			if m.A2UISurface != nil {
+				return m.A2UISurface.InstanceID, i
+			}
+		}
+		return "", -1
+	}
+	id, err := s.SendMessage("创建审批卡片")
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.wait(t, func() bool {
+		instance, _ := card()
+		return instance != "" && f.pane.snapshot.Turns[id].Status == protocol.TurnCompleted
+	})
+	initial, position := card()
+	if _, err = s.SendMessage("暂时删除审批卡片"); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case result := <-p.ready:
+		if !strings.Contains(result, "Applied ") {
+			t.Fatalf("deletion failed: %q", result)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no deletion result")
+	}
+	f.wait(t, func() bool { instance, _ := card(); return instance == "" })
+	if r := <-s.StopTurn(s.Snapshot().CurrentTurnID); r.Err != nil {
+		t.Fatal(r.Err)
+	}
+	f.wait(t, func() bool {
+		instance, i := card()
+		return instance == initial && i == position && !f.pane.snapshot.HistoryBusy
+	})
+	if _, err = s.SendMessage(redirect); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ms := <-p.next:
+		if len(ms) < 2 || !strings.Contains(ms[len(ms)-2].Content, "were reverted") {
+			t.Fatal("missing rollback information in next prompt")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("no follow-up after card rollback")
+	}
+	f.wait(t, func() bool { return !f.pane.snapshot.Typing })
+	reopenTurn(t, f)
+	if instance, i := card(); instance != initial || i != position || f.HasText("were reverted") {
+		t.Fatalf("wrong restored card %q at %d: %q", instance, i, f.Texts())
+	}
 }

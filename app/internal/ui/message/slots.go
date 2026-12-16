@@ -22,17 +22,21 @@ type Options struct {
 func View(c *ui.Context, slots Slots, o Options) {
 	t := c.Theme()
 	row := ui.Column(c).FillWidth().Gap(t.Space(1))
+	actionGap := t.Space(2)
 	if o.User {
 		row.AlignItems(ui.End)
+		actionGap = t.Space(.5)
+	} else if slots.Body != nil {
+		row.Padding(t.Space(.5), t.Space(1)).Gap(t.Space(1.5))
 	}
 	row.Children(func() {
 		if slots.Activity != nil {
 			slots.Activity(c)
 		}
 		if slots.Quote != nil || slots.Body != nil || slots.Attachments != nil {
-			body := ui.Column(c).Gap(t.Space(1.5))
+			body := ui.Column(c).Gap(t.Space(2))
 			if o.User {
-				body.MaxWidthPercent(92).Padding(t.Space(2.5), t.Space(3)).Background(t.SurfaceHover).Radius(t.Radius)
+				body.MaxWidthPercent(80).Padding(t.Space(3)).Background(t.SurfaceHover).Radius(t.Radius).LineHeight(1.5)
 			} else {
 				body.FillWidth()
 			}
@@ -55,7 +59,7 @@ func View(c *ui.Context, slots Slots, o Options) {
 			ui.Row(c).MaxWidthPercent(100).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 				if slots.Actions != nil {
 					// Reserve the row on hover so the text under the pointer never moves.
-					actions := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(.5))
+					actions := ui.Row(c).AlignItems(ui.Center).Gap(actionGap)
 					if !o.AlwaysShowActions && !row.Hovered() && !row.FocusWithin() {
 						actions.Opacity(0)
 					}

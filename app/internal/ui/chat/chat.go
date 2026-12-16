@@ -47,7 +47,8 @@ type conversationUI struct {
 	sent               map[string]sentMessage
 	thoughts           map[any]*thoughtState
 	tools              map[any]*toolView
-	toolGroups         map[string]bool
+	expandedTurns      map[turnKey]bool
+	rows               []timelineRow
 	sources            map[any]*sourceView
 	surfaces           map[string]*a2uiui.State
 	list               ui.ListState
@@ -164,7 +165,7 @@ func New(s *store.AppStore, phone bool) *Pane {
 	ctx, cancel := context.WithCancel(context.Background())
 	cat := newCatalog()
 	return &Pane{record: defaultRecorder(), phone: phone, store: s, ctx: ctx, cancel: cancel, catalog: cat, input: &draft{Composer: cat.editor("")},
-		drafts: make(map[conversation]*draft), ui: newConversationUI()}
+		drafts: make(map[conversation]*draft), ui: newConversationUI(), md: chatMarkdownOptions()}
 }
 
 func (p *Pane) Close() {
@@ -180,7 +181,7 @@ func (p *Pane) Update(change store.Change) {
 	}
 	snapshot := p.store.Snapshot()
 	// Approval releases the original call. Keep the decision in the store,
-	// but remove its receipt from this pane before grouping adjacent tools.
+	// but omit its receipt when projecting the timeline.
 	snapshot.Messages = slices.DeleteFunc(snapshot.Messages, func(m *store.ChatMessage) bool {
 		return m.ApprovalCard != nil && m.ApprovalCard.Status == "approved"
 	})
@@ -201,6 +202,7 @@ func (p *Pane) Update(change store.Change) {
 	}
 	p.syncCards(snapshot)
 	p.syncApprovals(snapshot)
+	p.ui.rows = p.timelineRows(snapshot)
 	p.pruneConversationUI(snapshot)
 	p.media.sync(p, snapshot)
 }
@@ -212,31 +214,20 @@ func (p *Pane) pruneConversationUI(snapshot store.Snapshot) {
 		clear(p.ui.sources)
 		clear(p.ui.thoughts)
 		clear(p.ui.tools)
-		clear(p.ui.toolGroups)
+		clear(p.ui.expandedTurns)
 		clear(p.ui.failovers)
 		return
 	}
 	if len(p.ui.sources) == 0 && len(p.ui.thoughts) == 0 && len(p.ui.tools) == 0 &&
-		len(p.ui.toolGroups) == 0 && len(p.ui.failovers) == 0 {
+		len(p.ui.expandedTurns) == 0 && len(p.ui.failovers) == 0 {
 		return
 	}
 	liveKeys := make(map[any]struct{}, len(snapshot.Messages))
-	liveGroups := make(map[string]struct{})
-	visible := p.timelineRows(snapshot.Messages)
-	for i, batch := range visible {
-		if len(batch) > 1 {
-			if id := batch[0].ID; id != "" {
-				liveGroups[id] = struct{}{}
-			}
-			for _, m := range batch {
-				if m.ID != "" {
-					liveKeys[m.ID] = struct{}{}
-				}
-			}
-			continue
-		}
-		if id := batch[0].ID; id != "" {
-			liveKeys[id] = struct{}{}
+	// Hidden rows are still in the conversation. Retain their own tool and
+	// reasoning disclosures while the enclosing turn is closed.
+	for i, m := range snapshot.Messages {
+		if m.ID != "" {
+			liveKeys[m.ID] = struct{}{}
 		} else {
 			liveKeys[i] = struct{}{}
 		}
@@ -261,9 +252,14 @@ func (p *Pane) pruneConversationUI(snapshot store.Snapshot) {
 			delete(p.ui.failovers, k)
 		}
 	}
-	for k := range p.ui.toolGroups {
-		if _, ok := liveGroups[k]; !ok {
-			delete(p.ui.toolGroups, k)
+	for _, row := range p.ui.rows {
+		if row.header != nil && row.header.expandable {
+			liveKeys[row.header.key] = struct{}{}
+		}
+	}
+	for k := range p.ui.expandedTurns {
+		if _, ok := liveKeys[k]; !ok {
+			delete(p.ui.expandedTurns, k)
 		}
 	}
 }
@@ -439,7 +435,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	for _, s := range p.catalog {
 		s.localize(connected, l)
 	}
-	if len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0 || snapshot.WaitingForReply || snapshot.Usage.Compacting {
+	if len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0 || snapshot.Typing || snapshot.Usage.Compacting {
 		p.timeline(c, snapshot, l, narrow)
 	} else {
 		chatColumn(c, narrow).Grow(1).MinHeight(0).Center().Gap(t.Space(3)).Clip().Children(func() {
@@ -461,7 +457,9 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			}
 		})
 	}
-	chatColumn(c, narrow).OnUnmount(p.CancelVoice).MarginTop(t.Space(2)).Gap(t.Space(2)).Children(func() {
+	// Showing the scroll-to-bottom button must not remount the editor and
+	// take keyboard focus from a disclosure in the timeline.
+	chatColumn(c.Key("composer"), narrow).OnUnmount(p.CancelVoice).MarginTop(t.Space(2)).Gap(t.Space(2)).Children(func() {
 		switch {
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
@@ -559,31 +557,32 @@ type earlierRow struct{ before int }
 
 func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, narrow bool) {
 	t := c.Theme()
-	visible := p.timelineRows(s.Messages)
+	// Reuse the projection across clock ticks, scrolling and animations.
+	// Pending approvals can expire without a store event.
+	if p.ui.rows == nil || len(p.approvals) > 0 {
+		p.ui.rows = p.timelineRows(s)
+	}
+	visible := p.ui.rows
 	rows := len(visible)
 	if rows == 0 && s.HistoryBefore > 0 {
 		rows = 1
 	}
-	compactingIdx, waitingIdx := -1, -1
+	compactingIdx := -1
 	if s.Usage.Compacting {
 		compactingIdx = rows
-		rows++
-	}
-	if s.WaitingForReply {
-		waitingIdx = rows
 		rows++
 	}
 	p.ui.list.Key = func(i int) any {
 		if i == compactingIdx {
 			return compactingRow{}
 		}
-		if i == waitingIdx {
-			return waitingRow{}
-		}
 		if len(visible) == 0 {
 			return earlierRow{before: s.HistoryBefore}
 		}
-		if id := visible[i][0].ID; id != "" {
+		if header := visible[i].header; header != nil {
+			return header.key
+		}
+		if id := visible[i].message.ID; id != "" {
 			return id
 		}
 		return i
@@ -592,7 +591,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		// The top row keeps its message key while the previous page loads.
 		// A separate button row would disappear with the scroll anchor.
 		if i == 0 && s.HistoryBefore > 0 {
-			ui.Row(c.Key("earlier")).FillWidth().Justify(ui.Center).MarginBottom(t.Space(3)).Children(func() {
+			ui.Row(c.Key("earlier")).FillWidth().Justify(ui.Center).MarginBottom(t.Space(2)).Children(func() {
 				if s.HistoryBusy {
 					ui.Text(c, l.ChatLoadingHistory()).Role(ui.RoleStatus).TextColor(t.TextMuted)
 					return
@@ -609,23 +608,21 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 			message.CompactionDivider(c, l.ChatCompacting())
 			return
 		}
-		if i == waitingIdx {
-			ui.Row(c).Role(ui.RoleStatus).AlignItems(ui.Center).Gap(t.Space(1.5)).Padding(t.Space(1.5), 0).Children(func() {
-				thinkingLabel(c, l.ChatThinking())
-			})
-			return
-		}
-		batch := visible[i]
-		if len(batch) > 1 {
-			p.toolGroup(c, batch, l)
+		item := visible[i]
+		if item.header != nil {
+			p.renderTurnHeader(c, item.header, s.WorkingSince, l)
 			return
 		}
 		last := i == len(visible)-1
-		p.messageRow(c, *batch[0], p.ui.list.Key(i), s.Typing && last, p.phone || narrow || last, l)
+		p.messageRow(c, *item.message, p.ui.list.Key(i), s.Typing && item.active, p.phone || narrow || last, l)
 	}
 	list := ui.List(c, &p.ui.list, rows, func(i int) {
-		chatColumn(c, narrow).Children(func() { row(i) })
-	}).Grow(1).MinHeight(0).FillWidth().Gap(t.Space(4)).PaddingY(t.Space(2))
+		col := chatColumn(c, narrow)
+		if i+1 < rows {
+			col.PaddingBottom(timelineGap(t, visible, i))
+		}
+		col.Children(func() { row(i) })
+	}).Grow(1).MinHeight(0).FillWidth().PaddingY(t.Space(2))
 	first, last := p.ui.list.Visible()
 	p.media.showImages(p, visible, first, last)
 	if !p.ui.list.AtEnd() {
@@ -640,10 +637,50 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 	}
 }
 
+// The column owns its trailing space so a disclosure can add virtual rows
+// below it without changing the top edge of the row being read.
+func timelineGap(t *ui.Theme, rows []timelineRow, i int) float32 {
+	if i >= len(rows) { // history control before a live status
+		return t.Space(2)
+	}
+	if rows[i].header != nil {
+		return t.Space(1.5)
+	}
+	next := ""
+	if i+1 < len(rows) && rows[i+1].message != nil {
+		next = rows[i+1].message.Kind
+	}
+	m := rows[i].message
+	switch m.Kind {
+	case "thought", "tool":
+		if next == "thought" || next == "tool" {
+			return 0
+		}
+	case "user":
+		if next == "user" {
+			return t.Space(1)
+		}
+		return t.Space(4)
+	case "assistant", "normal":
+		if m.Done && (m.Text != "" || hasUsageMeta(m.UsageMeta)) {
+			return t.Space(4)
+		}
+	}
+	return t.Space(2)
+}
+
+// MyGo expresses Markdown spacing in ems, relative to the text it renders.
+func chatMarkdownOptions() markdown.Options {
+	style := &markdown.Theme{BlockSpacing: .65, ItemSpacing: .25, ListIndent: 1.25}
+	for i := range style.Headings {
+		style.Headings[i].Top, style.Headings[i].Bottom = 1.25, .5
+	}
+	return markdown.Options{Theme: style}
+}
+
 func messageMarkdown(c *ui.Context, text string, done bool, options *markdown.Options) ui.Element {
 	if done {
 		return markdown.View(c, text, options)
-	} else {
-		return markdown.Stream(c, text, options)
 	}
+	return markdown.Stream(c, text, options)
 }

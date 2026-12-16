@@ -1,0 +1,202 @@
+package chat
+
+import (
+	"time"
+
+	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+)
+
+// A heading keeps its own key as a running turn becomes a reply.
+type turnKey string
+
+type timelineRow struct {
+	message *store.ChatMessage
+	header  *turnHeader
+	active  bool
+}
+
+type turnHeader struct {
+	key        turnKey
+	start      time.Time
+	elapsedMS  int64
+	status     protocol.TurnStatus
+	continued  bool
+	expandable bool
+	expanded   bool
+}
+
+type turnGroup struct {
+	id      string
+	entries []*store.ChatMessage
+}
+
+// A late result joins its initiating turn without moving a queued prompt.
+// Unscoped messages stay in their original contiguous run.
+func groupTurns(messages []*store.ChatMessage) []turnGroup {
+	var groups []turnGroup
+	positions := make(map[string]int)
+	for _, m := range messages {
+		id := m.TurnID
+		i, ok := positions[id]
+		if !ok || id == "" && i != len(groups)-1 {
+			i = len(groups)
+			positions[id] = i
+			groups = append(groups, turnGroup{id: id})
+		}
+		groups[i].entries = append(groups[i].entries, m)
+	}
+	return groups
+}
+
+func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
+	groups := groupTurns(s.Messages)
+	rows := make([]timelineRow, 0, len(s.Messages)+len(groups))
+	pendingClock := s.Typing && !s.Usage.Compacting
+	latestID := s.CurrentTurnID
+	if latestID == "" {
+		// A withdrawn or queued draft below the stopped work has never
+		// started an execution. Reopening must not collapse that work.
+		for i := len(groups) - 1; i >= 0; i-- {
+			if s.Turns[groups[i].id].Status != "" {
+				latestID = groups[i].id
+				break
+			}
+		}
+	}
+	for _, group := range groups {
+		turn := s.Turns[group.id]
+		latest := group.id == latestID
+		rows = p.appendTurn(rows, group, turn, latest, latest && pendingClock)
+		if latest {
+			pendingClock = false
+		}
+	}
+	// A socket can replay a start before its prompt arrives in the HTTP page.
+	if pendingClock {
+		rows = append(rows, timelineRow{header: &turnHeader{key: turnKey(s.CurrentTurnID), status: protocol.TurnRunning}})
+	}
+	return rows
+}
+
+func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn, latest, clock bool) []timelineRow {
+	turn := group.entries
+	start, finish := state.StartedAt, state.CompletedAt
+	if start.IsZero() {
+		start = turn[0].CreatedAt
+	}
+	if finish.IsZero() {
+		finish = turn[len(turn)-1].CreatedAt
+	}
+	// A continuation can start with several prompts. Keep their input
+	// order and one turn-owned heading before any steps, live or replayed.
+	hasPrompt := turn[0].Kind == "user"
+	for len(turn) > 0 && turn[0].Kind == "user" {
+		rows = append(rows, timelineRow{message: turn[0]})
+		turn = turn[1:]
+	}
+	key := turnKey(group.id)
+	if key == "" {
+		key = turnKey(group.entries[0].ID)
+	}
+	header := turnHeader{key: key, start: start, elapsedMS: state.ElapsedMS, status: state.Status}
+	if clock {
+		rows = append(rows, timelineRow{header: &header})
+	}
+	if len(turn) == 0 {
+		// typing.stop can precede a non-streamed reply. Keep its measured
+		// duration in place, but leave an empty interrupted turn alone.
+		if state.Status == protocol.TurnFailed || state.Status == protocol.TurnCompleted && state.ElapsedMS > 0 {
+			rows = append(rows, timelineRow{header: &header})
+		}
+		return rows
+	}
+	last := turn[len(turn)-1]
+	answered, running := false, state.Status == protocol.TurnRunning
+	for _, m := range turn {
+		switch m.Kind {
+		case "assistant", "normal", "voice", "artifact":
+			answered = m.Done && m.Tag != "tool_feedback"
+		case "a2ui":
+			// A native card can be the only visible delivery. It may also
+			// arrive mid-turn, so wait for the execution's own receipt.
+			answered = answered || m.Done && state.Status == protocol.TurnCompleted
+		case "thought":
+			answered = false
+		case "tool":
+			answered = false
+			// A tool can emit progress outside a model turn.
+			running = running || m.ToolCard != nil && m.ToolCard.State == "run"
+		}
+	}
+	measured := state.ElapsedMS > 0
+	if !measured {
+		state.ElapsedMS = elapsedBetween(start, finish)
+	}
+	collapse := (state.Status != "" || answered) && !running && !(state.Status == protocol.TurnStopped && latest)
+	// Elapsed time belongs to the turn, independent of whether it contains
+	// any steps to expand. Do not estimate it across an incomplete page.
+	showSummary := !running && (state.Status == protocol.TurnFailed ||
+		answered && state.ElapsedMS > 0 && (measured || hasPrompt))
+	hasHeader := clock
+	for i := 0; i < len(turn); {
+		h := turnHeader{key: header.key, start: start, elapsedMS: state.ElapsedMS, status: state.Status}
+		if turn[i].Kind == "user" {
+			rows = append(rows, timelineRow{message: turn[i]})
+			h.key = turnKey(turn[i].ID)
+			if hasHeader {
+				h.start, h.continued = turn[i].CreatedAt, true
+			}
+			i++
+		}
+		first := i
+		for i < len(turn) && turn[i].Kind != "user" {
+			if collapse && foldableWork(turn[i]) {
+				h.expandable = true
+			}
+			i++
+		}
+		if h.expandable || !hasHeader && showSummary && first < i {
+			if h.continued {
+				end := finish
+				if i < len(turn) {
+					end = turn[i-1].CreatedAt
+				}
+				h.elapsedMS = elapsedBetween(h.start, end)
+				if h.start.Before(start) || state.ElapsedMS > 0 && h.elapsedMS > state.ElapsedMS {
+					h.elapsedMS = 0
+				}
+			}
+			h.expanded = h.expandable && p.ui.expandedTurns[h.key]
+			rows = append(rows, timelineRow{header: &h})
+			hasHeader = true
+		}
+		for _, m := range turn[first:i] {
+			if p.pendingApproval(m.ApprovalCard) || h.expandable && !h.expanded && foldableWork(m) {
+				continue
+			}
+			rows = append(rows, timelineRow{message: m, active: m == last && state.Status == protocol.TurnRunning})
+		}
+	}
+	return rows
+}
+
+func elapsedBetween(start, end time.Time) int64 {
+	if start.IsZero() || !end.After(start) {
+		return 0
+	}
+	return max(1, end.Sub(start).Milliseconds())
+}
+
+// A tool row with no result is unknown, even after a successful turn.
+func foldableWork(m *store.ChatMessage) bool {
+	switch m.Kind {
+	case "thought":
+		return true
+	case "tool":
+		return m.ToolCard != nil && m.ToolCard.State == "done" && !m.Stopped && (m.Tag == "tool_result" || m.Tag == "tool_feedback")
+	case "assistant", "normal":
+		return m.Tag == "tool_feedback" && len(m.Media) == 0 && !m.Stopped
+	}
+	return false
+}

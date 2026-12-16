@@ -47,6 +47,7 @@ type harness struct {
 	endpoint string
 	updates  chan func()
 	sent     chan protocol.PicoFrame
+	reject   chan string
 }
 
 func newHarness(t *testing.T, w, h int, local bool) *harness {
@@ -58,7 +59,7 @@ func newHarness(t *testing.T, w, h int, local bool) *harness {
 
 func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 	t.Helper()
-	f := &harness{updates: make(chan func(), 100), sent: make(chan protocol.PicoFrame, 8)}
+	f := &harness{updates: make(chan func(), 100), sent: make(chan protocol.PicoFrame, 8), reject: make(chan string, 1)}
 	mux := http.NewServeMux()
 	f.mux = mux
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +162,12 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 			case f.sent <- frame:
 			case <-r.Context().Done():
 				return
+			}
+			select {
+			case code := <-f.reject:
+				_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeError, Payload: map[string]any{"request_id": frame.ID, "code": code}})
+				continue
+			default:
 			}
 			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{"client_msg_id": frame.ID}})
 			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.create", ID: "m" + frame.ID, Payload: map[string]any{"content": "**已收"}})
@@ -481,17 +488,80 @@ func (f *harness) receive(kind, id string, payload map[string]any) {
 	f.Advance(time.Second)
 }
 
+func TestRejectedResendKeepsInputAndDistinguishesUnknownDelivery(t *testing.T) {
+	for _, size := range []struct {
+		name          string
+		width, height int
+	}{{"desktop", 760, 530}, {"phone", 375, 812}} {
+		t.Run(size.name, func(t *testing.T) {
+			f := testGateway(t)
+			phone := size.name == "phone"
+			f.startOn(t, size.width, size.height, true, phone, nil)
+			if phone {
+				f.UsePointer(ui.PointerTouch, 1)
+				f.SetInsets(44, 0, 330, 0)
+			}
+			f.ready(t)
+			s := f.pane.store
+			gw, current := s.ActiveSession()
+			file := protocol.Attachment{Filename: "draft.txt", URL: "data:text/plain;base64,MQ=="}
+			f.reject <- "delivery_failed"
+			id, err := s.SendMessage("请保留附件", file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.wait(t, func() bool { return f.HasText("重新发送") })
+			f.reject <- "delivery_failed"
+			f.click(t, "重新发送")
+			f.wait(t, func() bool {
+				rows := s.Snapshot().Messages
+				return len(rows) == 1 && rows[0].ID != id && rows[0].Cancelled()
+			})
+			if err := s.NewChat(gw); err != nil {
+				t.Fatal(err)
+			}
+			f.wait(t, func() bool { return s.Snapshot().ChatConnected && len(s.Snapshot().Messages) == 0 })
+			if err := s.OpenSession(gw, current); err != nil {
+				t.Fatal(err)
+			}
+			f.wait(t, func() bool { return s.Snapshot().ChatConnected && f.HasText("重新发送") })
+			rows := s.Snapshot().Messages
+			if len(rows) != 1 || rows[0].Text != "请保留附件" || len(rows[0].Media) != 1 || rows[0].Media[0].URL != file.URL {
+				t.Fatalf("lost rejected draft: %+v", rows)
+			}
+			f.reject <- "receipt_unavailable"
+			f.click(t, "重新发送")
+			f.wait(t, func() bool { return f.HasText("发送结果待确认") })
+			if f.HasText("重新发送") {
+				t.Fatal("offered a fresh request for a delivery that may have already executed")
+			}
+		})
+	}
+}
+
+func (f *harness) beginTurn(id string) {
+	f.receive("typing.start", "", map[string]any{"turn_id": id})
+}
+
+func (f *harness) completeTurn(id string) {
+	f.receive("typing.stop", "", map[string]any{"turn_id": id, "turn_status": "completed"})
+}
+
+func testToolCall(id, name, args string) map[string]any {
+	return map[string]any{"id": id, "function": map[string]any{"name": name, "arguments": args}}
+}
+
 func TestThinkingInChat(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	f.receive("message.create", "user", map[string]any{"role": "user", "content": "比较两个方案"})
-	f.receive("typing.start", "", nil)
-	if !f.HasText("思考中…") || f.HasText("思考过程") {
+	f.beginTurn("user")
+	if !f.HasText("已工作 ") || f.HasText("思考过程") {
 		t.Fatalf("missing waiting indicator: %q", f.Texts())
 	}
 	f.snapshot(t, "chat-thinking-wait")
 	f.receive("message.create", "step", map[string]any{"kind": "thought", "content": "先比较**成本**。"})
-	f.receive("message.update", "step", map[string]any{"thought": true, "content": "先比较**成本**。\n\n再比较交付时间。"})
+	f.receive("message.update", "step", map[string]any{"kind": "thought", "content": "先比较**成本**。\n\n再比较交付时间。"})
 	if d, ok := f.AccessByRole(ui.RoleDisclosure, "思考中…"); !ok || !d.Expanded ||
 		!f.HasText("再比较交付时间。") || strings.Count(strings.Join(f.Texts(), ""), "思考中…") != 1 {
 		t.Fatalf("expected one expanded, streaming thought: %q", f.Texts())
@@ -501,7 +571,8 @@ func TestThinkingInChat(t *testing.T) {
 	if !f.HasText("推荐方案一。") || f.HasText("思考中…") || f.HasText("再比较交付时间。") {
 		t.Fatalf("thought should fold when the reply starts: %q", f.Texts())
 	}
-	f.receive("typing.stop", "", nil)
+	f.completeTurn("user")
+	f.openWork(t)
 	f.click(t, "思考过程")
 	f.Advance(time.Second)
 	if !f.HasText("再比较交付时间。") || !f.HasText("推荐方案一。") {
@@ -513,23 +584,24 @@ func TestThinkingInChat(t *testing.T) {
 	if f.HasText("再比较交付时间。") {
 		t.Fatal("Space did not collapse the thought")
 	}
-	f.receive("typing.start", "", nil)
+	f.beginTurn("second")
 	f.receive("message.create", "plain", map[string]any{"content": "直接回复", "final": true})
 	if f.HasText("思考中…") || !f.HasText("直接回复") {
 		t.Fatalf("pending indicator outlived the first answer: %q", f.Texts())
 	}
-	f.receive("typing.stop", "", nil)
+	f.completeTurn("second")
 }
 
 func TestLongThoughtOpensAtStart(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	f.receive("message.create", "user", map[string]any{"role": "user", "content": "比较方案"})
-	f.receive("typing.start", "", nil)
+	f.beginTurn("user")
 	text := "第一段\n\n" + strings.Repeat("这是一段很长的记录。\n\n", 75) + "最后一段"
-	f.receive("thought", "long", map[string]any{"content": text})
+	f.receive("message.create", "long", map[string]any{"kind": "thought", "content": text})
 	f.receive("message.create", "reply", map[string]any{"content": "结论", "final": true})
-	f.receive("typing.stop", "", nil)
+	f.completeTurn("user")
+	f.openWork(t)
 	before, _ := f.Find("思考过程")
 	f.click(t, "思考过程")
 	f.Advance(time.Second)
@@ -551,29 +623,28 @@ func TestThoughtDisclosureKeepsUserChoice(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
 	f.SetLocale("en")
-	f.receive("typing.start", "", nil)
-	f.receive("thought", "one", map[string]any{"content": "Compare costs."})
+	f.beginTurn("compare")
+	f.receive("message.create", "one", map[string]any{"kind": "thought", "content": "Compare costs."})
 	f.click(t, "Thinking…")
 	f.receive("message.update", "one", map[string]any{"content": "Compare costs and timing."})
 	if f.HasText("Compare costs") {
 		t.Fatal("a streaming update reopened the folded thought")
 	}
 	f.click(t, "Thinking…")
-	f.receive("tool_calls", "tool", map[string]any{"tool_name": "compare"})
+	f.receive("message.create", "tool", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("one", "compare", "")}})
 	if !f.HasText("Compare costs and timing.") || f.HasText("Thinking…") {
 		t.Fatalf("tool activity lost the user's choice: %q", f.Texts())
 	}
-	f.receive("thought", "two", map[string]any{"content": "Check dates."})
-	f.receive("message.update", "two", map[string]any{"stopped": true})
+	f.receive("message.create", "two", map[string]any{"kind": "thought", "content": "Check dates."})
+	f.receive("typing.stop", "", map[string]any{"turn_id": "compare", "turn_status": "stopped"})
 	if !f.HasText("Thinking stopped") || f.HasText("Check dates.") || !f.HasText("Compare costs and timing.") {
 		t.Fatalf("interrupted thought changed another disclosure: %q", f.Texts())
 	}
-	f.receive("typing.stop", "", nil)
 	if err := f.pane.store.NewChat("local"); err != nil {
 		t.Fatal(err)
 	}
 	f.ready(t)
-	f.receive("thought", "one", map[string]any{"content": "Another chat.", "done": true})
+	f.receive("message.create", "one", map[string]any{"kind": "thought", "content": "Another chat.", "final": true})
 	if !f.HasText("Reasoning") || f.HasText("Another chat.") {
 		t.Fatalf("expanded state leaked between chats: %q", f.Texts())
 	}
@@ -596,6 +667,7 @@ func TestMobileThoughtHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wait(t, func() bool { return f.HasText("已完成") })
+	f.openWork(t)
 	d, ok := f.AccessByRole(ui.RoleDisclosure, "思考过程")
 	if !ok || d.Expanded || f.HasText("先核对历史记录。") || f.HasText("思考中…") {
 		t.Fatalf("expected a collapsed historical thought: %q", f.Texts())
@@ -1229,14 +1301,14 @@ func TestCardSubmitStaysBusyUntilTurnCompletes(t *testing.T) {
 			{"id": "root", "component": "Button", "text": "Confirm", "action": obj{"event": obj{"name": "submit_layout"}}},
 		}}},
 	}})
-	f.receive("typing.start", "typing", obj{})
+	f.beginTurn("previous-turn")
 	f.click(t, "Confirm")
 	f.Frame()
 	button, ok := f.AccessByRole(ui.RoleButton, "Confirm")
 	if !ok || !button.Disabled || !button.Busy {
 		t.Fatalf("submission not disabled: %+v", button)
 	}
-	f.receive("typing.stop", "previous-turn", obj{})
+	f.completeTurn("previous-turn")
 	if button, ok = f.AccessByRole(ui.RoleButton, "Confirm"); !ok || !button.Busy {
 		t.Fatal("earlier typing.stop released a queued action")
 	}
@@ -1318,7 +1390,7 @@ func TestCommandApproval(t *testing.T) {
 				f.UsePointer(ui.PointerTouch, 1)
 				f.SetInsets(44, 0, 330, 0)
 			}
-			f.receive("tool_calls", "tool", map[string]any{"tool_call_id": "exec1", "tool_name": "exec"})
+			f.receive("message.create", "tool", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("exec1", "exec", "")}})
 			command := "echo " + strings.Repeat("sample ", 100)
 			f.receive("message.create", "request", map[string]any{
 				"kind": "approval", "content": "Approval required for an unknown exec command.",
@@ -1395,10 +1467,10 @@ func TestCommandApproval(t *testing.T) {
 				return false
 			})
 			if tc.allow {
-				if rows := f.pane.timelineRows(f.pane.snapshot.Messages); len(rows) != 1 || rows[0][0].Kind != "tool" || f.HasText("已允许执行命令") || f.HasText("复制命令") {
+				if rows := f.pane.ui.rows; len(rows) != 1 || rows[0].message == nil || rows[0].message.Kind != "tool" || f.HasText("已允许执行命令") || f.HasText("复制命令") {
 					t.Fatalf("approval left a duplicate row: %q", f.Texts())
 				}
-				f.receive("tool_result", "result", map[string]any{"tool_call_id": "exec1", "content": "command output", "state": "done"})
+				f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tool", "tool_call_id": "exec1", "content": "command output", "state": "done"})
 				f.click(t, "exec")
 				f.Advance(time.Second)
 				if !f.HasText("command output") || f.HasText("查看审批请求") {

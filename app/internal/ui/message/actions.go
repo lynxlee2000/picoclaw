@@ -12,6 +12,7 @@ import (
 type ActionOptions struct {
 	Disabled bool
 	Active   bool
+	Inline   bool // Compact rows in the transcript, separate from dialog controls.
 }
 
 func ActionSize(c *ui.Context) float32 {
@@ -22,13 +23,28 @@ func ActionSize(c *ui.Context) float32 {
 	return t.Rem(2)
 }
 
+func InlineActionHeight(c *ui.Context) float32 {
+	t := c.Theme()
+	if w, _ := c.Size(); w < t.Rem(32) {
+		return t.Space(7)
+	}
+	return t.Space(6)
+}
+
 // ActionButton renders an icon-only, keyboard-accessible message action and
 // returns the button element so callers can anchor popovers to it.
 func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element {
 	t := c.Theme()
-	size := ActionSize(c)
+	var width, height float32
+	if o.Inline {
+		height = InlineActionHeight(c)
+		width = height + t.Space(1)
+	} else {
+		width = ActionSize(c)
+		height = width
+	}
 	b := ui.ButtonBase(c).Label(label).Tooltip(label).KeepFocus().Disabled(o.Disabled).
-		Size(size, size).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
+		Size(width, height).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
 	color := t.TextMuted
 	if b.Hovered() || b.Pressed() || o.Active {
 		b.Background(t.SurfaceHover)
@@ -46,13 +62,17 @@ func Action(c *ui.Context, name, label string, disabled bool) bool {
 	return ActionButton(c, name, label, ActionOptions{Disabled: disabled}).Clicked()
 }
 
+func InlineAction(c *ui.Context, name, label string, disabled bool) bool {
+	return ActionButton(c, name, label, ActionOptions{Disabled: disabled, Inline: true}).Clicked()
+}
+
 type copyState struct {
 	until  time.Time
 	failed bool
 }
 
 func Copy(c *ui.Context, text, label string) {
-	copyWith(c, text, label, Action)
+	copyWith(c, text, label, InlineAction)
 }
 
 // SelectionActions renders a vertical menu. Keep focus on the selected text

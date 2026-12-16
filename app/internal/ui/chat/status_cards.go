@@ -110,7 +110,7 @@ func (p *Pane) turnStatsButton(c *ui.Context, key any, meta *store.UsageMeta, l 
 	t := c.Theme()
 	open := p.ui.openStatsKey != nil && p.ui.openStatsKey == key
 	label := l.MessageTurnStats()
-	btn := message.ActionButton(c.Key("turn-stats"), "chart-bar", label, message.ActionOptions{Active: open})
+	btn := message.ActionButton(c.Key("turn-stats"), "chart-bar", label, message.ActionOptions{Active: open, Inline: true})
 	if btn.Clicked() {
 		if open {
 			p.ui.openStatsKey = nil

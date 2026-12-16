@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -20,9 +21,12 @@ func TestStopOutputKeepsDraft(t *testing.T) {
 	f.ready(t)
 	f.click(t, "消息")
 	f.Type("下一条")
-	f.receive("typing.start", "", nil)
+	f.beginTurn("active-turn")
 	canceled := make(chan string, 1)
 	f.mux.HandleFunc("POST "+protocol.StopChatRoute, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get(protocol.TurnIDQuery) != "active-turn" {
+			t.Error("missing active turn ID")
+		}
 		canceled <- r.URL.Query().Get(protocol.ChatIDQuery)
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -36,6 +40,9 @@ func TestStopOutputKeepsDraft(t *testing.T) {
 	}
 	called := make(chan struct{}, 1)
 	f.mux.HandleFunc("POST /v1/sessions/with-thought/stop", func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get(protocol.TurnIDQuery) != "history-turn" {
+			t.Error("session stop omitted the active turn ID")
+		}
 		called <- struct{}{}
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -43,11 +50,76 @@ func TestStopOutputKeepsDraft(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.wait(t, func() bool { return f.HasText("已完成") })
-	f.receive("typing.start", "", nil)
+	f.beginTurn("history-turn")
 	f.click(t, "停止输出")
 	f.wait(t, func() bool { return !f.pane.snapshot.Typing && !f.pane.input.stopping })
 	if len(called) != 1 {
 		t.Fatal("stop did not reach Gateway")
+	}
+}
+
+func TestStopFailureKeepsNewInputForRetry(t *testing.T) {
+	for _, mode := range []string{"desktop", "phone", "switched"} {
+		t.Run(mode, func(t *testing.T) {
+			f := testGateway(t)
+			if mode == "phone" {
+				f.startOn(t, 375, 812, true, true, nil)
+				f.UsePointer(ui.PointerTouch, 1)
+				f.SetInsets(44, 0, 280, 0)
+			} else {
+				f.start(t, 760, 530, true, nil)
+			}
+			f.ready(t)
+			entered, release := make(chan struct{}), make(chan struct{})
+			unblock := sync.OnceFunc(func() { close(release) })
+			defer unblock()
+			f.mux.HandleFunc("POST "+protocol.StopChatRoute, func(w http.ResponseWriter, r *http.Request) {
+				close(entered)
+				<-release
+				http.Error(w, "stop unavailable", http.StatusServiceUnavailable)
+			})
+			f.click(t, "消息")
+			f.Type("保留这条新指令")
+			f.beginTurn("previous")
+			f.click(t, "停止输出")
+			select {
+			case <-entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("missing stop")
+			}
+			if mode == "phone" {
+				f.click(t, "发送")
+			} else {
+				f.Key(0, ui.KeyEnter)
+			}
+			f.Frame()
+			gateway, session := f.pane.store.ActiveSession()
+			input := f.pane.input
+			if mode == "switched" {
+				if err := f.pane.store.NewChat(gateway); err != nil {
+					t.Fatal(err)
+				}
+				f.wait(t, func() bool {
+					return f.pane.snapshot.ChatConnected && f.pane.snapshot.ActiveSession.ChatID != session.ChatID
+				})
+			}
+			unblock()
+			if mode == "switched" {
+				f.wait(t, func() bool { return !input.stopping })
+				if err := f.pane.store.OpenSession(gateway, session); err != nil {
+					t.Fatal(err)
+				}
+				f.ready(t)
+			}
+			f.wait(t, func() bool { return f.HasText("已取消") && f.HasText("重新发送") })
+			if len(f.sent) != 0 {
+				t.Fatal("new input sent despite failed stop")
+			}
+			f.completeTurn("previous")
+			f.click(t, "重新发送")
+			f.checkFrame(t, "保留这条新指令")
+			f.wait(t, func() bool { return !f.HasText("已取消") })
+		})
 	}
 }
 
@@ -134,7 +206,9 @@ func TestDictationTouch(t *testing.T) {
 		t.Fatal("discarded recording uploaded")
 	}
 	tap("转成文字")
-	f.wait(t, func() bool { return f.pane.recording == nil && f.HasText("Gateway 语音识别暂时不可用，请稍后重试。") })
+	f.wait(t, func() bool {
+		return f.pane.recording == nil && f.HasText("Gateway 语音识别暂时不可用，请稍后重试。")
+	})
 	if slices.Contains(f.Texts(), "重试") || f.pane.input.Draft().String() != "已有" {
 		t.Fatalf("failed transcription should exit cleanly with toast only: texts=%q draft=%q", f.Texts(), f.pane.input.Draft())
 	}
@@ -175,7 +249,9 @@ func TestRecordingDeniedAndCancelledOnSwitch(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	enableDictation(f)
-	f.pane.record = func(context.Context, <-chan struct{}, func(), func(float32)) ([]byte, error) { return nil, voice.ErrPermission }
+	f.pane.record = func(context.Context, <-chan struct{}, func(), func(float32)) ([]byte, error) {
+		return nil, voice.ErrPermission
+	}
 	f.Frame()
 	f.click(t, "录制语音")
 	f.wait(t, func() bool { return f.HasText("请在系统设置中允许访问麦克风。") })

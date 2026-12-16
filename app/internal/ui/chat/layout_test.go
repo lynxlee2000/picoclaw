@@ -19,6 +19,74 @@ func (f *harness) bounds(t *testing.T, role ui.Role, name string) ui.Rect {
 	return item.Bounds
 }
 
+func TestTranscriptSpacing(t *testing.T) {
+	for _, width := range []int{760, 375} {
+		t.Run(fmt.Sprint(width), func(t *testing.T) {
+			f := newHarness(t, width, 812, true)
+			f.ready(t)
+			actionHeight := float32(24)
+			if width == 375 {
+				actionHeight = 28
+				f.pane.phone = true
+				f.UsePointer(ui.PointerTouch, 1)
+				f.SetInsets(44, 0, 34, 0)
+			}
+			text := func(label string) ui.Rect {
+				t.Helper()
+				r, ok := f.Find(label)
+				if !ok || r.H == 0 {
+					t.Fatalf("missing %q in %q", label, f.Texts())
+				}
+				return r
+			}
+			check := func(name string, got, want float32) {
+				t.Helper()
+				if delta := got - want; delta < -.5 || delta > .5 {
+					t.Errorf("%s = %.2f, want %.2f", name, got, want)
+				}
+			}
+			f.receive("message.create", "q", map[string]any{"role": "user", "content": "核对文档"})
+			f.beginTurn("q")
+			f.receive("message.create", "t", map[string]any{"kind": "thought", "content": "核对接口。"})
+			f.receive("message.create", "r", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("call", "read_file", "")}})
+			f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "r", "tool_call_id": "call", "content": "文件内容"})
+			const answer = "结论。\n\n说明。\n\n- 第一项\n- 第二项"
+			f.receive("message.create", "a", map[string]any{"content": answer})
+			streamGap := text("说明。").Y - text("结论。").Y
+			f.completeTurn("q")
+			heading := f.openWork(t)
+			fold := f.bounds(t, ui.RoleDisclosure, heading)
+			thought := f.bounds(t, ui.RoleDisclosure, "思考过程")
+			tool := f.bounds(t, ui.RoleDisclosure, "read_file · 已完成")
+			body, more := text("结论。"), text("说明。")
+			one, two := text("第一项"), text("第二项")
+			copyButton := f.bounds(t, ui.RoleButton, "复制消息")
+			if width == 375 {
+				check("touch header including vertical padding", fold.H, 36)
+				check("fold to work including divider", thought.Y-fold.Y-fold.H, 1+6)
+			} else {
+				check("fold to work including divider", thought.Y-fold.Y-fold.H, 8+1+6)
+			}
+			check("consecutive work", tool.Y-thought.Y-thought.H, 0)
+			check("last work to text", body.Y-tool.Y-tool.H, 8+2)
+			check("body inset", body.X-fold.X, 4)
+			check("paragraph gap", more.Y-body.Y-body.H, 10)
+			check("streamed paragraph position", more.Y-body.Y, streamGap)
+			check("list item gap", two.Y-one.Y-one.H, 4)
+			check("footer gap", copyButton.Y-two.Y-two.H, 6)
+			check("footer height", copyButton.H, actionHeight)
+			check("footer alignment", copyButton.X, body.X)
+
+			f.click(t, "思考过程")
+			f.Advance(time.Second)
+			check("reasoning with tool label", text("核对接口。").X, text("read_file").X)
+			f.click(t, "read_file")
+			f.Advance(time.Second)
+			check("tool output inside aligned panel", text("文件内容").X-text("read_file").X, 1+8)
+		})
+	}
+}
+
 func TestTimelineScrollbarAtRightEdge(t *testing.T) {
 	for _, size := range []struct {
 		w, h      int
@@ -249,15 +317,15 @@ func TestToolControlsFollowSummary(t *testing.T) {
 				f.SetInsets(44, 0, 34, 0)
 			}
 			f.SetDark(width == 1440)
-			f.receive("tool_calls", "batch", map[string]any{"tool_calls": []any{
-				map[string]any{"id": "one", "name": "exec", "arguments": map[string]any{"command": "go version"}},
-				map[string]any{"id": "two", "name": "web_search"},
-				map[string]any{"id": "three", "name": "read_file", "arguments": map[string]any{"path": "internal/very-long-directory-name/another-folder/chat/README.md"}},
+			f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{
+				testToolCall("one", "exec", `{"command":"go version"}`),
+				testToolCall("two", "web_search", ""),
+				testToolCall("three", "read_file", `{"path":"internal/very-long-directory-name/another-folder/chat/README.md"}`),
 			}})
-			f.receive("tool_result", "second", map[string]any{"tool_call_id": "two", "content": "finished"})
+			f.receive("message.create", "second", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "two", "content": "finished"})
 			f.Advance(1050 * time.Millisecond)
 			f.snapshot(t, fmt.Sprintf("tool-running-path-%d", width))
-			f.receive("tool_result", "third", map[string]any{"tool_call_id": "three", "content": "permission denied", "state": "failed"})
+			f.receive("message.create", "third", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "three", "content": "permission denied", "state": "failed"})
 			f.snapshot(t, fmt.Sprintf("tool-inline-%d", width))
 			running := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
 			done := f.bounds(t, ui.RoleDisclosure, "web_search · 已完成")
@@ -292,7 +360,7 @@ func TestToolControlsFollowSummary(t *testing.T) {
 func TestToolSweepMovesWithoutChangingLayout(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
-	f.receive("tool_calls", "batch", map[string]any{"tool_calls": []any{map[string]any{"id": "one", "name": "exec", "arguments": map[string]any{"command": "go version"}}}})
+	f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("one", "exec", `{"command":"go version"}`)}})
 	f.Advance(400 * time.Millisecond)
 	bounds := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
 	before := f.Image()

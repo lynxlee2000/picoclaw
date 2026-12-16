@@ -3,14 +3,10 @@ package chat
 import (
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
-	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/locales"
 )
-
-// A distinct list key keeps the temporary indicator separate from wire IDs and history indices.
-type waitingRow struct{}
 
 type thoughtState struct {
 	open, active, manual bool
@@ -18,7 +14,7 @@ type thoughtState struct {
 
 func thinkingLabel(c *ui.Context, label string) {
 	t := c.Theme()
-	loading.Ring(c, loading.Options{Size: t.Rem(1), Color: t.TextMuted}).AccessHidden(true)
+	loading.Ring(c, loading.Options{Size: t.Space(4), Color: t.TextMuted}).Margin(t.Space(1)).AccessHidden(true)
 	ui.Text(c, label).FontSize(t.Rem(.92)).TextColor(t.TextMuted)
 }
 
@@ -39,13 +35,12 @@ func (p *Pane) thought(c *ui.Context, key any, m store.ChatMessage, active bool,
 
 	t := c.Theme()
 	ui.Column(c).FillWidth().Children(func() {
-		fold := ui.CollapsibleBase(c, &state.open)
-		fold.Trigger.AlignSelf(ui.Start).AlignItems(ui.Center).Gap(t.Space(1.5)).
-			Padding(t.Space(1.5), 0).PaddingEnd(t.Space(2)).Children(func() {
+		fold := p.workEntry(c, &state.open)
+		fold.Trigger.Children(func() {
 			if active {
 				thinkingLabel(c, l.ChatThinking())
 			} else {
-				icons.Draw(c, "brain", t.Rem(1.12), t.TextMuted)
+				workIcon(c, "brain", t.TextMuted)
 				label := l.ChatThought()
 				if m.Stopped {
 					label = l.ChatThoughtStopped()
@@ -64,8 +59,11 @@ func (p *Pane) thought(c *ui.Context, key any, m store.ChatMessage, active bool,
 			p.ui.list.HoldPlace()
 		}
 		fold.Panel(func() {
-			options := markdown.Options{Theme: &markdown.Theme{FontSize: t.Rem(.92), Text: t.TextMuted}}
-			messageMarkdown(c, m.Text, !active, &options)
+			workDetails(c).PaddingTop(t.Space(.5)).PaddingBottom(t.Space(1.5)).Children(func() {
+				options := chatMarkdownOptions()
+				options.Theme.FontSize, options.Theme.Text, options.Theme.LineHeight = t.Rem(.92), t.TextMuted, 1.625
+				messageMarkdown(c, m.Text, !active, &options)
+			})
 		})
 	})
 }
