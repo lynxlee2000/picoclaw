@@ -87,6 +87,9 @@ func testServer(t *testing.T, token string) *httptest.Server {
 				continue
 			}
 
+			if msg.Type == TypeTypingStart || msg.Type == TypeTypingStop {
+				t.Error("Pico clients must not send server-only typing events")
+			}
 			if msg.Type == TypeMessageSend {
 				if msg.Payload[PayloadKeyStream] != false {
 					t.Errorf(
@@ -220,35 +223,6 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("timed out waiting for echoed message")
 	}
-}
-
-func TestClientChannel_StartTyping(t *testing.T) {
-	srv := testServer(t, "")
-	defer srv.Close()
-
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL:         wsURL(srv.URL),
-		SessionID:   "sess-type",
-		ReadTimeout: 10,
-	}, bus.NewMessageBus())
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err = ch.Start(ctx); err != nil {
-		t.Fatalf("Start: %v", err)
-	}
-	defer ch.Stop(ctx)
-
-	stop, err := ch.StartTyping(ctx, "pico_client:sess-type")
-	if err != nil {
-		t.Fatalf("StartTyping: %v", err)
-	}
-	stop() // should not panic
 }
 
 func TestSend_ClosedConnection(t *testing.T) {
@@ -533,7 +507,7 @@ func TestPicoClientChannel_HandleServerMessage_ForwardsTextWithInvalidMediaPaylo
 	}
 }
 
-func TestIsThoughtPayload(t *testing.T) {
+func TestIsPresentationPayload(t *testing.T) {
 	tests := []struct {
 		name    string
 		payload map[string]any
@@ -550,19 +524,9 @@ func TestIsThoughtPayload(t *testing.T) {
 			want:    true,
 		},
 		{
-			name:    "legacy thought bool remains supported for inbound compatibility",
-			payload: map[string]any{PayloadKeyThought: true},
-			want:    true,
-		},
-		{
-			name:    "legacy thought false",
-			payload: map[string]any{PayloadKeyThought: false},
-			want:    false,
-		},
-		{
 			name:    "tool calls kind",
 			payload: map[string]any{PayloadKeyKind: MessageKindToolCalls},
-			want:    false,
+			want:    true,
 		},
 		{
 			name:    "non-string kind ignored",
@@ -578,8 +542,8 @@ func TestIsThoughtPayload(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if got := isThoughtPayload(tt.payload); got != tt.want {
-				t.Fatalf("isThoughtPayload() = %v, want %v", got, tt.want)
+			if got := isPresentationPayload(tt.payload); got != tt.want {
+				t.Fatalf("isPresentationPayload() = %v, want %v", got, tt.want)
 			}
 		})
 	}
@@ -668,7 +632,7 @@ func TestPicoClientChannel_HandleServerMessage_IgnoresLegacyThoughtBool(t *testi
 		Type: TypeMessageCreate,
 		Payload: map[string]any{
 			PayloadKeyContent: "legacy internal reasoning",
-			PayloadKeyThought: true,
+			"thought":         true,
 		},
 	})
 

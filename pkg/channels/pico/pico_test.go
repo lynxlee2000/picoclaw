@@ -76,6 +76,28 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	}
 }
 
+func TestAnonymousSendsHaveDistinctTurnIdentities(t *testing.T) {
+	mb := bus.NewMessageBus()
+	defer mb.Close()
+	ch := newPicoChannel(&config.Channel{Enabled: true, Type: config.ChannelPico}, &config.PicoSettings{}, mb)
+	ch.ctx = t.Context()
+	pc := &picoConn{id: "conn", sessionID: "room"}
+	var previous string
+	for range 2 {
+		ch.handleMessageSend(pc, PicoMessage{Type: TypeMessageSend, Payload: map[string]any{PayloadKeyContent: "hello"}})
+		select {
+		case received := <-mb.InboundChan():
+			ctx := received.Context
+			if ctx.UserRecordID == "" || ctx.UserRecordID == previous || ctx.ReplyRecordID == "" {
+				t.Fatalf("missing or reused turn identity: %+v", ctx)
+			}
+			previous = ctx.UserRecordID
+		case <-time.After(time.Second):
+			t.Fatal("missing message")
+		}
+	}
+}
+
 func TestPicoWorkspaceUploadKeepsBodySeparate(t *testing.T) {
 	mb := bus.NewMessageBus()
 	defer mb.Close()
@@ -838,7 +860,7 @@ func TestBeginStream_CreatesAndUpdatesSameMessage(t *testing.T) {
 
 	rawStreamer := streamer.(*picoStreamer)
 	rawStreamer.mu.Lock()
-	rawStreamer.lastAt = time.Now().Add(-2 * time.Second)
+	rawStreamer.answer.sentAt = time.Now().Add(-2 * time.Second)
 	rawStreamer.mu.Unlock()
 	secondContent := "hello world with enough growth to pass the default streaming threshold"
 	if err := streamer.Update(context.Background(), secondContent); err != nil {
@@ -1009,7 +1031,7 @@ func TestBeginStream_ThrottlesIntermediateUpdatesAndFinalFlushes(t *testing.T) {
 
 	rawStreamer := streamer.(*picoStreamer)
 	rawStreamer.mu.Lock()
-	rawStreamer.lastAt = time.Now().Add(-61 * time.Second)
+	rawStreamer.answer.sentAt = time.Now().Add(-61 * time.Second)
 	rawStreamer.mu.Unlock()
 	if err := streamer.Update(context.Background(), "first plus small growth"); err != nil {
 		t.Fatalf("Update(enough time too little growth) error = %v", err)
@@ -1350,7 +1372,7 @@ func TestSetContextUsage_DoesNotEmitSessionActivity(t *testing.T) {
 	}
 }
 
-func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
+func TestBeginTurnEmitsActivityWithoutSessionClient(t *testing.T) {
 	ch := newTestPicoChannel(t)
 	observerConn, observerMessages, cleanup := newTestPicoWebSocket(t)
 	defer cleanup()
@@ -1360,13 +1382,7 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 		sessionID: allSessionsSessionID,
 	})
 
-	stop, err := ch.StartTyping(context.Background(), "pico:s-target")
-	if err != nil {
-		t.Fatalf("StartTyping() error = %v", err)
-	}
-	if stop == nil {
-		t.Fatal("StartTyping() returned a nil stop function")
-	}
+	stop := ch.BeginTurn("pico:s-target", "msg-active", time.Now())
 
 	started := mustReceivePicoMessage(t, observerMessages)
 	if started.Type != TypeSessionActivity {
@@ -1379,7 +1395,7 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 		t.Fatalf("started_at = %#v, want positive epoch milliseconds", started.Payload[PayloadKeyStartedAt])
 	}
 
-	stop()
+	stop(channels.TurnResult{Status: protocol.TurnCompleted})
 
 	stopped := mustReceivePicoMessage(t, observerMessages)
 	if got := stopped.Payload[PayloadKeyEvent]; got != TypeTypingStop {
@@ -1389,10 +1405,7 @@ func TestStartTyping_EmitsActivityWithoutSessionClient(t *testing.T) {
 
 func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 	ch := newTestPicoChannel(t)
-	stop, err := ch.StartTyping(context.Background(), "pico:s-target")
-	if err != nil {
-		t.Fatalf("StartTyping() error = %v", err)
-	}
+	stop := ch.BeginTurn("pico:s-target", "msg-active", time.Now())
 
 	sessionConn, sessionMessages, sessionCleanup := newTestPicoWebSocket(t)
 	defer sessionCleanup()
@@ -1428,7 +1441,7 @@ func TestTypingSnapshotReplaysActiveTurnToNewConnections(t *testing.T) {
 		t.Fatalf("activity event = %#v, want %q", got, TypeTypingStart)
 	}
 
-	stop()
+	stop(channels.TurnResult{Status: protocol.TurnCompleted})
 
 	ch.sendTypingSnapshot(sessionPC)
 	assertNoPicoMessage(t, sessionMessages)
@@ -2030,7 +2043,7 @@ func TestRejectedUploadOnlyRollsBackItsOwnAttempt(t *testing.T) {
 				map[string]any{"type": "image", "url": "data:image/png;base64,AQ==", "filename": name},
 			},
 		}}
-		code, _ := c.publishRequest(pc, msg, "room")
+		code, _ := c.publishRequest(pc, msg, "room", nil)
 		return code
 	}
 	if code := send("original.png"); code != "" {
@@ -2095,5 +2108,211 @@ func TestRecoveredReceiptPrecedesUploadAndActionValidation(t *testing.T) {
 	case <-b.InboundChan():
 		t.Fatal("retry reached the agent")
 	default:
+	}
+}
+
+func TestAckIdentifiesTheSameInputAcrossRetriesAndWithdrawals(t *testing.T) {
+	b := bus.NewMessageBus()
+	defer b.Close()
+	c := newPicoChannel(&config.Channel{Enabled: true, Type: config.ChannelPico}, &config.PicoSettings{}, b)
+	c.ctx = t.Context()
+	conn, frames, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	pc := &picoConn{id: "one", sessionID: "room", conn: conn}
+	c.addConnForTest(pc)
+	defer pc.close()
+	for _, id := range []string{"msg-normal", "external-uuid", "app:local:1"} {
+		msg := PicoMessage{Type: TypeMessageSend, ID: id, Payload: map[string]any{
+			PayloadKeyClientMsgID: id, PayloadKeyContent: "test",
+		}}
+		c.handleMessageSend(pc, msg)
+		accepted := <-b.InboundChan()
+		record := accepted.Context.UserRecordID
+		c.handleMessageSend(pc, msg)
+		for _, duplicate := range []bool{false, true} {
+			ack := mustReceivePicoMessage(t, frames)
+			if ack.Type != TypeMessageAck || ack.ID != id || ack.Payload["user_record_id"] != record ||
+				ack.Payload["deduplicated"] != duplicate {
+				t.Fatalf("could not correlate receipt for %s: %+v", id, ack)
+			}
+		}
+		c.InputsCancelled(accepted.ChatID, []string{record})
+		cancelled := mustReceivePicoMessage(t, frames)
+		if cancelled.Type != protocol.TypeMessageCancelled || fmt.Sprint(cancelled.Payload["cancelled_input_ids"]) != "["+record+"]" {
+			t.Fatalf("wrong cancelled input: %+v", cancelled)
+		}
+		if len(b.InboundChan()) != 0 {
+			t.Fatal("a transport retry reached the agent twice")
+		}
+	}
+}
+
+func TestReconnectReplaysOnlyWithdrawnInputsForThatSession(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	connect := func(id string) (*picoConn, <-chan PicoMessage) {
+		conn, frames, cleanup := newTestPicoWebSocket(t)
+		t.Cleanup(cleanup)
+		pc := &picoConn{id: id, sessionID: id, conn: conn}
+		ch.addConnForTest(pc)
+		t.Cleanup(pc.close)
+		return pc, frames
+	}
+	// The user sent two messages. The client disconnected after both ACKs
+	// but before the first input reached a worker.
+	original, acks := connect("room")
+	for _, id := range []string{"msg-old", "msg-next"} {
+		ch.handleMessageSend(original, PicoMessage{Type: TypeMessageSend, ID: id, Payload: map[string]any{
+			PayloadKeyClientMsgID: id, PayloadKeyContent: "private text",
+		}})
+		if frame := mustReceivePicoMessage(t, acks); frame.Type != TypeMessageAck || frame.ID != id {
+			t.Fatalf("missing acknowledgement: %+v", frame)
+		}
+	}
+	ch.removeConnection(original.id).close()
+	observer, events := connect(allSessionsSessionID)
+	ch.InputsCancelled("pico:room", []string{"msg-old"})
+	other, separate := connect("other")
+	for pc, frames := range map[*picoConn]<-chan PicoMessage{observer: events, other: separate} {
+		ch.sendTypingSnapshot(pc)
+		if err := pc.writeJSON(newMessage(TypePong, nil)); err != nil {
+			t.Fatal(err)
+		}
+		if m := mustReceivePicoMessage(t, frames); m.Type != TypePong {
+			t.Fatalf("leaked receipt to %q: %+v", pc.id, m)
+		}
+	}
+	rejoined, frames := connect("room")
+	ch.sendTypingSnapshot(rejoined)
+	m := mustReceivePicoMessage(t, frames)
+	if m.Type != protocol.TypeMessageCancelled || m.SessionID != "room" || len(m.Payload) != 1 ||
+		fmt.Sprint(m.Payload["cancelled_input_ids"]) != "[msg-old]" {
+		t.Fatalf("wrong cancellation replay: %+v", m)
+	}
+}
+
+func TestCancellationBeforeAcknowledgementSurvivesReceiptCompletion(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	entry, _ := ch.messageIDs.reserve("room", "custom:id", false)
+	in := SessionMessage("room", "custom:id")
+	ch.InputsCancelled("pico:room", []string{in.Context.UserRecordID})
+	entry.accepted = true
+	ch.finishReceipt("room", "custom:id", entry)
+	if ids := ch.messageIDs.cancelledInputs("room"); len(ids) != 1 || ids[0] != in.Context.UserRecordID {
+		t.Fatalf("lost canonical ID when ACK arrived: %v", ids)
+	}
+	entry.expires = time.Now().Add(-time.Second)
+	if ids := ch.messageIDs.cancelledInputs("room"); len(ids) != 0 {
+		t.Fatalf("replayed expired receipt: %v", ids)
+	}
+}
+
+func TestTurnLifecycleCorrelatesReplayStreamAndStop(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	ch.config.Streaming.Enabled = true
+	ch.SetRunning(true)
+	conn, messages, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	pc := &picoConn{id: "session", conn: conn, sessionID: "room"}
+	ch.addConnForTest(pc)
+	read := func(kind, id string) PicoMessage {
+		t.Helper()
+		m := mustReceivePicoMessage(t, messages)
+		if m.Type != kind || m.Payload["turn_id"] != id {
+			t.Fatalf("want %s for %s, got %+v", kind, id, m)
+		}
+		return m
+	}
+	// Distinct requests can start in the same millisecond.
+	at := time.UnixMilli(12345678)
+	stopA := ch.BeginTurn("pico:room", "a", at)
+	read(TypeTypingStart, "a")
+	stream, err := ch.BeginStream(t.Context(), "pico:room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopB := ch.BeginTurn("pico:room", "b", at)
+	read(TypeTypingStart, "b")
+	stopA(channels.TurnResult{})
+	ch.sendTypingSnapshot(pc)
+	if m := read(TypeTypingStart, "b"); m.Payload["started_at"] != float64(at.UnixMilli()) {
+		t.Fatal(m.Payload)
+	}
+	if err := stream.Finalize(t.Context(), "late reply A"); err != nil {
+		t.Fatal(err)
+	}
+	read(TypeMessageCreate, "a")
+	stopB(channels.TurnResult{Status: protocol.TurnStopped, ElapsedMS: 1730, CancelledInputIDs: []string{"queued"}})
+	terminal := read(TypeTypingStop, "b")
+	if terminal.Payload["turn_status"] != "stopped" || terminal.Payload["elapsed_ms"] != float64(1730) {
+		t.Fatalf("missing terminal metadata: %+v", terminal)
+	}
+	if _, ok := terminal.Payload["stopped"]; ok {
+		t.Fatal("duplicate stop flag")
+	}
+	if fmt.Sprint(terminal.Payload["cancelled_input_ids"]) != "[queued]" {
+		t.Fatalf("missing withdrawn queue: %+v", terminal)
+	}
+	ch.InputsCancelled("pico:room", []string{"unstarted"})
+	cancelled := mustReceivePicoMessage(t, messages)
+	if cancelled.Type != protocol.TypeMessageCancelled || fmt.Sprint(cancelled.Payload["cancelled_input_ids"]) != "[unstarted]" {
+		t.Fatalf("wrong pre-start cancellation: %+v", cancelled)
+	}
+	stopB(channels.TurnResult{})
+	ch.sendTypingSnapshot(pc)
+	assertNoPicoMessage(t, messages)
+}
+
+func TestActiveStreamSnapshotIsScopedAndReplaced(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	ch.config.Streaming.Enabled = true
+	ch.SetRunning(true)
+	end := ch.BeginTurn("pico:room", "request", time.Now())
+	stream, err := ch.BeginStream(t.Context(), "pico:room")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := stream.(*picoStreamer)
+	s.SetRecordID("reply")
+	// No sockets are attached. Only the newest copy of each part belongs
+	// in the snapshot, even when reasoning and answer chunks interleave.
+	for _, err := range []error{
+		s.UpdateReasoning(t.Context(), "thinking"),
+		s.Update(t.Context(), "first"),
+		s.FinalizeReasoning(t.Context(), "thought"),
+		s.Update(t.Context(), "first and second"),
+	} {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	conn, frames, cleanup := newTestPicoWebSocket(t)
+	defer cleanup()
+	pc := &picoConn{id: "room", sessionID: "room", conn: conn}
+	ch.addConnForTest(pc)
+	defer pc.close()
+	ch.sendTypingSnapshot(pc)
+	if f := mustReceivePicoMessage(t, frames); f.Type != TypeTypingStart || f.Payload["turn_id"] != "request" {
+		t.Fatal(f)
+	}
+	for _, want := range []struct{ id, text string }{{"reply:thought", "thought"}, {"reply", "first and second"}} {
+		f := mustReceivePicoMessage(t, frames)
+		if f.Type != TypeMessageCreate || f.SessionID != "room" || f.Payload["turn_id"] != "request" ||
+			f.Payload["message_id"] != want.id || f.Payload["content"] != want.text {
+			t.Fatalf("wrong resumed part: %+v", f)
+		}
+	}
+	s.Cancel(t.Context())
+	for range 2 {
+		if f := mustReceivePicoMessage(t, frames); f.Type != TypeMessageDelete {
+			t.Fatal(f)
+		}
+	}
+	ch.sendTypingSnapshot(pc)
+	if f := mustReceivePicoMessage(t, frames); f.Type != TypeTypingStart {
+		t.Fatal(f)
+	}
+	end(channels.TurnResult{Status: protocol.TurnCompleted})
+	if f := mustReceivePicoMessage(t, frames); f.Type != TypeTypingStop {
+		t.Fatalf("cancelled stream part was replayed: %+v", f)
 	}
 }

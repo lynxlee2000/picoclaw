@@ -8,8 +8,10 @@ import (
 )
 
 const (
-	StopChatRoute = "/v1/sessions/stop"
-	ChatIDQuery   = "pico_chat_id"
+	StopChatRoute  = "/v1/sessions/stop"
+	ChatIDQuery    = "pico_chat_id"
+	TurnIDQuery    = "turn_id"
+	ErrTurnChanged = "turn_changed"
 )
 
 // SupportsChatHistory identifies sessions whose transport implements the

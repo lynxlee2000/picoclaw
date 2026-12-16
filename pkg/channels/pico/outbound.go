@@ -64,12 +64,6 @@ func outboundMessageFinalizesTrackedToolFeedback(msg bus.OutboundMessage) bool {
 	return !kind.UIOnly() || kind == MessageKindToolResult
 }
 
-// outboundMessageIsFinal reports whether the agent marked this message as the
-// final response for the turn.
-func outboundMessageIsFinal(msg bus.OutboundMessage) bool {
-	return msg.IsFinal()
-}
-
 // Send implements Channel — sends a message to the appropriate WebSocket connection.
 func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]string, error) {
 	if !c.IsRunning() {
@@ -92,7 +86,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 			return []string{msgID}, nil
 		}
 	}
-	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(msg.ChatID)
+	trackedMsgID, hasTrackedMsg := c.CurrentToolFeedbackMessage(msg.ChatID)
 	// A tool result belongs to its original call. Editing a progress message
 	// instead would drop the call ID and turn tool output into ordinary text.
 	if outboundMessageFinalizesTrackedToolFeedback(msg) && kind != MessageKindToolResult {
@@ -114,6 +108,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		PayloadKeyContent: content,
 		"message_id":      msgID,
 	}
+	setTurnID(payload, msg.Context.UserRecordID)
 	if modelName := strings.TrimSpace(msg.Context.Raw[PayloadKeyModelName]); modelName != "" {
 		payload[PayloadKeyModelName] = modelName
 	}
@@ -132,11 +127,9 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 
 	case MessageKindThought:
 		payload[PayloadKeyKind] = MessageKindThought
-
-		// This field is kept solely for compatibility with legacy pico clients that
-		// do not yet support the newer "kind" field.
-		// DO NOT use it for any purpose other than legacy client compatibility.
-		payload[PayloadKeyThought] = true
+		// This is a completed model step. Only the stream can still be
+		// interrupted, and "final" is reserved for the entire reply.
+		payload["state"] = "done"
 
 	case MessageKindToolCalls:
 		payload[PayloadKeyKind] = MessageKindToolCalls
@@ -152,7 +145,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		switch state := msg.Context.Raw[bus.ToolResultStateKey]; state {
 		case "run":
 			payload[PayloadKeyFinal] = false
-		case "failed", "denied", "stopped", "done":
+		case "failed", "denied", "stopped", "skipped", "done":
 			payload["state"] = state
 		}
 		if toolCallID := strings.TrimSpace(msg.Context.Raw[PayloadKeyToolCallID]); toolCallID != "" {
@@ -165,7 +158,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 			payload[PayloadKeyModelFailover] = failover
 		}
 	}
-	if outboundMessageIsFinal(msg) {
+	if msg.IsFinal() {
 		payload[PayloadKeyFinal] = true
 	}
 	setContextUsagePayload(payload, msg.ContextUsage)
@@ -185,7 +178,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 
 // EditMessage implements channels.MessageEditor.
 func (c *PicoChannel) EditMessage(ctx context.Context, chatID string, messageID string, content string) error {
-	return c.editMessage(ctx, chatID, messageID, content, nil)
+	return c.EditMessageWithPayload(ctx, chatID, messageID, map[string]any{PayloadKeyContent: content})
 }
 
 func (c *PicoChannel) EditMessageWithPayload(
@@ -203,10 +196,6 @@ func (c *PicoChannel) DeleteMessage(ctx context.Context, chatID string, messageI
 		"message_id": messageID,
 	})
 	return c.broadcastToSession(chatID, outMsg)
-}
-
-func (c *PicoChannel) currentToolFeedbackMessage(chatID string) (string, bool) {
-	return c.CurrentToolFeedbackMessage(chatID)
 }
 
 // DismissToolFeedbackMessage overrides the promoted ToolFeedbackTracker method
@@ -265,10 +254,11 @@ func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.O
 	payload := map[string]any{
 		PayloadKeyContent: msg.Content,
 	}
+	setTurnID(payload, msg.Context.UserRecordID)
 	if modelName := strings.TrimSpace(msg.Context.Raw[PayloadKeyModelName]); modelName != "" {
 		payload[PayloadKeyModelName] = modelName
 	}
-	if outboundMessageIsFinal(msg) {
+	if msg.IsFinal() {
 		payload[PayloadKeyFinal] = true
 	}
 	setTokenUsagePayload(payload, msg.Usage)
@@ -359,18 +349,6 @@ func picoToolCallsPayload(msg bus.OutboundMessage) ([]utils.VisibleToolCall, boo
 		return nil, false
 	}
 	return toolCalls, true
-}
-
-func (c *PicoChannel) editMessage(
-	ctx context.Context,
-	chatID string,
-	messageID string,
-	content string,
-	contextUsage *bus.ContextUsage,
-) error {
-	return c.editMessagePayload(ctx, chatID, messageID, map[string]any{
-		PayloadKeyContent: content,
-	}, contextUsage)
 }
 
 func (c *PicoChannel) editMessagePayload(

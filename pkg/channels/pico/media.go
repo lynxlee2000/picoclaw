@@ -26,7 +26,7 @@ func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
 	}
-	trackedMsgID, hasTrackedMsg := c.currentToolFeedbackMessage(msg.ChatID)
+	trackedMsgID, hasTrackedMsg := c.CurrentToolFeedbackMessage(msg.ChatID)
 
 	store := c.GetMediaStore()
 	if store == nil {
@@ -98,6 +98,7 @@ func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 		"attachments":     attachments,
 		"message_id":      msgID,
 	})
+	setTurnID(outMsg.Payload, msg.Context.UserRecordID)
 	if modelName := strings.TrimSpace(msg.Context.Raw[PayloadKeyModelName]); modelName != "" {
 		outMsg.Payload[PayloadKeyModelName] = modelName
 	}

@@ -12,6 +12,7 @@ const (
 
 	// TypeMessageAck acknowledges a client request.
 	TypeMessageAck       = "message.ack"
+	TypeMessageCancelled = "message.cancelled"
 	TypeApprovalResolved = "approval.resolved"
 	TypeMessageCreate    = "message.create"
 	TypeMessageUpdate    = "message.update"
@@ -47,7 +48,6 @@ const (
 	PayloadKeyClientMsgID = "client_msg_id"
 	PayloadKeyContent     = "content"
 	PayloadKeyStream      = "stream"
-	PayloadKeyThought     = "thought"
 	PayloadKeyKind        = "kind"
 	PayloadKeyPlaceholder = "placeholder"
 	PayloadKeyToolCalls   = "tool_calls"

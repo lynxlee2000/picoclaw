@@ -1,7 +1,6 @@
 package pico
 
 import (
-	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/a2ui"
@@ -41,7 +40,6 @@ const (
 	PayloadKeyClientMsgID = protocol.PayloadKeyClientMsgID
 	PayloadKeyContent     = protocol.PayloadKeyContent
 	PayloadKeyStream      = protocol.PayloadKeyStream
-	PayloadKeyThought     = protocol.PayloadKeyThought
 	PayloadKeyKind        = protocol.PayloadKeyKind
 	PayloadKeyPlaceholder = protocol.PayloadKeyPlaceholder
 	PayloadKeyToolCalls   = protocol.PayloadKeyToolCalls
@@ -99,22 +97,10 @@ func newMessage(msgType string, payload map[string]any) PicoMessage {
 	}
 }
 
-func isThoughtPayload(payload map[string]any) bool {
-	kind, _ := payload[PayloadKeyKind].(string)
-	if strings.EqualFold(strings.TrimSpace(kind), MessageKindThought) {
-		return true
-	}
-
-	// Keep pico_client inbound-compatible with legacy servers that still send
-	// the pre-kind boolean thought marker.
-	thought, _ := payload[PayloadKeyThought].(bool)
-	return thought
-}
-
 func isPresentationPayload(payload map[string]any) bool {
 	kind, _ := payload[PayloadKeyKind].(string)
 	k := bus.ParseMessageKind(kind)
-	return isThoughtPayload(payload) || k == MessageKindA2UI || k.UIOnly()
+	return k == MessageKindA2UI || k.UIOnly()
 }
 
 func newErrorWithPayload(code, message string, extra map[string]any) PicoMessage {

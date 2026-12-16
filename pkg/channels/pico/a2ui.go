@@ -151,7 +151,7 @@ func (c *PicoChannel) sendA2UI(ctx context.Context, msg bus.OutboundMessage) ([]
 		return nil, fmt.Errorf("%w: missing presentation", channels.ErrSendFailed)
 	}
 	out := transcript.Output{
-		ID: rand.Text(), Text: msg.Content, CreatedAt: time.Now().UTC(),
+		ID: rand.Text(), TurnID: msg.Context.UserRecordID, Text: msg.Content, CreatedAt: time.Now().UTC(),
 		Operations: batch.WithFreshInstances().Operations,
 	}
 	next, err := c.present(ctx, id, &out)
@@ -163,6 +163,7 @@ func (c *PicoChannel) sendA2UI(ctx context.Context, msg bus.OutboundMessage) ([]
 		protocol.PayloadKeyMessageID: out.ID,
 		protocol.PayloadKeyTimestamp: out.CreatedAt,
 	}
+	setTurnID(payload, out.TurnID)
 	if len(out.Operations) > 0 {
 		payload[PayloadKeyKind] = MessageKindA2UI
 		payload[PayloadKeyA2UI] = out.Operations

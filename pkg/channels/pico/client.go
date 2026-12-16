@@ -201,10 +201,7 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
 	switch msg.Type {
 	case TypePong:
 		// response to our ping, ignore
-	case TypeMessageCreate:
-		// Server sent us a message — treat as inbound
-		c.handleServerMessage(pc, msg)
-	case TypeMediaCreate:
+	case TypeMessageCreate, TypeMediaCreate:
 		c.handleServerMessage(pc, msg)
 	default:
 		logger.DebugCF("pico_client", "Ignoring message type", map[string]any{
@@ -214,7 +211,8 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
 }
 
 func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
-	if isPresentationPayload(msg.Payload) {
+	// Never relay a remote peer's private reasoning as user input.
+	if private, _ := msg.Payload["thought"].(bool); private || isPresentationPayload(msg.Payload) {
 		return
 	}
 
@@ -290,31 +288,4 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	})
 	outMsg.SessionID = strings.TrimPrefix(msg.ChatID, "pico_client:")
 	return nil, pc.writeJSON(outMsg)
-}
-
-// StartTyping implements channels.TypingCapable.
-func (c *PicoClientChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	c.mu.Lock()
-	pc := c.conn
-	c.mu.Unlock()
-	if pc == nil || pc.closed.Load() {
-		return func() {}, nil
-	}
-
-	startMsg := newMessage(TypeTypingStart, nil)
-	startMsg.SessionID = strings.TrimPrefix(chatID, "pico_client:")
-	if err := pc.writeJSON(startMsg); err != nil {
-		return func() {}, err
-	}
-	return func() {
-		c.mu.Lock()
-		currentPC := c.conn
-		c.mu.Unlock()
-		if currentPC == nil {
-			return
-		}
-		stopMsg := newMessage(TypeTypingStop, nil)
-		stopMsg.SessionID = strings.TrimPrefix(chatID, "pico_client:")
-		currentPC.writeJSON(stopMsg)
-	}, nil
 }

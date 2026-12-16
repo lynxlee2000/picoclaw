@@ -1,6 +1,7 @@
 package pico
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -48,8 +49,14 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		reject("invalid_message", "invalid session or message ID")
 		return
 	}
-	ack := func(duplicate bool) {
-		frame := newMessage(TypeMessageAck, map[string]any{PayloadKeyClientMsgID: clientID, "deduplicated": duplicate})
+	ack := func(entry *messageReceipt, duplicate bool) {
+		inputID, _ := recordIDs(clientID)
+		frame := newMessage(TypeMessageAck, map[string]any{
+			PayloadKeyClientMsgID: clientID, "user_record_id": inputID, "deduplicated": duplicate,
+		})
+		if entry.admission.Control != "" {
+			frame.Payload["control"] = entry.admission.Control
+		}
 		frame.ID, frame.SessionID = msg.ID, sessionID
 		pc.writeJSON(frame)
 	}
@@ -64,7 +71,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 			select {
 			case <-entry.done:
 				if entry.accepted {
-					ack(true)
+					ack(entry, true)
 					if msg.Type == TypeA2UIAction &&
 						!slices.Contains(c.messageIDs.pendingActions(sessionID), clientID) {
 						pc.writeJSON(actionDoneFrame(sessionID, clientID))
@@ -81,12 +88,12 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		if c.requestLookup != nil {
 			seen, err := c.requestLookup(c.ctx, SessionMessageFor(c.Name(), sessionID, clientID))
 			if err != nil {
-				reject("delivery_failed", "could not verify the previous delivery")
+				reject("receipt_unavailable", "could not verify the previous delivery")
 				return
 			}
 			if seen {
 				entry.accepted = true
-				ack(true)
+				ack(entry, true)
 				if msg.Type == TypeA2UIAction {
 					c.finishAction(sessionID, clientID, entry)
 				}
@@ -95,7 +102,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		}
 	}
 
-	if code, detail := c.publishRequest(pc, msg, sessionID); code != "" {
+	if code, detail := c.publishRequest(pc, msg, sessionID, receipt); code != "" {
 		reject(code, detail)
 		return
 	}
@@ -103,7 +110,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		receipt.accepted = true
 	}
 	if explicitID {
-		ack(false)
+		ack(receipt, false)
 	}
 }
 
@@ -133,25 +140,35 @@ func SessionMessageFor(channel, sessionID, messageID string) bus.InboundMessage 
 			Channel: channel, ChatID: "pico:" + sessionID, ChatType: "direct", SenderID: senderID, MessageID: messageID,
 		},
 	}
-	if messageID != "" {
-		// Other client IDs (including card actions) cannot be used as raw
-		// journal IDs: they could collide with a reply or a display part.
-		key := messageID
-		if strings.Contains(messageID, ":") {
-			sum := sha256.Sum256([]byte(messageID))
-			key = "id:" + hex.EncodeToString(sum[:16])
-		}
-		msg.Context.ReplyRecordID = "reply:" + key
-		msg.Context.UserRecordID = "input:" + key
-		if strings.HasPrefix(key, "msg-") {
-			msg.Context.UserRecordID = key
-		}
-	}
+	msg.Context.UserRecordID, msg.Context.ReplyRecordID = recordIDs(messageID)
 	return bus.NormalizeInboundMessage(msg)
 }
 
-func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID string) (code, detail string) {
+// Only the msg- namespace is safe to use verbatim in the journal. Other
+// client IDs could collide with a reply or a display part.
+func recordIDs(id string) (string, string) {
+	if id == "" {
+		return "", ""
+	}
+	if strings.Contains(id, ":") {
+		sum := sha256.Sum256([]byte(id))
+		id = "id:" + hex.EncodeToString(sum[:16])
+	}
+	if strings.HasPrefix(id, "msg-") {
+		return id, "reply:" + id
+	}
+	return "input:" + id, "reply:" + id
+}
+
+func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID string, receipt *messageReceipt) (code, detail string) {
+	// Anonymous sends still need one identity for the journal and live turn.
+	if msg.ID == "" {
+		msg.ID = rand.Text()
+	}
 	inbound := SessionMessageFor(c.Name(), sessionID, msg.ID)
+	if receipt != nil {
+		inbound.Receipt = &receipt.admission
+	}
 	inbound.Context.Raw = map[string]string{"platform": "pico", "session_id": sessionID, "conn_id": pc.id}
 	// An explicit empty list distinguishes new plain text from pre-attachment history.
 	inbound.Attachments = []protocoltypes.Attachment{}

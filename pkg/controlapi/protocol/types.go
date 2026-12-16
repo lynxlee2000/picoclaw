@@ -101,19 +101,24 @@ type SessionSummary struct {
 type SessionToolCall = transcript.Call
 
 type Message struct {
-	ID               string            `json:"id,omitempty"`
-	Index            int               `json:"index"`
-	CardID           string            `json:"card_id,omitempty"`
-	Split            bool              `json:"split_on_marker,omitempty"`
-	Media            []string          `json:"media,omitempty"`
-	CreatedAt        *time.Time        `json:"created_at,omitempty"`
-	Attachments      []Attachment      `json:"attachments,omitzero"`
-	Role             string            `json:"role"`
-	Content          string            `json:"content"`
-	ReasoningContent string            `json:"reasoning_content,omitempty"`
-	ToolCalls        []SessionToolCall `json:"tool_calls,omitempty"`
-	ToolCallID       string            `json:"tool_call_id,omitempty"`
-	ToolState        string            `json:"tool_state,omitempty"`
+	ID                string            `json:"id,omitempty"`
+	TurnID            string            `json:"turn_id,omitempty"`
+	TurnStatus        TurnStatus        `json:"turn_status,omitempty"`
+	Steered           bool              `json:"steered,omitempty"`
+	CancelledInputIDs []string          `json:"cancelled_input_ids,omitempty"`
+	Index             int               `json:"index"`
+	CardID            string            `json:"card_id,omitempty"`
+	Split             bool              `json:"split_on_marker,omitempty"`
+	Media             []string          `json:"media,omitempty"`
+	CreatedAt         *time.Time        `json:"created_at,omitempty"`
+	ElapsedMS         int64             `json:"elapsed_ms,omitempty"`
+	Attachments       []Attachment      `json:"attachments,omitzero"`
+	Role              string            `json:"role"`
+	Content           string            `json:"content"`
+	ReasoningContent  string            `json:"reasoning_content,omitempty"`
+	ToolCalls         []SessionToolCall `json:"tool_calls,omitempty"`
+	ToolCallID        string            `json:"tool_call_id,omitempty"`
+	ToolState         string            `json:"tool_state,omitempty"`
 }
 
 type SessionDetail struct {

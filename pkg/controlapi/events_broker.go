@@ -135,7 +135,10 @@ func controlPayload(e events.Event) any {
 		}{p.Status, p.Iterations, p.Duration, p.FinalContentLen}
 	case events.KindAgentSteeringInjected:
 		p, _ := e.Payload.(agent.SteeringInjectedPayload)
-		return protocol.SteeringInjected{MessageIDs: p.MessageIDs, Count: p.Count, TotalContentLen: p.TotalContentLen}
+		return protocol.SteeringInjected{
+			TurnID: p.TurnID, InitialCount: p.InitialCount, MessageIDs: p.MessageIDs,
+			Count: p.Count, TotalContentLen: p.TotalContentLen,
+		}
 	default:
 		return e.Payload
 	}

@@ -36,13 +36,13 @@ type PicoChannel struct {
 	ctx                context.Context
 	cancel             context.CancelFunc
 	deleteMessageFn    func(context.Context, string, string) error
-	// typingStartedAt tracks active turns per session so a refreshed Web UI can
+	// activeTurns tracks active turns per session so a refreshed Web UI can
 	// restore the "Working for…" indicator instead of losing it.
-	typingMu        sync.Mutex
-	typingStartedAt map[string]int64
-	messageIDs      messageIDs
-	requestLookup   channels.RequestLookup
-	views           sessionViews
+	typingMu      sync.Mutex
+	activeTurns   map[string]*typingTurn
+	messageIDs    messageIDs
+	requestLookup channels.RequestLookup
+	views         sessionViews
 	// broadcastFn lets tests intercept outbound broadcasts. nil → broadcastToSession.
 	broadcastFn func(chatID string, msg PicoMessage) error
 }
@@ -87,7 +87,7 @@ func newPicoChannel(bc *config.Channel, cfg *config.PicoSettings, messageBus *bu
 		},
 		connections:        make(map[string]*picoConn),
 		sessionConnections: make(map[string]map[string]*picoConn),
-		typingStartedAt:    make(map[string]int64),
+		activeTurns:        make(map[string]*typingTurn),
 	}
 	ch.deleteMessageFn = ch.DeleteMessage
 	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
@@ -117,7 +117,7 @@ func (c *PicoChannel) Stop(ctx context.Context) error {
 	}
 
 	c.typingMu.Lock()
-	clear(c.typingStartedAt)
+	clear(c.activeTurns)
 	c.typingMu.Unlock()
 
 	if c.cancel != nil {

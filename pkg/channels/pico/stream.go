@@ -2,40 +2,95 @@ package pico
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
-// StartTyping implements channels.TypingCapable.
-//
-// The activity event is sent even when no client is attached to this session,
-// so the sidebar can show a running indicator for background conversations.
-// The returned stop function is always registered and emits the matching
-// activity event when the turn ends.
-func (c *PicoChannel) StartTyping(ctx context.Context, chatID string) (func(), error) {
-	sessionID := SessionID(chatID)
-	startedAt := time.Now().UnixMilli()
-	c.recordTypingStart(sessionID, startedAt)
+type typingTurn struct {
+	id        string
+	startedAt int64
+	// Only the current answer and thought, in first publication order.
+	// Protected by typingMu and discarded with the turn.
+	parts []PicoMessage
+}
 
-	startMsg := newMessage(TypeTypingStart, map[string]any{
-		PayloadKeyStartedAt: startedAt,
-	})
-	// No session client is not an error: the all-sessions observer still needs
-	// the start event.
-	_ = c.broadcastToSession(chatID, startMsg)
-	return func() {
-		c.clearTypingStart(sessionID, startedAt)
-		stopMsg := newMessage(TypeTypingStop, nil)
-		c.broadcastToSession(chatID, stopMsg)
-	}, nil
+func (turn *typingTurn) payload() map[string]any {
+	return map[string]any{PayloadKeyStartedAt: turn.startedAt, "turn_id": turn.id}
+}
+
+func (turn *typingTurn) remember(frame PicoMessage) {
+	for i, part := range turn.parts {
+		if part.Payload[PayloadKeyKind] == frame.Payload[PayloadKeyKind] {
+			turn.parts[i] = frame
+			return
+		}
+	}
+	turn.parts = append(turn.parts, frame)
+}
+
+func setTurnID(payload map[string]any, id string) {
+	if id != "" {
+		payload["turn_id"] = id
+	}
+}
+
+func cancelledFrame(sessionID string, ids []string) PicoMessage {
+	frame := newMessage(protocol.TypeMessageCancelled, map[string]any{"cancelled_input_ids": ids})
+	frame.SessionID = sessionID
+	return frame
+}
+
+func (c *PicoChannel) InputsCancelled(chatID string, ids []string) {
+	id := SessionID(chatID)
+	c.messageIDs.markCancelled(id, ids)
+	_ = c.broadcastToSession(chatID, cancelledFrame(id, ids))
+}
+
+// BeginTurn pairs the start, any reconnect snapshots and the terminal event.
+func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(channels.TurnResult) {
+	sessionID := SessionID(chatID)
+	if id == "" || sessionID == "" || sessionID == allSessionsSessionID {
+		return func(channels.TurnResult) {}
+	}
+	turn := &typingTurn{id: id, startedAt: started.UnixMilli()}
+	c.typingMu.Lock()
+	if c.activeTurns == nil {
+		c.activeTurns = make(map[string]*typingTurn)
+	}
+	c.activeTurns[sessionID] = turn
+	_ = c.broadcastToSession(chatID, newMessage(TypeTypingStart, turn.payload()))
+	c.typingMu.Unlock()
+
+	return func(result channels.TurnResult) {
+		c.typingMu.Lock()
+		defer c.typingMu.Unlock()
+		if c.activeTurns[sessionID] != turn {
+			return
+		}
+		delete(c.activeTurns, sessionID)
+		payload := turn.payload()
+		payload["turn_status"] = result.Status
+		if result.ElapsedMS > 0 {
+			payload["elapsed_ms"] = result.ElapsedMS
+		}
+		if len(result.CancelledInputIDs) > 0 {
+			// Includes inputs already dequeued for injection when stop arrived.
+			c.messageIDs.markCancelled(sessionID, result.CancelledInputIDs)
+			payload["cancelled_input_ids"] = result.CancelledInputIDs
+		}
+		_ = c.broadcastToSession(chatID, newMessage(TypeTypingStop, payload))
+	}
 }
 
 // SessionID extracts the Pico session ID from a channel chat ID.
@@ -43,68 +98,36 @@ func SessionID(chatID string) string {
 	return strings.TrimPrefix(chatID, "pico:")
 }
 
-func (c *PicoChannel) recordTypingStart(sessionID string, startedAt int64) {
-	if sessionID == "" || sessionID == allSessionsSessionID {
+// Queue the snapshot under the same lock as start/stop so a stale replay
+// cannot revive a turn that ended while the client was subscribing.
+func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
+	if pc == nil || pc.sessionID == "" {
 		return
 	}
-	c.typingMu.Lock()
-	if c.typingStartedAt == nil {
-		c.typingStartedAt = make(map[string]int64)
-	}
-	c.typingStartedAt[sessionID] = startedAt
-	c.typingMu.Unlock()
-}
-
-func (c *PicoChannel) clearTypingStart(sessionID string, startedAt int64) {
-	if sessionID == "" || sessionID == allSessionsSessionID {
-		return
-	}
-	c.typingMu.Lock()
-	if c.typingStartedAt[sessionID] == startedAt {
-		delete(c.typingStartedAt, sessionID)
-	}
-	c.typingMu.Unlock()
-}
-
-func (c *PicoChannel) typingSnapshot() map[string]int64 {
 	c.typingMu.Lock()
 	defer c.typingMu.Unlock()
-	if len(c.typingStartedAt) == 0 {
-		return nil
-	}
-	snapshot := make(map[string]int64, len(c.typingStartedAt))
-	for sessionID, startedAt := range c.typingStartedAt {
-		snapshot[sessionID] = startedAt
-	}
-	return snapshot
-}
-
-// sendTypingSnapshot replays active turn state to a newly connected client so
-// the Web UI keeps showing "Working for…" after a page refresh.
-func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
-	if pc == nil {
-		return
-	}
 	if pc.sessionID == allSessionsSessionID {
-		for sessionID, startedAt := range c.typingSnapshot() {
+		for sessionID, turn := range c.activeTurns {
 			activity := newMessage(TypeSessionActivity, map[string]any{
 				PayloadKeyEvent:     TypeTypingStart,
-				PayloadKeyStartedAt: startedAt,
+				PayloadKeyStartedAt: turn.startedAt,
 			})
 			activity.SessionID = sessionID
 			_ = pc.writeJSON(activity)
 		}
 		return
 	}
-	if pc.sessionID == "" {
-		return
+	if ids := c.messageIDs.cancelledInputs(pc.sessionID); len(ids) > 0 {
+		_ = pc.writeJSON(cancelledFrame(pc.sessionID, ids))
 	}
-	if startedAt, ok := c.typingSnapshot()[pc.sessionID]; ok {
-		snapshot := newMessage(TypeTypingStart, map[string]any{
-			PayloadKeyStartedAt: startedAt,
-		})
+	if turn := c.activeTurns[pc.sessionID]; turn != nil {
+		snapshot := newMessage(TypeTypingStart, turn.payload())
 		snapshot.SessionID = pc.sessionID
 		_ = pc.writeJSON(snapshot)
+		for _, part := range turn.parts {
+			part.Type, part.SessionID = TypeMessageCreate, pc.sessionID
+			_ = pc.writeJSON(part)
+		}
 	}
 }
 
@@ -165,7 +188,11 @@ func (c *PicoChannel) BeginStream(ctx context.Context, chatID string) (channels.
 		return nil, channels.ErrNotRunning
 	}
 	streamCfg := c.config.Streaming.WithDefaults(0, 1)
+	c.typingMu.Lock()
+	turn := c.activeTurns[SessionID(chatID)]
+	c.typingMu.Unlock()
 	return &picoStreamer{
+		turn:             turn,
 		recordID:         uuid.New().String(),
 		channel:          c,
 		chatID:           chatID,
@@ -175,28 +202,29 @@ func (c *PicoChannel) BeginStream(ctx context.Context, chatID string) (channels.
 }
 
 type picoStreamer struct {
-	recordID         string
+	mu               sync.Mutex
 	channel          *PicoChannel
 	chatID           string
+	turn             *typingTurn
+	recordID         string
 	modelName        string
 	turnUsage        *bus.TokenUsage
-	messageID        string
-	reasoningID      string
 	throttleInterval time.Duration
 	minGrowth        int
-	lastLen          int
-	lastAt           time.Time
-	lastContent      string
-	reasoningLastLen int
-	reasoningLastAt  time.Time
-	reasoningContent string
-	mu               sync.Mutex
+	answer, thought  streamPart
+}
+
+// The answer and reasoning advance independently, even when interleaved.
+type streamPart struct {
+	id, content string
+	length      int
+	sentAt      time.Time
 }
 
 func (s *picoStreamer) SetRecordID(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if id != "" && s.messageID == "" && s.reasoningID == "" {
+	if id != "" && s.answer.id == "" && s.thought.id == "" {
 		s.recordID = id
 	}
 }
@@ -217,194 +245,121 @@ func (s *picoStreamer) SetTurnUsage(usage bus.TokenUsage) {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	u := usage
-	s.turnUsage = &u
+	s.turnUsage = &usage
 }
 
-func (s *picoStreamer) Update(ctx context.Context, content string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content, false, nil, false)
+func (s *picoStreamer) Update(_ context.Context, content string) error {
+	return s.publish("", content, false, nil)
 }
 
 func (s *picoStreamer) Finalize(ctx context.Context, content string) error {
 	return s.FinalizeWithContext(ctx, content, nil)
 }
 
-func (s *picoStreamer) FinalizeWithContext(ctx context.Context, content string, contextUsage *bus.ContextUsage) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateLocked(ctx, content, true, contextUsage, true)
+func (s *picoStreamer) FinalizeWithContext(_ context.Context, content string, usage *bus.ContextUsage) error {
+	return s.publish("", content, true, usage)
 }
 
-func (s *picoStreamer) UpdateReasoning(ctx context.Context, content string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateReasoningLocked(ctx, content, false)
+func (s *picoStreamer) UpdateReasoning(_ context.Context, content string) error {
+	return s.publish(MessageKindThought, content, false, nil)
 }
 
-func (s *picoStreamer) FinalizeReasoning(ctx context.Context, content string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.updateReasoningLocked(ctx, content, true)
+func (s *picoStreamer) FinalizeReasoning(_ context.Context, content string) error {
+	return s.publish(MessageKindThought, content, true, nil)
 }
 
 func (s *picoStreamer) Cancel(ctx context.Context) {
-	if s == nil {
+	if s == nil || s.channel == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.channel == nil || s.messageID == "" {
-		if s.channel != nil && s.reasoningID != "" {
-			_ = s.channel.DeleteMessage(ctx, s.chatID, s.reasoningID)
-			s.reasoningID = ""
-		}
-		return
+	if s.turn != nil {
+		s.channel.typingMu.Lock()
+		s.turn.parts = nil
+		s.channel.typingMu.Unlock()
 	}
-	_ = s.channel.DeleteMessage(ctx, s.chatID, s.messageID)
-	s.messageID = ""
-	if s.reasoningID != "" {
-		_ = s.channel.DeleteMessage(ctx, s.chatID, s.reasoningID)
-		s.reasoningID = ""
+	for _, part := range []*streamPart{&s.answer, &s.thought} {
+		if part.id != "" {
+			_ = s.channel.DeleteMessage(ctx, s.chatID, part.id)
+			*part = streamPart{}
+		}
 	}
 }
 
-func (s *picoStreamer) updateLocked(
-	ctx context.Context,
-	content string,
-	force bool,
-	contextUsage *bus.ContextUsage,
-	final bool,
-) error {
+// Both parts use the same throttle and advance once the channel accepts them.
+// Flushing a thought never marks the answer final or sends its usage.
+func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.ContextUsage) error {
 	if s == nil || s.channel == nil {
 		return fmt.Errorf("streamer is not initialized")
 	}
-	if strings.TrimSpace(content) == "" && s.messageID == "" {
-		return nil
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	part := &s.answer
+	if kind == MessageKindThought {
+		part = &s.thought
 	}
 
 	now := time.Now()
-	contentLen := len([]rune(content))
-	if s.messageID != "" && !force {
-		growth := contentLen - s.lastLen
-		if now.Sub(s.lastAt) < s.throttleInterval || growth < s.minGrowth {
+	event, id := TypeMessageUpdate, part.id
+	if id == "" {
+		if strings.TrimSpace(content) == "" {
+			return nil
+		}
+		event, id = TypeMessageCreate, s.recordID
+		if kind == MessageKindThought {
+			id = transcript.PartID(id, kind)
+		}
+	} else {
+		if !flush && now.Sub(part.sentAt) < s.throttleInterval {
+			return nil
+		}
+		if content == part.content && (kind == MessageKindThought || !flush && s.turnUsage == nil) {
 			return nil
 		}
 	}
-
-	return s.sendLocked(ctx, content, contextUsage, final)
-}
-
-func (s *picoStreamer) updateReasoningLocked(ctx context.Context, content string, force bool) error {
-	if s == nil || s.channel == nil {
-		return fmt.Errorf("streamer is not initialized")
-	}
-	if strings.TrimSpace(content) == "" && s.reasoningID == "" {
+	length := utf8.RuneCountInString(content)
+	if event == TypeMessageUpdate && !flush && length-part.length < s.minGrowth {
 		return nil
 	}
 
-	now := time.Now()
-	contentLen := len([]rune(content))
-	if s.reasoningID != "" && !force {
-		growth := contentLen - s.reasoningLastLen
-		if now.Sub(s.reasoningLastAt) < s.throttleInterval || growth < s.minGrowth {
-			return nil
-		}
+	payload := map[string]any{PayloadKeyContent: content, "message_id": id}
+	if s.turn != nil {
+		setTurnID(payload, s.turn.id)
 	}
-
-	return s.sendReasoningLocked(ctx, content)
-}
-
-func (s *picoStreamer) sendLocked(
-	ctx context.Context,
-	content string,
-	contextUsage *bus.ContextUsage,
-	final bool,
-) error {
-	now := time.Now()
-	contentLen := len([]rune(content))
-
-	if s.messageID == "" {
-		msgID := s.recordID
-		payload := map[string]any{
-			PayloadKeyContent: content,
-			"message_id":      msgID,
-		}
-		if s.modelName != "" {
-			payload[PayloadKeyModelName] = s.modelName
-		}
-		if final {
+	if s.modelName != "" {
+		payload[PayloadKeyModelName] = s.modelName
+	}
+	if kind == MessageKindThought {
+		payload[PayloadKeyKind] = kind
+	} else {
+		if flush {
 			payload[PayloadKeyFinal] = true
 		}
-		setContextUsagePayload(payload, contextUsage)
+		setContextUsagePayload(payload, usage)
 		setTokenUsagePayload(payload, s.turnUsage)
-		outMsg := newMessage(TypeMessageCreate, payload)
-		if err := s.channel.broadcast(s.chatID, outMsg); err != nil {
-			return err
-		}
-		s.messageID = msgID
-	} else if content != s.lastContent || contextUsage != nil || final || s.turnUsage != nil {
-		payload := map[string]any{
-			PayloadKeyContent: content,
-			"message_id":      s.messageID,
-		}
-		if s.modelName != "" {
-			payload[PayloadKeyModelName] = s.modelName
-		}
-		if final {
-			payload[PayloadKeyFinal] = true
-		}
-		setTokenUsagePayload(payload, s.turnUsage)
-		if err := s.channel.editMessagePayload(ctx, s.chatID, s.messageID, payload, contextUsage); err != nil {
-			return err
-		}
 	}
-
-	s.lastContent = content
-	s.lastLen = contentLen
-	s.lastAt = now
+	if err := s.publishPart(newMessage(event, payload)); err != nil {
+		return err
+	}
+	*part = streamPart{id: id, content: content, length: length, sentAt: now}
 	return nil
 }
 
-func (s *picoStreamer) sendReasoningLocked(ctx context.Context, content string) error {
-	now := time.Now()
-	contentLen := len([]rune(content))
-
-	if s.reasoningID == "" {
-		reasoningID := transcript.PartID(s.recordID, "thought")
-		payload := map[string]any{
-			PayloadKeyContent: content,
-			"message_id":      reasoningID,
-			PayloadKeyKind:    MessageKindThought,
-			PayloadKeyThought: true,
-		}
-		if s.modelName != "" {
-			payload[PayloadKeyModelName] = s.modelName
-		}
-		outMsg := newMessage(TypeMessageCreate, payload)
-		if err := s.channel.broadcast(s.chatID, outMsg); err != nil {
-			return err
-		}
-		s.reasoningID = reasoningID
-	} else if content != s.reasoningContent {
-		payload := map[string]any{
-			PayloadKeyContent: content,
-			"message_id":      s.reasoningID,
-			PayloadKeyKind:    MessageKindThought,
-			PayloadKeyThought: true,
-		}
-		if s.modelName != "" {
-			payload[PayloadKeyModelName] = s.modelName
-		}
-		outMsg := newMessage(TypeMessageUpdate, payload)
-		if err := s.channel.broadcastToSession(s.chatID, outMsg); err != nil {
-			return err
-		}
+// The live turn owns the accumulated text even with no WebSocket attached.
+// Changing subscribers must never turn a successful model call into a retry.
+// Standalone streams have no snapshot or journal to recover from.
+func (s *picoStreamer) publishPart(frame PicoMessage) error {
+	c := s.channel
+	if s.turn == nil {
+		return c.broadcast(s.chatID, frame)
 	}
-
-	s.reasoningContent = content
-	s.reasoningLastLen = contentLen
-	s.reasoningLastAt = now
-	return nil
+	c.typingMu.Lock()
+	s.turn.remember(frame)
+	c.typingMu.Unlock()
+	err := c.broadcast(s.chatID, frame)
+	if errors.Is(err, channels.ErrSendFailed) {
+		return nil
+	}
+	return err
 }

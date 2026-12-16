@@ -38,6 +38,12 @@ func (v Options) Message(row transcript.Row) protocol.Message {
 		Content:   row.Content,
 		CreatedAt: row.CreatedAt,
 	}
+	if v.Thoughts || v.Tools {
+		msg.TurnID = row.TurnID
+		msg.TurnStatus = row.TurnStatus
+		msg.Steered = row.Steered
+		msg.CancelledInputIDs = row.CancelledInputIDs
+	}
 	if v.Attachments && (row.Role == "user" || row.Role == "assistant") {
 		if v.PublicURLs {
 			msg.Media = row.Media
@@ -74,6 +80,11 @@ func (v Options) Message(row transcript.Row) protocol.Message {
 	}
 	switch row.Role {
 	case "assistant":
+		// Only expose the turn's wall time with opt-in activity. The full
+		// usage report contains model and provider details.
+		if (v.Thoughts || v.Tools) && row.Usage != nil && row.Usage.ElapsedMS > 0 {
+			msg.ElapsedMS = row.Usage.ElapsedMS
+		}
 		if v.Thoughts {
 			msg.ReasoningContent = transcript.Reasoning(row.Content, row.ReasoningContent)
 		}

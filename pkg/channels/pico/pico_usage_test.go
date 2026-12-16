@@ -1,7 +1,6 @@
 package pico
 
 import (
-	"context"
 	"testing"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -108,73 +107,80 @@ func TestSetTokenUsagePayload(t *testing.T) {
 	})
 }
 
-// newCaptureStreamer returns a streamer whose broadcasts are captured into the
-// returned map pointer, so tests need no live websocket.
-func newCaptureStreamer() (*picoStreamer, *map[string]any) {
-	var last map[string]any
-	ch := &PicoChannel{}
-	ch.broadcastFn = func(chatID string, msg PicoMessage) error {
-		last = msg.Payload
+func captureStreamer(sent *[]PicoMessage) *picoStreamer {
+	ch := &PicoChannel{broadcastFn: func(_ string, msg PicoMessage) error {
+		*sent = append(*sent, msg)
 		return nil
-	}
-	s := &picoStreamer{channel: ch, chatID: "c1"}
-	return s, &last
+	}}
+	return &picoStreamer{channel: ch, chatID: "c1", recordID: "reply", turn: &typingTurn{id: "request"}}
 }
 
 func TestStreamerEmitsUsageOnFinalize(t *testing.T) {
-	s, last := newCaptureStreamer()
-	s.SetTurnUsage(bus.TokenUsage{
-		InputTokens:   100,
-		OutputTokens:  40,
-		TotalTokens:   140,
-		Requests:      2,
-		ContextTokens: 60,
-	})
-
-	// sendLocked with empty messageID takes the create branch, which attaches
-	// usage from the streamer's stored counts.
-	s.mu.Lock()
-	err := s.sendLocked(context.Background(), "answer", nil, false)
-	s.mu.Unlock()
-	if err != nil {
-		t.Fatalf("sendLocked: %v", err)
-	}
-	usage, ok := (*last)[PayloadKeyUsage].(map[string]any)
-	if !ok {
-		t.Fatalf("expected usage map in payload, got %+v", *last)
-	}
-	if usage["requests"] != 2 || usage["context_tokens"] != 60 {
-		t.Fatalf("usage turn counters = %+v, want requests=2 context_tokens=60", usage)
+	for _, streamed := range []bool{false, true} {
+		var sent []PicoMessage
+		s := captureStreamer(&sent)
+		want := TypeMessageCreate
+		if streamed {
+			if err := s.Update(t.Context(), "answer"); err != nil {
+				t.Fatal(err)
+			}
+			want = TypeMessageUpdate
+		}
+		s.SetTurnUsage(bus.TokenUsage{InputTokens: 100, OutputTokens: 40, TotalTokens: 140, Requests: 2, ContextTokens: 60})
+		sent = nil
+		if err := s.Finalize(t.Context(), "answer"); err != nil {
+			t.Fatal(err)
+		}
+		if len(sent) != 1 || sent[0].Type != want || sent[0].Payload[PayloadKeyFinal] != true {
+			t.Fatalf("expected one final %s: %+v", want, sent)
+		}
+		usage, ok := sent[0].Payload[PayloadKeyUsage].(map[string]any)
+		if !ok || usage["requests"] != 2 || usage["context_tokens"] != 60 {
+			t.Fatalf("incorrect usage: %+v", sent[0].Payload)
+		}
 	}
 }
 
-func TestStreamerFinalizeEmitsFinalAndUsageWhenContentUnchanged(t *testing.T) {
+func TestInterleavedStreamKeepsReasoningSeparate(t *testing.T) {
 	var sent []PicoMessage
-	ch := &PicoChannel{}
-	ch.broadcastFn = func(_ string, msg PicoMessage) error {
-		sent = append(sent, msg)
-		return nil
+	s := captureStreamer(&sent)
+	s.minGrowth = 10
+	ctx := t.Context()
+	if err := s.UpdateReasoning(ctx, "检查"); err != nil {
+		t.Fatal(err)
 	}
-	s := &picoStreamer{channel: ch, chatID: "c1", recordID: "msg-1"}
-	ctx := context.Background()
-	if err := s.Update(ctx, "same answer"); err != nil {
-		t.Fatalf("Update: %v", err)
+	if err := s.Update(ctx, "答"); err != nil {
+		t.Fatal(err)
 	}
-	s.SetTurnUsage(bus.TokenUsage{InputTokens: 12, OutputTokens: 8, TotalTokens: 20, Requests: 1})
-	if err := s.Finalize(ctx, "same answer"); err != nil {
-		t.Fatalf("Finalize: %v", err)
+	if err := s.UpdateReasoning(ctx, "检查中"); err != nil {
+		t.Fatal(err)
 	}
-	if len(sent) != 2 {
-		t.Fatalf("expected 2 messages (create + final update), got %d", len(sent))
+	s.SetTurnUsage(bus.TokenUsage{InputTokens: 5})
+	if err := s.FinalizeReasoning(ctx, "检查完成"); err != nil {
+		t.Fatal(err)
 	}
-	if sent[1].Type != TypeMessageUpdate {
-		t.Fatalf("second frame type = %q, want %q", sent[1].Type, TypeMessageUpdate)
+	if err := s.Finalize(ctx, "答复"); err != nil {
+		t.Fatal(err)
 	}
-	if sent[1].Payload[PayloadKeyFinal] != true {
-		t.Fatalf("expected final=true in finalize update, got %+v", sent[1].Payload)
+	if len(sent) != 4 {
+		t.Fatalf("unexpected throttling: %+v", sent)
 	}
-	if _, ok := sent[1].Payload[PayloadKeyUsage].(map[string]any); !ok {
-		t.Fatalf("expected usage in finalize update, got %+v", sent[1].Payload)
+	for i, msg := range sent {
+		p := msg.Payload
+		if p["turn_id"] != "request" || (msg.Type == TypeMessageCreate) != (i < 2) {
+			t.Fatalf("frame %d lost identity: %+v", i, msg)
+		}
+		if i%2 == 0 {
+			if p["message_id"] != "reply:thought" || p[PayloadKeyKind] != MessageKindThought ||
+				p["thought"] != nil || p[PayloadKeyFinal] != nil || p[PayloadKeyUsage] != nil {
+				t.Fatalf("unexpected thought payload: %+v", p)
+			}
+		} else if p["message_id"] != "reply" || p[PayloadKeyKind] != nil {
+			t.Fatalf("unexpected answer payload: %+v", p)
+		}
+	}
+	if sent[2].Payload[PayloadKeyContent] != "检查完成" || sent[3].Payload[PayloadKeyFinal] != true || sent[3].Payload[PayloadKeyUsage] == nil {
+		t.Fatalf("lost final state: %+v", sent)
 	}
 }
 

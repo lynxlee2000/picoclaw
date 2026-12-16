@@ -169,6 +169,8 @@ func (s *server) sessionError(w http.ResponseWriter, err error) {
 		s.problemDetail(w, http.StatusNotFound, "session_not_found", "The session does not exist.")
 	case errors.Is(err, agent.ErrSessionBusy):
 		s.problemDetail(w, http.StatusConflict, "session_busy", "The session has an active turn.")
+	case errors.Is(err, agent.ErrTurnChanged):
+		s.problemDetail(w, http.StatusConflict, protocol.ErrTurnChanged, "The requested turn is no longer active.")
 	case errors.Is(err, memory.ErrInvalidFork):
 		s.problemDetail(
 			w,
@@ -321,7 +323,7 @@ func (s *server) stopSession(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 	defer cancel()
-	if err := s.options.Agent.HardAbortAndWait(ctx, key); err != nil {
+	if err := s.options.Agent.StopTurnAndWait(ctx, key, r.URL.Query().Get(protocol.TurnIDQuery)); err != nil {
 		s.sessionError(w, err)
 		return
 	}

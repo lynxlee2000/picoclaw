@@ -17,7 +17,7 @@ func TestControlEventsProjectBeforeReplay(t *testing.T) {
 	for _, event := range []events.Event{
 		{Kind: events.KindAgentTurnStart, Payload: agent.TurnStartPayload{UserMessage: private}},
 		{Kind: events.KindAgentTurnEnd, Payload: agent.TurnEndPayload{UserMessage: private, FinalContent: private, Workspace: private, Status: agent.TurnEndStatusCompleted}},
-		{Kind: events.KindAgentSteeringInjected, Payload: agent.SteeringInjectedPayload{MessageIDs: []string{"one", "two"}, Count: 2}},
+		{Kind: events.KindAgentSteeringInjected, Payload: agent.SteeringInjectedPayload{TurnID: "input:origin", InitialCount: 1, MessageIDs: []string{"one", "two"}, Count: 2}},
 	} {
 		if err := b.accept(t.Context(), event); err != nil {
 			t.Fatal(err)
@@ -40,7 +40,7 @@ func TestControlEventsProjectBeforeReplay(t *testing.T) {
 	if err := json.Unmarshal(
 		frame.Event.Payload,
 		&p,
-	); err != nil || p.Count != 2 ||
+	); err != nil || p.Count != 2 || p.TurnID != "input:origin" || p.InitialCount != 1 ||
 		!slices.Equal(p.MessageIDs, []string{"one", "two"}) {
 		t.Fatalf("unexpected steering payload %s", frame.Event.Payload)
 	}

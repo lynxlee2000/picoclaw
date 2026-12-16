@@ -188,7 +188,7 @@ func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage
 
 	// A presentation can arrive after the final reply. It never changes
 	// the turn lifecycle, even when sent as a message.create frame.
-	if msg.Type == TypeContextUsage || isPresentationPayload(msg.Payload) {
+	if msg.Type == TypeContextUsage || msg.Type == protocol.TypeMessageCancelled || isPresentationPayload(msg.Payload) {
 		return
 	}
 

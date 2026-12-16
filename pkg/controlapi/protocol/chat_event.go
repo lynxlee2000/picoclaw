@@ -4,13 +4,17 @@ import (
 	"encoding/json"
 	"strings"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 const SteeringInjectedEvent = "agent.steering.injected"
 
-// SteeringInjected names only inputs consumed by this iteration. The event
-// scope identifies the original turn, which may have a different message ID.
+// TurnID is the journal identity, independent of the transport IDs in
+// MessageIDs. The first InitialCount inputs started the turn together.
 type SteeringInjected struct {
+	TurnID          string   `json:"turn_id,omitempty"`
+	InitialCount    int      `json:"initial_count,omitempty"`
 	Count           int      `json:"count"`
 	TotalContentLen int      `json:"total_content_len"`
 	MessageIDs      []string `json:"message_ids,omitempty"`
@@ -45,15 +49,31 @@ func (f PicoFrame) Event() (PicoEvent, error) {
 	return event, err
 }
 
+// TurnStatus is the execution outcome, independent of message delivery.
+type TurnStatus = transcript.TurnStatus
+
+const (
+	TurnRunning   TurnStatus = "running"
+	TurnCompleted            = transcript.TurnCompleted
+	TurnStopped              = transcript.TurnStopped
+	TurnFailed               = transcript.TurnFailed
+)
+
 type ChatPayload struct {
-	MessageID       string    `json:"message_id"`
-	ClientMessageID string    `json:"client_msg_id"`
-	RequestID       string    `json:"request_id"`
-	Deduplicated    bool      `json:"deduplicated"`
-	Timestamp       EventTime `json:"timestamp"`
-	StartedAt       EventTime `json:"started_at"`
-	Kind            string    `json:"kind"`
-	Role            string    `json:"role"`
+	MessageID         string     `json:"message_id"`
+	ClientMessageID   string     `json:"client_msg_id"`
+	UserRecordID      string     `json:"user_record_id"`
+	Control           string     `json:"control"`
+	RequestID         string     `json:"request_id"`
+	Deduplicated      bool       `json:"deduplicated"`
+	Timestamp         EventTime  `json:"timestamp"`
+	StartedAt         EventTime  `json:"started_at"`
+	TurnID            string     `json:"turn_id"`
+	TurnStatus        TurnStatus `json:"turn_status"`
+	CancelledInputIDs []string   `json:"cancelled_input_ids,omitempty"`
+	ElapsedMS         int64      `json:"elapsed_ms"`
+	Kind              string     `json:"kind"`
+	Role              string     `json:"role"`
 	// A missing field preserves streamed text. An empty replacement clears it.
 	Content        *string           `json:"content"`
 	Final          *bool             `json:"final"`

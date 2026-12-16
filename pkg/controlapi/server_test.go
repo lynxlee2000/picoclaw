@@ -850,6 +850,15 @@ func TestControlSessionAliasStopAndForceDelete(t *testing.T) {
 			}
 			h := localControlHeaders()
 			sessionPath := "/v1/sessions/" + alias
+			stale := controlRequest(t, cp, "POST", sessionPath+"/stop?turn_id=previous-turn", "", h, 409)
+			if !strings.Contains(stale.Body.String(), protocol.ErrTurnChanged) {
+				t.Fatalf("wrong stale stop response: %s", stale.Body)
+			}
+			select {
+			case <-done:
+				t.Fatal("a late stop cancelled a different execution")
+			default:
+			}
 			switch operation {
 			case "stop":
 				controlRequest(t, cp, "POST", sessionPath+"/stop", "", h, 204)
@@ -1110,7 +1119,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 	for _, channel := range []string{"pico", "other"} {
 		key := "tool-history-" + channel
 		history := []providers.Message{
-			{Role: "assistant", ToolCalls: []providers.ToolCall{
+			{Role: "assistant", Usage: &providers.UsageInfo{ElapsedMS: 12345, PromptTokens: 4321}, ToolCalls: []providers.ToolCall{
 				{
 					ID:           "call",
 					Function:     &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"docs.md"}`},
@@ -1127,7 +1136,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 			key,
 			transcript.Entry{
 				Message:   providers.Message{Role: "tool", ToolCallID: "call", Content: "hello"},
-				ToolState: "failed",
+				ToolState: "failed", TurnID: "turn-input",
 			},
 		); err != nil {
 			t.Fatal(err)
@@ -1155,6 +1164,13 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 				t.Fatalf("unexpected history: %s", res.Body)
 			}
 			a, b := page.Messages[0], page.Messages[1]
+			wantElapsed, wantID := int64(0), ""
+			if tc.visible || channel == "pico" && tc.query == "?include_thoughts=1" {
+				wantElapsed, wantID = 12345, "turn-input"
+			}
+			if b.TurnID != wantID || a.ElapsedMS != wantElapsed || b.ElapsedMS != 0 || strings.Contains(res.Body.String(), "prompt_tokens") {
+				t.Fatalf("unexpected activity timing: %s", res.Body)
+			}
 			if tc.visible {
 				if len(a.ToolCalls) != 1 || a.ToolCalls[0].ID != "call" || a.ToolCalls[0].Name != "read_file" ||
 					a.ToolCalls[0].Arguments != `{"path":"docs.md"}` ||

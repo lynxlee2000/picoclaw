@@ -1,8 +1,11 @@
 package pico
 
 import (
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/bus"
 )
 
 const (
@@ -13,11 +16,13 @@ const (
 )
 
 type messageReceipt struct {
+	admission     bus.InboundReceipt // immutable after done closes, including duplicate ACKs
 	timeout       *time.Timer
 	done          chan struct{}
 	accepted      bool // Read only after done closes.
 	expires       time.Time
 	actionPending bool // Protected by messageIDs.mu, separate from transport acceptance.
+	cancelled     bool // Acknowledged by the transport but withdrawn before consumption.
 }
 
 type messageIDs struct {
@@ -138,6 +143,36 @@ func (m *messageIDs) pendingActions(session string) []string {
 	for id, entry := range m.sessions[session] {
 		if entry.actionPending {
 			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// Reuse the bounded receipt cache for reconnects. A cancellation can
+// overtake the ACK, so it must be recorded even while done is still open.
+func (m *messageIDs) markCancelled(session string, ids []string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for id, receipt := range m.sessions[session] {
+		input, _ := recordIDs(id)
+		if slices.Contains(ids, input) {
+			receipt.cancelled = true
+			if !receipt.expires.IsZero() {
+				receipt.expires = time.Now().Add(receiptRetryWindow)
+			}
+		}
+	}
+}
+
+func (m *messageIDs) cancelledInputs(session string) []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	now := time.Now()
+	var ids []string
+	for id, receipt := range m.sessions[session] {
+		if receipt.cancelled && (receipt.expires.IsZero() || now.Before(receipt.expires)) {
+			input, _ := recordIDs(id)
+			ids = append(ids, input)
 		}
 	}
 	return ids
