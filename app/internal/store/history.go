@@ -153,7 +153,7 @@ func (s *AppStore) loadHistory(ctx context.Context, chat *conversation, node *ga
 	stop := context.AfterFunc(node.ctx, req.cancel)
 	defer stop()
 	detail, err := readHistoryWindow(ctx, node.client, session, req)
-	history := historyMessages(detail, session.ChatTransport())
+	history, turns := historyMessages(detail, session.ChatTransport())
 	s.mu.Lock()
 	if chat.history.request != req || chat.gateway != node || ctx.Err() != nil {
 		s.mu.Unlock()
@@ -179,7 +179,10 @@ func (s *AppStore) loadHistory(ctx context.Context, chat *conversation, node *ga
 			mode = historyRefresh
 		}
 		chat.history.epoch = detail.HistoryEpoch
-		chat.mergeHistory(history, mode)
+		chat.mergeHistory(history, turns, mode)
+		for _, m := range detail.Messages {
+			chat.cancelInputs(m.CancelledInputIDs)
+		}
 		chat.history.before = detail.NextBefore
 		if mode == historyEarlier {
 			chat.history.limit += req.limit
@@ -213,6 +216,8 @@ func (chat *conversation) clearHistory(requestID string) {
 		}
 	}
 	chat.history = historyWindow{}
+	chat.pauseTurn()
+	chat.turnID, chat.turns = "", nil
 	chat.activity = nil
 	chat.usage = ContextUsage{}
 	chat.compactionID = ""

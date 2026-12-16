@@ -9,77 +9,59 @@ import (
 )
 
 type toolUpdate struct {
-	kind, wireID, batchID, callID   string
-	name, args, output, path, state string
-	position                        int
+	kind, rowID, wireID, callID, turnID string
+	name, args, output, path, state     string
 }
 
 func (chat *conversation) applyToolFrame(kind, messageID string, p protocol.ChatPayload, created time.Time) {
-	if kind == "tool_calls" && len(p.ToolCalls) > 0 {
+	if kind == "tool_calls" {
 		for i, call := range p.ToolCalls {
-			name, args := call.FunctionInput()
 			card := chat.applyToolCard(toolUpdate{
-				kind: kind, wireID: messageID, batchID: messageID, callID: call.ID, position: i,
-				name: name, args: args, output: firstText(call.Output, p.Text()), state: "run",
+				kind: kind, turnID: p.TurnID, wireID: messageID, callID: call.ID,
+				rowID: protocol.ToolRowID(messageID, call.ID, i),
+				name:  call.Function.Name, args: firstText(call.Input, call.Function.Arguments),
+				output: call.Output, state: "run",
 			}, created)
 			card.Explanation = call.ExtraContent.Explanation
 		}
 		return
 	}
+	id := messageID
+	if kind == "tool_result" {
+		// Call IDs may be reused across batches, even within one turn.
+		if p.ToolBatchID == "" || p.ToolCallID == "" {
+			return
+		}
+		id = protocol.ToolRowID(p.ToolBatchID, p.ToolCallID, 0)
+	}
 	chat.applyToolCard(toolUpdate{
-		kind: kind, wireID: messageID, batchID: p.ToolBatchID, callID: p.ToolCallID,
-		name: p.ToolName, args: p.ToolInput(), output: p.Text(), path: p.FilePath, state: p.ToolState(kind),
+		kind: kind, rowID: id, turnID: p.TurnID, wireID: messageID, callID: p.ToolCallID,
+		output: p.Text(), path: p.FilePath, state: p.ToolState(kind),
 	}, created)
 }
 
-func (chat *conversation) toolPosition(update toolUpdate) (int, string) {
-	if update.batchID != "" {
-		id := protocol.ToolRowID(update.batchID, update.callID, update.position)
-		return chat.index(id), id
-	}
-	// Older peers only report a call ID. It is local to the latest batch
-	// of the active turn and cannot identify a result in a previous turn.
-	id := update.wireID
-	if update.callID != "" {
-		id = protocol.ToolRowID(id, update.callID, 0)
-	}
-	if i := chat.index(id); i >= 0 {
-		return i, id
-	}
-	for j := len(chat.messages) - 1; j >= chat.turnStart; j-- {
-		card := chat.messages[j].ToolCard
-		if card == nil {
-			continue
-		}
-		if update.callID != "" && card.CallID != "" {
-			if update.callID == card.CallID && update.kind != "tool_calls" {
-				return j, id
-			}
-		} else if update.wireID != "" && update.wireID == card.MessageID {
-			return j, id
-		}
-	}
-	return -1, id
-}
-
 func (chat *conversation) applyToolCard(update toolUpdate, created time.Time) *ToolCard {
-	i, id := chat.toolPosition(update)
-	i = chat.ensureMessage(i, id, "tool", created)
-	m := chat.edit(i)
+	m := chat.editOutput(chat.index(update.rowID), update.rowID, "tool", update.turnID, created)
 	if m.ToolCard == nil {
 		m.ToolCard = &ToolCard{}
 	}
 	card := m.ToolCard
 	card.CallID = firstText(update.callID, card.CallID)
-	card.MessageID = firstText(update.wireID, card.MessageID)
 	card.Name = firstText(update.name, card.Name)
 	card.setInput(update.args, update.path)
+	// History, a late batch description or a progress update can race the
+	// terminal result. Fill in missing inputs without reversing its outcome.
+	if m.Tag == "tool_result" && m.Done && card.State != "recorded" &&
+		(update.kind == "tool_calls" || update.state == "run") {
+		return card
+	}
+	card.MessageID = firstText(update.wireID, card.MessageID)
 	card.Output = firstText(update.output, card.Output)
 	m.Tag, m.Text = update.kind, card.Output
-	if update.kind == "tool_feedback" {
-		m.delivery = deliveryTemporary
+	if update.state == "run" && chat.settled(m.TurnID) {
+		update.state = activityEndState(chat.turns[m.TurnID].Status, m.Tag)
 	}
-	card.State, m.Done, m.Stopped = update.state, update.state != "run", update.state == "stopped"
+	m.setToolState(update.state)
 	chat.upsertActivity(ActivityStep{
 		ID: m.ID, Kind: m.Kind, Title: card.Name, Time: created, State: update.state,
 		Args: card.Args, Output: card.Output, FilePath: card.FilePath,
@@ -87,9 +69,20 @@ func (chat *conversation) applyToolCard(update toolUpdate, created time.Time) *T
 	return card
 }
 
+func (m *ChatMessage) setToolState(state string) {
+	m.ToolCard.State, m.Done, m.Stopped = state, state != "run", state == "stopped"
+	if m.Tag == "tool_feedback" {
+		if m.Done {
+			m.delivery = deliveryLive
+		} else {
+			m.delivery = deliveryTemporary
+		}
+	}
+}
+
 func (chat *conversation) setToolState(i int, state string) {
 	m := chat.edit(i)
-	m.ToolCard.State, m.Done, m.Stopped = state, state != "run", state == "stopped"
+	m.setToolState(state)
 	chat.finishActivity(m.ID, state)
 }
 
@@ -148,9 +141,9 @@ func (chat *conversation) applyApprovalCard(approval protocol.Approval, status, 
 		if id == "" && approval.Token != "" {
 			id = "approval:" + approval.Token
 		}
-		i = chat.ensureMessage(chat.index(id), id, "approval", created)
+		i = chat.index(id)
 	}
-	m := chat.edit(i)
+	m := chat.editOutput(i, id, "approval", "", created)
 	card := m.ApprovalCard
 	if card == nil {
 		card = &ApprovalCard{}

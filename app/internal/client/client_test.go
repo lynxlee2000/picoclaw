@@ -261,6 +261,14 @@ func TestReconnectCancelsStalledHandshake(t *testing.T) {
 	waitFor(t, visits)
 }
 
+func enqueueChat(chat *ChatStream, req ChatRequest) (string, error) {
+	msg, err := PrepareChatRequest(req)
+	if err != nil {
+		return "", err
+	}
+	return chat.Enqueue(msg, false)
+}
+
 func TestChatStreamRetryDedup(t *testing.T) {
 	received := make(chan protocol.PicoFrame, 8)
 	acks := make(chan protocol.PicoEvent, 8)
@@ -284,6 +292,12 @@ func TestChatStreamRetryDedup(t *testing.T) {
 			if n == 1 {
 				return // server accepted the message but lost the acknowledgment
 			}
+			if frame.Payload["content"] == "/stop" {
+				_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeMessageCreate, Payload: map[string]any{
+					"turn_id": frame.ID, "message_id": "reply:" + frame.ID, "content": "Stopped.", "final": true,
+				}})
+				return // the command completed before its ACK reached the socket
+			}
 			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{
 				"client_msg_id": frame.Payload["client_msg_id"], "deduplicated": n == 2,
 			}})
@@ -295,7 +309,7 @@ func TestChatStreamRetryDedup(t *testing.T) {
 	defer chat.Close()
 	waitFor(t, connections)
 	stream := false
-	id, err := chat.SendRequest(ChatRequest{
+	id, err := enqueueChat(chat, ChatRequest{
 		Content: "first", Stream: &stream,
 		Attachments: []protocol.Attachment{{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="}},
 	})
@@ -319,12 +333,29 @@ func TestChatStreamRetryDedup(t *testing.T) {
 
 	chat.Reconnect()
 	waitFor(t, connections)
-	newID, err := chat.Send("second")
+	newID, err := enqueueChat(chat, ChatRequest{Content: "second"})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if next := waitFor(t, received); next.ID != newID || newID == id || next.Payload["stream"] != true {
 		t.Fatalf("wanted a fresh streaming message after reconnect: %+v", next)
+	}
+	waitFor(t, acks)
+	stopID, err := enqueueChat(chat, ChatRequest{Content: "/stop"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent, reply := waitFor(t, received), waitFor(t, acks); sent.ID != stopID || reply.Payload.TurnID != stopID {
+		t.Fatal("expected final command reply before ACK")
+	}
+	chat.Reconnect()
+	waitFor(t, connections)
+	last, err := enqueueChat(chat, ChatRequest{Content: "next task"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if sent := waitFor(t, received); sent.ID != last {
+		t.Fatalf("replayed completed command after reconnect: %+v", sent)
 	}
 }
 
@@ -333,16 +364,68 @@ func TestChatQueueIsBoundedAndCloseIsFinal(t *testing.T) {
 	defer cancel()
 	chat := &ChatStream{loop: newSocketLoop(ctx)}
 	for i := range maxPendingMessages {
-		if _, err := chat.Send(fmt.Sprint(i)); err != nil {
+		if _, err := enqueueChat(chat, ChatRequest{Content: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := chat.Send("overflow"); err == nil {
+	if _, err := enqueueChat(chat, ChatRequest{Content: "overflow"}); err == nil {
 		t.Fatal("message queue accepted an overflow")
 	}
 	chat.Close()
-	if _, err := chat.Send("after close"); !errors.Is(err, net.ErrClosed) {
+	if _, err := enqueueChat(chat, ChatRequest{Content: "after close"}); !errors.Is(err, net.ErrClosed) {
 		t.Fatalf("send after close: %v", err)
+	}
+}
+
+func TestChatStreamHoldSurvivesReplacement(t *testing.T) {
+	received := make(chan protocol.PicoFrame, 6)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		for {
+			var frame protocol.PicoFrame
+			if ws.ReadJSON(&frame) != nil {
+				return
+			}
+			received <- frame
+		}
+	}))
+	defer srv.Close()
+	old := &ChatStream{loop: newSocketLoop(t.Context())}
+	var ids []string
+	for _, text := range []string{"first", "second"} {
+		req, err := PrepareChatRequest(ChatRequest{Content: text, Attachments: []protocol.Attachment{{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := old.Enqueue(req, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	chat := newClient(t, srv.URL).Chat(t.Context(), "one", nil, nil, old.Close()...)
+	defer chat.Close()
+	// A control frame after connecting establishes that replay has completed.
+	probe, err := enqueueChat(chat, ChatRequest{Content: "probe"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if frame := waitFor(t, received); frame.ID != probe {
+		t.Fatalf("premature replay of held request %s", frame.ID)
+	}
+	if unsent := chat.ReleaseHeld(true); len(unsent) != 0 {
+		t.Fatalf("lost requests: %v", unsent)
+	}
+	for _, id := range ids {
+		frame := waitFor(t, received)
+		if frame.ID != id || frame.Payload["attachments"] == nil {
+			t.Fatalf("wrong queued frame: %+v", frame)
+		}
 	}
 }
 

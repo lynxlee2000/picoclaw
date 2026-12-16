@@ -580,7 +580,7 @@ func TestFullStackA2UIEndToEnd(t *testing.T) {
 			return false
 		}
 	})
-	if result := <-appStore.StopActiveSession(); result.Err != nil {
+	if result := <-appStore.StopTurn(appStore.Snapshot().CurrentTurnID); result.Err != nil {
 		t.Fatal(result.Err)
 	}
 	waitUntil("both devices restore the committed card after stop", func() bool {

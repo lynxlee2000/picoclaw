@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -50,6 +51,7 @@ type gatewayState struct {
 	client          *client.GatewayClient
 	connection      GatewayRef
 	sending         map[string]*conversation // Inactive chats with outstanding requests.
+	retries         map[string]retryDrafts   // Local inputs only, no retained socket or timeline.
 	ctx             context.Context
 	cancel          context.CancelFunc
 	refreshing      bool
@@ -83,10 +85,13 @@ type Snapshot struct {
 	ActiveSession    protocol.SessionSummary
 	// Rows are immutable snapshots. Callers may filter their own pointer slice.
 	Messages               []*ChatMessage
+	Turns                  map[string]Turn
+	CurrentTurnID          string
 	Activity               []ActivityStep
 	Usage                  ContextUsage
 	Typing, ChatLoading    bool
 	WaitingForReply        bool
+	WorkingSince           time.Time // Local clock equivalent of the Gateway's typing start.
 	Refreshing             bool
 	ChatConnected, CanSend bool
 	ChatError              error
@@ -176,8 +181,12 @@ func (s *AppStore) Snapshot() Snapshot {
 		out.Details = append(out.Details, cloneDetail(route.DetailRoute))
 	}
 	if chat := s.chat; chat != nil {
-		out.ActiveSession, out.Usage, out.Typing = chat.session, chat.usage, chat.typing
-		out.WaitingForReply = chat.typing && len(chat.messages) == chat.turnStart && chat.turnCardSeq == chat.cards.Sequence
+		out.ActiveSession, out.Usage, out.Typing = chat.session, chat.usage, chat.running()
+		out.Turns, out.CurrentTurnID = maps.Clone(chat.turns), chat.turnID
+		if out.Typing {
+			out.WorkingSince = chat.workingSince
+		}
+		out.WaitingForReply = out.Typing && chat.turnCardSeq == chat.cards.Sequence && !chat.hasTurnOutput()
 		out.CardError = chat.cardError
 		out.activeCards = chat.activeCards
 		out.ChatError = errors.Join(chat.err, chat.history.failure)

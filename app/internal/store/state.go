@@ -45,13 +45,16 @@ type messageDelivery uint8
 const (
 	deliveryLive messageDelivery = iota
 	deliveryPending
+	deliveryUnconfirmed // the Gateway could not verify a prior delivery
 	deliveryAccepted
 	deliveryStored
 	deliveryTemporary
+	deliveryCancelled // withdrawn by the Gateway or held locally after a failed stop
 )
 
 type ChatMessage struct {
 	delivery            messageDelivery
+	stream              *bool // Per-request preference for an explicit resend.
 	ID, Kind, Text, Tag string
 	contentSet          bool // an explicit empty live edit differs from a status-only frame
 	Sources             []Source
@@ -64,9 +67,32 @@ type ChatMessage struct {
 	A2UISurface                    *a2ui.Surface
 	A2UIPending                    bool
 	UsageMeta                      *UsageMeta
+	TurnID                         string
 	Media                          []protocol.Attachment
 	Queued, Steered, Done, Stopped bool
 	CreatedAt                      time.Time
+}
+
+// Cancelled inputs were not consumed. They can be resent with a fresh ID.
+func (m ChatMessage) Cancelled() bool {
+	return m.delivery == deliveryCancelled
+}
+
+// Unconfirmed inputs may already have run. Do not offer a fresh-ID retry.
+func (m ChatMessage) Unconfirmed() bool {
+	return m.delivery == deliveryUnconfirmed
+}
+
+func (m ChatMessage) awaitingReceipt() bool {
+	return m.delivery == deliveryPending || m.delivery == deliveryUnconfirmed
+}
+
+// Turn owns the lifetime of a chat execution. A turn can finish before
+// its last message is delivered, or span several messages and tool calls.
+type Turn struct {
+	StartedAt, CompletedAt time.Time
+	ElapsedMS              int64
+	Status                 protocol.TurnStatus
 }
 
 type Source = protocol.Source

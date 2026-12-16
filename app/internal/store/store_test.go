@@ -383,7 +383,7 @@ func TestApplyPicoFrame(t *testing.T) {
 	apply := func(frameType, id string, p map[string]any) {
 		app.ApplyPicoFrame(protocol.PicoFrame{Type: frameType, ID: id, SessionID: "room", Payload: p})
 	}
-	apply("typing.start", "", nil)
+	apply("typing.start", "", map[string]any{"turn_id": "q"})
 	apply("message.create", "answer", map[string]any{"content": "hel"})
 	apply("message.update", "answer", map[string]any{
 		"content": "hello", "final": true, "model_name": "primary",
@@ -396,8 +396,8 @@ func TestApplyPicoFrame(t *testing.T) {
 			map[string]any{"id": "call-2", "function": map[string]any{"name": "list_files"}},
 		},
 	})
-	apply("message.create", "result", map[string]any{"kind": "tool_result", "tool_call_id": "call-1", "content": "working", "final": false})
-	apply("message.update", "result", map[string]any{"content": "complete", "final": true})
+	apply("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "calls", "tool_call_id": "call-1", "content": "working", "final": false})
+	apply("message.create", "result-final", map[string]any{"kind": "tool_result", "tool_batch_id": "calls", "tool_call_id": "call-1", "content": "complete", "state": "done"})
 	apply("message.create", "feedback", map[string]any{"kind": "tool_feedback", "content": "Checking files"})
 	apply("message.update", "feedback", map[string]any{"content": "Checked files"})
 	apply("message.create", "thought", map[string]any{"kind": "thought", "content": "reasoning"})
@@ -418,7 +418,7 @@ func TestApplyPicoFrame(t *testing.T) {
 		t.Fatal("compaction did not start")
 	}
 	apply("session.compaction", "done", map[string]any{"phase": "completed"})
-	apply("typing.stop", "", nil)
+	apply("typing.stop", "", map[string]any{"turn_id": "q", "turn_status": "completed"})
 
 	snapshot := app.Snapshot()
 	wantKinds := []string{"assistant", "tool", "tool", "tool", "thought", "failover", "approval"}
@@ -463,7 +463,7 @@ func TestHistoryMessagesProjectsAssistantAttachments(t *testing.T) {
 			{ID: "m3", Role: "assistant", Attachments: []protocol.Attachment{{Type: "audio", Filename: "voice.mp3", URL: "/pico/media/aud-1", ContentType: "audio/mpeg"}}},
 		},
 	}
-	rows := historyMessages(detail, "pico")
+	rows, _ := historyMessages(detail, "pico")
 	if len(rows) != 3 {
 		t.Fatalf("rows = %d, want 3", len(rows))
 	}
@@ -487,37 +487,36 @@ func TestThoughtFrameLifecycle(t *testing.T) {
 		return app.Snapshot()
 	}
 
-	start := map[string]any{"started_at": float64(1234)}
+	start := map[string]any{"turn_id": "first", "started_at": float64(1234)}
 	apply("typing.start", start)
 	s := apply("message.create", map[string]any{"kind": "thought", "content": "  "})
 	if !s.WaitingForReply || len(s.Messages) != 0 {
 		t.Fatalf("empty thought replaced waiting state: %+v", s.Messages)
 	}
-	apply("message.update", map[string]any{"thought": true, "content": "partial"})
-	app.chat.typing = false // socket disconnected mid-thought
-	if replay := apply("typing.start", start); !replay.Typing || replay.WaitingForReply || app.chat.turn != 1 {
+	apply("message.update", map[string]any{"kind": "thought", "content": "partial"})
+	app.chat.pauseTurn() // socket disconnected mid-thought
+	if replay := apply("typing.start", start); !replay.Typing || replay.WaitingForReply || len(replay.Turns) != 1 {
 		t.Fatal("replayed typing.start created another turn")
 	}
 	apply("message.update", map[string]any{"kind": "thought", "content": "complete"})
-	s = apply("message.update", map[string]any{"done": true})
+	s = apply("message.update", map[string]any{"final": true})
 	if s.WaitingForReply || len(s.Messages) != 1 || !s.Messages[0].Done || s.Messages[0].Text != "complete" ||
 		len(s.Activity) != 1 || s.Activity[0].Output != "complete" || s.Activity[0].State != "done" {
 		t.Fatalf("metadata-only update lost the thought: %+v, %+v", s.Messages, s.Activity)
 	}
 	apply("message.delete", nil)
-	apply("thought", map[string]any{"content": "in progress"})
-	s = apply("message.update", map[string]any{"stopped": true})
+	apply("message.create", map[string]any{"kind": "thought", "content": "in progress"})
+	s = apply("typing.stop", map[string]any{"turn_id": "first", "turn_status": "stopped"})
 	if len(s.Messages) != 1 || !s.Messages[0].Stopped || !s.Messages[0].Done ||
 		s.Messages[0].Text != "in progress" || s.Activity[0].State != "stopped" {
 		t.Fatalf("interrupted thought was not retained: %+v, %+v", s.Messages, s.Activity)
 	}
-	apply("message.delete", nil)
-	s = apply("typing.stop", nil)
+	s = apply("message.delete", nil)
 	if s.WaitingForReply || len(s.Messages) != 0 {
 		t.Fatalf("cancelled thought is still visible: %+v", s.Messages)
 	}
 	apply("message.create", map[string]any{"role": "user", "content": "another request"})
-	apply("typing.start", nil)
+	apply("typing.start", map[string]any{"turn_id": "step"})
 	if !apply("error", map[string]any{"request_id": "different"}).WaitingForReply {
 		t.Fatal("unrelated request error interrupted the current turn")
 	}

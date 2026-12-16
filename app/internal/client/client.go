@@ -330,13 +330,18 @@ func (c *GatewayClient) ForkSession(ctx context.Context, key string, atIndex *in
 	return request[protocol.SessionSummary](c, ctx, http.MethodPost, sessionRoute(key)+"/fork", input, "")
 }
 
-func (c *GatewayClient) StopSession(ctx context.Context, key string) error {
-	return c.action(ctx, http.MethodPost, sessionRoute(key)+"/stop", nil)
-}
-
-func (c *GatewayClient) StopChat(ctx context.Context, chatID string) error {
-	route := withQuery(protocol.StopChatRoute, url.Values{protocol.ChatIDQuery: {chatID}})
-	return c.action(ctx, http.MethodPost, route, nil)
+func (c *GatewayClient) StopTurn(ctx context.Context, session protocol.SessionSummary, turnID string) error {
+	route, query := protocol.StopChatRoute, url.Values{}
+	if session.Key != "" {
+		route = sessionRoute(session.Key) + "/stop"
+	} else {
+		query.Set(protocol.ChatIDQuery, session.ChatID)
+	}
+	if turnID == "" {
+		return errors.New("missing active turn ID")
+	}
+	query.Set(protocol.TurnIDQuery, turnID)
+	return c.action(ctx, http.MethodPost, withQuery(route, query), nil)
 }
 
 func (c *GatewayClient) DeleteSession(ctx context.Context, key string) error {

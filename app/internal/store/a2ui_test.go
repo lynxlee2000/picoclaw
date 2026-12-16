@@ -208,11 +208,12 @@ func TestCardProjectionIgnoresStaleFramesAndPreservesSnapshots(t *testing.T) {
 	}
 	send(1, create)
 	// HTTP history can arrive after the socket snapshot.
-	chat.mergeHistory(historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
+	rows, _ := historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
 		{Role: "user", Content: "question"},
 		{Role: "assistant", Content: "text fallback", CardID: "one"},
 		{Role: "assistant", Index: 2, Content: "answer"},
-	}}, "pico"), historyInitial)
+	}}, "pico")
+	chat.mergeHistory(rows, nil, historyInitial)
 	before := s.Snapshot()
 	if len(before.Messages) != 3 || before.Messages[1].Kind != "a2ui" {
 		t.Fatalf("wrong timeline: %+v", before.Messages)
@@ -253,12 +254,12 @@ func TestRetiredCardRowsAndStaleFrameIsolation(t *testing.T) {
 	}
 	apply(1, "original", create("gone"), create("evicted"))
 	original := store.Snapshot()
-	chat.mergeHistory([]ChatMessage{*chat.messages[0], cardRow("gone", "original", time.Now())}, historyInitial)
-	store.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeTypingStart})
+	chat.mergeHistory([]ChatMessage{*chat.messages[0], cardRow("gone", "original", time.Now())}, nil, historyInitial)
+	store.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeTypingStart, Payload: map[string]any{"turn_id": "active"}})
 	remove := a2ui.ServerMessage{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "gone"}}
 	apply(2, "", remove)
-	if chat.index("card:gone") >= 0 || len(chat.messages) != 2 || chat.turnStart != 2 {
-		t.Errorf("deleted row retained: rows=%d start=%d", len(chat.messages), chat.turnStart)
+	if chat.index("card:gone") >= 0 || len(chat.messages) != 2 || chat.hasTurnOutput() {
+		t.Errorf("deleted row retained or old card attributed to new turn: %+v", chat.messages)
 	}
 	apply(3, "latest", a2ui.ServerMessage{Version: a2ui.Version, UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "evicted", Path: "/value", Value: 42}})
 	for i := range a2ui.MaxSurfaces {
@@ -285,7 +286,7 @@ func TestPendingCardErrorsAndTextOnlyCompletion(t *testing.T) {
 	if len(chat.cardRequests) != 1 || chat.cardRequests["second"].id != "two" {
 		t.Fatalf("wrong request released: %+v", chat.cardRequests)
 	}
-	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: "typing.stop"}, time.Now())
+	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: "typing.stop", Payload: protocol.ChatPayload{TurnID: "previous", TurnStatus: protocol.TurnCompleted}}, time.Now())
 	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: protocol.TypeA2UIActionDone, Payload: protocol.ChatPayload{RequestID: "one"}}, time.Now())
 	if len(chat.cardRequests) != 1 {
 		t.Fatal("unrelated completion unlocked a queued action")
@@ -324,7 +325,8 @@ func TestCardTimelineUsesJournalPositionsAcrossClockSkewAndPagination(t *testing
 			reopened.history.mode = historyInitial
 		}
 		applyHistory := func() {
-			reopened.mergeHistory(historyMessages(history, "pico"), historyInitial)
+			rows, _ := historyMessages(history, "pico")
+			reopened.mergeHistory(rows, nil, historyInitial)
 			reopened.history.cardEpoch, reopened.history.cardSequence = history.CardEpoch, history.CardSequence
 			reopened.history.mode = historyIdle
 			reopened.appendNewCards(history.CardEpoch, history.CardSequence)

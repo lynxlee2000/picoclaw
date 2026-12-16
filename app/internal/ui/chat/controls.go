@@ -47,7 +47,7 @@ func (p *Pane) stopButton(c *ui.Context, l locales.Messages, size float32) {
 		return
 	}
 	input.stopping = true
-	result := p.store.StopActiveSession()
+	result := p.store.StopTurn(p.snapshot.CurrentTurnID)
 	go func() {
 		r := <-result
 		p.dispatch(func() {

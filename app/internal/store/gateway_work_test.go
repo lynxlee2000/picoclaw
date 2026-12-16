@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gorilla/websocket"
+	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -195,12 +197,156 @@ func TestSteeringEventMarksOnlyInjectedRows(t *testing.T) {
 	}
 	s.applyControlEventLocked(node, protocol.ControlEvent{
 		Kind: protocol.SteeringInjectedEvent, Scope: json.RawMessage(`{"session_key":"room","message_id":"orig"}`),
-		Payload: json.RawMessage(`{"message_ids":["first","second"]}`),
+		Payload: json.RawMessage(`{"turn_id":"input:orig","message_ids":["first","second"]}`),
 	})
 	for i, m := range chat.messages {
 		want := i == 1 || i == 2
-		if m.Steered != want || m.Queued == want {
+		if m.Steered != want || m.Queued == want || want && m.TurnID != "input:orig" {
 			t.Errorf("row %s: queued=%v steered=%v", m.ID, m.Queued, m.Steered)
 		}
+	}
+}
+
+func TestContinuationBatchHasNoSteeringBadgeUntilAnotherInputJoins(t *testing.T) {
+	node := &gatewayState{ctx: t.Context()}
+	chat := &conversation{gateway: node, session: protocol.SessionSummary{Key: "room"}}
+	s := &AppStore{chat: chat}
+	first := time.Unix(1700000000, 0)
+	var detail protocol.SessionDetail
+	for i, id := range []string{"first", "last", "follow"} {
+		created := first.Add(time.Duration(i) * time.Second)
+		chat.addMessage(ChatMessage{ID: id, Kind: "user", TurnID: id, CreatedAt: created})
+		detail.Messages = append(detail.Messages, protocol.Message{ID: id, Role: "user", TurnID: "last", Steered: i == 2, Content: id, CreatedAt: &created})
+	}
+	s.applyControlEventLocked(node, protocol.ControlEvent{
+		Kind: protocol.SteeringInjectedEvent, Time: first.Add(10 * time.Second), Scope: json.RawMessage(`{"session_key":"room"}`),
+		Payload: json.RawMessage(`{"turn_id":"last","initial_count":2,"message_ids":["first","last","follow"]}`),
+	})
+	rows, turns := historyMessages(detail, "pico")
+	if len(rows) != 3 || !turns["last"].StartedAt.Equal(first) || !chat.messages[0].CreatedAt.Equal(first) {
+		t.Fatal("the reply destination changed when the batch began")
+	}
+	for i, row := range rows {
+		if row.TurnID != "last" || row.TurnID != chat.messages[i].TurnID || row.Steered != (i == 2) || row.Steered != chat.messages[i].Steered {
+			t.Fatalf("initial input marked as mid-turn steering: %+v", row)
+		}
+	}
+}
+
+func TestSteeringUsesGatewayTimeInEitherReceiptOrder(t *testing.T) {
+	for _, ackFirst := range []bool{true, false} {
+		node := &gatewayState{ctx: t.Context()}
+		chat := &conversation{gateway: node, session: protocol.SessionSummary{Key: "room"}}
+		s := &AppStore{chat: chat}
+		server := time.Unix(1700000000, 0)
+		chat.addMessage(ChatMessage{ID: "steer", Kind: "user", TurnID: "steer", Queued: true, delivery: deliveryPending, CreatedAt: server.Add(5 * time.Minute)})
+		ack := func() {
+			frame := protocol.PicoEvent{Type: protocol.TypeMessageAck, ID: "steer", Timestamp: server.Add(4 * time.Second).UnixMilli()}
+			s.applyPicoFrameLocked(chat, frame, time.UnixMilli(frame.Timestamp))
+		}
+		if ackFirst {
+			ack()
+		}
+		s.applyControlEventLocked(node, protocol.ControlEvent{
+			Kind: protocol.SteeringInjectedEvent, Scope: json.RawMessage(`{"session_key":"room","message_id":"root"}`),
+			Payload: json.RawMessage(`{"turn_id":"root","message_ids":["steer"]}`), Time: server.Add(5 * time.Second),
+		})
+		if !ackFirst {
+			ack()
+		}
+		if m := chat.messages[0]; !m.Steered || m.TurnID != "root" || server.Add(8*time.Second).Sub(m.CreatedAt) != 3*time.Second {
+			t.Fatalf("ackFirst=%t: steer time %v", ackFirst, m.CreatedAt)
+		}
+	}
+}
+
+func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) {
+	started := make(chan struct{})
+	sent := make(chan protocol.PicoFrame, 2)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/pico/ws", func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+		for {
+			var frame protocol.PicoFrame
+			if err := conn.ReadJSON(&frame); err != nil {
+				return
+			}
+			sent <- frame
+		}
+	})
+	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(protocol.GatewayInfo{GatewayID: "same"})
+	})
+	mux.HandleFunc("POST "+protocol.StopChatRoute, func(w http.ResponseWriter, r *http.Request) {
+		close(started)
+		<-r.Context().Done()
+	})
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	s := NewAppStore(t.Context(), nil, nil)
+	defer s.Close()
+	gateway := await(t, s.ConnectRemote(server.URL, "original"))
+	if err := s.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	chat := s.activeConversation()
+	_, session := s.ActiveSession()
+	s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeTypingStart, Payload: map[string]any{"turn_id": "active"}})
+	stop := s.StopTurn("active")
+	select {
+	case <-started:
+	case <-time.After(4 * time.Second):
+		t.Fatal("no stop request")
+	}
+	const text = "change direction"
+	file := protocol.Attachment{Filename: "draft.txt", URL: "data:text/plain;base64,MQ=="}
+	stream := false
+	id, err := s.SendChatRequest(client.ChatRequest{Content: text, Attachments: []protocol.Attachment{file}, Stream: &stream})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream = true // Changing the caller's preference cannot change the retry.
+	if err = s.NewChat(gateway.ID); err != nil {
+		t.Fatal(err)
+	}
+	await(t, s.ConnectRemote(server.URL, "replacement"))
+	select {
+	case r := <-stop:
+		if !errors.Is(r.Err, errGatewayDisconnected) {
+			t.Fatalf("obsolete connection acknowledged stop: %v", r.Err)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("old connection retained stop")
+	}
+	s.mu.Lock()
+	retained := chat.gateway.sending[session.ChatID] != nil || chat.ctx.Err() == nil
+	s.mu.Unlock()
+	if retained {
+		t.Fatal("background connection kept open for a local draft")
+	}
+	if err = s.OpenSession(gateway.ID, session); err != nil {
+		t.Fatal(err)
+	}
+	rows := s.Snapshot().Messages
+	if len(rows) != 1 || rows[0].ID != id || rows[0].Text != text || !rows[0].Cancelled() ||
+		len(rows[0].Media) != 1 || rows[0].Media[0].URL != file.URL {
+		t.Fatalf("retry or attachment missing after gateway swap: %+v", rows)
+	}
+	newID := await(t, s.ResendCancelled(id))
+	if newID == "" || newID == id {
+		t.Fatal("explicit retry reused the old receipt")
+	}
+	select {
+	case frame := <-sent:
+		if frame.ID != newID || frame.Payload["content"] != text || frame.Payload["stream"] != false || frame.Payload["attachments"] == nil {
+			t.Fatalf("retry changed the requested payload: %+v", frame)
+		}
+	case <-time.After(4 * time.Second):
+		t.Fatal("retry never reached replacement connection")
 	}
 }

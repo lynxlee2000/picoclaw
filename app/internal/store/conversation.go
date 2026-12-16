@@ -29,9 +29,10 @@ type conversation struct {
 	turnCardSeq  uint64
 	activity     []ActivityStep
 	usage        ContextUsage
-	typing       bool
-	typingSince  time.Time
-	turn         uint64
+	stop         *pendingStop
+	turnID       string
+	turns        map[string]Turn
+	workingSince time.Time
 	compactionID string
 	connected    bool
 	err          error
@@ -78,6 +79,12 @@ func (s *AppStore) ChatSessions() (gatewayID, activeID string, recent []protocol
 	for id, chat := range node.sending {
 		if !seen[id] {
 			recent = append(recent, chat.session)
+			seen[id] = true
+		}
+	}
+	for id, retry := range node.retries {
+		if !seen[id] {
+			recent = append(recent, retry.session)
 		}
 	}
 	if activeID != "" && !seen[activeID] {
@@ -114,8 +121,9 @@ func (s *AppStore) selectSession(id string, session protocol.SessionSummary) err
 		}
 		chat.gateway.sending[chat.session.ChatID] = chat
 		s.chat = nil
-	} else {
-		s.closeChatLocked()
+	} else if s.chat != nil {
+		s.chat.park()
+		s.chat = nil
 	}
 	if session.IsPico() {
 		if session.Key == "" && node.Info.ChatChannel != "" {
@@ -139,6 +147,12 @@ func (s *AppStore) selectSession(id string, session protocol.SessionSummary) err
 	}
 	ctx, cancel := context.WithCancel(s.ctx)
 	chat := &conversation{gateway: node, session: session, ctx: ctx, cancel: cancel}
+	if retry, ok := node.retries[session.ChatID]; ok && session.IsPico() {
+		for _, m := range retry.rows {
+			chat.insert(m)
+		}
+		delete(node.retries, session.ChatID)
+	}
 	if session.Key != "" || session.IsPico() && session.ChatID == MainChatID {
 		chat.history.mode = historyInitial
 	}
@@ -173,7 +187,7 @@ func (s *AppStore) attachChatLocked(chat *conversation) {
 		if chat.gateway == node && chat.ctx.Err() == nil {
 			chat.connected, chat.err = err == nil, err
 			if err != nil {
-				chat.typing = false
+				chat.pauseTurn()
 			}
 		}
 		if active {
@@ -195,9 +209,44 @@ func (s *AppStore) attachChatLocked(chat *conversation) {
 }
 
 func (chat *conversation) hasPending() bool {
-	return len(chat.cardRequests) > 0 || slices.ContainsFunc(chat.messages, func(m *ChatMessage) bool {
+	return chat.stop != nil || len(chat.cardRequests) > 0 || slices.ContainsFunc(chat.messages, func(m *ChatMessage) bool {
 		return m.delivery == deliveryPending
 	})
+}
+
+type retryDrafts struct {
+	session protocol.SessionSummary
+	rows    []*ChatMessage
+}
+
+// History contains the IDs of withdrawn inputs, never their bodies. Keep
+// local copies until retry, including inputs still awaiting a disposition.
+func (chat *conversation) park() {
+	node, id := chat.gateway, chat.session.ChatID
+	var rows []*ChatMessage
+	for _, row := range chat.messages {
+		if row.Cancelled() || row.Unconfirmed() || row.delivery == deliveryAccepted && !row.Steered && row.TurnID != chat.turnID {
+			rows = append(rows, row)
+		}
+	}
+	if len(rows) > 0 && node != nil && chat.ctx.Err() == nil {
+		if node.retries == nil {
+			node.retries = make(map[string]retryDrafts)
+		}
+		node.retries[id] = retryDrafts{session: chat.session, rows: rows}
+	}
+	chat.close()
+}
+
+// The owner may have changed while an HTTP action was in flight.
+func (chat *conversation) releaseBackground() bool {
+	node, id := chat.gateway, chat.session.ChatID
+	if node == nil || node.sending[id] != chat || chat.hasPending() {
+		return false
+	}
+	delete(node.sending, id)
+	chat.park()
+	return true
 }
 
 func (chat *conversation) close() {
@@ -220,14 +269,30 @@ func (s *AppStore) SendMessage(text string, attachments ...protocol.Attachment) 
 
 // SendChatRequest enqueues one message with its own delivery preference.
 func (s *AppStore) SendChatRequest(req client.ChatRequest) (string, error) {
-	return s.sendChatRequest(s.activeConversation(), req)
+	return s.sendChatRequest(s.activeConversation(), req, "")
 }
 
 // SendChatRequestAsync starts encoding and queuing a message for the
 // conversation active at the time of the call.
 func (s *AppStore) SendChatRequestAsync(req client.ChatRequest) <-chan Result[string] {
 	chat := s.activeConversation()
-	return asynchronously(func() (string, error) { return s.sendChatRequest(chat, req) })
+	return asynchronously(func() (string, error) { return s.sendChatRequest(chat, req, "") })
+}
+
+// ResendCancelled preserves the original text and attachments. A new request
+// ID is essential because the Gateway may already have acknowledged the old ID.
+func (s *AppStore) ResendCancelled(id string) <-chan Result[string] {
+	chat := s.activeConversation()
+	return asynchronously(func() (string, error) {
+		s.mu.Lock()
+		if chat == nil || s.chat != chat || chat.index(id) < 0 {
+			s.mu.Unlock()
+			return "", errors.New("cancelled message is unavailable")
+		}
+		row := chat.messages[chat.index(id)]
+		s.mu.Unlock()
+		return s.sendChatRequest(chat, client.ChatRequest{Content: row.Text, Attachments: row.Media, Stream: row.stream}, id)
+	})
 }
 
 func (s *AppStore) activeConversation() *conversation {
@@ -236,7 +301,7 @@ func (s *AppStore) activeConversation() *conversation {
 	return s.chat
 }
 
-func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest) (string, error) {
+func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest, retryID string) (string, error) {
 	if strings.TrimSpace(req.Content) == "" && len(req.Attachments) == 0 {
 		return "", errors.New("message is empty")
 	}
@@ -249,11 +314,20 @@ func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest) (
 		s.mu.Unlock()
 		return "", errors.New("conversation is unavailable for sending")
 	}
-	id, err := chat.stream.SendPrepared(message)
+	if retryID != "" {
+		if i := chat.index(retryID); i < 0 || !chat.messages[i].Cancelled() {
+			s.mu.Unlock()
+			return "", errors.New("message is no longer cancelled")
+		}
+	}
+	id, err := chat.stream.Enqueue(message, chat.stop != nil)
 	if err == nil {
+		if retryID != "" {
+			chat.removeMessage(retryID)
+		}
 		chat.addMessage(ChatMessage{
-			ID: id, Kind: "user", Text: req.Content, Media: slices.Clone(req.Attachments), delivery: deliveryPending,
-			Queued: true, CreatedAt: time.Now(),
+			ID: id, TurnID: id, Kind: "user", Text: req.Content, Media: slices.Clone(req.Attachments), delivery: deliveryPending,
+			Queued: true, CreatedAt: time.Now(), stream: clone(req.Stream),
 		})
 	}
 	s.mu.Unlock()
@@ -273,7 +347,7 @@ func (s *AppStore) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
 	}
 	s.mu.Lock()
 	chat := s.chat
-	if chat == nil || chat.stream == nil || chat.history.opening() {
+	if chat == nil || chat.stream == nil || chat.history.opening() || chat.stop != nil {
 		s.mu.Unlock()
 		return "", errors.New("conversation is unavailable for sending")
 	}
@@ -287,7 +361,7 @@ func (s *AppStore) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
 		return previous.id, nil
 	}
 	chat.cardError = nil
-	id, err := chat.stream.SendPrepared(request)
+	id, err := chat.stream.Enqueue(request, false)
 	if err == nil {
 		if chat.cardRequests == nil {
 			chat.cardRequests = make(map[string]cardRequest)
@@ -301,41 +375,69 @@ func (s *AppStore) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
 	return id, err
 }
 
-func (s *AppStore) StopActiveSession() <-chan Result[struct{}] {
+type pendingStop struct {
+	done chan struct{}
+	err  error
+}
+
+// StopTurn targets the clock the user saw. A stale click must not stop
+// the next turn, even when it started before the UI processed the click.
+func (s *AppStore) StopTurn(id string) <-chan Result[struct{}] {
 	s.mu.Lock()
 	chat := s.chat
 	if chat == nil || chat.gateway == nil {
 		s.mu.Unlock()
 		return action(func() error { return errGatewayDisconnected })
 	}
-	session, node, turn := chat.session, chat.gateway, chat.turn
+	if stop := chat.stop; stop != nil {
+		s.mu.Unlock()
+		return action(func() error {
+			<-stop.done
+			return stop.err
+		})
+	}
+	if chat.turnID != id || !chat.running() {
+		s.mu.Unlock()
+		return action(func() error { return nil })
+	}
+	// Install the barrier before returning to the composer. The WebSocket
+	// is independent of the HTTP connection and could otherwise win the race.
+	stop := &pendingStop{done: make(chan struct{})}
+	chat.stop = stop
+	session, node := chat.session, chat.gateway
+	start, since := chat.turns[id].StartedAt, chat.workingSince
+	ctx, cancel := context.WithCancel(chat.ctx)
+	detach := context.AfterFunc(node.ctx, cancel)
 	s.mu.Unlock()
 	return action(func() error {
-		s.mu.Lock()
-		// A Gateway may have accepted a turn without sending a typing
-		// indicator. Its identity, not the indicator, scopes cancellation.
-		current := s.chat == chat && chat.gateway == node && chat.turn == turn
-		s.mu.Unlock()
-		if !current {
-			return nil
-		}
-		var err error
-		if session.Key != "" {
-			err = node.client.StopSession(chat.ctx, session.Key)
-		} else {
-			// Route an unsaved chat before its first history key arrives.
-			err = node.client.StopChat(chat.ctx, session.ChatID)
-		}
-		if err != nil {
-			return err
+		err := node.client.StopTurn(ctx, session, id)
+		detach()
+		cancel()
+		confirmed := err == nil
+		var apiErr *client.APIError
+		if errors.As(err, &apiErr) && apiErr.Code == protocol.ErrTurnChanged {
+			err = nil // The target already ended. Release new sends without changing its outcome.
 		}
 		s.mu.Lock()
-		if s.chat == chat && chat.gateway == node && chat.turn == turn && chat.typing {
-			chat.finishTurn(true)
+		// An old connection cannot authorize sends on a replacement, even
+		// if a late HTTP response reports success. Keep them for explicit retry.
+		if chat.gateway != node || node.ctx.Err() != nil || chat.ctx.Err() != nil {
+			confirmed, err = false, errGatewayDisconnected
 		}
+		// The socket can disconnect or start another turn while HTTP is in flight.
+		if _, retained := chat.turns[id]; confirmed && retained {
+			chat.finishTurn(id, protocol.TurnStopped, start.Add(time.Since(since)), 0)
+		}
+		chat.stop = nil
+		if chat.stream != nil {
+			chat.cancelInputs(chat.stream.ReleaseHeld(err == nil))
+		}
+		chat.releaseBackground()
+		stop.err = err
+		close(stop.done)
 		s.mu.Unlock()
 		s.notify()
-		return nil
+		return err
 	})
 }
 
@@ -400,6 +502,11 @@ func (s *AppStore) removeSessionLocked(node *gatewayState, key string) {
 		}
 		return true
 	})
+	for id, retry := range node.retries {
+		if retired.Matches(node.ID, retry.session.Key, id) {
+			delete(node.retries, id)
+		}
+	}
 	for id, chat := range node.sending {
 		if retired.Matches(node.ID, chat.session.Key, id) {
 			chat.close()

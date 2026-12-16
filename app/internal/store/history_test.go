@@ -186,17 +186,17 @@ func TestRefreshDoesNotMoveSettledMessagesBehindTheLatestPage(t *testing.T) {
 		chat.addMessage(ChatMessage{ID: strconv.Itoa(i), Kind: "assistant", Text: "message", Done: true})
 	}
 	chat.addMessage(ChatMessage{ID: "pending", Kind: "user", delivery: deliveryPending})
-	chat.addMessage(ChatMessage{ID: "accepted", Kind: "user", delivery: deliveryAccepted})
+	chat.addMessage(ChatMessage{ID: "accepted", TurnID: "accepted", Kind: "user", delivery: deliveryAccepted})
 	page := make([]ChatMessage, 100)
 	for i, m := range chat.messages[20:120] {
 		page[i] = *m
 	}
-	chat.mergeHistory(page, historyRefresh)
+	chat.mergeHistory(page, nil, historyRefresh)
 	if len(chat.messages) != 102 || chat.index("0") >= 0 || chat.index("119") != 99 || chat.index("accepted") != 101 {
 		t.Fatalf("wrong message order: %+v", chat.positions)
 	}
-	chat.finishTurn(false)
-	chat.mergeHistory(nil, historyRefresh)
+	chat.finishTurn("accepted", protocol.TurnCompleted, time.Now(), 0)
+	chat.mergeHistory(nil, nil, historyRefresh)
 	if len(chat.messages) != 1 || chat.messages[0].ID != "pending" {
 		t.Fatal("settled inputs survived an empty snapshot")
 	}

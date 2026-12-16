@@ -50,6 +50,7 @@ func (chat *conversation) finishCardRequest(id string) {
 }
 
 type cardChange struct {
+	turnID   string
 	snapshot bool
 	pending  map[string]bool
 	delta    *a2ui.Delta
@@ -70,7 +71,7 @@ func isCardFrame(frame protocol.PicoEvent) bool {
 }
 
 func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created time.Time) cardChange {
-	change := cardChange{next: current}
+	change := cardChange{next: current, turnID: frame.Payload.TurnID}
 	p := frame.Payload
 	if frame.Type == protocol.PicoA2UISnapshot {
 		snapshot, err := a2ui.DecodeSnapshot(p.A2UI)
@@ -129,6 +130,18 @@ func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created t
 	return change
 }
 
+func (change cardChange) restoresRetiredCard(previous a2ui.Snapshot, active cardIndex) bool {
+	if !change.snapshot || active == nil || previous.Epoch != change.next.Epoch {
+		return false
+	}
+	for _, card := range change.next.Cards {
+		if _, ok := active[card.Surface.InstanceID]; !ok && card.CreatedSeq <= previous.Sequence {
+			return true
+		}
+	}
+	return false
+}
+
 func (chat *conversation) commitCard(change cardChange) bool {
 	switch {
 	case change.resync:
@@ -139,8 +152,7 @@ func (chat *conversation) commitCard(change cardChange) bool {
 	case change.err != nil:
 		chat.cardError = change.err
 		if m := change.fallback; m != nil {
-			i := chat.ensureMessage(chat.index(m.ID), m.ID, m.Kind, m.CreatedAt)
-			row := chat.edit(i)
+			row := chat.editOutput(chat.index(m.ID), m.ID, m.Kind, change.turnID, m.CreatedAt)
 			row.Text, row.Done = m.Text, true
 		}
 		return true
@@ -169,7 +181,9 @@ func (chat *conversation) commitCard(change cardChange) bool {
 	}
 	chat.retireCardRows(active, change.delta)
 	for _, card := range change.delta.Created {
-		chat.addMessage(cardRow(card.Surface.InstanceID, card.Fallback, card.CreatedAt))
+		row := cardRow(card.Surface.InstanceID, card.Fallback, card.CreatedAt)
+		row.TurnID = firstText(change.turnID, chat.turnID)
+		chat.addMessage(row)
 	}
 	return true
 }

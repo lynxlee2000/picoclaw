@@ -102,11 +102,16 @@ func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.Co
 		}
 	case protocol.SteeringInjectedEvent:
 		var payload protocol.SteeringInjected
-		if active && json.Unmarshal(event.Payload, &payload) == nil {
-			for _, id := range payload.MessageIDs {
+		if active && json.Unmarshal(event.Payload, &payload) == nil && payload.TurnID != "" {
+			for pos, id := range payload.MessageIDs {
 				if i := s.chat.index(id); i >= 0 && s.chat.messages[i].Kind == "user" {
 					row := s.chat.edit(i)
-					row.Queued, row.Steered = false, true
+					row.TurnID = payload.TurnID
+					row.Queued, row.Steered = false, pos >= payload.InitialCount
+					// Segment boundaries and typing.stop must use the same clock.
+					if row.Steered && !event.Time.IsZero() {
+						row.CreatedAt = event.Time
+					}
 				}
 			}
 		}

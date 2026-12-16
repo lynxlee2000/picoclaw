@@ -77,7 +77,6 @@ type ChatPayload struct {
 	// A missing field preserves streamed text. An empty replacement clears it.
 	Content        *string           `json:"content"`
 	Final          *bool             `json:"final"`
-	Stopped        bool              `json:"stopped"`
 	Queued         bool              `json:"queued"`
 	Steered        bool              `json:"steered"`
 	Tag            *string           `json:"tag"`
@@ -107,13 +106,6 @@ type ChatPayload struct {
 	Epoch          string            `json:"a2ui_epoch"`
 	Sequence       uint64            `json:"a2ui_seq"`
 	PendingActions []string          `json:"pending_actions"`
-
-	// Standalone activity events predate message.create with a kind.
-	Thought  bool            `json:"thought"`
-	Done     bool            `json:"done"`
-	ToolName string          `json:"tool_name"`
-	Args     json.RawMessage `json:"args"`
-	IsError  bool            `json:"is_error"`
 }
 
 type EventTime struct{ time.Time }
@@ -154,12 +146,9 @@ type ChatToolCall struct {
 		Explanation string `json:"tool_feedback_explanation"`
 	} `json:"extra_content"`
 	Function struct {
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
+		Name      string `json:"name"`
+		Arguments string `json:"arguments"`
 	} `json:"function"`
-	// A standalone tool_calls event can carry the function fields directly.
-	Name      string          `json:"name"`
-	Arguments json.RawMessage `json:"arguments"`
 }
 
 func (p ChatPayload) Text() string {
@@ -169,51 +158,26 @@ func (p ChatPayload) Text() string {
 	return ""
 }
 
-func (p ChatPayload) Complete() bool { return p.Done || p.Final != nil && *p.Final }
+func (p ChatPayload) Complete() bool { return p.Final != nil && *p.Final }
+
+// RejectedInput reports a negative receipt, not an execution failure.
+func (p ChatPayload) RejectedInput() bool {
+	switch p.Code {
+	case "delivery_failed", "busy", "invalid_message", "invalid_media", "upload_failed":
+		return p.RequestID != ""
+	}
+	return false
+}
 
 func (p ChatPayload) ToolState(kind string) string {
-	if p.Stopped {
-		return "stopped"
-	}
-	if p.IsError {
-		return "failed"
-	}
 	switch p.State {
-	case "run", "done", "denied", "failed", "stopped":
+	case "run", "done", "denied", "failed", "stopped", "skipped":
 		return p.State
 	}
 	if p.Complete() || (kind == "tool_result" && p.Final == nil) {
 		return "done"
 	}
 	return "run"
-}
-
-// FunctionInput returns the tool name and full input. Function.Arguments may contain only
-// a short preview, and can be either a JSON string or an object.
-func (call ChatToolCall) FunctionInput() (string, string) {
-	name, arguments := call.Function.Name, call.Function.Arguments
-	if name == "" {
-		name, arguments = call.Name, call.Arguments
-	}
-	if call.Input != "" {
-		return name, call.Input
-	}
-	return name, argumentText(arguments)
-}
-
-func (p ChatPayload) ToolInput() string { return argumentText(p.Args) }
-
-func argumentText(raw json.RawMessage) string {
-	if len(raw) == 0 || string(raw) == "null" {
-		return ""
-	}
-	if raw[0] == '"' {
-		var str string
-		if json.Unmarshal(raw, &str) == nil {
-			return str
-		}
-	}
-	return string(raw)
 }
 
 type Source struct {

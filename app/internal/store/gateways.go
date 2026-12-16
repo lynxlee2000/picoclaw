@@ -157,6 +157,7 @@ func (s *AppStore) installGateway(saved SavedGateway, c *client.GatewayClient, i
 		s.nodes[index] = node
 		node.sending = previous.sending
 		previous.sending = nil
+		node.retries, previous.retries = previous.retries, nil
 		for _, chat := range node.sending {
 			chat.gateway = node
 			s.attachChatLocked(chat)
@@ -240,6 +241,7 @@ func (s *AppStore) Close() {
 			chat.close()
 		}
 		clear(node.sending)
+		clear(node.retries)
 	}
 	s.pool.Close()
 	s.mu.Unlock()
@@ -256,7 +258,8 @@ func (s *AppStore) ReconnectAll() {
 		}
 	}
 	if s.chat != nil && s.chat.stream != nil {
-		s.chat.connected, s.chat.typing = false, false
+		s.chat.connected = false
+		s.chat.pauseTurn()
 		s.chat.stream.Reconnect()
 	}
 	s.mu.Unlock()
@@ -277,7 +280,8 @@ func (s *AppStore) EnsureConnected() {
 		}
 	}
 	if s.chat != nil && s.chat.stream != nil && !s.chat.stream.Connected() {
-		s.chat.connected, s.chat.typing = false, false
+		s.chat.connected = false
+		s.chat.pauseTurn()
 		s.chat.stream.Reconnect()
 		changed = true
 	}

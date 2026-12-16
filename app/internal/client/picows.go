@@ -24,6 +24,7 @@ var ErrChatFrameTooLarge = errors.New("message exceeds the Gateway's 24 MiB fram
 type PreparedChatRequest struct {
 	id   string
 	data []byte
+	held bool // accepted locally while the previous turn's HTTP stop is pending
 }
 
 // ChatRequest controls a single message. A nil Stream requests streaming,
@@ -55,6 +56,9 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 		stream.mu.Lock()
 		stream.conn = conn
 		for _, frame := range stream.pending {
+			if frame.held {
+				continue
+			}
 			if conn.Send(frame.data) != nil {
 				break
 			}
@@ -80,6 +84,19 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 				receive(frame)
 			}
 			switch frame.Type {
+			case protocol.TypeTypingStart, protocol.TypeTypingStop:
+				// Execution can overtake the ACK. Never put an input whose
+				// turn already exists back on the wire on reconnect.
+				stream.clear(frame.Payload.TurnID)
+				fallthrough
+			case protocol.TypeMessageCancelled:
+				for _, id := range frame.Payload.CancelledInputIDs {
+					stream.clear(id)
+				}
+			case protocol.TypeMessageCreate, protocol.TypeMessageUpdate, protocol.TypeMediaCreate:
+				if frame.Payload.Complete() {
+					stream.clear(frame.Payload.TurnID)
+				}
 			case protocol.TypeMessageAck:
 				id := frame.Payload.ClientMessageID
 				if id == "" {
@@ -111,32 +128,6 @@ func (s *ChatStream) Connected() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.conn != nil
-}
-
-func (s *ChatStream) Send(text string, attachments ...protocol.Attachment) (string, error) {
-	return s.SendRequest(ChatRequest{Content: text, Attachments: attachments})
-}
-
-func (s *ChatStream) SendRequest(req ChatRequest) (string, error) {
-	if s.loop.ctx.Err() != nil {
-		return "", net.ErrClosed
-	}
-	message, err := PrepareChatRequest(req)
-	if err != nil {
-		return "", err
-	}
-	return s.SendPrepared(message)
-}
-
-func (s *ChatStream) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
-	if s.loop.ctx.Err() != nil {
-		return "", net.ErrClosed
-	}
-	request, err := PrepareA2UIAction(msg)
-	if err != nil {
-		return "", err
-	}
-	return s.SendPrepared(request)
 }
 
 func PrepareA2UIAction(msg a2ui.ClientMessage) (PreparedChatRequest, error) {
@@ -177,7 +168,9 @@ func prepareFrame(frame protocol.PicoFrame) (PreparedChatRequest, error) {
 	return PreparedChatRequest{id: frame.ID, data: data}, nil
 }
 
-func (s *ChatStream) SendPrepared(message PreparedChatRequest) (string, error) {
+// Enqueue keeps held sends in the same bounded queue as ordinary sends.
+// They retain their ID and order through a socket replacement.
+func (s *ChatStream) Enqueue(message PreparedChatRequest, hold bool) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.loop.ctx.Err() != nil {
@@ -186,12 +179,38 @@ func (s *ChatStream) SendPrepared(message PreparedChatRequest) (string, error) {
 	if len(s.pending) >= maxPendingMessages {
 		return "", errors.New("too many messages waiting for the Gateway")
 	}
+	message.held = hold
 	s.pending = append(s.pending, message)
-	if s.conn != nil {
+	if !hold && s.conn != nil {
 		// A failed write closes the connection. The next attempt replays the queue.
 		_ = s.conn.Send(message.data)
 	}
 	return message.id, nil
+}
+
+// ReleaseHeld runs after the HTTP stop is resolved. On failure, keep the
+// drafts in the conversation for explicit retry, off the socket replay list.
+func (s *ChatStream) ReleaseHeld(send bool) (unsent []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.pending {
+		msg := &s.pending[i]
+		if !msg.held {
+			continue
+		}
+		if !send {
+			unsent = append(unsent, msg.id)
+			continue
+		}
+		msg.held = false
+		if s.conn != nil {
+			_ = s.conn.Send(msg.data)
+		}
+	}
+	if len(unsent) > 0 {
+		s.pending = slices.DeleteFunc(s.pending, func(m PreparedChatRequest) bool { return m.held })
+	}
+	return unsent
 }
 
 func (s *ChatStream) clear(id string) {

@@ -11,19 +11,27 @@ import (
 
 // Key each visible row by its original session record. Restoring a card or
 // expanding reasoning must not transfer widget state to another message.
-func historyMessages(detail protocol.SessionDetail, channel string) []ChatMessage {
+func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessage, map[string]Turn) {
 	if channel == "" {
 		channel = detail.ChatTransport()
 	}
 	history := make([]ChatMessage, 0, len(detail.Messages))
 	rich := protocol.SupportsChatHistory(channel)
-	if rich {
-		for i := range detail.Messages {
-			detail.Messages[i].NormalizeUploads()
+	turns := make(map[string]Turn)
+	for i := range detail.Messages {
+		item := &detail.Messages[i]
+		if rich {
+			item.NormalizeUploads()
+		}
+		if id := item.TurnID; id != "" {
+			state := turns[id]
+			state.readRecord(*item)
+			turns[id] = state
 		}
 	}
 	for _, part := range detail.HistoryParts(rich) {
 		item := detail.Messages[part.Source]
+		turnID := item.TurnID
 		var created time.Time
 		if item.CreatedAt != nil {
 			created = *item.CreatedAt
@@ -37,18 +45,24 @@ func historyMessages(detail protocol.SessionDetail, channel string) []ChatMessag
 				}
 				card.setInput(call.Arguments, "")
 				history = append(history, ChatMessage{
-					ID: protocol.ToolRowID(part.ID, call.ID, i), Kind: "tool", Tag: "tool_calls", Done: true,
+					ID: protocol.ToolRowID(part.ID, call.ID, i), TurnID: turnID, Kind: "tool", Tag: "tool_calls", Done: true,
 					CreatedAt: created, Text: call.Output, Stopped: call.State == "stopped", ToolCard: card,
 				})
 			}
 		case "thought":
-			history = append(history, ChatMessage{ID: part.ID, Kind: "thought", Text: part.Content, Done: true, CreatedAt: created})
+			history = append(history, ChatMessage{
+				ID: part.ID, TurnID: turnID, Kind: "thought", Text: part.Content, Done: true, Stopped: item.TurnStatus == protocol.TurnStopped, CreatedAt: created,
+			})
 		default:
 			if item.CardID != "" {
-				history = append(history, cardRow(item.CardID, part.Content, created))
+				row := cardRow(item.CardID, part.Content, created)
+				row.TurnID = turnID
+				history = append(history, row)
 				continue
 			}
-			message := ChatMessage{ID: part.ID, Kind: item.Role, Text: part.Content, Done: true, CreatedAt: created}
+			message := ChatMessage{ID: part.ID, TurnID: turnID, Kind: item.Role, Tag: part.Kind, Text: part.Content, Done: true, CreatedAt: created}
+			message.Stopped = item.TurnStatus == protocol.TurnStopped && !part.MoreSegments
+			message.Steered = item.Steered
 			if rich && part.Kind == "" && !part.MoreSegments {
 				message.Media = item.Attachments
 				if item.Role == "assistant" && len(message.Media) > 0 {
@@ -64,7 +78,7 @@ func historyMessages(detail protocol.SessionDetail, channel string) []ChatMessag
 			history[i].Tag = "tool_result"
 		}
 	}
-	return history
+	return history, turns
 }
 
 func cardRow(instance, text string, created time.Time) ChatMessage {
@@ -84,7 +98,6 @@ type messageTimeline struct {
 	edits     map[string]rowEdit
 	messages  []*ChatMessage
 	positions map[string]int
-	turnStart int
 	localSeq  uint64
 }
 
@@ -132,13 +145,6 @@ func (t *messageTimeline) insert(row *ChatMessage) int {
 	return i
 }
 
-func (t *messageTimeline) ensureMessage(i int, id, kind string, created time.Time) int {
-	if i >= 0 {
-		return i
-	}
-	return t.addMessage(ChatMessage{ID: id, Kind: kind, CreatedAt: created})
-}
-
 func (t *messageTimeline) renameMessage(i int, id string) {
 	t.changed(id)
 	row := t.edit(i)
@@ -157,9 +163,6 @@ func (chat *conversation) removeMessage(id string) {
 	}
 	if i := chat.index(id); i >= 0 {
 		chat.messages = slices.Delete(chat.messages, i, i+1)
-		if i < chat.turnStart {
-			chat.turnStart--
-		}
 		for j := i; j < len(chat.messages); j++ {
 			chat.positions[chat.messages[j].ID] = j
 		}
@@ -173,16 +176,16 @@ func (chat *conversation) removeMessage(id string) {
 // HTTP orders its window. An edit or delete received during the request
 // wins. On refresh, stale rows outside that window leave the timeline and
 // can be loaded via the preceding cursor. Earlier pages extend it instead.
-func (chat *conversation) mergeHistory(history []ChatMessage, mode historyMode) {
+func (chat *conversation) mergeHistory(history []ChatMessage, saved map[string]Turn, mode historyMode) {
 	live := chat.messageTimeline
-	n := len(history) + len(live.messages)
-	rows := messageTimeline{messages: make([]*ChatMessage, 0, n), positions: make(map[string]int, n), localSeq: live.localSeq, turnStart: n}
-	add := func(row *ChatMessage, liveIndex int) {
-		i := rows.insert(row)
-		if liveIndex >= live.turnStart {
-			rows.turnStart = min(rows.turnStart, i)
-		}
+	// Reconnect starts the HTTP read before the typing snapshot is read.
+	// A paused turn can still have uncommitted text and tool output.
+	active := chat.turnID
+	if chat.settled(active) || saved[active].Status != "" {
+		active = ""
 	}
+	n := len(history) + len(live.messages)
+	rows := messageTimeline{messages: make([]*ChatMessage, 0, n), positions: make(map[string]int, n), localSeq: live.localSeq}
 	for j := range history {
 		stored := &history[j]
 		if live.edits[stored.ID] == rowRemoved {
@@ -190,14 +193,19 @@ func (chat *conversation) mergeHistory(history []ChatMessage, mode historyMode) 
 		}
 		i := live.index(stored.ID)
 		if i < 0 {
-			add(stored, -1)
+			rows.insert(stored)
 			continue
 		}
 		current := live.messages[i]
-		if current.Kind == "user" || mode == historyRefresh && live.edits[stored.ID] != rowChanged {
+		pendingResult := active != "" && current.TurnID == active && current.ToolCard != nil &&
+			stored.ToolCard != nil && stored.ToolCard.State == "recorded"
+		if current.Kind == "user" || mode == historyRefresh && live.edits[stored.ID] != rowChanged && !pendingResult {
 			stored.Sources, stored.UsageMeta = current.Sources, current.UsageMeta
-			stored.Steered = current.Steered
-			add(stored, i)
+			if stored.TurnID == "" {
+				stored.Steered = current.Steered
+				stored.TurnID = current.TurnID
+			}
+			rows.insert(stored)
 			continue
 		}
 		updated := cloneMessage(*current)
@@ -211,28 +219,31 @@ func (chat *conversation) mergeHistory(history []ChatMessage, mode historyMode) 
 		if !stored.CreatedAt.IsZero() {
 			current.CreatedAt = stored.CreatedAt
 		}
+		if current.TurnID == "" {
+			current.TurnID = stored.TurnID
+		}
 		if current.ToolCard != nil && stored.ToolCard != nil {
 			current.ToolCard.Name = firstText(current.ToolCard.Name, stored.ToolCard.Name)
 			current.ToolCard.setInput(firstText(current.ToolCard.Args, stored.ToolCard.Args), stored.ToolCard.FilePath)
 		}
 		current.delivery = deliveryStored
-		add(current, i)
+		rows.insert(current)
 	}
-	for i, row := range live.messages {
+	for _, row := range live.messages {
 		if rows.index(row.ID) >= 0 {
 			continue
 		}
-		if mode == historyRefresh && live.edits[row.ID] != rowChanged {
+		if mode == historyRefresh && live.edits[row.ID] != rowChanged && (active == "" || row.TurnID != active) {
 			switch row.delivery {
-			case deliveryPending, deliveryAccepted, deliveryTemporary:
+			case deliveryPending, deliveryUnconfirmed, deliveryAccepted, deliveryTemporary, deliveryCancelled:
 			default:
 				continue
 			}
 		}
-		add(row, i)
+		rows.insert(row)
 	}
-	rows.turnStart = min(rows.turnStart, len(rows.messages))
 	chat.messageTimeline = rows
+	chat.mergeTurns(saved)
 }
 
 func (chat *conversation) timeline() []*ChatMessage {

@@ -41,16 +41,18 @@ func (s *AppStore) receivePicoFrame(chat *conversation, node *gatewayState, fram
 		(frame.SessionID == "" || picoChatID(frame.SessionID) == chat.session.ChatID)
 	if active {
 		if card {
+			// A rollback can restore a card that a tentative deletion removed
+			// from the timeline. Only the journal knows its original position.
+			restore := change.restoresRetiredCard(chat.cards, chat.activeCards)
 			active = chat.commitCard(change)
+			if restore && active && !background && chat.gateway != nil && chat.gateway.client != nil {
+				s.requestHistoryLocked(chat, historyRefresh)
+			}
 		} else {
 			s.applyPicoFrameLocked(chat, frame, created)
 		}
 		if background {
-			active = !chat.hasPending()
-			if active {
-				delete(node.sending, chat.session.ChatID)
-				chat.close()
-			}
+			active = chat.releaseBackground()
 		}
 	}
 	s.mu.Unlock()
@@ -67,17 +69,11 @@ func (s *AppStore) applyPicoFrameLocked(chat *conversation, frame protocol.PicoE
 	chat.applyUsage(p)
 	switch frame.Type {
 	case protocol.TypeTypingStart:
-		// A reconnect replays the original start time. Resume that turn so its
-		// existing thought and reply don't get a second waiting indicator.
-		started := p.StartedAt.Time
-		if !chat.typing && (started.IsZero() || !started.Equal(chat.typingSince)) {
-			chat.turnStart = len(chat.messages)
-			chat.turnCardSeq = chat.cards.Sequence
-			chat.turn++
-		}
-		chat.typing, chat.typingSince = true, started
+		chat.beginTurn(p, created)
 	case protocol.TypeTypingStop:
-		chat.finishTurn(false)
+		chat.endTurn(p, created)
+	case protocol.TypeMessageCancelled:
+		chat.cancelInputs(p.CancelledInputIDs)
 	case protocol.TypeContextUsage:
 	case protocol.TypeSessionCleared:
 		chat.clearHistory(p.RequestID)
@@ -90,9 +86,18 @@ func (s *AppStore) applyPicoFrameLocked(chat *conversation, frame protocol.PicoE
 		chat.ackCardRequest(id)
 		if i := chat.index(id); i >= 0 {
 			m := chat.edit(i)
+			// Receipt does not change execution ownership. A subsequent
+			// steering event can bind this input to the running turn.
 			m.Queued, m.Done = false, true
-			if m.delivery == deliveryPending {
+			if m.awaitingReceipt() {
 				m.delivery = deliveryAccepted
+				// Immediate controls have no turn or journal row to wait for.
+				if p.Control != "" || chat.settled(m.TurnID) {
+					m.delivery = deliveryLive
+				}
+				if !m.Steered && (frame.Timestamp > 0 || !p.Timestamp.IsZero()) {
+					m.CreatedAt = created
+				}
 			}
 		}
 	case protocol.TypeA2UIActionDone:
@@ -110,18 +115,30 @@ func (s *AppStore) applyPicoFrameLocked(chat *conversation, frame protocol.PicoE
 		errText := firstText(p.Message, p.Code, "Gateway chat error")
 		chat.err = errors.New(errText)
 		requestID := p.RequestID
-		i := chat.index(requestID)
-		if i >= 0 {
-			m := chat.edit(i)
-			m.Queued, m.Done, m.Stopped, m.delivery = false, true, true, deliveryTemporary
+		receiptError := p.RejectedInput() || p.Code == "receipt_unavailable"
+		if i := chat.index(requestID); i >= 0 && chat.messages[i].awaitingReceipt() {
+			// An identified rejection before admission is safe to retry.
+			// A provider error after execution has begun is not.
+			switch {
+			case p.RejectedInput() && requestID != chat.turnID:
+				chat.cancelInputs([]string{requestID})
+			case p.Code == "receipt_unavailable":
+				m := chat.edit(i)
+				m.Queued, m.Done, m.delivery = false, true, deliveryUnconfirmed
+			default:
+				m := chat.edit(i)
+				m.Queued, m.Done, m.Stopped, m.delivery = false, true, true, deliveryTemporary
+			}
 		}
-		if chat.typing && (requestID == "" || i >= 0 && i == chat.turnStart-1) {
-			chat.finishTurn(true)
+		if !receiptError && chat.running() && firstText(p.TurnID, requestID) == chat.turnID {
+			chat.finishTurn(chat.turnID, protocol.TurnFailed, created, 0)
 		}
 	case protocol.TypeMessageDelete:
 		chat.deleteMessage(firstText(p.MessageID, frame.ID))
-	case protocol.TypeMessageCreate, protocol.TypeMessageUpdate, protocol.TypeMediaCreate,
-		"tool_calls", "tool_result", "tool_feedback", "thought", "model_failover", "approval", "artifact", "voice":
+	case protocol.TypeMessageCreate, protocol.TypeMessageUpdate, protocol.TypeMediaCreate:
+		if p.Complete() && p.TurnID != "" {
+			chat.confirmInput(p.TurnID)
+		}
 		s.applyPicoMessageLocked(chat, frame, created)
 	}
 }
@@ -130,26 +147,7 @@ func (s *AppStore) applyPicoMessageLocked(chat *conversation, frame protocol.Pic
 	p := frame.Payload
 	id := firstText(p.MessageID, frame.ID)
 	kind := p.Kind
-	if kind == "" {
-		switch frame.Type {
-		case protocol.TypeMessageCreate, protocol.TypeMessageUpdate, protocol.TypeMediaCreate:
-			if p.Thought {
-				kind = "thought"
-			}
-		default:
-			kind = frame.Type
-		}
-	}
 	i := chat.index(id)
-	if i < 0 && kind == "" && frame.Type == protocol.TypeMessageUpdate && id != "" {
-		// Status-only feedback updates still use the transport message ID.
-		for j := len(chat.messages) - 1; j >= chat.turnStart; j-- {
-			if card := chat.messages[j].ToolCard; card != nil && card.MessageID == id {
-				i = j
-				break
-			}
-		}
-	}
 	if kind == "" && i >= 0 {
 		previous := chat.messages[i]
 		kind = previous.Kind
@@ -181,9 +179,8 @@ func (s *AppStore) applyPicoMessageLocked(chat *conversation, frame protocol.Pic
 		} else {
 			chat.applyApprovalCard(approval, "", id, p.Text(), created)
 		}
-	case "model_failover", "failover":
-		i = chat.ensureMessage(i, id, "failover", created)
-		m := chat.edit(i)
+	case "model_failover":
+		m := chat.editOutput(i, id, "failover", p.TurnID, created)
 		m.Text, m.Done, m.delivery = p.Text(), true, deliveryTemporary
 		m.FailoverInfo = p.ModelFailover
 	case "thought":
@@ -199,13 +196,13 @@ func (s *AppStore) applyPicoMessageLocked(chat *conversation, frame protocol.Pic
 				return
 			}
 		}
-		i = chat.ensureMessage(i, id, kind, created)
-		m := chat.edit(i)
+		m := chat.editOutput(i, id, kind, p.TurnID, created)
 		if present {
 			m.Text = content
 		}
-		m.Stopped = m.Stopped || p.Stopped
-		m.Done = m.Done || m.Stopped || p.Complete()
+		m.Done = m.Done || p.State == "done" || p.Complete()
+		m.Stopped = m.Stopped || !m.Done && chat.turns[m.TurnID].Status == protocol.TurnStopped
+		m.Done = m.Done || chat.settled(m.TurnID)
 		state := "run"
 		if m.Stopped {
 			state = "stopped"
@@ -214,8 +211,7 @@ func (s *AppStore) applyPicoMessageLocked(chat *conversation, frame protocol.Pic
 		}
 		chat.upsertActivity(ActivityStep{ID: m.ID, Kind: kind, Time: created, State: state, Output: m.Text})
 	default:
-		i = chat.ensureMessage(i, id, kind, created)
-		m := chat.edit(i)
+		m := chat.editOutput(i, id, kind, p.TurnID, created)
 		if p.Content != nil {
 			m.Text, m.contentSet = *p.Content, true
 		}
@@ -225,13 +221,25 @@ func (s *AppStore) applyPicoMessageLocked(chat *conversation, frame protocol.Pic
 		if p.Tag != nil {
 			m.Tag = *p.Tag
 		}
-		m.Done = m.Done || p.Complete() || p.Stopped || frame.Type == protocol.TypeMediaCreate ||
+		m.Done = m.Done || p.Complete() || frame.Type == protocol.TypeMediaCreate ||
 			kind == "artifact" || kind == "voice" || kind == "user" || kind == "approval_notice"
-		m.Stopped = m.Stopped || p.Stopped
 		m.Queued = m.Queued || p.Queued
 		m.Steered = m.Steered || p.Steered
 		if p.Usage != nil {
 			m.UsageMeta = p.Usage
+		}
+		if kind == "user" {
+			if m.Steered {
+				m.TurnID = firstText(p.TurnID, chat.turnID)
+			} else {
+				m.TurnID = firstText(p.TurnID, m.ID)
+			}
+		} else if kind == "assistant" || kind == "normal" || kind == "voice" || kind == "artifact" {
+			// A split response can arrive entirely after typing.stop. Its
+			// final fragment supplies usage for the turn, not for its neighbor.
+			m.Done = m.Done || chat.settled(m.TurnID)
+			m.Stopped = m.Stopped || chat.turns[m.TurnID].Status == protocol.TurnStopped
+			chat.noteUsage(m.TurnID, p.Usage)
 		}
 		chat.applyMedia(m, p, frame.Type == protocol.TypeMediaCreate)
 	}
@@ -241,54 +249,24 @@ func (chat *conversation) deleteMessage(id string) {
 	i := chat.index(id)
 	if i < 0 {
 		for j, m := range chat.messages {
-			if m.ToolCard != nil && m.ToolCard.MessageID == id {
-				chat.setToolState(j, "done")
+			if m.ToolCard != nil && m.ToolCard.MessageID == id && m.ToolCard.State == "run" {
+				chat.setToolState(j, "recorded")
 			}
 		}
 	} else {
 		m := chat.messages[i]
 		if m.ToolCard != nil {
-			chat.setToolState(i, "done")
 			if m.Tag != "tool_feedback" {
+				if m.ToolCard.State == "run" {
+					chat.setToolState(i, "recorded")
+				}
 				return
 			}
+			chat.finishActivity(id, "done")
 		}
 		if m.Kind == "thought" {
 			chat.finishActivity(id, "stopped")
 		}
 	}
 	chat.removeMessage(id)
-}
-
-func (chat *conversation) finishTurn(stopped bool) {
-	chat.typing, chat.usage.Compacting = false, false
-	chat.typingSince = time.Time{}
-	state := "done"
-	if stopped {
-		state = "stopped"
-	}
-	for i, m := range chat.messages {
-		if m.delivery == deliveryAccepted || m.delivery == deliveryTemporary && m.Kind != "approval" {
-			chat.edit(i).delivery = deliveryLive
-		}
-	}
-	for i := chat.turnStart; i < len(chat.messages); i++ {
-		m := chat.messages[i]
-		switch m.Kind {
-		case "thought", "assistant", "normal":
-			if !m.Done || stopped && !m.Stopped {
-				m = chat.edit(i)
-				m.Done, m.Stopped = true, m.Stopped || stopped
-			}
-		case "tool":
-			if m.ToolCard != nil && m.ToolCard.State == "run" {
-				chat.setToolState(i, state)
-			}
-		}
-	}
-	for i, step := range chat.activity {
-		if step.State == "run" && step.Kind != "approval" {
-			chat.activity[i].State = state
-		}
-	}
 }
