@@ -2806,3 +2806,44 @@ func TestSplitReplyHasStableLiveAndRecordedParts(t *testing.T) {
 		t.Fatalf("literal marker was split: %+v", parts)
 	}
 }
+
+func TestSessionWindowReturnsReceiptsWithoutPrivateBodies(t *testing.T) {
+	configPath, cleanup := setupOAuthTestEnv(t)
+	defer cleanup()
+	store, err := memory.NewJSONLStore(sessionsTestDir(t, configPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const id = "turn-receipts"
+	in := transcript.Entry{ID: "input", TurnID: "input", Message: providers.Message{Role: "user", Content: "send file"}}
+	terminal := transcript.Entry{
+		TurnID: "input", TurnStatus: transcript.TurnCompleted, ModelOnly: true,
+		Message: providers.Message{Role: "assistant", Content: "private acknowledgement", Usage: &providers.UsageInfo{ElapsedMS: 3527}},
+	}
+	stop := transcript.StoppedReply("second-reply", "", false)
+	stop.TurnID = "second"
+	stop.CancelledInputIDs = []string{"withdrawn"}
+	for _, e := range []transcript.Entry{in, terminal, stop} {
+		if err := store.AppendEntry(t.Context(), legacyPicoSessionPrefix+id, e); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h := NewHandler(configPath)
+	mux := http.NewServeMux()
+	h.RegisterRoutes(mux)
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/"+id, nil))
+	var detail struct {
+		Messages []sessionChatMessage `json:"messages"`
+		Turns    []sessionTurn        `json:"turns"`
+	}
+	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &detail) != nil {
+		t.Fatalf("response %d: %s", rec.Code, rec.Body.String())
+	}
+	if len(detail.Messages) != 1 || detail.Messages[0].TurnID != "input" || len(detail.Turns) != 2 ||
+		detail.Turns[0].ElapsedMS != 3527 || detail.Turns[1].Status != transcript.TurnStopped ||
+		strings.Join(detail.Turns[1].CancelledInputIDs, ",") != "withdrawn" ||
+		strings.Contains(rec.Body.String(), "private acknowledgement") || strings.Contains(rec.Body.String(), "The user stopped") {
+		t.Fatalf("invalid receipts: %s", rec.Body.String())
+	}
+}

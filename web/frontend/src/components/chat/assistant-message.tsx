@@ -465,7 +465,9 @@ function ToolCallItem({
         ? t("chat.approval.denied")
         : toolCall.state === "stopped"
           ? t("chat.toolStopped")
-          : undefined
+          : toolCall.state === "skipped"
+            ? t("chat.toolSkipped")
+            : undefined
   const triggerLabel = [display.label, display.detail, outcome]
     .filter(Boolean)
     .join(" ")

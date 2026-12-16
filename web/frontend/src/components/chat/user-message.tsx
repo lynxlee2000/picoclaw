@@ -12,12 +12,16 @@ interface UserMessageProps {
   content: string
   attachments?: ChatAttachment[]
   timestamp?: string | number
+  unconfirmed?: boolean
+  onResend?: () => void
 }
 
 export const UserMessage = memo(function UserMessage({
   content,
   attachments = [],
   timestamp = "",
+  unconfirmed,
+  onResend,
 }: UserMessageProps) {
   const { t } = useTranslation()
   const { copy, isCopied } = useCopyToClipboard()
@@ -143,6 +147,25 @@ export const UserMessage = memo(function UserMessage({
       {(formattedTimestamp || hasText || attachments.length > 0) && (
         <div className="flex items-center gap-1 px-1 text-[12px] text-zinc-400">
           {formattedTimestamp && <span>{formattedTimestamp}</span>}
+          {unconfirmed && (
+            <span role="status">{t("chat.messageUnconfirmed")}</span>
+          )}
+          {onResend && (
+            <>
+              <span className="text-muted-foreground">
+                {t("chat.messageCancelled")}
+              </span>
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-6 px-1 text-xs"
+                onClick={onResend}
+              >
+                {t("chat.resendMessage")}
+              </Button>
+            </>
+          )}
           {hasText && (
             <Button
               type="button"

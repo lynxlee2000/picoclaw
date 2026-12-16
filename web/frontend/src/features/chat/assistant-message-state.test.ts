@@ -107,18 +107,12 @@ describe("parseAssistantMessageCreateState", () => {
     })
   })
 
-  it("parses legacy tool feedback content", () => {
+  it("leaves a tool example in the assistant's text", () => {
     const parsed = parseAssistantMessageCreateState({
       content: "🔧 `exec`\n```json\n{}\n```",
     })
-
-    expect(parsed.kind).toBe("tool_calls")
-    expect(parsed.toolCalls).toEqual([
-      {
-        type: "function",
-        function: { name: "exec", arguments: "{}" },
-      },
-    ])
+    expect(parsed.kind).toBe("normal")
+    expect(parsed.toolCalls).toBeUndefined()
   })
 
   it("parses an interactive approval payload", () => {

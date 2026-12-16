@@ -706,6 +706,9 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 		"forked_from":   sess.ForkedFrom,
 		"fork_index":    sess.ForkIndex,
 	}
+	if turns := history.turns(); len(turns) != 0 {
+		response["turns"] = turns
+	}
 	if contextUsage := latestSessionContextUsage(cfg, window); contextUsage != nil {
 		response["context_usage"] = contextUsage
 	}

@@ -67,6 +67,7 @@ import {
   buildChatRenderItems,
 } from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
+import { resendCancelledMessage } from "@/features/chat/controller"
 import {
   type PendingFollowUp,
   enqueuePendingFollowUp,
@@ -718,6 +719,12 @@ const ChatMessageRow = memo(function ChatMessageRow({
           content={msg.content}
           attachments={msg.attachments}
           timestamp={msg.timestamp}
+          unconfirmed={msg.delivery === "unconfirmed"}
+          onResend={
+            msg.delivery === "cancelled"
+              ? () => resendCancelledMessage(sessionId, msg.id)
+              : undefined
+          }
         />
       )}
     </div>
@@ -773,7 +780,9 @@ const ChatMessageList = memo(function ChatMessageList({
     () =>
       visibleMessages.reduce(
         (lastIndex, { message }, index) =>
-          message.role === "user" && message.control !== "approval_reply"
+          message.role === "user" &&
+          !message.control &&
+          message.delivery !== "cancelled"
             ? index
             : lastIndex,
         -1,
@@ -1374,7 +1383,7 @@ function ActiveChatComposer({
       attachments: files,
     }
     if (
-      !isExecApprovalReply(input) &&
+      !isExecApprovalReply(input, messages) &&
       (isAgentRunning || nextPendingFollowUp(pendingFollowUps, activeSessionId))
     ) {
       const next = { ...message, id: createPendingFollowUpId() }

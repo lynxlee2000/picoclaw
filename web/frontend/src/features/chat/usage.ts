@@ -270,7 +270,10 @@ export function lastReplyCacheHitRate(
 export function lastTurnWorkedMs(messages: ChatMessage[]): number | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     const message = messages[index]
-    if (message.role === "user" && message.control !== "approval_reply") {
+    if (message.delivery === "cancelled") continue
+    if (message.turnElapsedMs && message.turnElapsedMs > 0)
+      return message.turnElapsedMs
+    if (message.role === "user" && !message.control) {
       return undefined
     }
     const elapsed = message.usage?.elapsed_ms

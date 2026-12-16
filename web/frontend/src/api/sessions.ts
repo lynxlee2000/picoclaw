@@ -11,6 +11,13 @@ export interface SessionSummary {
   fork_index?: number
 }
 
+export interface TurnReceipt {
+  turn_id: string
+  turn_status: "completed" | "failed" | "stopped"
+  elapsed_ms?: number
+  cancelled_input_ids?: string[]
+}
+
 export interface SessionDetail {
   id: string
   /** Display offset for search and fork navigation. */
@@ -19,8 +26,10 @@ export interface SessionDetail {
   next_before: number
   history_epoch?: string
   total: number
+  turns?: TurnReceipt[]
   messages: {
     id: string
+    turn_id?: string
     index: number
     role: "user" | "assistant"
     content: string

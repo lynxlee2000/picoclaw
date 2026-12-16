@@ -27,6 +27,7 @@ beforeEach(() => {
     compactionMarkers: [],
     contextUsage: undefined,
     activeSessionId: SESSION,
+    activeTurnId: undefined,
   })
   getDefaultStore().set(sessionRunningAtom, {})
   getDefaultStore().set(sessionStartedAtAtom, {})
@@ -38,7 +39,11 @@ beforeEach(() => {
 describe("handlePicoMessage session filtering", () => {
   it("ignores messages addressed to another session", () => {
     handlePicoMessage(
-      { type: "typing.start", session_id: "another-session" },
+      {
+        type: "typing.start",
+        session_id: "another-session",
+        payload: { turn_id: "msg-a" },
+      },
       SESSION,
     )
 
@@ -46,7 +51,10 @@ describe("handlePicoMessage session filtering", () => {
   })
 
   it("accepts messages without a session id", () => {
-    handlePicoMessage({ type: "typing.start" }, SESSION)
+    handlePicoMessage(
+      { type: "typing.start", payload: { turn_id: "msg-a" } },
+      SESSION,
+    )
 
     expect(getChatState().isTyping).toBe(true)
   })
@@ -97,7 +105,13 @@ describe("text projection of native cards", () => {
     ])
     card("message.delete", "")
     expect(getChatState().messages.map((m) => m.id)).toEqual(["next"])
-    handlePicoMessage({ type: "typing.stop" }, SESSION)
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        payload: { turn_id: "msg-a", turn_status: "completed" },
+      },
+      SESSION,
+    )
     expect(getChatState().isTyping).toBe(false)
   })
 })
@@ -255,6 +269,7 @@ describe("handlePicoMessage message.create", () => {
         payload: {
           message_id: "result-1",
           kind: "tool_result",
+          tool_batch_id: "tools-1",
           tool_call_id: "call-2",
           state: "failed",
           content: "file result",
@@ -328,6 +343,8 @@ describe("handlePicoMessage message.create", () => {
           payload: {
             message_id: `result-live-${content}`,
             kind: "tool_result",
+            tool_batch_id: "tools-live",
+            final: false,
             tool_call_id: "call-live",
             content,
           },
@@ -604,22 +621,12 @@ describe("handlePicoMessage session.compaction", () => {
     expect(getChatState().compactionMarkers).toHaveLength(1)
   })
 
-  it("supports the legacy boolean active payload", () => {
+  it("ignores unknown compaction flags without a phase", () => {
     handlePicoMessage(
       {
         type: "session.compaction",
         session_id: SESSION,
         payload: { active: true },
-      },
-      SESSION,
-    )
-    expect(getChatState().isCompacting).toBe(true)
-
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        session_id: SESSION,
-        payload: { active: "yes" },
       },
       SESSION,
     )
@@ -635,7 +642,14 @@ describe("handlePicoMessage session.compaction", () => {
       },
       SESSION,
     )
-    handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        session_id: SESSION,
+        payload: { turn_id: "msg-a", turn_status: "completed" },
+      },
+      SESSION,
+    )
 
     expect(getChatState().isCompacting).toBe(false)
   })
@@ -697,10 +711,24 @@ describe("handlePicoMessage context.usage", () => {
 
 describe("handlePicoMessage typing and error events", () => {
   it("toggles the typing flag", () => {
-    handlePicoMessage({ type: "typing.start", session_id: SESSION }, SESSION)
+    handlePicoMessage(
+      {
+        type: "typing.start",
+        session_id: SESSION,
+        payload: { turn_id: "msg-a" },
+      },
+      SESSION,
+    )
     expect(getChatState().isTyping).toBe(true)
 
-    handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        session_id: SESSION,
+        payload: { turn_id: "msg-a", turn_status: "completed" },
+      },
+      SESSION,
+    )
     expect(getChatState().isTyping).toBe(false)
   })
 
@@ -712,7 +740,7 @@ describe("handlePicoMessage typing and error events", () => {
         type: "typing.start",
         session_id: SESSION,
         timestamp: startedAt,
-        payload: { started_at: startedAt },
+        payload: { turn_id: "msg-a", started_at: startedAt },
       },
       SESSION,
     )
@@ -721,7 +749,14 @@ describe("handlePicoMessage typing and error events", () => {
       [SESSION]: startedAt,
     })
 
-    handlePicoMessage({ type: "typing.stop", session_id: SESSION }, SESSION)
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        session_id: SESSION,
+        payload: { turn_id: "msg-a", turn_status: "completed" },
+      },
+      SESSION,
+    )
 
     expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({})
   })
@@ -900,5 +935,140 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
     expect(
       getDefaultStore().get(unreadSessionIdsAtom).has("other-session"),
     ).toBe(true)
+  })
+})
+
+describe("input cancellation receipts", () => {
+  it("keeps the pane's clock when a late observer notification has no turn ID", () => {
+    const startedAt = 1_700_000_000_000
+    handlePicoMessage(
+      {
+        type: "typing.start",
+        payload: { turn_id: "current", started_at: startedAt },
+      },
+      SESSION,
+    )
+    for (const event of ["typing.stop", "message.update", "typing.start"]) {
+      handlePicoActivityMessage({
+        type: "session.activity",
+        session_id: SESSION,
+        payload: {
+          event,
+          final: event === "message.update",
+          started_at: startedAt - 5000,
+        },
+      })
+      expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBe(
+        startedAt,
+      )
+    }
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        payload: { turn_id: "current", turn_status: "completed" },
+      },
+      SESSION,
+    )
+    expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBeUndefined()
+  })
+
+  it.each(["message.cancelled", "typing.stop"])(
+    "returns only the named input on %s",
+    (type) => {
+      updateChatStore({
+        messages: ["first", "second"].map((id) => ({
+          id,
+          role: "user",
+          content: id,
+          timestamp: 1,
+          delivery: "pending",
+        })),
+      })
+      handlePicoMessage({ type: "message.ack", id: "first" }, SESSION)
+      const payload = {
+        turn_id: "old",
+        turn_status: "failed",
+        cancelled_input_ids: ["first"],
+      }
+      handlePicoMessage(
+        { type: "typing.start", payload: { turn_id: "next" } },
+        SESSION,
+      )
+      handlePicoMessage({ type, payload }, SESSION)
+      handlePicoMessage({ type: "message.ack", id: "first" }, SESSION)
+      handlePicoMessage({ type, payload }, SESSION)
+      handlePicoMessage(
+        {
+          type: "message.update",
+          payload: {
+            turn_id: "old",
+            message_id: "old-answer",
+            content: "late",
+            final: true,
+          },
+        },
+        SESSION,
+      )
+      const state = getChatState()
+      expect(state.messages.slice(0, 2).map((row) => row.delivery)).toEqual([
+        "cancelled",
+        "pending",
+      ])
+      expect(state.activeTurnId).toBe("next")
+      expect(state.isTyping).toBe(true)
+      expect(getDefaultStore().get(sessionRunningAtom)[SESSION]).toBe(true)
+    },
+  )
+
+  it("settles the optimistic indicator for a withdrawal before typing.start", () => {
+    updateChatStore({
+      messages: [
+        {
+          id: "pending",
+          role: "user",
+          content: "held",
+          delivery: "pending",
+          timestamp: 1,
+        },
+      ],
+      isTyping: true,
+    })
+    handlePicoMessage(
+      {
+        type: "message.cancelled",
+        payload: { cancelled_input_ids: ["pending"] },
+      },
+      SESSION,
+    )
+    expect(getChatState().isTyping).toBe(false)
+    expect(getChatState().messages[0].delivery).toBe("cancelled")
+  })
+
+  it("ignores incomplete turn events and results without a batch", () => {
+    handlePicoMessage(
+      { type: "typing.start", payload: { turn_id: "valid" } },
+      SESSION,
+    )
+    handlePicoMessage(
+      { type: "typing.stop", payload: { turn_status: "stopped" } },
+      SESSION,
+    )
+    handlePicoMessage(
+      { type: "typing.stop", payload: { turn_id: "valid" } },
+      SESSION,
+    )
+    handlePicoMessage(
+      {
+        type: "message.create",
+        payload: {
+          kind: "tool_result",
+          tool_call_id: "call",
+          content: "orphan",
+        },
+      },
+      SESSION,
+    )
+    expect(getChatState().messages).toEqual([])
+    expect(getChatState().isTyping).toBe(true)
   })
 })

@@ -22,6 +22,7 @@ import {
   loadOlderChatHistory,
   newChatSession,
   newSplitChatSession,
+  resendCancelledMessage,
   sendChatMessage,
   switchChatSession,
   teardownChatStore,
@@ -133,6 +134,7 @@ beforeEach(() => {
   })
   updateChatStore({
     activeSessionId: "session-a",
+    activeTurnId: undefined,
     messages: [
       {
         id: "a-1",
@@ -311,7 +313,11 @@ describe("split-pane transport ownership and lifecycle", () => {
     const socketB = sessionSockets("session-b")[0]
     socketB.open()
     socketB.onmessage?.({
-      data: JSON.stringify({ type: "typing.start", session_id: "session-b" }),
+      data: JSON.stringify({
+        type: "typing.start",
+        session_id: "session-b",
+        payload: { turn_id: "msg-live" },
+      }),
     })
     socketB.onmessage?.({
       data: JSON.stringify({
@@ -620,7 +626,7 @@ describe("session ownership", () => {
         data: JSON.stringify({
           type: "typing.start",
           session_id: id,
-          payload: { started_at: 1700000000000 },
+          payload: { turn_id: "msg-live", started_at: 1700000000000 },
         }),
       })
     }
@@ -744,7 +750,11 @@ describe("session ownership", () => {
     const socket = sessionSockets("session-a")[0]
     socket.open()
     socket.onmessage?.({
-      data: JSON.stringify({ type: "typing.start", session_id: "session-a" }),
+      data: JSON.stringify({
+        type: "typing.start",
+        session_id: "session-a",
+        payload: { turn_id: "msg-live" },
+      }),
     })
     socket.send.mockImplementation(() => {
       throw new Error("write failed")
@@ -773,5 +783,296 @@ describe("session ownership", () => {
     expect(getChatState().messages.map((m) => m.id)).toEqual(["session-a"])
     expect(sessionSockets("session-a")).toHaveLength(2)
     expect(old.closeCalls).toBe(1)
+  })
+})
+
+it("keeps a withdrawn draft across session switches and retries the original attachments once", async () => {
+  api.mockImplementation(async (id) => detail(id, [id + "-1"]))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  const a = sessionSockets("session-a")[0]
+  a.open()
+  const files = [
+    {
+      type: "file" as const,
+      filename: "note.txt",
+      url: "data:text/plain;base64,QQ==",
+    },
+  ]
+  expect(
+    sendChatMessage({
+      content: "new direction",
+      attachments: files,
+      stream: false,
+    }),
+  ).toBe(true)
+  const original = JSON.parse(a.send.mock.calls[0][0])
+  a.onmessage?.({
+    data: JSON.stringify({ type: "message.ack", id: original.id }),
+  })
+  a.onmessage?.({
+    data: JSON.stringify({
+      type: "message.cancelled",
+      payload: { cancelled_input_ids: [original.id] },
+    }),
+  })
+  expect(getChatState().messages.at(-1)?.delivery).toBe("cancelled")
+  expect(await switchChatSession("session-b")).toBe(true)
+  expect(getChatState().messages.some((m) => m.id === original.id)).toBe(false)
+  expect(await switchChatSession("session-a")).toBe(true)
+  const reopened = sessionSockets("session-a").at(-1)!
+  expect(resendCancelledMessage("session-a", original.id)).toBe(false)
+  expect(getChatState().messages.at(-1)).toMatchObject({
+    id: original.id,
+    delivery: "cancelled",
+    attachments: files,
+  })
+  reopened.open()
+  expect(resendCancelledMessage("session-a", original.id)).toBe(true)
+  expect(resendCancelledMessage("session-a", original.id)).toBe(false)
+  expect(reopened.send).toHaveBeenCalledOnce()
+  const retry = JSON.parse(reopened.send.mock.calls[0][0])
+  expect(retry.id).not.toBe(original.id)
+  expect(retry.payload).toEqual({
+    ...original.payload,
+    client_msg_id: retry.id,
+  })
+  expect(getChatState().messages.some((m) => m.id === original.id)).toBe(false)
+})
+
+describe("input receipts across sockets and panes", () => {
+  const files = [
+    {
+      type: "file" as const,
+      filename: "draft.txt",
+      contentType: "text/plain",
+      url: "data:text/plain;base64,QQ==",
+    },
+  ]
+
+  async function openSession() {
+    api.mockImplementation(async (id) => detail(id, ["previous"]))
+    initializeChatStore()
+    await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+    const socket = sessionSockets("session-a")[0]
+    socket.open()
+    await vi.waitFor(() =>
+      expect(getChatState().messages[0].id).toBe("previous"),
+    )
+    return socket
+  }
+
+  function frame(socket: MockSocket, type: string, payload: object) {
+    socket.onmessage?.({ data: JSON.stringify({ type, payload }) })
+  }
+
+  function withdraw(socket: MockSocket) {
+    expect(
+      sendChatMessage({
+        content: "my draft",
+        attachments: files,
+        stream: false,
+      }),
+    ).toBe(true)
+    const { id } = JSON.parse(socket.send.mock.calls[0][0])
+    frame(socket, "message.ack", { client_msg_id: id })
+    frame(socket, "message.cancelled", { cancelled_input_ids: [id] })
+    return id
+  }
+
+  it.each(["approve", "deny"])(
+    "accepts withdrawal of ordinary text %s with no pending approval",
+    async (content) => {
+      const socket = await openSession()
+      expect(sendChatMessage({ content })).toBe(true)
+      const { id } = JSON.parse(socket.send.mock.calls[0][0])
+      expect(getChatState().messages.at(-1)?.control).toBeUndefined()
+      frame(socket, "message.ack", { client_msg_id: id })
+      frame(socket, "message.cancelled", { cancelled_input_ids: [id] })
+      expect(getChatState().messages.at(-1)?.delivery).toBe("cancelled")
+      expect(getChatState().isTyping).toBe(false)
+      expect(store.get(sessionRunningAtom)["session-a"]).not.toBe(true)
+    },
+  )
+
+  it("keeps one retry with attachments after rejection and failed split-pane loading", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const socket = await openSession()
+    const old = withdraw(socket)
+    expect(resendCancelledMessage("session-a", old)).toBe(true)
+    const retry = JSON.parse(socket.send.mock.calls[1][0])
+    frame(socket, "error", {
+      request_id: retry.id,
+      code: "delivery_failed",
+      message: "rejected",
+    })
+    frame(socket, "message.ack", { client_msg_id: retry.id })
+    const draft = {
+      id: retry.id,
+      content: "my draft",
+      attachments: files,
+      stream: false,
+      delivery: "cancelled",
+    }
+    const checkDraft = () =>
+      expect(
+        getChatState().messages.filter((row) => row.role === "user"),
+      ).toMatchObject([draft])
+    checkDraft()
+    await switchChatSession("session-b")
+    api.mockRejectedValueOnce(new Error("history unavailable"))
+    store.set(splitConversationsAtom, [["session-a", "session-b"]])
+    await vi.waitFor(() =>
+      expect(getSplitSessionStates()["session-a"]?.historyLoadError).toBe(true),
+    )
+    expect(await switchChatSession("session-a")).toBe(true)
+    checkDraft()
+    store.set(splitConversationsAtom, [])
+    await switchChatSession("session-c")
+    await switchChatSession("session-a")
+    checkDraft()
+    const reopened = sessionSockets("session-a").at(-1)!
+    reopened.open()
+    expect(resendCancelledMessage("session-a", retry.id)).toBe(true)
+    const next = JSON.parse(reopened.send.mock.calls[0][0])
+    expect(next.id).not.toBe(retry.id)
+    expect(next.payload).toEqual({ ...retry.payload, client_msg_id: next.id })
+  })
+
+  it.each(["missing", "stored", "withdrawn", "running"])(
+    "reconciles an interrupted retry with %s history before replaying anything",
+    async (outcome) => {
+      const socket = await openSession()
+      expect(resendCancelledMessage("session-a", withdraw(socket))).toBe(true)
+      const retry = JSON.parse(socket.send.mock.calls[1][0])
+      socket.triggerClose()
+      expect(getChatState().messages.at(-1)?.delivery).toBe("unconfirmed")
+      const read = deferred<SessionDetail>()
+      api.mockReturnValueOnce(read.promise)
+      connectChat()
+      const current = sessionSockets("session-a").at(-1)!
+      current.open()
+      expect(current.send).not.toHaveBeenCalled()
+      const history = getChatState().history
+      const result = detail("session-a", ["previous"])
+      if (outcome === "stored") {
+        result.messages.push({
+          id: retry.id,
+          index: 1,
+          role: "user",
+          content: "my draft",
+        })
+        result.total++
+      } else if (outcome === "withdrawn") {
+        result.turns = [
+          {
+            turn_id: "old",
+            turn_status: "stopped",
+            cancelled_input_ids: [retry.id],
+          },
+        ]
+      } else if (outcome === "running") {
+        frame(current, "typing.start", { turn_id: retry.id })
+      }
+      expect(sendChatMessage({ content: "sent on new socket" })).toBe(true)
+      read.resolve(result)
+      await vi.waitFor(() => expect(getChatState().history).not.toBe(history))
+      expect(current.send).toHaveBeenCalledTimes(outcome === "missing" ? 2 : 1)
+      if (outcome === "missing") {
+        expect(JSON.parse(current.send.mock.calls[1][0])).toEqual(retry)
+        frame(current, "message.ack", {
+          client_msg_id: retry.id,
+          deduplicated: true,
+        })
+      }
+      const rows = getChatState().messages.filter((row) => row.id === retry.id)
+      expect(rows).toHaveLength(1)
+      expect(rows[0].delivery).toBe(
+        outcome === "stored"
+          ? "stored"
+          : outcome === "withdrawn"
+            ? "cancelled"
+            : "accepted",
+      )
+    },
+  )
+
+  it.each(["ack", "reply", "reply-before-ack"])(
+    "retires an immediate command on its %s without changing another turn",
+    async (order) => {
+      const socket = await openSession()
+      frame(socket, "typing.start", { turn_id: "other" })
+      expect(sendChatMessage({ content: "/stop" })).toBe(true)
+      const { id } = JSON.parse(socket.send.mock.calls[0][0])
+      const ack = () =>
+        frame(socket, "message.ack", {
+          client_msg_id: id,
+          ...(order === "ack" ? { control: "stop" } : {}),
+        })
+      if (order !== "reply-before-ack") ack()
+      if (order !== "ack")
+        frame(socket, "message.create", {
+          message_id: "reply:" + id,
+          turn_id: id,
+          content: "Stopped.",
+          final: true,
+        })
+      if (order === "reply-before-ack") ack()
+      expect(getChatState().activeTurnId).toBe("other")
+      expect(getChatState().isTyping).toBe(true)
+      await switchChatSession("session-b")
+      await switchChatSession("session-a")
+      expect(getChatState().messages.some((row) => row.id === id)).toBe(false)
+    },
+  )
+
+  it("retires confirmed controls without a turn and ignores late input rejections during execution", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const socket = await openSession()
+    expect(sendChatMessage({ content: "approve" })).toBe(true)
+    const controlId = JSON.parse(socket.send.mock.calls[0][0]).id
+    frame(socket, "message.ack", {
+      client_msg_id: controlId,
+      control: "approval_reply",
+    })
+    expect(getChatState().isTyping).toBe(false)
+    expect(getChatState().messages.at(-1)).toMatchObject({
+      delivery: "live",
+      control: "approval_reply",
+    })
+    expect(sendChatMessage({ content: "keep working" })).toBe(true)
+    const id = JSON.parse(socket.send.mock.calls[1][0]).id
+    frame(socket, "typing.start", { turn_id: id })
+    frame(socket, "error", { request_id: id, code: "delivery_failed" })
+    expect(getChatState().activeTurnId).toBe(id)
+    expect(getChatState().isTyping).toBe(true)
+    expect(getChatState().messages.at(-1)?.delivery).toBe("accepted")
+  })
+
+  it("never automatically replays approval decisions, commands or expired requests", async () => {
+    const socket = await openSession()
+    for (const content of [
+      "/stop",
+      "deny",
+      "approve 0123456789abcdef0123456789abcdef",
+      "expired",
+    ]) {
+      expect(sendChatMessage({ content })).toBe(true)
+    }
+    updateChatStore((state) => ({
+      messages: state.messages.map((m) =>
+        m.content === "expired" ? { ...m, timestamp: 1 } : m,
+      ),
+    }))
+    socket.triggerClose()
+    connectChat()
+    const current = sessionSockets("session-a").at(-1)!
+    const history = getChatState().history
+    current.open()
+    await vi.waitFor(() => expect(getChatState().history).not.toBe(history))
+    expect(current.send).not.toHaveBeenCalled()
+    expect(
+      getChatState().messages.filter((m) => m.delivery === "unconfirmed"),
+    ).toHaveLength(4)
   })
 })

@@ -19,6 +19,7 @@ import { ChatPage } from "./chat-page"
 
 const assistantRenderSpy = vi.fn()
 const mockSendMessage = vi.fn(() => true)
+const mockResend = vi.fn(() => true)
 const mockSwitchSession = vi.fn(async () => true)
 const mockLoadOlderHistory = vi.fn(async () => false)
 const mockNewSplitChat = vi.fn(async () => "new-split")
@@ -40,6 +41,7 @@ vi.mock("@/features/chat/controller", () => ({
   newSplitChatSession: (...args: unknown[]) =>
     mockNewSplitChat(...(args as [])),
   sendChatMessage: (...args: unknown[]) => mockSendMessage(...(args as [])),
+  resendCancelledMessage: (...args: unknown[]) => mockResend(...(args as [])),
   switchChatSession: (...args: unknown[]) => mockSwitchSession(...(args as [])),
 }))
 
@@ -99,6 +101,7 @@ const store = getDefaultStore()
 beforeEach(() => {
   assistantRenderSpy.mockClear()
   mockSendMessage.mockClear()
+  mockResend.mockClear()
   mockSwitchSession.mockClear()
   mockLoadOlderHistory.mockReset()
   mockLoadOlderHistory.mockResolvedValue(false)
@@ -134,6 +137,43 @@ beforeEach(() => {
 })
 
 describe("ChatPage architectural invariants", () => {
+  it("offers a single manual resend for a cancelled input in its own pane", () => {
+    updateChatStore({
+      messages: [
+        {
+          id: "sent",
+          role: "user",
+          content: "sent",
+          timestamp: 1,
+          delivery: "stored",
+        },
+        {
+          id: "uncertain",
+          role: "user",
+          content: "unconfirmed",
+          timestamp: 2,
+          delivery: "unconfirmed",
+        },
+        {
+          id: "dropped",
+          role: "user",
+          content: "queued",
+          timestamp: 2,
+          delivery: "cancelled",
+        },
+      ],
+    })
+    render(<ChatPage />)
+    expect(screen.getByText("chat.messageCancelled")).toBeInTheDocument()
+    expect(screen.getByText("chat.messageUnconfirmed")).toBeInTheDocument()
+    expect(mockResend).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "chat.resendMessage" }))
+    expect(mockResend).toHaveBeenCalledExactlyOnceWith(
+      "session-active",
+      "dropped",
+    )
+  })
+
   it("does not re-render AssistantMessage on composer keystrokes and resolves filePathAliases from full toolCall.input", () => {
     const fullInput = JSON.stringify({
       content: "x".repeat(400),

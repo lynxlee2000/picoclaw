@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { type SessionSummary, deleteSession, getSessions } from "@/api/sessions"
+import { clearChatInputs } from "@/features/chat/delivery"
 import { cancelHistoryLoads } from "@/features/chat/history"
 import { removeSplitSessionState, updateChatDraft } from "@/store/chat"
 
@@ -128,6 +129,7 @@ export function useSessionHistory({
         if (id === activeSessionIdRef.current) {
           onDeletedActiveSessionRef.current()
         }
+        clearChatInputs(id)
         return true
       } catch (err) {
         console.error("Failed to delete session:", err)

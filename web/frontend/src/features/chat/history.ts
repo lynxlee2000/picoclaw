@@ -1,4 +1,5 @@
 import { type SessionDetail, getSessionHistory } from "@/api/sessions"
+import { localInput, reconcileDelivery } from "@/features/chat/delivery"
 import {
   type ToolResultPayload,
   applyToolResult,
@@ -10,6 +11,7 @@ import {
   type ChatMessage,
   type HistoryWindow,
   type SessionHistoryPage,
+  type SplitSessionState,
   emptyHistory,
 } from "@/store/chat"
 
@@ -65,7 +67,6 @@ export function recordHistoryToolResult(
   update: ToolResultPayload,
 ) {
   const id = update.batchId
-  if (!id) return
   for (const load of pendingHistoryLoads.values()) {
     if (load.sessionId !== sessionId) continue
     const batch = load.changes.get(id)
@@ -156,6 +157,7 @@ function toHistoryPage(
 
       return {
         id: message.id,
+        ...(message.turn_id ? { turnId: message.turn_id } : {}),
         delivery: "stored" as const,
         historyIndex: detail.start + index,
         role: message.role,
@@ -172,6 +174,7 @@ function toHistoryPage(
         timestamp: message.created_at ?? detail.updated,
       }
     }),
+    ...(detail.turns?.length ? { turns: detail.turns } : {}),
     history: {
       start: detail.start,
       before: detail.next_before,
@@ -228,6 +231,7 @@ async function readHistoryWindow(
   const oldest = pages[pages.length - 1]
   return {
     ...pages[0],
+    turns: pages.flatMap((page) => page.turns ?? []),
     messages: pages.reverse().flatMap((page) => page.messages),
     history: { ...oldest.history, limit: loaded },
   }
@@ -317,6 +321,7 @@ export function mergeHistoryMessages(
   currentMessages: ChatMessage[],
   atRequest: readonly ChatMessage[] = [],
   direction: "latest" | "older" = "latest",
+  activeTurnId?: string,
 ): ChatMessage[] {
   const baseline = new Map(atRequest.map((row) => [row.id, row]))
   const remaining = new Map(currentMessages.map((row) => [row.id, row]))
@@ -326,6 +331,24 @@ export function mergeHistoryMessages(
     const prior = baseline.get(row.id)
     if (prior && !live) continue
     remaining.delete(row.id)
+    // A running batch is journaled before its individual tool results.
+    // Preserve progress only for calls still missing a terminal result.
+    if (
+      activeTurnId &&
+      live?.turnId === activeTurnId &&
+      live.toolCalls &&
+      row.toolCalls
+    ) {
+      const progress = new Map(live.toolCalls.map((call) => [call.id, call]))
+      const toolCalls = row.toolCalls.map((call) => {
+        if (!call.id || (call.state && call.state !== "recorded")) return call
+        const current = progress.get(call.id)
+        if (!current?.state) return call
+        return { ...call, output: current.output, state: current.state }
+      })
+      merged.push({ ...row, toolCalls })
+      continue
+    }
     if (!live || live === prior || live.role === "user") merged.push(row)
     else
       merged.push(
@@ -338,8 +361,8 @@ export function mergeHistoryMessages(
     if (
       direction === "older" ||
       baseline.get(row.id) !== row ||
-      row.delivery === "pending" ||
-      row.delivery === "accepted" ||
+      localInput(row) ||
+      (activeTurnId && row.turnId === activeTurnId) ||
       row.delivery === "temporary"
     ) {
       merged.push(row)
@@ -352,7 +375,7 @@ export function mergeHistoryMessages(
 // rows. In-flight edits and local messages retain identity across both paths.
 export function mergeHistoryPage(
   page: SessionHistoryPage,
-  previous: Pick<SessionHistoryPage, "messages" | "history">,
+  previous: Pick<SplitSessionState, "messages" | "history" | "activeTurnId">,
   atRequest: readonly ChatMessage[],
   direction: "latest" | "older" = "latest",
 ) {
@@ -361,13 +384,21 @@ export function mergeHistoryPage(
     historyRewritten(previous.history.epoch, page.history.epoch)
   )
     direction = "latest"
+  const settled = page.turns?.some(
+    (turn) => turn.turn_id === previous.activeTurnId,
+  )
+  const merged = mergeHistoryMessages(
+    page.messages,
+    previous.messages,
+    atRequest,
+    direction,
+    settled ? undefined : previous.activeTurnId,
+  )
   return {
-    messages: mergeHistoryMessages(
-      page.messages,
-      previous.messages,
-      atRequest,
-      direction,
-    ),
+    messages: reconcileDelivery(merged, page.turns),
+    ...(settled
+      ? { activeTurnId: undefined, isTyping: false, isCompacting: false }
+      : {}),
     history:
       direction === "older"
         ? {

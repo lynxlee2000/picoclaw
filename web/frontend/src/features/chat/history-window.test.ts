@@ -139,6 +139,36 @@ describe("record history windows", () => {
 })
 
 describe("live message delivery and the journal", () => {
+  it("preserves partial output in an active batch until the journal has a result", () => {
+    const row = {
+      id: "batch",
+      turnId: "running",
+      role: "assistant" as const,
+      kind: "tool_calls" as const,
+      content: "",
+      timestamp: 1,
+    }
+    const call = { id: "call", function: { name: "read_file" } }
+    const messages = [
+      { ...row, toolCalls: [{ ...call, state: "run", output: "partial" }] },
+    ]
+    const session = { messages, history: emptyHistory, activeTurnId: "running" }
+    const page = {
+      messages: [{ ...row, toolCalls: [call] }],
+      history: emptyHistory,
+    }
+    const first = mergeHistoryPage(page, session, messages)
+    expect(first.messages[0].toolCalls?.[0].output).toBe("partial")
+    const saved = {
+      ...page,
+      messages: [
+        { ...row, toolCalls: [{ ...call, state: "done", output: "complete" }] },
+      ],
+    }
+    const next = mergeHistoryPage(saved, session, messages)
+    expect(next.messages[0].toolCalls?.[0].output).toBe("complete")
+  })
+
   it("does not move an old live prefix to the bottom on reconnect or revive a cleared chat", async () => {
     const id = "long-live"
     updateChatStore({
@@ -211,7 +241,13 @@ describe("live message delivery and the journal", () => {
       sessionId,
     )
     expect(refresh()[0].delivery).toBe("accepted")
-    handlePicoMessage({ type: "typing.stop" }, sessionId)
+    handlePicoMessage(
+      {
+        type: "typing.stop",
+        payload: { turn_id: "msg-a", turn_status: "completed" },
+      },
+      sessionId,
+    )
     expect(refresh()).toHaveLength(0)
   })
 })
@@ -279,4 +315,57 @@ it("preserves forkedFrom and forkIndex metadata in loaded and merged history pag
   )
   expect(merged.forkedFrom).toBe("origin-session")
   expect(merged.forkIndex).toBe(7)
+})
+
+it("retains in-flight text on reconnect, then reconciles a terminal record without a body", async () => {
+  const sessionId = "stream-refresh"
+  const live = {
+    activeTurnId: "turn",
+    history: emptyHistory,
+    messages: [
+      {
+        id: "reply",
+        turnId: "turn",
+        role: "assistant" as const,
+        content: "partial",
+        timestamp: 1,
+        delivery: "live" as const,
+      },
+      {
+        id: "queued",
+        role: "user" as const,
+        content: "another",
+        timestamp: 2,
+        delivery: "accepted" as const,
+      },
+    ],
+  }
+  const empty = { messages: [], history: emptyHistory }
+  expect(mergeHistoryPage(empty, live, live.messages).messages).toEqual(
+    live.messages,
+  )
+  const detail = page(0, 0, ["file"])
+  detail.messages[0].turn_id = "turn"
+  detail.turns = [
+    {
+      turn_id: "turn",
+      turn_status: "stopped",
+      elapsed_ms: 7812,
+      cancelled_input_ids: ["queued"],
+    },
+  ]
+  vi.mocked(getSessionHistory).mockResolvedValueOnce(detail)
+  const restored = mergeHistoryPage(
+    await loadSessionMessages(sessionId),
+    live,
+    live.messages,
+  )
+  expect(restored.messages).toMatchObject([
+    { id: "file", turnElapsedMs: 7812 },
+    { id: "queued", delivery: "cancelled" },
+  ])
+  expect(restored.isTyping).toBe(false)
+  expect(
+    mergeHistoryPage(empty, restored, restored.messages).messages,
+  ).toMatchObject([{ id: "queued", delivery: "cancelled" }])
 })

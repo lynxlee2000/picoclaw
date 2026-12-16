@@ -1,7 +1,4 @@
-import {
-  parseToolCallsFromContent,
-  parseToolCallsValue,
-} from "@/features/chat/tool-calls"
+import { parseToolCallsValue } from "@/features/chat/tool-calls"
 import type {
   AssistantMessageKind,
   ChatApproval,
@@ -206,21 +203,11 @@ function hasExplicitAssistantKindPayload(
   )
 }
 
-function parseAssistantToolCalls(
-  payload: Record<string, unknown>,
-  content: string,
-): AssistantToolCalls {
-  return (
-    parseToolCallsValue(payload.tool_calls) ??
-    parseToolCallsFromContent(content)
-  )
-}
-
 export function parseAssistantMessageCreateState(
   payload: Record<string, unknown>,
 ): AssistantMessageCreateState {
   const content = typeof payload.content === "string" ? payload.content : ""
-  const toolCalls = parseAssistantToolCalls(payload, content)
+  const toolCalls = parseToolCallsValue(payload.tool_calls)
   const approval = parseApproval(payload.approval)
   const failover = parseModelFailover(payload.model_failover)
 
@@ -238,7 +225,7 @@ export function parseAssistantMessageUpdateState(
   existing?: ExistingAssistantMessageState,
 ): AssistantMessageUpdateState {
   const content = typeof payload.content === "string" ? payload.content : ""
-  const toolCalls = parseAssistantToolCalls(payload, content)
+  const toolCalls = parseToolCallsValue(payload.tool_calls)
 
   if (hasExplicitAssistantKindPayload(payload)) {
     const kind = parseAssistantMessageKind(payload, toolCalls)
@@ -246,14 +233,6 @@ export function parseAssistantMessageUpdateState(
       content,
       kind,
       toolCalls: kind === "tool_calls" ? toolCalls : undefined,
-    }
-  }
-
-  if (toolCalls) {
-    return {
-      content,
-      kind: "tool_calls",
-      toolCalls,
     }
   }
 

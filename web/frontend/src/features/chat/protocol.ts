@@ -1,10 +1,17 @@
 import { toast } from "sonner"
 
+import type { TurnReceipt } from "@/api/sessions"
 import {
   normalizeApprovalStatus,
   parseAssistantMessageCreateState,
   parseAssistantMessageUpdateState,
 } from "@/features/chat/assistant-message-state"
+import {
+  awaitingAck,
+  confirmInput,
+  reconcileDelivery,
+  waitingForTurn,
+} from "@/features/chat/delivery"
 import {
   cancelHistoryLoads,
   recordHistoryDeletion,
@@ -23,6 +30,7 @@ import {
   type SessionPatch,
   type SplitSessionState,
   emptyHistory,
+  getSessionState,
   invalidateSessionTitles,
   markSessionUnread,
   setSessionRunning,
@@ -117,16 +125,18 @@ function parseToolResultPayload(
   }
   const toolCallId =
     typeof payload.tool_call_id === "string" ? payload.tool_call_id.trim() : ""
-  if (!toolCallId) {
-    return undefined
-  }
+  const batchId =
+    typeof payload.tool_batch_id === "string" ? payload.tool_batch_id : ""
+  if (!toolCallId || !batchId) return undefined
   return {
     toolCallId,
-    batchId:
-      typeof payload.tool_batch_id === "string"
-        ? payload.tool_batch_id
-        : undefined,
-    state: typeof payload.state === "string" ? payload.state : undefined,
+    batchId,
+    state:
+      typeof payload.state === "string"
+        ? payload.state
+        : payload.final === false
+          ? "run"
+          : "done",
     output: typeof payload.content === "string" ? payload.content : "",
   }
 }
@@ -146,28 +156,32 @@ export function handlePicoActivityMessage(message: PicoMessage) {
   const isFinal = message.payload?.final === true
   const startedAt = parseStartedAt(message.payload ?? {}, message.timestamp)
 
+  // The observer socket carries no turn IDs and can lag the pane socket.
+  // Only the pane can end or replace its own identified execution.
+  const pane = getSessionState(sessionId)
+  const ownsClock = pane?.activeTurnId && pane.isTyping
   switch (event) {
     case "session.cleared":
     case "session.title":
       invalidateSessionTitles()
       break
     case "typing.start":
-      setSessionRunning(sessionId, true, startedAt)
+      if (!ownsClock) setSessionRunning(sessionId, true, startedAt)
       break
     case "typing.stop":
     case "error":
-      setSessionRunning(sessionId, false)
+      if (!ownsClock) setSessionRunning(sessionId, false)
       break
     case "message.create":
     case "message.update":
-      setSessionRunning(sessionId, !isFinal)
+      if (!ownsClock) setSessionRunning(sessionId, !isFinal)
       if (isFinal) {
         markSessionUnread(sessionId)
       }
       break
     case "media.create":
       if (isFinal) {
-        setSessionRunning(sessionId, false)
+        if (!ownsClock) setSessionRunning(sessionId, false)
         markSessionUnread(sessionId)
       }
       break
@@ -188,13 +202,20 @@ function deliveryFor(kind: ChatMessage["kind"]): MessageDelivery {
   }
 }
 
-function completeTurn(messages: ChatMessage[]): ChatMessage[] {
-  return messages.map((row) =>
-    row.delivery === "accepted" || row.delivery === "temporary"
-      ? { ...row, delivery: "live" }
-      : row,
-  )
+function cancelledInputIds(payload: Record<string, unknown>): string[] {
+  const ids = payload.cancelled_input_ids
+  return Array.isArray(ids)
+    ? ids.filter((id): id is string => typeof id === "string" && id !== "")
+    : []
 }
+
+const rejectedInputCodes = new Set([
+  "delivery_failed",
+  "busy",
+  "invalid_message",
+  "invalid_media",
+  "upload_failed",
+])
 
 export function handlePicoMessage(
   message: PicoMessage,
@@ -205,9 +226,14 @@ export function handlePicoMessage(
   }
 
   const payload = message.payload || {}
-  const isFinal = payload.final === true
+  const turnId = typeof payload.turn_id === "string" ? payload.turn_id : ""
+  const active = getSessionState(expectedSessionId)?.activeTurnId
+  const current = !turnId || !active || turnId === active
+  const isFinal = payload.final === true && current
   const updateSession = (patch: SessionPatch) =>
     updateSessionState(expectedSessionId, patch)
+  const withReceipt = (messages: ChatMessage[]) =>
+    payload.final === true && turnId ? confirmInput(messages, turnId) : messages
 
   switch (message.type) {
     case "session.cleared": {
@@ -222,6 +248,7 @@ export function handlePicoMessage(
               ? prev.messages.filter((row) => row.delivery === "pending")
               : prev.messages.slice(cut),
           compactionMarkers: [],
+          activeTurnId: undefined,
           isCompacting: false,
           contextUsage: undefined,
           history: { ...emptyHistory },
@@ -264,16 +291,46 @@ export function handlePicoMessage(
       updateSession(applyResolution)
       break
     }
+    case "message.cancelled": {
+      const ids = cancelledInputIds(payload)
+      if (!ids.length) break
+      const prev = getSessionState(expectedSessionId)
+      if (!prev) break
+      const messages = reconcileDelivery(prev.messages, [], ids)
+      // A pre-start withdrawal has no typing.stop. Do not leave the
+      // optimistic indicator running or stop a different execution.
+      const idle =
+        !active &&
+        messages.some((row, i) => row !== prev.messages[i]) &&
+        !messages.some(waitingForTurn)
+      if (idle) setSessionRunning(expectedSessionId, false)
+      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
+      break
+    }
     case "message.ack": {
       const id = payload.client_msg_id || message.id
       if (!id) break
-      updateSession((prev) => ({
-        messages: prev.messages.map((row) =>
-          row.id === id && row.delivery === "pending"
-            ? { ...row, delivery: "accepted" }
-            : row,
-        ),
-      }))
+      const control =
+        payload.control === "stop" || payload.control === "approval_reply"
+          ? payload.control
+          : undefined
+      const prev = getSessionState(expectedSessionId)
+      if (!prev) break
+      const index = prev.messages.findIndex(
+        (row) => row.id === id && row.role === "user",
+      )
+      if (index < 0) break
+      const row = prev.messages[index]
+      if (!awaitingAck(row) && !(control && row.delivery === "live")) break
+      const messages = prev.messages.slice()
+      messages[index] = {
+        ...row,
+        control,
+        delivery: control ? "live" : "accepted",
+      }
+      const idle = control && !active && !messages.some(waitingForTurn)
+      if (idle) setSessionRunning(expectedSessionId, false)
+      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
       break
     }
     case "message.create":
@@ -284,7 +341,8 @@ export function handlePicoMessage(
       }
       const messageId = (payload.message_id as string) || `pico-${Date.now()}`
       const toolResult = parseToolResultPayload(payload)
-      if (toolResult) {
+      if (payload.kind === "tool_result") {
+        if (!toolResult) break
         recordHistoryToolResult(expectedSessionId, toolResult)
         updateSession((prev) => ({
           messages: mergeToolResult(prev.messages, toolResult),
@@ -308,6 +366,7 @@ export function handlePicoMessage(
         messages: (() => {
           const incoming: ChatMessage = {
             id: messageId,
+            ...(turnId ? { turnId } : {}),
             role: "assistant",
             delivery: deliveryFor(kind),
             content,
@@ -320,9 +379,10 @@ export function handlePicoMessage(
             ...(attachments ? { attachments } : {}),
             timestamp,
           }
-          const index = prev.messages.findIndex((item) => item.id === messageId)
-          if (index < 0) return [...prev.messages, incoming]
-          return prev.messages.map((item, i) =>
+          const messages = withReceipt(prev.messages)
+          const index = messages.findIndex((item) => item.id === messageId)
+          if (index < 0) return [...messages, incoming]
+          return messages.map((item, i) =>
             i === index
               ? { ...item, ...incoming, timestamp: item.timestamp }
               : item,
@@ -331,7 +391,8 @@ export function handlePicoMessage(
         // Presentation frames can render as ordinary text mid-turn.
         // Only a final reply, media delivery or typing.stop ends typing.
         isTyping:
-          isFinal || (!isPlaceholder && message.type === "media.create")
+          isFinal ||
+          (current && !isPlaceholder && message.type === "media.create")
             ? false
             : prev.isTyping,
         ...(isFinal ? { isCompacting: false } : {}),
@@ -362,7 +423,7 @@ export function handlePicoMessage(
       updateSession((prev) => ({
         messages: (() => {
           let found = false
-          const messages = prev.messages.map((msg) => {
+          const messages = withReceipt(prev.messages).map((msg) => {
             if (msg.id !== messageId) {
               return msg
             }
@@ -372,6 +433,7 @@ export function handlePicoMessage(
             return {
               ...msg,
               id: messageId,
+              ...(turnId ? { turnId } : {}),
               delivery: deliveryFor(kind),
               content,
               kind,
@@ -392,6 +454,7 @@ export function handlePicoMessage(
             ...messages,
             {
               id: messageId,
+              ...(turnId ? { turnId } : {}),
               role: "assistant" as const,
               delivery: deliveryFor(kind),
               content,
@@ -432,22 +495,48 @@ export function handlePicoMessage(
     }
 
     case "typing.start":
+      if (!turnId) break
       setSessionRunning(
         expectedSessionId,
         true,
         parseStartedAt(payload, message.timestamp),
       )
-      updateSession({ isTyping: true })
-      break
-
-    case "typing.stop":
-      setSessionRunning(expectedSessionId, false)
       updateSession((prev) => ({
-        messages: completeTurn(prev.messages),
-        isTyping: false,
-        isCompacting: false,
+        activeTurnId: turnId,
+        isTyping: true,
+        messages: prev.messages.map((row) =>
+          row.id === turnId && awaitingAck(row)
+            ? { ...row, delivery: "accepted", control: undefined }
+            : row,
+        ),
       }))
       break
+
+    case "typing.stop": {
+      const status = payload.turn_status
+      if (
+        !turnId ||
+        (status !== "completed" && status !== "failed" && status !== "stopped")
+      )
+        break
+      const receipt: TurnReceipt = {
+        turn_id: turnId,
+        turn_status: status,
+        elapsed_ms:
+          typeof payload.elapsed_ms === "number"
+            ? payload.elapsed_ms
+            : undefined,
+        cancelled_input_ids: cancelledInputIds(payload),
+      }
+      if (current) setSessionRunning(expectedSessionId, false)
+      updateSession((prev) => ({
+        messages: reconcileDelivery(prev.messages, [receipt]),
+        ...(current
+          ? { activeTurnId: undefined, isTyping: false, isCompacting: false }
+          : {}),
+      }))
+      break
+    }
 
     case "session.compaction": {
       const phase =
@@ -484,8 +573,6 @@ export function handlePicoMessage(
         updateSession({ isCompacting: false })
         break
       }
-      // Older gateways sent a boolean "active" flag without a phase.
-      updateSession({ isCompacting: payload.active === true })
       break
     }
 
@@ -495,18 +582,40 @@ export function handlePicoMessage(
       const errorMessage =
         typeof payload.message === "string" ? payload.message : ""
 
-      setSessionRunning(expectedSessionId, false)
+      const rejection = rejectedInputCodes.has(String(payload.code))
+      const prev = getSessionState(expectedSessionId)
+      if (!prev) break
+      const messages = prev.messages.slice()
+      const index = messages.findIndex((row) => row.id === requestId)
+      const row = messages[index]
+      if (row && requestId) {
+        if (row.role !== "user" && row.delivery !== "stored")
+          messages.splice(index, 1)
+        else if (awaitingAck(row) && row.id !== active) {
+          messages[index] = rejection
+            ? { ...row, delivery: "cancelled", control: undefined }
+            : { ...row, delivery: "unconfirmed" }
+        }
+      }
+      const endsCurrent =
+        current &&
+        (!requestId ||
+          (active
+            ? requestId === active &&
+              !rejection &&
+              payload.code !== "receipt_unavailable"
+            : !messages.some(waitingForTurn)))
+      if (endsCurrent) setSessionRunning(expectedSessionId, false)
       console.error("Pico error:", payload)
       if (errorMessage) {
         toast.error(errorMessage)
       }
-      updateSession((prev) => ({
-        messages: requestId
-          ? prev.messages.filter((msg) => msg.id !== requestId)
-          : prev.messages,
-        isTyping: false,
-        isCompacting: false,
-      }))
+      updateSession({
+        messages,
+        ...(endsCurrent
+          ? { activeTurnId: undefined, isTyping: false, isCompacting: false }
+          : {}),
+      })
       break
     }
 

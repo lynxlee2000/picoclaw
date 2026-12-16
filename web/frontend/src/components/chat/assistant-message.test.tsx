@@ -236,3 +236,26 @@ describe("AssistantMessage actions", () => {
     ).not.toBeInTheDocument()
   })
 })
+
+it("labels skipped tool calls separately from completed calls", () => {
+  render(
+    <AssistantMessage
+      content=""
+      kind="tool_calls"
+      toolCalls={["done", "skipped", "failed"].map((state, index) => ({
+        id: String(index),
+        function: { name: "read_file", arguments: '{"path":"demo"}' },
+        state,
+      }))}
+    />,
+  )
+  expect(
+    screen.getByRole("button", { name: "Read file demo chat.toolSkipped" }),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "Read file demo chat.toolFailed" }),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole("button", { name: "Read file demo" }),
+  ).toBeInTheDocument()
+})

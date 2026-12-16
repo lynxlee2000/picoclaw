@@ -3,12 +3,26 @@ import { describe, expect, it } from "vitest"
 import { isExecApprovalReply } from "./approval"
 
 describe("isExecApprovalReply", () => {
-  it("accepts short approve and deny replies with an optional slash", () => {
-    expect(isExecApprovalReply("approve")).toBe(true)
-    expect(isExecApprovalReply("DENY")).toBe(true)
-    expect(isExecApprovalReply("/approve")).toBe(true)
-    expect(isExecApprovalReply("  /deny  ")).toBe(true)
-  })
+  it.each(["approve", "DENY", "/approve", "  /deny  "])(
+    "only treats %s as a short reply while an approval is open",
+    (text) => {
+      const request = {
+        id: "1",
+        role: "assistant" as const,
+        content: "",
+        timestamp: 1,
+        approval: { token: "a" },
+      }
+      expect(isExecApprovalReply(text)).toBe(false)
+      expect(isExecApprovalReply(text, [request])).toBe(true)
+      expect(
+        isExecApprovalReply(text, [
+          { ...request, approval: { token: "a", status: "approved" } },
+          { ...request, approval: { token: "b", expiresAt: 1 } },
+        ]),
+      ).toBe(false)
+    },
+  )
 
   it("accepts a tokenized reply, including a leading mention", () => {
     expect(

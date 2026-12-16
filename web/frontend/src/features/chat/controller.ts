@@ -3,6 +3,12 @@ import { toast } from "sonner"
 
 import { isExecApprovalReply } from "@/features/chat/approval"
 import {
+  clearChatInputs,
+  disconnectedInput,
+  parkChatInputs,
+  takeChatInputs,
+} from "@/features/chat/delivery"
+import {
   cancelHistoryLoads,
   loadSessionMessages,
   mergeHistoryPage,
@@ -25,6 +31,8 @@ import { createPicoSocket } from "@/features/chat/websocket"
 import i18n from "@/i18n"
 import {
   type ChatAttachment,
+  type ChatMessage,
+  type SessionHistoryPage,
   type SplitLayout,
   type SplitSessionState,
   chatDraftsAtom,
@@ -98,12 +106,20 @@ async function refreshSession(id: string, owner: Socket) {
         sockets.get(id) === owner && owner.current === socket
           ? getSessionState(id)
           : undefined,
-      (page) =>
+      (page) => {
         updateSessionState(id, {
           ...page,
           historyLoaded: true,
           historyLoadError: false,
-        }),
+        })
+        if (
+          socket &&
+          owner.current === socket &&
+          socket.readyState === WebSocket.OPEN
+        ) {
+          recoverSends(id, socket)
+        }
+      },
     )
   } catch (error) {
     console.error("Failed to resync session history:", error)
@@ -121,7 +137,11 @@ function sessionSocket(id: string): Socket {
       if (state === "connected") {
         void refreshSession(id, owner)
       } else if (state !== "connecting") {
-        updateSessionState(id, { isTyping: false, isCompacting: false })
+        updateSessionState(id, (prev) => ({
+          messages: prev.messages.map(disconnectedInput),
+          isTyping: false,
+          isCompacting: false,
+        }))
         if (activity.state !== "connected") setSessionRunning(id, false)
       }
     },
@@ -155,21 +175,32 @@ export function disconnectChat() {
   })
 }
 
+function restoredSession(id: string, page?: SessionHistoryPage) {
+  const messages = takeChatInputs(id)
+  if (!page) {
+    return sessionState({
+      messages,
+      history: { ...emptyHistory },
+      historyLoaded: false,
+      historyLoadError: true,
+    })
+  }
+  return sessionState({
+    ...page,
+    ...mergeHistoryPage(page, { messages, history: page.history }, messages),
+  })
+}
+
 async function openPeer(id: string, owner: Socket) {
-  let state: SplitSessionState
+  let page: SessionHistoryPage | undefined
   try {
-    state = sessionState(await loadSessionMessages(id))
+    page = await loadSessionMessages(id)
   } catch (error) {
     if (cancelled(error)) return
     console.error("Failed to load split conversation history:", error)
-    state = {
-      ...sessionState(),
-      history: { ...emptyHistory },
-      historyLoadError: true,
-    }
   }
   if (sockets.get(id) !== owner || getSessionState(id)) return
-  setSplitSessionState(id, state)
+  setSplitSessionState(id, restoredSession(id, page))
   if (gatewayRunning()) owner.connect()
 }
 
@@ -180,7 +211,11 @@ function syncSessions() {
   const peers = new Set(groupFor(active))
   peers.delete(active)
   for (const id of sockets.keys()) {
-    if (id !== active && !peers.has(id)) releaseSession(id)
+    if (id !== active && !peers.has(id)) {
+      const previous = getSplitSessionStates()[id]
+      if (previous) parkChatInputs(id, previous.messages)
+      releaseSession(id)
+    }
   }
   pruneSplitSessionStates(peers)
 
@@ -310,75 +345,145 @@ interface SendChatMessageInput {
   sessionId?: string
 }
 
-export function sendChatMessage({
-  content,
-  attachments = [],
-  stream = true,
-  sessionId = activeId(),
-}: SendChatMessageInput) {
-  const socket = sockets.get(sessionId)?.current
-  if (
-    !socket ||
-    socket.readyState !== WebSocket.OPEN ||
-    !getSessionState(sessionId)
-  )
+// One encoder for initial sends and reconnects. A transport retry must use
+// the original id, attachments and streaming preference.
+function writeInput(socket: WebSocket, row: ChatMessage) {
+  try {
+    socket.send(
+      JSON.stringify({
+        type: "message.send",
+        id: row.id,
+        payload: {
+          client_msg_id: row.id,
+          content: row.content,
+          stream: row.stream ?? true,
+          attachments: (row.attachments ?? []).map(
+            ({ type, filename, contentType, url }) => ({
+              type,
+              filename,
+              content_type: contentType,
+              url,
+            }),
+          ),
+        },
+      }),
+    )
+    return true
+  } catch (error) {
+    console.error("Failed to send pico message:", error)
     return false
+  }
+}
+
+// Reconcile the journal first. Only recover interrupted writes within the
+// Gateway receipt window. Never replay a command or an approval decision.
+const receiptWindowMs = 5 * 60 * 1000
+function recoverSends(id: string, socket: WebSocket) {
+  const session = getSessionState(id)
+  if (!session) return
+  const sent = new Set<string>()
+  for (const row of session.messages) {
+    if (
+      row.delivery !== "unconfirmed" ||
+      row.role !== "user" ||
+      row.id === session.activeTurnId ||
+      row.control ||
+      /^[!/]/.test(row.content) ||
+      /^(approve|deny)$/i.test(row.content)
+    )
+      continue
+    const age = Date.now() - Number(row.timestamp)
+    if (!(age >= 0 && age < receiptWindowMs)) continue
+    if (!writeInput(socket, row)) break
+    sent.add(row.id)
+  }
+  if (!sent.size) return
+  updateSessionState(id, (state) => ({
+    messages: state.messages.map((row) =>
+      sent.has(row.id) && row.delivery === "unconfirmed"
+        ? { ...row, delivery: "pending" }
+        : row,
+    ),
+    isTyping: true,
+  }))
+  if (!session.activeTurnId) setSessionRunning(id, true)
+}
+
+export function sendChatMessage(input: SendChatMessageInput) {
+  return sendInput(input)
+}
+
+export function resendCancelledMessage(sessionId: string, id: string) {
+  const row = getSessionState(sessionId)?.messages.find(
+    (m) => m.id === id && m.role === "user" && m.delivery === "cancelled",
+  )
+  if (!row) return false
+  const sent = sendInput(
+    {
+      sessionId,
+      content: row.content,
+      attachments: row.attachments,
+      stream: row.stream,
+    },
+    id,
+  )
+  if (!sent) toast.error(i18n.t("chat.resendFailed"))
+  return sent
+}
+
+function sendInput(
+  {
+    content,
+    attachments = [],
+    stream = true,
+    sessionId = activeId(),
+  }: SendChatMessageInput,
+  retryId?: string,
+) {
+  const socket = sockets.get(sessionId)?.current
+  const session = getSessionState(sessionId)
+  if (!socket || socket.readyState !== WebSocket.OPEN || !session) return false
 
   const text = content.trim()
   const files = attachments
     .filter((file) => file.url)
     .map((file) => ({ ...file }))
   if (!text && !files.length) return false
-  const id = `msg-${generateSessionId()}`
-  try {
-    socket.send(
-      JSON.stringify({
-        type: "message.send",
-        id,
-        payload: {
-          client_msg_id: id,
-          content: text,
-          stream,
-          attachments: files.map(({ type, filename, contentType, url }) => ({
-            type,
-            filename,
-            content_type: contentType,
-            url,
-          })),
-        },
-      }),
-    )
-  } catch (error) {
-    console.error("Failed to send pico message:", error)
-    return false
+  const row: ChatMessage = {
+    id: `msg-${generateSessionId()}`,
+    role: "user",
+    delivery: "pending",
+    ...(!stream ? { stream } : {}),
+    content: text,
+    ...(isExecApprovalReply(text, session.messages)
+      ? { control: "approval_reply" }
+      : {}),
+    attachments: files.length ? files : undefined,
+    timestamp: Date.now(),
   }
+  if (!writeInput(socket, row)) return false
 
   // Sending is synchronous. Publish the optimistic row only once the socket
   // accepted the frame, so a failed /stop cannot end a different turn.
-  const now = Date.now()
   updateSessionState(sessionId, (prev) => ({
     messages: [
-      ...prev.messages,
-      {
-        id,
-        role: "user",
-        delivery: "pending",
-        content: text,
-        ...(isExecApprovalReply(text) ? { control: "approval_reply" } : {}),
-        attachments: files.length ? files : undefined,
-        timestamp: now,
-      },
+      ...(retryId
+        ? prev.messages.filter((m) => m.id !== retryId)
+        : prev.messages),
+      row,
     ],
     isTyping: true,
     isCompacting: false,
   }))
-  setSessionRunning(sessionId, true, now)
+  if (!session.activeTurnId)
+    setSessionRunning(sessionId, true, Number(row.timestamp))
   return true
 }
 
 function activate(id: string, next: SplitSessionState) {
   const previous = getChatState()
   if (!groupFor(id)?.includes(previous.activeSessionId)) {
+    parkChatInputs(previous.activeSessionId, previous.messages)
     cancelHistoryLoads(previous.activeSessionId)
   } else if (previous.hasHydratedActiveSession) {
     setSplitSessionState(previous.activeSessionId, sessionState(previous))
@@ -422,7 +527,7 @@ export async function switchChatSession(id: string): Promise<boolean> {
     if (pendingSwitch !== request) return false
     const peer = getSplitSessionStates()[id]
     if (!peer) {
-      activate(id, sessionState(page))
+      activate(id, restoredSession(id, page))
     } else if (peer.historyLoaded && !peer.historyLoadError) {
       activate(id, peer)
     } else {
@@ -533,6 +638,7 @@ export function teardownChatStore() {
   activity.close()
   for (const socket of sockets.values()) socket.close()
   sockets.clear()
+  clearChatInputs()
   store.set(chatDraftsAtom, new Map())
   clearSplitSessionStates()
   clearSessionRunning()

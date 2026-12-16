@@ -1,41 +1,5 @@
 import type { ChatMessage, ChatToolCall } from "@/store/chat"
 
-function parseLegacyToolFeedbackContent(
-  content: string,
-): ChatToolCall[] | undefined {
-  const trimmed = content.trim()
-  const match =
-    /^🔧\s+`([^`\n\r]*?)(?:\.{1,2})?`[^\n\r]*(?:\r?\n([\s\S]*))?$/.exec(trimmed)
-  if (!match) {
-    return undefined
-  }
-
-  const toolName = match[1]?.trim() ?? ""
-  const body = match[2]?.trim() ?? ""
-  const codeFence = /```(?:json)?\r?\n([\s\S]*?)\r?\n```/m.exec(body)
-  const argumentsText = codeFence?.[1]?.trim() ?? ""
-  const explanation = body
-    .replace(/```(?:json)?\r?\n[\s\S]*?\r?\n```/gm, "")
-    .trim()
-
-  return [
-    {
-      type: "function",
-      function: {
-        name: toolName,
-        ...(argumentsText ? { arguments: argumentsText } : {}),
-      },
-      ...(explanation
-        ? {
-            extraContent: {
-              toolFeedbackExplanation: explanation,
-            },
-          }
-        : {}),
-    },
-  ]
-}
-
 export function parseToolCallsValue(raw: unknown): ChatToolCall[] | undefined {
   if (!Array.isArray(raw)) {
     return undefined
@@ -118,14 +82,8 @@ export function getToolCallRawInput(toolCall: ChatToolCall): string {
   return toolCall.function?.arguments?.trim() ?? ""
 }
 
-export function parseToolCallsFromContent(
-  content: string,
-): ChatToolCall[] | undefined {
-  return parseLegacyToolFeedbackContent(content)
-}
-
 export interface ToolResultPayload {
-  batchId?: string
+  batchId: string
   state?: string
   toolCallId: string
   output: string
@@ -140,6 +98,14 @@ export function applyToolResult(
     (call) => call.id === toolCallId,
   )
   if (callIndex < 0) return message
+  const previous = message.toolCalls[callIndex].state
+  if (
+    state === "run" &&
+    previous &&
+    previous !== "run" &&
+    previous !== "recorded"
+  )
+    return message
   const toolCalls = [...message.toolCalls]
   toolCalls[callIndex] = { ...toolCalls[callIndex], output, state }
   return { ...message, toolCalls }
@@ -149,21 +115,11 @@ export function mergeToolResult(
   messages: ChatMessage[],
   result: ToolResultPayload,
 ): ChatMessage[] {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index]
-    if (result.batchId && message.id !== result.batchId) continue
-    if (
-      !result.batchId &&
-      message.role === "user" &&
-      message.control !== "approval_reply"
-    ) {
-      break
-    }
-    const updated = applyToolResult(message, result)
-    if (updated === message) continue
-    const next = [...messages]
-    next[index] = updated
-    return next
-  }
-  return messages
+  const index = messages.findIndex((m) => m.id === result.batchId)
+  if (index < 0) return messages
+  const updated = applyToolResult(messages[index], result)
+  if (updated === messages[index]) return messages
+  const next = [...messages]
+  next[index] = updated
+  return next
 }

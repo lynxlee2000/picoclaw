@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest"
 import {
   getToolCallRawInput,
   mergeToolResult,
-  parseToolCallsFromContent,
   parseToolCallsValue,
 } from "./tool-calls"
 
@@ -76,43 +75,6 @@ describe("parseToolCallsValue", () => {
   })
 })
 
-describe("parseToolCallsFromContent", () => {
-  it("parses legacy tool feedback blocks with arguments and explanation", () => {
-    const content = [
-      "🔧 `exec`",
-      "Listing the workspace",
-      "```json",
-      '{"command":"ls"}',
-      "```",
-    ].join("\n")
-
-    expect(parseToolCallsFromContent(content)).toEqual([
-      {
-        type: "function",
-        function: { name: "exec", arguments: '{"command":"ls"}' },
-        extraContent: { toolFeedbackExplanation: "Listing the workspace" },
-      },
-    ])
-  })
-
-  it("keeps the tool name when no code fence is present", () => {
-    expect(
-      parseToolCallsFromContent("🔧 `web_search`\nSearch the web"),
-    ).toEqual([
-      {
-        type: "function",
-        function: { name: "web_search" },
-        extraContent: { toolFeedbackExplanation: "Search the web" },
-      },
-    ])
-  })
-
-  it("returns undefined for regular assistant text", () => {
-    expect(parseToolCallsFromContent("Just a normal answer")).toBeUndefined()
-    expect(parseToolCallsFromContent("")).toBeUndefined()
-  })
-})
-
 describe("getToolCallRawInput", () => {
   it("prefers full toolCall.input over truncated function.arguments", () => {
     expect(
@@ -134,7 +96,7 @@ describe("getToolCallRawInput", () => {
 })
 
 describe("mergeToolResult", () => {
-  it("scans past user approval_reply control messages to merge tool output", () => {
+  it("updates the identified batch across an approval reply", () => {
     const updated = mergeToolResult(
       [
         {
@@ -161,16 +123,16 @@ describe("mergeToolResult", () => {
           timestamp: 3,
         },
       ],
-      { toolCallId: "call-1", output: "ok", state: "completed" },
+      { batchId: "tools-1", toolCallId: "call-1", output: "ok", state: "done" },
     )
 
     expect(updated[0].toolCalls?.[0]).toMatchObject({
       output: "ok",
-      state: "completed",
+      state: "done",
     })
   })
 
-  it("stops scanning at an ordinary user turn boundary", () => {
+  it("does not attach an unknown batch to a matching call ID", () => {
     const initial = [
       {
         id: "tools-1",
@@ -189,6 +151,7 @@ describe("mergeToolResult", () => {
     ]
 
     const updated = mergeToolResult(initial, {
+      batchId: "unknown",
       toolCallId: "call-1",
       output: "late",
     })

@@ -1,6 +1,7 @@
 import { atom, getDefaultStore } from "jotai"
 import { atomWithStorage } from "jotai/utils"
 
+import type { TurnReceipt } from "@/api/sessions"
 import {
   getInitialActiveSessionId,
   writeStoredSessionId,
@@ -73,10 +74,19 @@ export interface ChatModelFailover {
 // Transport acknowledgements only establish acceptance. The journal owns
 // completed messages; pending sends and active controls survive a refresh.
 export type MessageDelivery =
-  "pending" | "accepted" | "live" | "stored" | "temporary"
+  | "pending"
+  | "unconfirmed"
+  | "accepted"
+  | "live"
+  | "stored"
+  | "temporary"
+  | "cancelled"
 
 export interface ChatMessage {
   id: string
+  turnId?: string
+  turnElapsedMs?: number
+  stream?: boolean
   /** Display position for scroll anchors. Paging uses the journal cursor. */
   historyIndex?: number
   delivery?: MessageDelivery
@@ -84,11 +94,8 @@ export interface ChatMessage {
   content: string
   timestamp: number | string
   kind?: AssistantMessageKind
-  /**
-   * Marks a control reply emitted by the UI (currently an exec approval
-   * answer). It belongs to the interrupted turn instead of starting a new one.
-   */
-  control?: "approval_reply"
+  /** Immediate controls do not start a conversation turn. */
+  control?: "approval_reply" | "stop"
   modelName?: string
   attachments?: ChatAttachment[]
   toolCalls?: ChatToolCall[]
@@ -157,6 +164,7 @@ export const emptyHistory: HistoryWindow = { start: 0, before: 0, limit: 50 }
 
 export interface SessionHistoryPage {
   messages: ChatMessage[]
+  turns?: TurnReceipt[]
   history: HistoryWindow
   contextUsage?: ContextUsage
   forkedFrom?: string
@@ -164,6 +172,7 @@ export interface SessionHistoryPage {
 }
 
 export interface SplitSessionState extends SessionHistoryPage {
+  activeTurnId?: string
   isTyping: boolean
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
@@ -266,6 +275,7 @@ export function sessionState(
     forkIndex: page?.forkIndex,
     historyLoaded: page?.historyLoaded ?? Boolean(page),
     historyLoadError: page?.historyLoadError ?? false,
+    activeTurnId: page?.activeTurnId,
     isTyping: page?.isTyping ?? false,
     isCompacting: page?.isCompacting ?? false,
     compactionMarkers: page?.compactionMarkers ?? [],
