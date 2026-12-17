@@ -56,15 +56,15 @@ func (p *Pane) assistantMedia(c *ui.Context, m store.ChatMessage, l locales.Mess
 					continue
 				}
 				preview := p.previewForAttachment(file, l)
-				var bitmap *ui.Bitmap
+				var picture attachment.Picture
 				var failed bool
 				if entry != nil {
-					bitmap, failed = entry.bitmap, entry.failed
+					picture, failed = entry.picture, entry.failed
 				}
 				f := file
 				attachment.ImageCard(c.Key(key), attachment.ImageCardProps{
 					Label:      firstNonEmpty(file.Filename, l.ChatPreviewTitle()),
-					Bitmap:     bitmap,
+					Picture:    picture,
 					Failed:     failed,
 					AlwaysShow: p.phone,
 					SaveLabel:  l.ChatSaveFile(),

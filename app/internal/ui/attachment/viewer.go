@@ -10,8 +10,12 @@ import (
 )
 
 type Content struct {
-	Image *ui.Bitmap
-	Text  string
+	Picture Picture
+	Text    string
+}
+
+func (c Content) Close() {
+	c.Picture.Close()
 }
 
 type ViewerLabels struct {
@@ -38,6 +42,7 @@ func (v *Viewer) Show(parent context.Context, item Preview, dispatch func(func()
 		rows := textRows(content.Text)
 		dispatch(func() {
 			if ctx.Err() != nil {
+				content.Close()
 				return
 			}
 			v.loading = false
@@ -51,6 +56,7 @@ func (v *Viewer) Close() {
 	if v.cancel != nil {
 		v.cancel()
 	}
+	v.content.Close()
 	*v = Viewer{}
 }
 
@@ -64,13 +70,14 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 	margin := t.Space(4)
 	width := min(w-left-right-2*margin, t.Rem(64))
 	height := min(h-top-bottom-2*margin, t.Rem(50))
-	if img := v.content.Image; img != nil {
-		iw, ih := img.Size()
-		inset := 2 * (t.Space(3) + 1)
-		header := message.ActionSize(c) + t.Space(2)
-		scale := min((width-inset)/float32(iw), (height-inset-header)/float32(ih))
-		width = min(width, max(t.Rem(12), float32(iw)*scale+inset))
-		height = float32(ih)*scale + inset + header
+	if v.content.Picture.Valid() {
+		if iw, ih := v.content.Picture.Size(); iw > 0 && ih > 0 {
+			inset := 2 * (t.Space(3) + 1)
+			header := message.ActionSize(c) + t.Space(2)
+			scale := min((width-inset)/float32(iw), (height-inset-header)/float32(ih))
+			width = min(width, max(t.Rem(12), float32(iw)*scale+inset))
+			height = float32(ih)*scale + inset + header
+		}
 	}
 	ui.DialogBase(c, &v.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .6)).Padding(top, right, bottom, left)
@@ -102,8 +109,8 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 			ui.Text(c, labels.Loading).TextColor(t.TextMuted).Center().Grow(1).FillWidth()
 		case v.failed:
 			ui.Text(c, labels.Unavailable).TextColor(t.Danger).Center().Grow(1).FillWidth()
-		case v.content.Image != nil:
-			ui.Image(c, v.content.Image).Label(v.label).Fit(ui.Contain).Grow(1).MinHeight(0).FillWidth()
+		case v.content.Picture.Valid():
+			v.content.Picture.Element(c).Label(v.label).Fit(ui.Contain).Grow(1).MinHeight(0).FillWidth()
 		default:
 			ui.List(c, &v.list, len(v.rows), func(i int) {
 				ui.Text(c, v.rows[i]).FillWidth().Selectable()

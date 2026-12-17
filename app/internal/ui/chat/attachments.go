@@ -118,6 +118,7 @@ func (p *Pane) loadAttachments(input *draft) {
 		files, problem := load(budget)
 		p.dispatch(func() {
 			if p.ctx.Err() != nil {
+				closeDraftAttachments(files)
 				return
 			}
 			input.attachmentLoads = slices.Delete(input.attachmentLoads, 0, 1)
@@ -158,16 +159,15 @@ func readAttachments(sources []attachmentSource, budget int, l locales.Messages)
 		default:
 			preview := attachmentPlaceholder(file, l)
 			if file.Type == "image" {
-				config, format, err := image.DecodeConfig(bytes.NewReader(data))
-				if source.path == "" && (err != nil || format != "png") {
-					problem = l.ChatAttachmentUnreadable(name)
-					continue
+				if source.path == "" {
+					if _, format, err := image.DecodeConfig(bytes.NewReader(data)); err != nil || format != "png" {
+						problem = l.ChatAttachmentUnreadable(name)
+						continue
+					}
 				}
 				// Keep thumbnails cheap even if a compressed image expands dramatically.
-				if err == nil && config.Height > 0 && config.Width > 0 && config.Width <= 32_000_000/config.Height {
-					if thumbnail, err := ui.DecodeBitmapScaled(data, 128); err == nil {
-						preview = attachment.Thumbnail(file.Filename, thumbnail)
-					}
+				if picture, err := attachment.DecodePicture(data, 128); err == nil {
+					preview = attachment.Thumbnail(file.Filename, picture)
 				}
 			}
 			preview.Load = attachmentLoader(file, store.InlineAttachment)
@@ -183,8 +183,21 @@ func (d *draft) attachmentPreviews(c *ui.Context, l locales.Messages, open func(
 		Scroll: &d.attachmentScroll, RemoveLabel: l.ChatRemoveAttachment, RemovalDisabled: d.sending,
 		OnOpen: open,
 	}); remove >= 0 {
+		d.attachments[remove].preview.Close()
 		d.attachments = slices.Delete(d.attachments, remove, remove+1)
 		d.setProblem("")
+	}
+}
+
+func closeDraftAttachments(files []draftAttachment) {
+	for _, f := range files {
+		f.preview.Close()
+	}
+}
+
+func closePreviews(previews []attachment.Preview) {
+	for _, p := range previews {
+		p.Close()
 	}
 }
 
@@ -227,8 +240,8 @@ func attachmentLoader(file protocol.Attachment, read func(context.Context, strin
 			return attachment.Content{}, err
 		}
 		if file.Type == "image" {
-			bitmap, err := attachment.DecodeImage(data, 2560)
-			return attachment.Content{Image: bitmap}, err
+			picture, err := attachment.DecodePicture(data, 2560)
+			return attachment.Content{Picture: picture}, err
 		}
 		if !utf8.Valid(data) {
 			return attachment.Content{}, errors.New("attachment is not UTF-8 text")

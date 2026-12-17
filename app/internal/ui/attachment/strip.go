@@ -16,12 +16,24 @@ type Preview struct {
 	Render func(*ui.Context)
 	Load   func(context.Context) (Content, error)
 	Save   func()
+	close  func()
 }
 
-func Thumbnail(label string, bitmap *ui.Bitmap) Preview {
-	return Preview{Label: label, Render: func(c *ui.Context) {
-		ui.Image(c, bitmap).Fill().Fit(ui.Cover)
-	}}
+// Close releases any animated playback resources owned by the preview tile.
+func (p Preview) Close() {
+	if p.close != nil {
+		p.close()
+	}
+}
+
+func Thumbnail(label string, picture Picture) Preview {
+	return Preview{
+		Label: label,
+		Render: func(c *ui.Context) {
+			picture.Element(c).Fill().Fit(ui.Cover)
+		},
+		close: picture.Close,
+	}
 }
 
 func Placeholder(label, icon, caption string) Preview {

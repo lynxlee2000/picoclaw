@@ -66,8 +66,8 @@ func TestImageCardAndPreviewFit(t *testing.T) {
 		saved := false
 		tester := ui.NewTester(func(c *ui.Context) {
 			ui.Column(c).FillWidth().Padding(24).Children(func() {
-				ImageCard(c, ImageCardProps{Label: "photo", Bitmap: bitmap, OnOpen: func() {
-					viewer = Viewer{open: true, label: "photo", content: Content{Image: bitmap}, save: func() { saved = true }}
+				ImageCard(c, ImageCardProps{Label: "photo", Picture: Picture{Bitmap: bitmap}, OnOpen: func() {
+					viewer = Viewer{open: true, label: "photo", content: Content{Picture: Picture{Bitmap: bitmap}}, save: func() { saved = true }}
 				}})
 			})
 			viewer.View(c, ViewerLabels{Title: "Preview", Save: "Save", Close: "Close"})

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"image/color"
+	"image/gif"
 	"image/png"
 	"net/http"
 	"os"
@@ -46,6 +47,45 @@ func sampleIllustrationPNG(t *testing.T, w, h int) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+func sampleAnimatedGIF(t *testing.T, w, h, delay int, colors ...color.RGBA) []byte {
+	t.Helper()
+	g := &gif.GIF{Config: image.Config{Width: w, Height: h}}
+	for _, col := range colors {
+		f := image.NewPaletted(image.Rect(0, 0, w, h), color.Palette{col})
+		g.Image = append(g.Image, f)
+		g.Delay = append(g.Delay, delay)
+		g.Disposal = append(g.Disposal, gif.DisposalNone)
+	}
+	var buf bytes.Buffer
+	if err := gif.EncodeAll(&buf, g); err != nil {
+		t.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func closeRGBA(a, b color.RGBA) bool {
+	diff := func(x, y uint8) int {
+		if x > y {
+			return int(x - y)
+		}
+		return int(y - x)
+	}
+	return diff(a.R, b.R) <= 8 && diff(a.G, b.G) <= 8 && diff(a.B, b.B) <= 8 && diff(a.A, b.A) <= 8
+}
+
+func waitForHarnessColor(t *testing.T, f *harness, x, y int, want color.RGBA) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if got := f.Image().RGBAAt(x, y); closeRGBA(got, want) {
+			return
+		}
+		f.Advance(40 * time.Millisecond)
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("pixel (%d,%d) = %v, want %v", x, y, f.Image().RGBAAt(x, y), want)
 }
 
 func absFloat(v float64) float64 {
@@ -227,6 +267,73 @@ func TestAssistantMediaImageFileAndAudio(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAnimatedGIFPlaybackInChatAndViewer(t *testing.T) {
+	red := color.RGBA{R: 220, G: 30, B: 30, A: 255}
+	green := color.RGBA{R: 30, G: 200, B: 50, A: 255}
+	gifBytes := sampleAnimatedGIF(t, 120, 90, 10, red, green)
+
+	f := testGateway(t)
+	f.mux.HandleFunc("/pico/media/anim-gif", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/gif")
+		_, _ = w.Write(gifBytes)
+	})
+	f.start(t, 1000, 700, true, nil)
+	f.ready(t)
+
+	// 1. Assistant inline GIF card animates.
+	f.receive(teststream.Media("", protocol.MediaEventValue{
+		MessageID: "gif-msg",
+		Attachments: []protocol.Attachment{{
+			Type: "image", URL: "/pico/media/anim-gif", Filename: "wave.gif", ContentType: "image/gif",
+		}},
+	}))
+	f.wait(t, func() bool {
+		_, ok := f.AccessByRole(ui.RoleButton, "wave.gif")
+		return ok
+	})
+	entry := f.pane.media.image("/pico/media/anim-gif")
+	if entry == nil || !entry.picture.Animated() {
+		t.Fatal("assistant GIF was not decoded as an animated picture")
+	}
+	card, ok := f.AccessByRole(ui.RoleButton, "wave.gif")
+	if !ok {
+		t.Fatal("missing inline GIF button")
+	}
+	cx := int(card.Bounds.X + card.Bounds.W/2)
+	cy := int(card.Bounds.Y + card.Bounds.H/2)
+	waitForHarnessColor(t, f, cx, cy, green)
+	waitForHarnessColor(t, f, cx, cy, red)
+
+	// 2. Opening the preview modal also plays the animated GIF.
+	f.click(t, "wave.gif")
+	f.wait(t, func() bool { return f.HasText("关闭预览") && !f.HasText("正在打开预览…") })
+	vx, vy := 500, 360
+	waitForHarnessColor(t, f, vx, vy, green)
+	waitForHarnessColor(t, f, vx, vy, red)
+	f.click(t, "关闭预览")
+	f.Frame()
+
+	// 3. Local GIF attached in composer animates as a thumbnail too.
+	gifPath := filepath.Join(t.TempDir(), "local.gif")
+	if err := os.WriteFile(gifPath, gifBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.pane.PickFiles = func(string) ([]string, error) { return []string{gifPath}, nil }
+	f.click(t, "添加附件")
+	f.wait(t, func() bool {
+		_, ok := f.AccessByRole(ui.RoleButton, "local.gif")
+		return ok
+	})
+	thumb, ok := f.AccessByRole(ui.RoleButton, "local.gif")
+	if !ok {
+		t.Fatal("missing local GIF thumbnail")
+	}
+	tx := int(thumb.Bounds.X + thumb.Bounds.W/2)
+	ty := int(thumb.Bounds.Y + thumb.Bounds.H/2)
+	waitForHarnessColor(t, f, tx, ty, green)
+	waitForHarnessColor(t, f, tx, ty, red)
 }
 
 func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {

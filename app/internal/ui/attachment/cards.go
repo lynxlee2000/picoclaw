@@ -1,10 +1,7 @@
 package attachment
 
 import (
-	"bytes"
-	"errors"
 	"fmt"
-	"image"
 	"time"
 
 	"github.com/egoist/mygo/plugins/loading"
@@ -14,28 +11,16 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
-const maxImagePixels = 32_000_000
-
 var (
 	overlayScrim = ui.RGBA(23, 23, 26, 0.68)
 	overlayHover = ui.RGBA(255, 255, 255, 0.16)
 	overlayInk   = ui.Hex("#ffffff")
 )
 
-// DecodeImage validates decoded dimensions against decompression bombs before
-// scaling the image to fit within maxEdge.
-func DecodeImage(data []byte, maxEdge int) (*ui.Bitmap, error) {
-	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
-	if err != nil || cfg.Width <= 0 || cfg.Height <= 0 || cfg.Width > maxImagePixels/cfg.Height {
-		return nil, errors.New("image cannot be previewed")
-	}
-	return ui.DecodeBitmapScaled(data, maxEdge)
-}
-
 // ImageCardProps describes an inline assistant image card.
 type ImageCardProps struct {
 	Label      string
-	Bitmap     *ui.Bitmap
+	Picture    Picture
 	Failed     bool
 	AlwaysShow bool
 	SaveLabel  string
@@ -51,35 +36,37 @@ type ImageCardProps struct {
 // error state with retry, or a loading skeleton.
 func ImageCard(c *ui.Context, props ImageCardProps) {
 	t := c.Theme()
-	if props.Bitmap != nil {
-		w, h := props.Bitmap.Size()
-		ratio := float32(w) / float32(h)
-		width := min(float32(w), t.Rem(28), t.Rem(20)*ratio)
-		frame := ui.Box(c).AlignSelf(ui.Start).Width(width).MaxWidthPercent(100).AspectRatio(ratio).
-			Radius(t.Radius).Clip()
-		frame.Children(func() {
-			btn := ui.ButtonBase(c.Key("open")).Fill().Label(props.Label).Tooltip(props.Label).Cursor(ui.CursorPointer)
-			btn.Children(func() {
-				ui.Image(c, props.Bitmap).Label(props.Label).Fill().Fit(ui.Contain)
-			})
-			if btn.Clicked() && props.OnOpen != nil {
-				props.OnOpen()
-			}
-			if props.OnSave != nil && props.SaveLabel != "" {
-				overlay := ui.Row(c).Absolute().Top(t.Space(2)).End(t.Space(2)).
-					AlignItems(ui.Center).Padding(t.Space(.5)).
-					Radius(t.Space(2)).Background(overlayScrim)
-				if !props.AlwaysShow && !frame.Hovered() && !frame.FocusWithin() {
-					overlay.Opacity(0)
-				}
-				overlay.Children(func() {
-					if overlayIconButton(c.Key("save"), "download", props.SaveLabel) {
-						props.OnSave()
-					}
+	if props.Picture.Valid() {
+		w, h := props.Picture.Size()
+		if w > 0 && h > 0 {
+			ratio := float32(w) / float32(h)
+			width := min(float32(w), t.Rem(28), t.Rem(20)*ratio)
+			frame := ui.Box(c).AlignSelf(ui.Start).Width(width).MaxWidthPercent(100).AspectRatio(ratio).
+				Radius(t.Radius).Clip()
+			frame.Children(func() {
+				btn := ui.ButtonBase(c.Key("open")).Fill().Label(props.Label).Tooltip(props.Label).Cursor(ui.CursorPointer)
+				btn.Children(func() {
+					props.Picture.Element(c).Label(props.Label).Fill().Fit(ui.Contain)
 				})
-			}
-		})
-		return
+				if btn.Clicked() && props.OnOpen != nil {
+					props.OnOpen()
+				}
+				if props.OnSave != nil && props.SaveLabel != "" {
+					overlay := ui.Row(c).Absolute().Top(t.Space(2)).End(t.Space(2)).
+						AlignItems(ui.Center).Padding(t.Space(.5)).
+						Radius(t.Space(2)).Background(overlayScrim)
+					if !props.AlwaysShow && !frame.Hovered() && !frame.FocusWithin() {
+						overlay.Opacity(0)
+					}
+					overlay.Children(func() {
+						if overlayIconButton(c.Key("save"), "download", props.SaveLabel) {
+							props.OnSave()
+						}
+					})
+				}
+			})
+			return
+		}
 	}
 	if props.Failed {
 		ui.Row(c).AlignSelf(ui.Start).AlignItems(ui.Center).Gap(t.Space(2.5)).

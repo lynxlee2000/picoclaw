@@ -29,7 +29,7 @@ type mediaImageEntry struct {
 	lastUsed uint64
 	loading  bool
 	failed   bool
-	bitmap   *ui.Bitmap
+	picture  attachment.Picture
 	cancel   context.CancelFunc
 }
 
@@ -98,8 +98,11 @@ func (m *mediaController) flushToast(c *ui.Context) {
 
 func (m *mediaController) clear() {
 	for _, entry := range m.images {
-		if entry != nil && entry.cancel != nil {
-			entry.cancel()
+		if entry != nil {
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			entry.picture.Close()
 		}
 	}
 	clear(m.images)
@@ -150,6 +153,7 @@ func (m *mediaController) sync(p *Pane, snapshot store.Snapshot) {
 	}
 	for id, cached := range p.ui.sent {
 		if !cached.retained {
+			closePreviews(cached.previews)
 			delete(p.ui.sent, id)
 			continue
 		}
@@ -213,8 +217,11 @@ func (m *mediaController) pumpImages(p *Pane) {
 }
 
 func (m *mediaController) dropImage(address string) {
-	if e := m.images[address]; e != nil && e.cancel != nil {
-		e.cancel()
+	if e := m.images[address]; e != nil {
+		if e.cancel != nil {
+			e.cancel()
+		}
+		e.picture.Close()
 	}
 	delete(m.images, address)
 }
@@ -254,9 +261,9 @@ func (m *mediaController) fetchImage(p *Pane, address string) {
 	}
 	go func() {
 		data, err := read(ctx, address)
-		var bitmap *ui.Bitmap
+		var picture attachment.Picture
 		if err == nil && ctx.Err() == nil {
-			bitmap, err = attachment.DecodeImage(data, edge)
+			picture, err = attachment.DecodePicture(data, edge)
 		}
 		p.dispatch(func() {
 			// A canceled decode still occupies its slot until the worker returns.
@@ -264,7 +271,9 @@ func (m *mediaController) fetchImage(p *Pane, address string) {
 			defer cancel()
 			if ctx.Err() == nil && m.images[address] == entry {
 				entry.loading, entry.failed = false, err != nil
-				entry.bitmap, entry.cancel = bitmap, nil
+				entry.picture, entry.cancel = picture, nil
+			} else {
+				picture.Close()
 			}
 			m.pumpImages(p)
 		})

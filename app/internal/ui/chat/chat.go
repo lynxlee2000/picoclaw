@@ -168,8 +168,24 @@ func New(s *store.AppStore, phone bool) *Pane {
 		drafts: make(map[conversation]*draft), ui: newConversationUI(), md: chatMarkdownOptions()}
 }
 
+func (p *Pane) closeSentPreviews() {
+	for _, cached := range p.ui.sent {
+		closePreviews(cached.previews)
+	}
+}
+
 func (p *Pane) Close() {
 	p.CancelVoice()
+	p.viewer.Close()
+	p.closeSentPreviews()
+	if p.input != nil {
+		closeDraftAttachments(p.input.attachments)
+		p.input.attachments = nil
+	}
+	for _, d := range p.drafts {
+		closeDraftAttachments(d.attachments)
+		d.attachments = nil
+	}
 	p.media.clear()
 	p.cancel()
 }
@@ -189,6 +205,7 @@ func (p *Pane) Update(change store.Change) {
 	for _, gone := range change.Retired {
 		for key, entry := range p.drafts {
 			if gone.Matches(key.gateway, entry.sessionKey, key.chat) {
+				closeDraftAttachments(entry.attachments)
 				delete(p.drafts, key)
 			}
 		}
@@ -318,6 +335,7 @@ func (p *Pane) bind(snapshot store.Snapshot) {
 	}
 	p.input.sessionKey = snapshot.ActiveSession.Key
 	p.current = key
+	p.closeSentPreviews()
 	p.ui = newConversationUI()
 	p.media.clear()
 }
@@ -421,6 +439,8 @@ func (p *Pane) finishSend(input *draft, d composer.Draft, result store.Result[st
 			}
 			p.ui.sent[result.Value] = sentMessage{text: d, quote: input.quote, previews: previews}
 			p.ui.list.ScrollToEnd()
+		} else {
+			closeDraftAttachments(input.attachments)
 		}
 		input.quote = ""
 		input.attachments = nil

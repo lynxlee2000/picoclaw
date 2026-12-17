@@ -114,7 +114,7 @@ func TestHistoryImagesLoadInViewAndRetireOnClear(t *testing.T) {
 			}
 			f.ready(t)
 			cache := &f.pane.media
-			loaded := func(i int) bool { e := cache.images[url(i)]; return e != nil && e.bitmap != nil }
+			loaded := func(i int) bool { e := cache.images[url(i)]; return e != nil && e.picture.Valid() }
 			f.Frame()
 			f.Advance(time.Second)
 			f.wait(t, func() bool { return loaded(count - 1) })
