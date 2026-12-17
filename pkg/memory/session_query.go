@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -163,16 +163,16 @@ func (s *JSONLStore) ForkSessionTo(
 		r := history[at-1]
 		if row, ok := r.ForTranscript(at - 1); ok && row.Role == "assistant" {
 			fork.ForkTitle, fork.ForkRowID = row.Content, row.ID
-		} else if r.Delivery != nil && len(r.Delivery.Created) > 0 {
-			fork.ForkTitle = r.Delivery.Created[0].Fallback
+		} else if r.Presentation != nil && len(r.Presentation.Created) > 0 {
+			fork.ForkTitle = r.Presentation.Created[0].Fallback
 		}
 	}
 	if at > 0 {
 		fork.ForkDisplayIndex = forkDisplayOffset(history[:at], fork.ForkRowID)
 		// A deletion after a partial fork point can already have shifted
 		// earlier rows in the parent. Index that case on demand.
-		if fork.ForkRowID != "" && (full || meta.CardSequence == 0) {
-			fork.ForkHistoryEpoch, fork.ForkCardSequence = meta.HistoryEpoch, meta.CardSequence
+		if fork.ForkRowID != "" && (full || meta.GenUISequence == 0) {
+			fork.ForkHistoryEpoch, fork.ForkGenUISequence = meta.HistoryEpoch, meta.GenUISequence
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -189,10 +189,10 @@ func (s *JSONLStore) ForkSessionTo(
 func forkDisplayOffset(records []transcript.Record, id string) int {
 	offset := 0
 	for i, r := range records {
-		if d := r.Delivery; d != nil && d.Epoch != "" {
+		if d := r.Presentation; d != nil && d.Epoch != "" {
 			offset -= len(d.Deleted)
 			for _, card := range d.Created {
-				if card.Surface != nil && a2ui.CardMessageID(card.Surface.InstanceID) == id {
+				if genui.CardMessageID(card.InstanceID) == id {
 					return max(0, offset)
 				}
 				offset++
@@ -227,7 +227,7 @@ func (s *JSONLStore) forkPrefix(ctx context.Context, key string, skip, at int) (
 				full = false
 				return io.EOF
 			}
-			if r.Delivery != nil {
+			if r.Presentation != nil {
 				full = false
 				return nil
 			}
@@ -235,7 +235,7 @@ func (s *JSONLStore) forkPrefix(ctx context.Context, key string, skip, at int) (
 				return ErrInvalidFork
 			}
 		}
-		if r.Delivery == nil {
+		if r.Presentation == nil {
 			if r.Role == "tool" {
 				delete(pending, r.ToolCallID)
 			} else {

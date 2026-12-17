@@ -42,15 +42,20 @@ func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 			slots.Left(c, p, true)
 		}
 	})
-	mobile.Sheet(c, &s.SheetOpen, mobile.SheetOptions{
-		Detents:    []float32{0.55, 0.9},
-		Background: &p.Surface,
-		Label:      l.RightTitle(),
-	}, func() {
-		if slots.Right != nil {
+	wasOpen := s.SheetOpen
+	if slots.Right != nil {
+		mobile.Sheet(c, &s.SheetOpen, mobile.SheetOptions{
+			Detents:    []float32{0.55, 0.9},
+			Background: &p.Surface,
+			Label:      l.RightTitle(),
+		}, func() {
 			slots.Right(c, p, true)
-		}
-	})
+		})
+	}
+	if wasOpen && !s.SheetOpen && slots.Stage != nil {
+		slots.Stage.Close()
+		s.stageID = ""
+	}
 }
 
 func mobileDock(c *ui.Context, p theme.Palette, s *State) {

@@ -40,7 +40,7 @@ func desktopView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 				})
 			}
 			ui.Split(c, &s.LeftWidth, left, func() {
-				if !s.RightOpen {
+				if slots.Right == nil || !s.RightOpen {
 					content()
 					return
 				}

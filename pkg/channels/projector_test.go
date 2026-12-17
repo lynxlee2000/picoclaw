@@ -35,14 +35,14 @@ func TestProjectFrame_ReasoningAndToolsFiltered(t *testing.T) {
 	}
 }
 
-func TestProjectFrame_A2UIDegradesToTextForNonA2UIClients(t *testing.T) {
+func TestProjectFrame_GenUIDegradesToTextForNonGenUIClients(t *testing.T) {
 	deltaFrame, err := protocol.NewActivityFrame(
 		protocol.EventActivityDelta,
 		"s1",
 		"t1",
 		"card-1",
-		protocol.ActivityA2UISurface,
-		protocol.A2UISurfaceDeltaContent{
+		protocol.ActivityGenUIDelta,
+		protocol.GenUIDeltaContent{
 			Epoch:      "e1",
 			Sequence:   1,
 			Operations: []byte(`[]`),
@@ -57,12 +57,12 @@ func TestProjectFrame_A2UIDegradesToTextForNonA2UIClients(t *testing.T) {
 		t.Fatalf("native client expected ACTIVITY_DELTA, got %+v", got)
 	}
 
-	webGot := ProjectFrame(deltaFrame, protocol.WebClientCapabilities())
+	webGot := ProjectFrame(deltaFrame, protocol.WebClientCapabilities().WithoutGenUI())
 	if len(webGot) != 3 ||
 		webGot[0].Type != protocol.EventTextMessageStart ||
 		webGot[1].Type != protocol.EventTextMessageContent ||
 		webGot[2].Type != protocol.EventTextMessageEnd {
-		t.Fatalf("web client without A2UI expected 3 text fallback frames, got %+v", webGot)
+		t.Fatalf("web client without GenUI expected 3 text fallback frames, got %+v", webGot)
 	}
 	content, err := protocol.DecodePayload[protocol.TextMessageContentPayload](webGot[1])
 	if err != nil || content.Delta != "Order confirmed: #42" || !content.Snapshot {
@@ -110,7 +110,7 @@ func TestProjectFrame_EphemeralAndMultimodalFiltering(t *testing.T) {
 	if got := ProjectFrame(ctxFrame, bus.TextOnlyCapabilities()); len(got) != 0 {
 		t.Fatalf("text-only client should not receive context usage")
 	}
-	if got := ProjectFrame(ctxFrame, protocol.WebClientCapabilities()); len(got) != 1 {
+	if got := ProjectFrame(ctxFrame, protocol.WebClientCapabilities().WithoutGenUI()); len(got) != 1 {
 		t.Fatalf("web client should receive context usage")
 	}
 
@@ -132,27 +132,27 @@ func TestProjectFrame_EphemeralAndMultimodalFiltering(t *testing.T) {
 	}
 }
 
-func TestProjectFrame_A2UIPreviewRequiresA2UICapability(t *testing.T) {
+func TestProjectFrame_GenUIPreviewRequiresGenUICapability(t *testing.T) {
 	previewFrame, err := protocol.NewActivityFrame(
-		protocol.EventActivitySnapshot,
+		protocol.EventActivityDelta,
 		"s1",
 		"t1",
-		"a2ui-preview-p1",
-		protocol.ActivityA2UIPreview,
-		protocol.A2UIPreviewContent{
-			PreviewID: "p1",
-			State:     "streaming",
-			Revision:  1,
+		"genui-preview-p1",
+		protocol.ActivityGenUIPreview,
+		protocol.GenUIPreviewContent{
+			PreviewID: "p1", Kind: "card",
+			State:    "streaming",
+			Revision: 1,
 		},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := ProjectFrame(previewFrame, bus.TextOnlyCapabilities()); len(got) != 0 {
-		t.Fatalf("text-only client should not receive a2ui-preview, got %d frames", len(got))
+		t.Fatalf("text-only client should not receive genui-preview, got %d frames", len(got))
 	}
-	a2uiCaps := bus.ClientCapabilities{A2UI: &bus.A2UIClientCap{Supported: true, Versions: []string{"1.0"}}}
-	if got := ProjectFrame(previewFrame, a2uiCaps); len(got) != 1 || got[0].Type != protocol.EventActivitySnapshot {
-		t.Fatalf("A2UI client expected 1 preview frame, got %+v", got)
+	genuiCaps := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true}}
+	if got := ProjectFrame(previewFrame, genuiCaps); len(got) != 1 || got[0].Type != protocol.EventActivityDelta {
+		t.Fatalf("GenUI client expected 1 preview frame, got %+v", got)
 	}
 }

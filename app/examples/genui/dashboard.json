@@ -1,0 +1,145 @@
+{
+  "id": "dashboard",
+  "instanceId": "dashboard",
+  "revision": 1,
+  "title": "Revenue   /   Q2",
+  "kind": "card",
+  "fallback": "Revenue   /   Q2",
+  "card": {
+    "stage": true,
+    "accent": "blue",
+    "root": {
+      "type": "Stack",
+      "props": {
+        "gap": "md"
+      },
+      "children": [
+        {
+          "type": "Grid",
+          "props": {
+            "cols": 2,
+            "minWidth": 9
+          },
+          "children": [
+            {
+              "type": "Metric",
+              "props": {
+                "label": "Net revenue",
+                "value": "$84.2k",
+                "delta": "+14%",
+                "sparkline": [
+                  12,
+                  16,
+                  13,
+                  18,
+                  22,
+                  19,
+                  28
+                ]
+              }
+            },
+            {
+              "type": "Metric",
+              "props": {
+                "label": "Orders",
+                "value": "1,284",
+                "delta": "+8%",
+                "accent": "emerald",
+                "sparkline": [
+                  4,
+                  7,
+                  6,
+                  8,
+                  9,
+                  11
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "Chart",
+          "props": {
+            "kind": "area",
+            "labels": [
+              "Jan",
+              "Feb",
+              "Mar",
+              "Apr",
+              "May",
+              "Jun"
+            ],
+            "series": [
+              {
+                "name": "Online",
+                "data": [
+                  16,
+                  21,
+                  18,
+                  32,
+                  28,
+                  41
+                ]
+              },
+              {
+                "name": "Retail",
+                "data": [
+                  9,
+                  8,
+                  13,
+                  11,
+                  17,
+                  19
+                ]
+              }
+            ],
+            "referenceLine": {
+              "value": 30,
+              "label": "Target"
+            }
+          }
+        },
+        {
+          "type": "Table",
+          "props": {
+            "columns": [
+              {
+                "key": "region",
+                "label": "Region"
+              },
+              {
+                "key": "orders",
+                "label": "Orders"
+              },
+              {
+                "key": "goal",
+                "label": "Goal",
+                "type": "progress"
+              }
+            ],
+            "rows": [
+              {
+                "region": "West",
+                "orders": 514,
+                "goal": 92
+              },
+              {
+                "region": "Central",
+                "orders": 416,
+                "goal": 81
+              },
+              {
+                "region": "East",
+                "orders": 354,
+                "goal": 74
+              }
+            ],
+            "searchable": true,
+            "sortable": true
+          }
+        }
+      ]
+    },
+    "data": {}
+  }
+}

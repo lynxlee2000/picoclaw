@@ -66,7 +66,11 @@ class MockSocket {
       expect(hello.payload.capabilities.ephemeral_ui).toEqual([
         "session_activity",
       ])
-    else expect(hello.payload.capabilities.a2ui.supported).toBe(false)
+    else
+      expect(hello.payload.capabilities.genui).toEqual({
+        card: true,
+        canvas: ["html", "svg", "mermaid"],
+      })
     this.send.mockClear()
     this.onmessage?.({
       data: JSON.stringify({

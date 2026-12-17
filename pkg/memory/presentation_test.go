@@ -6,34 +6,23 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
-func presentTestCard(t *testing.T, s *JSONLStore, key, id, text string, create bool) a2ui.Snapshot {
+func presentTestCard(t *testing.T, s *JSONLStore, key, id, text string, create bool) genui.Snapshot {
 	t.Helper()
-	components := []a2ui.Component{
-		{
-			ID:        "root",
-			Component: "Button",
-			Props:     map[string]any{"text": text, "action": map[string]any{"event": map[string]any{"name": "pick"}}},
-		},
-	}
-	op := a2ui.ServerMessage{Version: a2ui.Version}
-	if create {
-		op.CreateSurface = &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID, Components: components}
-	} else {
-		op.UpdateComponents = &a2ui.UpdateComponents{SurfaceID: id, Components: components}
-	}
+	op := genui.Op{ID: id, Kind: genui.OpUpsertCard, Card: &genui.CardDoc{Root: genui.Node{Type: "Button", Props: map[string]any{"text": text}, Action: &genui.Action{Type: "submit", Event: "pick"}}}}
 	view, err := s.Present(
 		t.Context(),
 		key,
 		nil,
-		&transcript.Output{Text: text, CreatedAt: time.Now().UTC(), Operations: []a2ui.ServerMessage{op}},
+		&transcript.Output{Text: text, CreatedAt: time.Now().UTC(), Operations: []genui.Op{op}},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -70,7 +59,7 @@ func TestForkCompletesToolGroupWithoutLaterCards(t *testing.T) {
 		t.Fatalf("incomplete group: %+v %v", history, err)
 	}
 	view, err := s.Present(ctx, "fork", nil, nil)
-	if err != nil || len(view.Cards) != 1 || view.Cards[0].Fallback != "a" {
+	if err != nil || len(view.Items) != 1 || view.Items[0].Fallback != "a" {
 		t.Fatalf("fork view: %+v %v", view, err)
 	}
 }
@@ -120,7 +109,7 @@ func TestSessionJournalProjectsModelAndTranscript(t *testing.T) {
 			page.Rows[2].Index != 4 || page.Rows[2].Content != "real fallback" || page.Sequence != 2 {
 			t.Fatalf("page: %+v %v", page, err)
 		}
-		if page.Rows[1].CardID != first.Cards[0].Surface.InstanceID {
+		if page.Rows[1].CardID != first.Items[0].InstanceID {
 			t.Fatal("lost creation anchor")
 		}
 		_, recent, err := store.GetSessionPage(ctx, key, -1, 2)
@@ -128,13 +117,13 @@ func TestSessionJournalProjectsModelAndTranscript(t *testing.T) {
 			t.Fatal("incorrect page boundary")
 		}
 		view, err := store.Present(ctx, key, nil, nil)
-		if err != nil || len(view.Cards) != 1 || view.Cards[0].Fallback != "day trip" ||
+		if err != nil || len(view.Items) != 1 || view.Items[0].Fallback != "day trip" ||
 			view.Sequence != last.Sequence ||
 			view.Epoch != last.Epoch {
 			t.Fatalf("snapshot: %v %v", view, err)
 		}
 		cached, err := store.Present(ctx, key, nil, nil)
-		if err != nil || cached.Cards[0].Surface != view.Cards[0].Surface {
+		if err != nil || cached.Items[0].Card != view.Items[0].Card {
 			t.Fatal("read did not reuse immutable view")
 		}
 	}
@@ -166,13 +155,13 @@ func TestSessionJournalProjectsModelAndTranscript(t *testing.T) {
 			t.Fatal(forkErr)
 		}
 		if want == "" {
-			if len(fork.Cards) != 0 {
+			if len(fork.Items) != 0 {
 				t.Fatal("future card leaked into earlier fork")
 			}
 			continue
 		}
-		if len(fork.Cards) != 1 || fork.Cards[0].Fallback != want || fork.Epoch == first.Epoch ||
-			fork.Cards[0].Surface.InstanceID == first.Cards[0].Surface.InstanceID {
+		if len(fork.Items) != 1 || fork.Items[0].Fallback != want || fork.Epoch == first.Epoch ||
+			fork.Items[0].InstanceID == first.Items[0].InstanceID {
 			t.Fatalf("fork %d: %+v", cut, fork)
 		}
 	}
@@ -183,7 +172,7 @@ func TestSessionJournalProjectsModelAndTranscript(t *testing.T) {
 		t.Fatal(err)
 	}
 	after, err := s.Present(ctx, key, nil, nil)
-	if err != nil || len(after.Cards) != 0 {
+	if err != nil || len(after.Items) != 0 {
 		t.Fatalf("orphaned update after truncate: %+v %v", after, err)
 	}
 	if err = s.DeleteSession(ctx, key); err != nil {
@@ -197,8 +186,8 @@ func TestSessionJournalProjectsModelAndTranscript(t *testing.T) {
 
 func TestPresentationCacheAndEvictionReplay(t *testing.T) {
 	s := newTestStore(t)
-	var live a2ui.Snapshot
-	for i := range a2ui.MaxSurfaces + 3 {
+	var live genui.Snapshot
+	for i := range genui.MaxItems + 3 {
 		live = presentTestCard(t, s, "room", fmt.Sprint(i), fmt.Sprint("text ", i), true)
 	}
 	original, _ := json.Marshal(live)
@@ -213,8 +202,7 @@ func TestPresentationCacheAndEvictionReplay(t *testing.T) {
 		page.Rows[3].CardID == "" {
 		t.Fatalf("evicted text lost: %v", err)
 	}
-	surface := restored.Cards[0].Surface
-	event := surface.BuildAction("root", &a2ui.EventAction{Name: "pick"}, "/")
+	event := pickEvent(restored.Items[0])
 	if err = restored.CheckEvent(event); err != nil {
 		t.Fatalf("cold index: %v", err)
 	}
@@ -235,8 +223,8 @@ func TestPresentationCacheAndEvictionReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	cleared, err := s.Present(t.Context(), "room", nil, nil)
-	if err != nil || cleared.Sequence != 0 || len(cleared.Cards) > 0 ||
-		!errors.Is(cleared.CheckEvent(event), a2ui.ErrStaleAction) {
+	if err != nil || cleared.Sequence != 0 || len(cleared.Items) > 0 ||
+		!errors.Is(cleared.CheckEvent(event), genui.ErrStaleAction) {
 		t.Fatal("stale cache following clear")
 	}
 }
@@ -247,9 +235,8 @@ func TestBatchCreatesIndependentRowsAtOneForkPosition(t *testing.T) {
 	for _, id := range []string{"a", "b"} {
 		out.Operations = append(
 			out.Operations,
-			a2ui.ServerMessage{
-				Version:       a2ui.Version,
-				CreateSurface: &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID},
+			genui.Op{
+				Kind: genui.OpUpsertCard, ID: id, Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
 			},
 		)
 	}
@@ -267,7 +254,7 @@ func TestBatchCreatesIndependentRowsAtOneForkPosition(t *testing.T) {
 		t.Fatal(err)
 	}
 	branch, err := store.Present(t.Context(), "fork", nil, nil)
-	if err != nil || len(branch.Cards) != 2 || branch.Cards[1].Fallback != "initial" {
+	if err != nil || len(branch.Items) != 2 || branch.Items[1].Fallback != "initial" {
 		t.Fatalf("branch %+v %v", branch, err)
 	}
 }
@@ -289,7 +276,7 @@ func TestCardRevisionsAndPrivateInputsDoNotConsumeAPage(t *testing.T) {
 	}
 	_, latest, err := s.GetSessionPage(ctx, key, -1, 1)
 	if err != nil || latest.Start != 1 || len(latest.Rows) != 1 ||
-		latest.Rows[0].CardID != view.Cards[0].Surface.InstanceID ||
+		latest.Rows[0].CardID != view.Items[0].InstanceID ||
 		latest.Rows[0].Content != "step 105" ||
 		latest.Sequence != 106 {
 		t.Fatalf("last page: %+v, %v", latest, err)
@@ -330,10 +317,9 @@ func TestFailedCommitDoesNotSurviveAsAGhostDelivery(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	update := &transcript.Output{Text: "uncommitted", CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{
+	update := &transcript.Output{Text: "uncommitted", CreatedAt: time.Now(), Operations: []genui.Op{
 		{
-			Version:         a2ui.Version,
-			UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "form", Path: "/field", Value: "new"},
+			Kind: genui.OpPatchCard, ID: "form", Patches: []genui.Patch{{Path: "/field", Value: "new"}},
 		},
 	}}
 	if _, err = s.Present(ctx, key, bad, update); err == nil {
@@ -344,7 +330,7 @@ func TestFailedCommitDoesNotSurviveAsAGhostDelivery(t *testing.T) {
 		t.Fatalf("failed update changed the log: %v", err)
 	}
 	recovered, err := s.Present(ctx, key, nil, nil)
-	if err != nil || recovered.Sequence != original.Sequence || recovered.Cards[0].Fallback != "original" {
+	if err != nil || recovered.Sequence != original.Sequence || recovered.Items[0].Fallback != "original" {
 		t.Fatalf("failed commit returned on replay: %v", err)
 	}
 
@@ -356,7 +342,7 @@ func TestFailedCommitDoesNotSurviveAsAGhostDelivery(t *testing.T) {
 		t.Fatal(err)
 	}
 	current, err := s.Present(ctx, key, nil, nil)
-	if err != nil || len(current.Cards) != 0 {
+	if err != nil || len(current.Items) != 0 {
 		t.Fatal("an old card survived external replacement")
 	}
 }
@@ -370,31 +356,19 @@ func BenchmarkCardHistoryPage(b *testing.B) {
 	defer store.Close()
 	store.durableWrites = false
 	const key = "repeated-edits"
-	children := make([]string, 100)
-	nodes := make([]a2ui.Component, 1, len(children)+1)
-	for i := range children {
-		children[i] = fmt.Sprintf("row%d", i)
-		nodes = append(
-			nodes,
-			a2ui.Component{
-				ID:        children[i],
-				Component: "Text",
-				Props:     map[string]any{"text": "a descriptive line of the form"},
-			},
-		)
+	nodes := make([]genui.Node, 100)
+	for i := range nodes {
+		nodes[i] = genui.Node{Type: "Text", Props: map[string]any{"text": "a descriptive line of the form"}}
 	}
-	nodes[0] = a2ui.Component{ID: "root", Component: "Column", Props: map[string]any{"children": children}}
 	for i := range 80 {
-		op := a2ui.ServerMessage{Version: a2ui.Version}
+		op := genui.Op{ID: "live", Kind: genui.OpPatchCard, Patches: []genui.Patch{{Path: "/step", Value: i}}}
 		if i == 0 {
-			op.CreateSurface = &a2ui.CreateSurface{SurfaceID: "live", CatalogID: a2ui.BasicCatalogID, Components: nodes}
-		} else {
-			op.UpdateDataModel = &a2ui.UpdateDataModel{SurfaceID: "live", Path: "/step", Value: i}
+			op = genui.Op{ID: "live", Kind: genui.OpUpsertCard, Card: &genui.CardDoc{Root: genui.Node{Type: "Stack", Children: nodes}}}
 		}
 		out := transcript.Output{
 			Text:       fmt.Sprint("step ", i),
 			CreatedAt:  time.Now(),
-			Operations: []a2ui.ServerMessage{op},
+			Operations: []genui.Op{op},
 		}
 		if _, err = store.Present(b.Context(), key, nil, &out); err != nil {
 			b.Fatal(err)
@@ -425,14 +399,14 @@ func TestHistoryRollbackNeverReusesPublishedRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	aborted := presentTestCard(t, s, key, "form", "cancel this", false)
-	oldClick := aborted.Cards[0].Surface.BuildAction("root", &a2ui.EventAction{Name: "pick"}, "/")
+	oldClick := pickEvent(aborted.Items[0])
 	if err = s.SetHistory(ctx, key, history); err != nil {
 		t.Fatal(err)
 	}
 	s.views.drop(key)
 	restored, err := s.Present(ctx, key, nil, nil)
-	if err != nil || restored.Cards[0].Fallback != "original" ||
-		restored.Cards[0].Surface.InstanceID != first.Cards[0].Surface.InstanceID {
+	if err != nil || restored.Items[0].Fallback != "original" ||
+		restored.Items[0].InstanceID != first.Items[0].InstanceID {
 		t.Fatalf("rollback failed: %v", err)
 	}
 	if restored.Epoch == aborted.Epoch && restored.Sequence <= aborted.Sequence {
@@ -489,5 +463,45 @@ func TestSessionPageIncludesToolBatchAndInterleavedDeliveries(t *testing.T) {
 	_, first, err := store.GetSessionPage(ctx, key, group.Start, 1)
 	if err != nil || first.Start != 0 || len(first.Rows) != 1 || first.Rows[0].Content != "before" {
 		t.Fatalf("first = %+v, %v", first, err)
+	}
+}
+
+func pickEvent(i genui.Item) genui.ClientEvent {
+	return genui.ClientEvent{ID: i.ID, InstanceID: i.InstanceID, Kind: i.Kind, Revision: i.Revision, Name: "pick"}
+}
+
+func TestCompactLegacyDelivery(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	key := "legacy"
+	if e := s.AddMessage(ctx, key, "user", "keep"); e != nil {
+		t.Fatal(e)
+	}
+	path := s.jsonlPath(key)
+	f, e := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	_, e = fmt.Fprintln(f, `{"delivery":{"unknown":true},"role":"assistant","content":"obsolete"}`+"\n"+`{"deliv\u0065ry":{},"role":"assistant","content":"obsolete"}`)
+	if f.Close() != nil || e != nil {
+		t.Fatal(e)
+	}
+	if e := s.AddMessage(ctx, key, "assistant", "reply"); e != nil {
+		t.Fatal(e)
+	}
+	if h, e := s.GetHistory(ctx, key); e != nil || len(h) != 2 || h[0].Content != "keep" || h[1].Content != "reply" {
+		t.Fatal(h, e)
+	}
+	presentTestCard(t, s, key, "new", "new card", true)
+	if e := s.Compact(ctx, key); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(path)
+	if e != nil || strings.Contains(string(b), "obsolete") || !strings.Contains(string(b), "keep") || !strings.Contains(string(b), "reply") || !strings.Contains(string(b), `"presentation"`) {
+		t.Fatal(string(b), e)
+	}
+	meta, e := s.GetSessionMeta(ctx, key)
+	if e != nil || meta.PresentationVersion != 2 || meta.GenUISequence != 1 {
+		t.Fatal(meta, e)
 	}
 }

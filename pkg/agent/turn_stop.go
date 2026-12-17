@@ -181,7 +181,7 @@ func (al *AgentLoop) closeStoppedCalls(ctx context.Context, ts *turnState, batch
 func hasCardCall(messages []providers.Message) bool {
 	for _, m := range messages {
 		for _, call := range m.ToolCalls {
-			if call.Name == "render_ui" || call.Function != nil && call.Function.Name == "render_ui" {
+			if isGenUITool(call.Name) || call.Function != nil && isGenUITool(call.Function.Name) {
 				return true
 			}
 		}

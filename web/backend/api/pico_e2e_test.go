@@ -80,7 +80,7 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 		t.Fatalf("observer server.hello = %+v, err=%v", obsHello, err)
 	}
 
-	// 2. Connect session socket through the proxy with WebClientCapabilities (a2ui disabled).
+	// 2. Connect session socket through the proxy with WebClientCapabilities (genui disabled).
 	sessConn, sessResp, err := websocket.DefaultDialer.Dial(wsBase+"/pico/ws?session_id=e2e-web", nil)
 	if err != nil {
 		t.Fatalf("dial session through proxy: %v", err)
@@ -90,7 +90,7 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 		t.Fatalf("proxy leaked upstream subprotocol %q to browser", got)
 	}
 	webCaps := protocol.WebClientCapabilities()
-	webCaps.A2UI = &protocol.A2UIClientCap{Supported: false}
+	webCaps.GenUI = nil
 	if err := sessConn.WriteJSON(protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{
 		ProtocolVersion: protocol.StreamProtocolVersion,
 		Capabilities:    webCaps,
@@ -102,7 +102,7 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 		t.Fatalf("session server.hello = %+v, err=%v", sessHello, err)
 	}
 	welcome, err := protocol.DecodePayload[protocol.ServerHelloPayload](sessHello)
-	if err != nil || welcome.ProtocolVersion != protocol.StreamProtocolVersion || welcome.NegotiatedCapabilities.HasA2UI() {
+	if err != nil || welcome.ProtocolVersion != protocol.StreamProtocolVersion || welcome.NegotiatedCapabilities.HasGenUI() {
 		t.Fatalf("unexpected server.hello payload: %+v, err=%v", welcome, err)
 	}
 
@@ -120,7 +120,7 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 
 	select {
 	case in := <-msgBus.InboundChan():
-		if in.Content != "hello gateway" || in.Context.UserRecordID != "msg-e2e-1" || in.Context.Capabilities.HasA2UI() || !in.Context.Capabilities.Streaming {
+		if in.Content != "hello gateway" || in.Context.UserRecordID != "msg-e2e-1" || in.Context.Capabilities.HasGenUI() || !in.Context.Capabilities.Streaming {
 			t.Fatalf("unexpected inbound message: %+v", in)
 		}
 	case <-time.After(3 * time.Second):

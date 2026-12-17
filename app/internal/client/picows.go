@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
@@ -162,13 +162,13 @@ func (s *ChatStream) Connected() bool {
 	return s.conn != nil
 }
 
-func PrepareA2UIAction(msg a2ui.ClientMessage) (PreparedChatRequest, error) {
+func PrepareGenUIEvent(msg genui.ClientEvent) (PreparedChatRequest, error) {
 	id := rand.Text()
 	data, err := json.Marshal(msg)
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
-	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "a2ui", A2UI: data})
+	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "genui", Event: data})
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}

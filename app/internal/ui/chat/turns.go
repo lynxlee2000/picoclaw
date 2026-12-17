@@ -117,7 +117,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		switch m.Kind {
 		case "assistant", "normal", "voice", "artifact":
 			answered = m.Done && m.Tag != "tool_feedback"
-		case "a2ui":
+		case "genui":
 			// A native card can be the only visible delivery. It may also
 			// arrive mid-turn, so wait for the execution's own receipt.
 			answered = answered || m.Done && state.Status == protocol.TurnCompleted

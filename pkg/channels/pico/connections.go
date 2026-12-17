@@ -8,9 +8,9 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
@@ -23,7 +23,7 @@ type picoConn struct {
 	closed    atomic.Bool
 	caps      protocol.ClientCapabilities
 	textCards map[string]uint64 // Last published instance revisions, shared by text peers.
-	view      *a2ui.Snapshot    // Standalone channels retain the view only while a client is connected.
+	view      *genui.Snapshot   // Standalone channels retain the view only while a client is connected.
 }
 
 func (pc *picoConn) writeJSON(v any) error {

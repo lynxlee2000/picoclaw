@@ -62,13 +62,13 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
-	denyContent   string                 // preparedDenied
-	denyHint      string                 // preparedDenied: what would unblock the action
-	hookResult    *toolshared.ToolResult // preparedRespond
-	execCtx       context.Context        // preparedRun
-	outputRelay   *toolOutputStreamRelay // preparedRun, structured activity only
-	asyncCallback toolshared.AsyncCallback
-	a2uiPreviewID string // preparedRun, links render_ui to its streaming preview
+	denyContent    string                 // preparedDenied
+	denyHint       string                 // preparedDenied: what would unblock the action
+	hookResult     *toolshared.ToolResult // preparedRespond
+	execCtx        context.Context        // preparedRun
+	outputRelay    *toolOutputStreamRelay // preparedRun, structured activity only
+	asyncCallback  toolshared.AsyncCallback
+	genuiPreviewID string // preparedRun, links render_card to its streaming preview
 
 	result               *toolshared.ToolResult // set by run
 	duration             time.Duration
@@ -389,10 +389,10 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	if event := ts.opts.Dispatch.Interaction(); ts.depth == 0 && event != nil {
 		pc.execCtx = toolshared.WithInteraction(pc.execCtx, *event)
 	}
-	if pc.name == "render_ui" && b.exec != nil && b.exec.a2uiPreviews != nil {
-		if previewID := b.exec.a2uiPreviews.PreviewIDForCall(i, pc.tc.ID); previewID != "" {
-			pc.a2uiPreviewID = previewID
-			pc.execCtx = toolshared.WithA2UIPreviewID(pc.execCtx, previewID)
+	if isGenUITool(pc.name) && b.exec != nil && b.exec.genuiPreviews != nil {
+		if previewID := b.exec.genuiPreviews.PreviewIDForCall(i, pc.tc.ID); previewID != "" {
+			pc.genuiPreviewID = previewID
+			pc.execCtx = toolshared.WithGenUIPreviewID(pc.execCtx, previewID)
 		}
 	}
 	pc.execCtx = toolshared.WithToolSessionContext(
@@ -535,11 +535,11 @@ func (b *toolBatch) run(pc *preparedCall) {
 	pc.duration = time.Since(start)
 	pc.interrupted = pc.execCtx.Err() != nil && pc.result != nil && pc.result.IsError &&
 		(pc.result.Err == nil || errors.Is(pc.result.Err, pc.execCtx.Err()))
-	if pc.a2uiPreviewID != "" && b.exec != nil && b.exec.a2uiPreviews != nil {
+	if pc.genuiPreviewID != "" && b.exec != nil && b.exec.genuiPreviews != nil {
 		if pc.result != nil && !pc.result.IsError && !pc.result.ResponseHandled {
-			b.exec.a2uiPreviews.MarkCommitted(pc.a2uiPreviewID)
+			b.exec.genuiPreviews.MarkCommitted(pc.genuiPreviewID)
 		} else {
-			b.exec.a2uiPreviews.Clear(context.Background(), pc.a2uiPreviewID)
+			b.exec.genuiPreviews.Clear(context.Background(), pc.genuiPreviewID)
 		}
 	}
 }

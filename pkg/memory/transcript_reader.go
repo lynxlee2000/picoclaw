@@ -198,7 +198,7 @@ func (idx *journalIndex) scan(ctx context.Context, f *os.File, base int64) error
 		if messageutil.IsTransientAssistantThoughtMessage(rec.Message) {
 			return nil
 		}
-		if d := rec.Delivery; d != nil && d.Epoch != "" {
+		if d := rec.Presentation; d != nil && d.Epoch != "" {
 			if sharedCards {
 				idx.cards = idx.cards.Clone()
 				sharedCards = false
@@ -231,7 +231,7 @@ func (idx *journalIndex) add(rec transcript.CaptionRecord, offset int64, size in
 	if rec.Role == "user" && rec.ID != "" {
 		idx.inputIDs = append(idx.inputIDs, rec.ID)
 	}
-	if d := rec.Delivery; d != nil && d.Epoch != "" {
+	if d := rec.Presentation; d != nil && d.Epoch != "" {
 		start := len(idx.cards.Rows)
 		if err := idx.cards.Append(n, rec); err != nil {
 			return err
@@ -326,7 +326,7 @@ func (idx *journalIndex) replyOffsets() map[string]int {
 // appends preserve the original offset. Rewrites and card edits may move it.
 func (r *TranscriptReader) ForkPosition(ctx context.Context, dir string, parent, fork SessionMeta) (int, error) {
 	if fork.ForkHistoryEpoch != "" && fork.ForkHistoryEpoch == parent.HistoryEpoch &&
-		fork.ForkCardSequence == parent.CardSequence {
+		fork.ForkGenUISequence == parent.GenUISequence {
 		return fork.ForkDisplayIndex, nil
 	}
 	var position int

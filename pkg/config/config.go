@@ -2055,7 +2055,8 @@ type ToolsConfig struct {
 	LoadVideo           LoadVideoToolConfig     `json:"load_video"             yaml:"-"`
 	Message             MessageToolsConfig      `json:"message"                yaml:"-"`
 	Reaction            ToolConfig              `json:"reaction"               yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_REACTION_"`
-	RenderUI            ToolConfig              `json:"render_ui"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_RENDER_UI_"`
+	RenderCard          ToolConfig              `json:"render_card"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_RENDER_CARD_"`
+	RenderCanvas        ToolConfig              `json:"render_canvas"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_RENDER_CANVAS_"`
 	ReadFile            ReadFileToolConfig      `json:"read_file"              yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_READ_FILE_"`
 	SearchFiles         ToolConfig              `json:"search_files"           yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SEARCH_FILES_"`
 	Serial              ToolConfig              `json:"serial"                 yaml:"-"                                                            envPrefix:"PICOCLAW_TOOLS_SERIAL_"`

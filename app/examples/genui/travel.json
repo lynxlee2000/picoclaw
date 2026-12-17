@@ -1,0 +1,80 @@
+{
+  "id": "travel",
+  "instanceId": "travel",
+  "revision": 1,
+  "title": "Kyoto   ·   A weekend by rail",
+  "kind": "card",
+  "fallback": "Kyoto   ·   A weekend by rail",
+  "card": {
+    "stage": true,
+    "accent": "amber",
+    "root": {
+      "type": "Stack",
+      "props": {
+        "gap": "md"
+      },
+      "children": [
+        {
+          "type": "Tabs",
+          "props": {
+            "labels": [
+              "Saturday",
+              "Sunday"
+            ],
+            "path": "/day"
+          },
+          "children": [
+            {
+              "type": "Timeline",
+              "props": {
+                "items": [
+                  {
+                    "time": "08:30",
+                    "title": "Arashiyama",
+                    "detail": "Enter the bamboo grove from the north.",
+                    "badge": "Walk",
+                    "status": "done"
+                  },
+                  {
+                    "time": "12:00",
+                    "title": "Nishiki Market",
+                    "subtitle": "Lunch at the west entrance",
+                    "meta": "Allow 90 min"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Timeline",
+              "props": {
+                "items": [
+                  {
+                    "time": "09:00",
+                    "title": "Philosopher’s Path",
+                    "detail": "Follow the canal south to Nanzen-ji."
+                  },
+                  {
+                    "time": "16:40",
+                    "title": "Kyoto Station",
+                    "badge": "Train"
+                  }
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "type": "Callout",
+          "props": {
+            "tone": "warning",
+            "title": "Reserve ahead",
+            "text": "Book a window seat for the return journey."
+          }
+        }
+      ]
+    },
+    "data": {
+      "day": 0
+    }
+  }
+}

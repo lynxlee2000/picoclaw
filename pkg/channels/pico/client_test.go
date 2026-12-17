@@ -198,7 +198,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 	_, err = ch.Send(ctx, bus.OutboundMessage{
 		ChatID:  "pico_client:sess-echo",
 		Content: "card fallback",
-		Context: bus.InboundContext{Raw: map[string]string{bus.MessageKindKey: MessageKindA2UI}},
+		Context: bus.InboundContext{Raw: map[string]string{bus.MessageKindKey: MessageKindGenUI}},
 	})
 	if err != nil {
 		t.Fatal(err)

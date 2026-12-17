@@ -188,8 +188,8 @@ func (s *AppStore) loadHistory(ctx context.Context, chat *conversation, node *ga
 			chat.history.limit += req.limit
 		} else {
 			chat.history.limit = req.limit
-			chat.history.cardEpoch, chat.history.cardSequence = detail.CardEpoch, detail.CardSequence
-			chat.appendNewCards(detail.CardEpoch, detail.CardSequence)
+			chat.history.cardEpoch, chat.history.cardSequence = detail.CardEpoch, detail.GenUISequence
+			chat.appendNewCards(detail.CardEpoch, detail.GenUISequence)
 		}
 		chat.showPendingApprovals()
 		if attach {

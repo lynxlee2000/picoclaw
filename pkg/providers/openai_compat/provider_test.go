@@ -2043,7 +2043,7 @@ func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
 						"index": 0,
 						"id":    "call_ui",
 						"function": map[string]any{
-							"name":      "render_ui",
+							"name":      "render_card",
 							"arguments": `{"layout":[{"component":"Text",`,
 						},
 					}},
@@ -2087,7 +2087,7 @@ func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
 	}
 	var assembled strings.Builder
 	for _, d := range deltas {
-		if d.ID != "call_ui" || d.Name != "render_ui" {
+		if d.ID != "call_ui" || d.Name != "render_card" {
 			t.Fatalf("unexpected delta metadata: %+v", d)
 		}
 		assembled.WriteString(d.ArgumentsDelta)

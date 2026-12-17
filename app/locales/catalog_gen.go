@@ -34,6 +34,146 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
+// StageExport says "Export"
+// in the language the app shows.
+func StageExport() string { return In(i18n.Locale()).StageExport() }
+
+// StageExport says "Export"
+// in the language of msgs.
+func (msgs Messages) StageExport() string {
+	return Catalog.Format(msgs.locale, "stageExport", nil)
+}
+
+// StageError says "Could not display or export canvas"
+// in the language the app shows.
+func StageError() string { return In(i18n.Locale()).StageError() }
+
+// StageError says "Could not display or export canvas"
+// in the language of msgs.
+func (msgs Messages) StageError() string {
+	return Catalog.Format(msgs.locale, "stageError", nil)
+}
+
+// StageCopied says "Copied"
+// in the language the app shows.
+func StageCopied() string { return In(i18n.Locale()).StageCopied() }
+
+// StageCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) StageCopied() string {
+	return Catalog.Format(msgs.locale, "stageCopied", nil)
+}
+
+// StageVisit says "Open"
+// in the language the app shows.
+func StageVisit() string { return In(i18n.Locale()).StageVisit() }
+
+// StageVisit says "Open"
+// in the language of msgs.
+func (msgs Messages) StageVisit() string {
+	return Catalog.Format(msgs.locale, "stageVisit", nil)
+}
+
+// StageCancel says "Cancel"
+// in the language the app shows.
+func StageCancel() string { return In(i18n.Locale()).StageCancel() }
+
+// StageCancel says "Cancel"
+// in the language of msgs.
+func (msgs Messages) StageCancel() string {
+	return Catalog.Format(msgs.locale, "stageCancel", nil)
+}
+
+// StageExternal says "Open link in browser?"
+// in the language the app shows.
+func StageExternal() string { return In(i18n.Locale()).StageExternal() }
+
+// StageExternal says "Open link in browser?"
+// in the language of msgs.
+func (msgs Messages) StageExternal() string {
+	return Catalog.Format(msgs.locale, "stageExternal", nil)
+}
+
+// StageClose says "Close"
+// in the language the app shows.
+func StageClose() string { return In(i18n.Locale()).StageClose() }
+
+// StageClose says "Close"
+// in the language of msgs.
+func (msgs Messages) StageClose() string {
+	return Catalog.Format(msgs.locale, "stageClose", nil)
+}
+
+// StageExit says "Exit fullscreen"
+// in the language the app shows.
+func StageExit() string { return In(i18n.Locale()).StageExit() }
+
+// StageExit says "Exit fullscreen"
+// in the language of msgs.
+func (msgs Messages) StageExit() string {
+	return Catalog.Format(msgs.locale, "stageExit", nil)
+}
+
+// StageFull says "Fullscreen"
+// in the language the app shows.
+func StageFull() string { return In(i18n.Locale()).StageFull() }
+
+// StageFull says "Fullscreen"
+// in the language of msgs.
+func (msgs Messages) StageFull() string {
+	return Catalog.Format(msgs.locale, "stageFull", nil)
+}
+
+// StageReload says "Reload"
+// in the language the app shows.
+func StageReload() string { return In(i18n.Locale()).StageReload() }
+
+// StageReload says "Reload"
+// in the language of msgs.
+func (msgs Messages) StageReload() string {
+	return Catalog.Format(msgs.locale, "stageReload", nil)
+}
+
+// StagePreview says "Preview"
+// in the language the app shows.
+func StagePreview() string { return In(i18n.Locale()).StagePreview() }
+
+// StagePreview says "Preview"
+// in the language of msgs.
+func (msgs Messages) StagePreview() string {
+	return Catalog.Format(msgs.locale, "stagePreview", nil)
+}
+
+// StageSource says "Source"
+// in the language the app shows.
+func StageSource() string { return In(i18n.Locale()).StageSource() }
+
+// StageSource says "Source"
+// in the language of msgs.
+func (msgs Messages) StageSource() string {
+	return Catalog.Format(msgs.locale, "stageSource", nil)
+}
+
+// StageBuilding says "Building canvas…"
+// in the language the app shows.
+func StageBuilding() string { return In(i18n.Locale()).StageBuilding() }
+
+// StageBuilding says "Building canvas…"
+// in the language of msgs.
+func (msgs Messages) StageBuilding() string {
+	return Catalog.Format(msgs.locale, "stageBuilding", nil)
+}
+
+// StageOpen says "Open in Stage"
+// in the language the app shows.
+func StageOpen() string { return In(i18n.Locale()).StageOpen() }
+
+// StageOpen says "Open in Stage"
+// in the language of msgs.
+func (msgs Messages) StageOpen() string {
+	return Catalog.Format(msgs.locale, "stageOpen", nil)
+}
+
 // Brand says "PicoBot"
 // in the language the app shows.
 func Brand() string { return In(i18n.Locale()).Brand() }
@@ -864,21 +1004,21 @@ func (msgs Messages) ContentHint() string {
 	return Catalog.Format(msgs.locale, "contentHint", nil)
 }
 
-// RightTitle says "Right Panel"
+// RightTitle says "Stage"
 // in the language the app shows.
 func RightTitle() string { return In(i18n.Locale()).RightTitle() }
 
-// RightTitle says "Right Panel"
+// RightTitle says "Stage"
 // in the language of msgs.
 func (msgs Messages) RightTitle() string {
 	return Catalog.Format(msgs.locale, "rightTitle", nil)
 }
 
-// RightHint says "Right region slot — ready to design"
+// RightHint says "Open a card or canvas from chat"
 // in the language the app shows.
 func RightHint() string { return In(i18n.Locale()).RightHint() }
 
-// RightHint says "Right region slot — ready to design"
+// RightHint says "Open a card or canvas from chat"
 // in the language of msgs.
 func (msgs Messages) RightHint() string {
 	return Catalog.Format(msgs.locale, "rightHint", nil)

@@ -66,7 +66,7 @@ func TestHistoryEditPreservesIdentityVisibilityAndToolState(t *testing.T) {
 	}
 }
 
-func TestDeliveryFieldOrderAndMetadataOnlyList(t *testing.T) {
+func TestPresentationFieldOrderAndMetadataOnlyList(t *testing.T) {
 	s := newTestStore(t)
 	ctx := t.Context()
 	const key = "permuted"
@@ -74,7 +74,7 @@ func TestDeliveryFieldOrderAndMetadataOnlyList(t *testing.T) {
 		t.Fatal(err)
 	}
 	data := []byte(
-		"  { \"role\":\"assistant\", \"content\":\"delivered\", \"record_id\":\"one\", \"deliv\\u0065ry\" : {} }\n",
+		"  { \"role\":\"assistant\", \"content\":\"delivered\", \"record_id\":\"one\", \"pres\\u0065ntation\" : {} }\n",
 	)
 	f, err := os.OpenFile(s.jsonlPath(key), os.O_WRONLY|os.O_APPEND, 0)
 	if err != nil {

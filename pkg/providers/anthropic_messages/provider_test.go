@@ -1550,7 +1550,7 @@ func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
 		writeSSE(
 			w,
 			`{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}`,
-			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ui","name":"render_ui","input":{}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ui","name":"render_card","input":{}}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"layout\":[{\"component\":\"Text\","}}`,
 			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"text\":\"hi\"}]}"}}`,
 			`{"type":"content_block_stop","index":0}`,
@@ -1580,7 +1580,7 @@ func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
 	}
 	var assembled strings.Builder
 	for _, d := range deltas {
-		if d.ID != "toolu_ui" || d.Name != "render_ui" {
+		if d.ID != "toolu_ui" || d.Name != "render_card" {
 			t.Fatalf("unexpected tool metadata: %+v", d)
 		}
 		assembled.WriteString(d.ArgumentsDelta)
@@ -1588,7 +1588,7 @@ func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
 	if assembled.String() != `{"layout":[{"component":"Text","text":"hi"}]}` {
 		t.Fatalf("assembled args = %q", assembled.String())
 	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "render_ui" {
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "render_card" {
 		t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
 	}
 }

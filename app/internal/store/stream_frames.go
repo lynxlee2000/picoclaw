@@ -6,8 +6,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (s *AppStore) ApplyStreamFrame(frame protocol.StreamFrame) {
@@ -29,7 +29,8 @@ func (s *AppStore) receiveStreamFrame(chat *conversation, node *gatewayState, fr
 	// Socket readers project large cards outside the application lock. Only
 	// this path writes chat.cards, holding both cardMu and the store lock.
 	var change cardChange
-	card := streamActivity(frame).ActivityType == protocol.ActivityA2UISurface
+	activity := streamActivity(frame).ActivityType
+	card := activity == protocol.ActivityGenUISnapshot || activity == protocol.ActivityGenUIDelta
 	if card {
 		chat.cardMu.Lock()
 		change = projectCardFrame(chat.cards, frame, created)
@@ -125,7 +126,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		chat.finishCardRequest(p.RequestID)
 		switch p.Code {
 		case protocol.ErrStaleAction:
-			chat.cardError = a2ui.ErrStaleAction
+			chat.cardError = genui.ErrStaleAction
 			return
 		case protocol.ErrCardsUnavailable, protocol.ErrInvalidCard:
 			chat.cardError = errCardsUnavailable
@@ -277,7 +278,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 	case protocol.EventActivitySnapshot, protocol.EventActivityDelta:
 		a := streamActivity(frame)
 		switch a.ActivityType {
-		case protocol.ActivityA2UIPreview:
+		case protocol.ActivityGenUIPreview:
 			chat.applyCardPreview(frame, created)
 		case protocol.ActivityToolOutput:
 			var p protocol.ToolOutputActivityContent

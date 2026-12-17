@@ -304,9 +304,11 @@ func registerSharedTools(
 			agent.Tools.Register(reactionTool)
 		}
 
-		if cfg.Tools.IsToolEnabled("render_ui") {
-			renderUITool := integrationtools.NewRenderUITool()
-			renderUITool.SetSendCallback(func(ctx context.Context, presentation bus.Presentation, text string) error {
+		for _, renderTool := range []*integrationtools.RenderTool{integrationtools.NewRenderCardTool(), integrationtools.NewRenderCanvasTool()} {
+			if !cfg.Tools.IsToolEnabled(renderTool.Name()) {
+				continue
+			}
+			renderTool.SetSendCallback(func(ctx context.Context, presentation bus.Presentation, text string) error {
 				channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
 				if channel == "" || chatID == "" {
 					return fmt.Errorf("missing client conversation")
@@ -323,9 +325,8 @@ func registerSharedTools(
 					Scope:      toolshared.ToolSessionScope(ctx),
 				})
 			})
-			agent.Tools.Register(renderUITool)
+			agent.Tools.Register(renderTool)
 		}
-
 		// Send file tool (outbound media via MediaStore — store injected later by SetMediaStore)
 		if cfg.Tools.IsToolEnabled("send_file") {
 			sendFileTool := fstools.NewSendFileTool(

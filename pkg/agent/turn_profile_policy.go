@@ -77,7 +77,7 @@ func toolsForRequest(
 	if inbound != nil {
 		access.capabilities = inbound.Capabilities
 		if noHistory || profile.HistoryMode == config.TurnProfileModeOff {
-			access.capabilities = access.capabilities.WithoutA2UI()
+			access.capabilities = access.capabilities.WithoutGenUI()
 		}
 	}
 	return access

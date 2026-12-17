@@ -6,13 +6,13 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
-	a2uiui "github.com/sipeed/picoclaw/app/internal/ui/a2ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+	genuiui "github.com/sipeed/picoclaw/app/internal/ui/genui"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
 	"github.com/sipeed/picoclaw/app/locales"
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (p *Pane) messageRow(c *ui.Context, m store.ChatMessage, key any, active, showActions bool, l locales.Messages) {
@@ -69,15 +69,15 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 		slots.Activity = func(c *ui.Context) { p.failoverCard(c, key, m, l) }
 	case "approval_notice":
 		slots.Activity = func(c *ui.Context) { p.approvalNoticeRow(c, m) }
-	case "a2ui":
+	case "genui":
 		slots.Body = func(c *ui.Context) {
-			if m.A2UISurface != nil {
-				st := p.ui.surfaces[m.A2UISurface.InstanceID]
-				var onAction func(a2ui.ClientMessage)
-				if !m.A2UIStreaming {
-					onAction = func(msg a2ui.ClientMessage) {
-						if _, err := p.store.SendA2UIAction(msg); err != nil {
-							if errors.Is(err, a2ui.ErrStaleAction) {
+			if m.GenUIItem != nil {
+				st := p.ui.surfaces[m.GenUIItem.InstanceID]
+				var onAction func(genui.ClientEvent)
+				if !m.GenUIStreaming {
+					onAction = func(msg genui.ClientEvent) {
+						if _, err := p.store.SendGenUIEvent(msg); err != nil {
+							if errors.Is(err, genui.ErrStaleAction) {
 								c.Toast(l.ChatCardExpired())
 							} else {
 								c.Toast(l.ChatCardUnavailable())
@@ -85,10 +85,10 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 						}
 					}
 				}
-				a2uiui.View(c, st, a2uiui.Options{
-					Fallback:  m.Text,
-					Pending:   m.A2UIPending || m.A2UIStreaming,
-					Streaming: m.A2UIStreaming,
+				genuiui.View(c, st, genuiui.Options{
+					Canvas: p.CanvasHost, Cache: p.store.Thumbnails, Dispatch: p.dispatch, Item: m.GenUIItem, OnOpenStage: func() { p.store.OpenStage(m.GenUIItem.InstanceID, 0) }, Fallback: m.Text,
+					Pending:   m.GenUIPending || m.GenUIStreaming,
+					Streaming: m.GenUIStreaming,
 					OnAction:  onAction,
 				})
 			} else if strings.TrimSpace(m.Text) != "" {

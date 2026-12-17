@@ -62,7 +62,7 @@ func ProjectFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities) []pro
 		return projectCustomFrame(frame, caps)
 
 	case protocol.FrameInteractionDone:
-		if !caps.HasA2UI() {
+		if !caps.HasGenUI() {
 			return nil
 		}
 		return []protocol.StreamFrame{frame}
@@ -135,20 +135,21 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 			return nil
 		}
 
-	case protocol.ActivityA2UIPreview:
-		if !caps.HasA2UI() {
+	case protocol.ActivityGenUIPreview:
+		var preview protocol.GenUIPreviewContent
+		if !caps.HasGenUI() || json.Unmarshal(rawContent, &preview) != nil || !caps.SupportsGenUI(preview.Kind, preview.CanvasKind) {
 			return nil
 		}
 		return []protocol.StreamFrame{frame}
 
-	case protocol.ActivityA2UISurface:
-		if caps.HasA2UI() {
+	case protocol.ActivityGenUISnapshot, protocol.ActivityGenUIDelta:
+		if caps.HasGenUI() {
 			return []protocol.StreamFrame{frame}
 		}
 		if frame.Type != protocol.EventActivityDelta {
 			return nil
 		}
-		var delta protocol.A2UISurfaceDeltaContent
+		var delta protocol.GenUIDeltaContent
 		if err := json.Unmarshal(rawContent, &delta); err != nil || strings.TrimSpace(delta.Fallback) == "" {
 			return nil
 		}

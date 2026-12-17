@@ -105,23 +105,8 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 	}
 	assertNoTextNode("对话")
 	assertNoTextNode("探索与能力")
-	if !tt.HasText("右侧栏") {
-		t.Fatal("missing zh-Hans right panel")
-	}
-
-	// Windows/Linux titlebar clearance: collapsed right-panel toggle must stay left of bar.Right.
-	tt.SetTitleBar(ui.TitleBar{Height: 40, Right: 138, Bottom: 40})
-	state.RightOpen = false
-	tt.Frame()
-	if tt.HasText("右侧插槽 · 待重新设计") {
-		t.Fatal("collapsed right panel still rendered")
-	}
-	toggleBtn, ok := tt.AccessByRole(ui.RoleButton, "展开或收起右侧栏")
-	if !ok {
-		t.Fatal("missing right-panel expand button when collapsed")
-	}
-	if toggleBtn.Bounds.X+toggleBtn.Bounds.W > 1160-138 {
-		t.Fatalf("right-panel toggle overlaps Windows titlebar buttons: %+v", toggleBtn.Bounds)
+	if tt.HasText("舞台") {
+		t.Fatal("right sidebar placeholder should not render")
 	}
 
 	// Switch to Explore tab and verify minimum desktop/narrow window settles without pending frames.
@@ -131,7 +116,6 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 	if state.Tab != store.TabExplore {
 		t.Fatalf("state.Tab = %v, want TabExplore", state.Tab)
 	}
-	state.RightOpen = true
 
 	minT := ui.NewTester(view, 760, 530)
 	minT.Frame()
@@ -302,7 +286,7 @@ func TestToastViewportPlacementAndDismiss(t *testing.T) {
 		t.Fatalf("missing styled toast: %+v %q", b, tt.Texts())
 	}
 	leftEdge := float32(theme.RailWidth + 1 + theme.LeftWidth)
-	rightEdge := float32(1160 - theme.RightWidth - 1)
+	rightEdge := float32(1160)
 	wantCenter := (leftEdge + rightEdge) / 2
 	gotCenter := b.X + b.W/2
 	if math.Abs(float64(gotCenter-wantCenter)) > 6 {
@@ -336,5 +320,51 @@ func TestToastViewportPlacementAndDismiss(t *testing.T) {
 	}
 	if tt.FramePending() {
 		t.Fatal("toast viewport did not settle after dismiss")
+	}
+}
+
+type testStage struct{ id string }
+
+func (s *testStage) ActiveID() string { return s.id }
+func (s *testStage) Suspend()         {}
+func (s *testStage) Close()           { s.id = "" }
+func (s *testStage) View(c *ui.Context, _ theme.Palette, full *bool, closeStage func()) {
+	ui.Column(c).Fill().Children(func() {
+		if ui.Button(c, "Expand stage").Clicked() {
+			*full = !*full
+		}
+		if *full {
+			ui.Text(c, "Expanded")
+		}
+		if ui.Button(c, "Dismiss stage").Clicked() {
+			closeStage()
+		}
+	})
+}
+func TestStageSelection(t *testing.T) {
+	for _, w := range []int{1160, 760, 390} {
+		state := shell.New()
+		state.RightOpen = false
+		slots := shell.DefaultSlots(state)
+		stub := &testStage{id: "canvas"}
+		slots.Stage = stub
+		tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, w, 530)
+		if w == 390 {
+			tt.UsePointer(ui.PointerTouch, 1)
+			tt.SetInsets(24, 0, 80, 0)
+		}
+		tt.Frame()
+		tt.Advance(time.Second)
+		// Stage opens directly as a true fullscreen overlay (not a sidebar or sheet).
+		if !tt.HasText("Expanded") || state.RightOpen || state.SheetOpen {
+			t.Fatalf("%d: expected direct fullscreen stage without sidebar, right=%v sheet=%v texts=%q", w, state.RightOpen, state.SheetOpen, tt.Texts())
+		}
+		if err := tt.Click("Dismiss stage"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
+		if stub.id != "" || state.SheetOpen || state.RightOpen {
+			t.Fatal("stage remained active")
+		}
 	}
 }

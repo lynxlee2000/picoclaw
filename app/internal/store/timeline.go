@@ -5,8 +5,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 // Key each visible row by its original session record. Restoring a card or
@@ -82,7 +82,7 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 }
 
 func cardRow(instance, text string, created time.Time) ChatMessage {
-	return ChatMessage{ID: a2ui.CardMessageID(instance), Kind: "a2ui", cardInstance: instance, Text: text, Done: true, CreatedAt: created}
+	return ChatMessage{ID: genui.CardMessageID(instance), Kind: "genui", cardInstance: instance, Text: text, Done: true, CreatedAt: created}
 }
 
 // messageTimeline owns message order and identity. The store already serializes
@@ -252,9 +252,9 @@ func (chat *conversation) timeline() []*ChatMessage {
 		if previewID := row.cardPreviewID; previewID != "" {
 			if pv, ok := chat.cardPreviews[previewID]; ok && pv.surface != nil {
 				m := *row
-				m.A2UISurface = pv.surface
-				m.A2UIPending = true
-				m.A2UIStreaming = true
+				m.GenUIItem = pv.surface
+				m.GenUIPending = true
+				m.GenUIStreaming = true
 				row = &m
 			} else {
 				continue
@@ -262,18 +262,8 @@ func (chat *conversation) timeline() []*ChatMessage {
 		} else if id := row.cardInstance; id != "" {
 			if card, ok := chat.activeCards[id]; ok {
 				m := *row
-				m.Text, m.A2UISurface, m.CreatedAt = card.Fallback, card.Surface, card.CreatedAt
-				_, m.A2UIPending = chat.cardRequests[id]
-				if pv, ok := chat.previewForTarget(card.Surface.ID); ok && pv.surface != nil {
-					// Preserve the existing card's instance ID for stable widget keys
-					// while using a distinct high revision so reverting restores cleanly.
-					overlay := *pv.surface
-					overlay.InstanceID = card.Surface.InstanceID
-					overlay.Revision = ^uint64(0) - pv.revision
-					m.A2UISurface = &overlay
-					m.A2UIPending = true
-					m.A2UIStreaming = true
-				}
+				m.Text, m.GenUIItem, m.CreatedAt = card.Fallback, &card, card.CreatedAt
+				_, m.GenUIPending = chat.cardRequests[id]
 				row = &m
 			} else if chat.activeCards != nil || chat.cardError == nil {
 				continue
@@ -292,12 +282,12 @@ func (chat *conversation) timeline() []*ChatMessage {
 
 // Evicted cards keep their last caption in the same row. Explicit deletion
 // removes the row, including any pending copy in the initial HTTP page.
-func (chat *conversation) retireCardRows(previous cardIndex, delta *a2ui.Delta) {
+func (chat *conversation) retireCardRows(previous cardIndex, delta *genui.Delta) {
 	for _, id := range delta.Deleted {
-		chat.removeMessage(a2ui.CardMessageID(id))
+		chat.removeMessage(genui.CardMessageID(id))
 	}
 	for _, id := range delta.Evicted {
-		key := a2ui.CardMessageID(id)
+		key := genui.CardMessageID(id)
 		text := previous[id].Fallback
 		if text == "" {
 			chat.removeMessage(key)
@@ -313,9 +303,9 @@ func (chat *conversation) retireCardRows(previous cardIndex, delta *a2ui.Delta) 
 // Cards created after the HTTP page was read may arrive only in a reconnect
 // snapshot. Cards older than that page must not be prepended to the chat.
 func (chat *conversation) appendNewCards(epoch string, sequence uint64) {
-	for _, card := range chat.cards.Cards {
-		if chat.cards.Epoch != epoch || card.CreatedSeq > sequence {
-			chat.addMessage(cardRow(card.Surface.InstanceID, card.Fallback, card.CreatedAt))
+	for _, card := range chat.cards.Items {
+		if chat.cards.Epoch != epoch || chat.cards.Sequence > sequence && chat.index(genui.CardMessageID(card.InstanceID)) < 0 {
+			chat.addMessage(cardRow(card.InstanceID, card.Fallback, card.CreatedAt))
 		}
 	}
 }

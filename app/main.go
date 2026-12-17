@@ -14,6 +14,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/chat"
 	"github.com/sipeed/picoclaw/app/internal/ui/shell"
+	"github.com/sipeed/picoclaw/app/internal/ui/stage"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
@@ -37,6 +38,13 @@ func main() {
 	state := shell.New()
 	pane := chat.New(appStore, shell.Mobile)
 	slots := shell.WithChat(state, pane)
+	appStore.Thumbnails = store.NewThumbnailCache(dataDir)
+	controller := stage.New(appStore)
+	pane.CanvasHost = controller
+	slots.Stage = controller
+	if err := mygo.Protocol.Handle("canvas", &controller.Protocol); err != nil {
+		log.Fatal(err)
+	}
 	mygo.KeepState(state)
 
 	mygo.App.OnActivate(func(bool) { appStore.EnsureConnected() })
@@ -50,8 +58,8 @@ func main() {
 		}
 	})
 	mygo.App.WhenReady(func() {
-		// Keep restored layout preferences, but always launch into chat.
-		state.Tab, state.DrawerOpen, state.SheetOpen = store.TabChat, false, false
+		// Keep restored layout preferences, but always launch into chat without an empty Stage sidebar.
+		state.Tab, state.DrawerOpen, state.SheetOpen, state.RightOpen = store.TabChat, false, false, false
 		if state.Language != "" {
 			mygo.App.SetLocale(state.Language)
 		}
@@ -68,6 +76,9 @@ func main() {
 			BackgroundColor:      "light-dark(#fcfcfd, #17171a)",
 			Content:              ui.View(func(c *ui.Context) { shell.View(c, state, slots) }),
 		})
+		if err := controller.Attach(win); err != nil {
+			log.Print(err)
+		}
 		_ = win.SetIcon(appIcon)
 		cancelVoice := func() { win.Update(pane.CancelVoice) }
 		win.OnHide(cancelVoice)

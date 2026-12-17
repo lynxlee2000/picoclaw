@@ -110,9 +110,9 @@ func (p *Pipeline) ExecuteTools(
 	al := p.al
 	normalizedToolCalls := exec.normalizedToolCalls
 	defer func() {
-		if exec.a2uiPreviews != nil {
-			exec.a2uiPreviews.ClearRemaining(context.Background())
-			exec.a2uiPreviews = nil
+		if exec.genuiPreviews != nil {
+			exec.genuiPreviews.ClearRemaining(context.Background())
+			exec.genuiPreviews = nil
 		}
 	}()
 

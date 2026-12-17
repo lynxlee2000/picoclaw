@@ -95,12 +95,11 @@ func toastViewport(c *ui.Context, p theme.Palette, s *State, narrow bool) {
 func toastInsets(c *ui.Context, s *State, narrow bool) (left, right, top float32) {
 	t := c.Theme()
 	if !narrow {
-		left = theme.RailWidth + 1 + s.LeftWidth
-		if s.RightOpen {
-			right = s.RightWidth + 1
+		if !s.full {
+			left = theme.RailWidth + 1 + s.LeftWidth
 		}
 		top = desktopTopBandHeight(c.TitleBar()) + t.Space(2)
-		return left, right, top
+		return left, 0, top
 	}
 	safeTop, _, _, _ := c.SafeArea()
 	top = safeTop + t.Space(3) + theme.CircleSize + t.Space(2)

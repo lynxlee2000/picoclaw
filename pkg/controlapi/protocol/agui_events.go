@@ -59,11 +59,12 @@ const (
 
 // Standard activityType discriminators for ACTIVITY_SNAPSHOT / ACTIVITY_DELTA.
 const (
-	ActivityA2UISurface  = "a2ui-surface"
-	ActivityA2UIPreview  = "a2ui-preview"
-	ActivityApproval     = "approval"
-	ActivityToolOutput   = "tool_output"
-	ActivityToolFeedback = "tool_feedback"
+	ActivityGenUISnapshot = "genui-snapshot"
+	ActivityGenUIDelta    = "genui-delta"
+	ActivityGenUIPreview  = "genui-preview"
+	ActivityApproval      = "approval"
+	ActivityToolOutput    = "tool_output"
+	ActivityToolFeedback  = "tool_feedback"
 )
 
 // Standard CUSTOM event names for PicoClaw extensions not covered by core AG-UI.
@@ -78,9 +79,9 @@ const (
 
 // Standard rejection and interaction error codes.
 const (
-	ErrInvalidCard      = "invalid_a2ui"
+	ErrInvalidCard      = "invalid_genui"
 	ErrStaleAction      = "stale_action"
-	ErrCardsUnavailable = "a2ui_unavailable"
+	ErrCardsUnavailable = "genui_unavailable"
 )
 
 // Session activity event names carried inside session.activity.
@@ -154,8 +155,8 @@ type InputSendPayload struct {
 
 type InteractionSubmitPayload struct {
 	ClientMessageID string          `json:"client_msg_id"`
-	Kind            string          `json:"kind"` // "a2ui"
-	A2UI            json.RawMessage `json:"a2ui,omitempty"`
+	Kind            string          `json:"kind"` // "genui"
+	Event           json.RawMessage `json:"event"`
 	Stream          *bool           `json:"stream,omitempty"`
 }
 
@@ -337,28 +338,31 @@ type ActivityDeltaPayload struct {
 
 // Structured content payloads for standard ACTIVITY_* types.
 
-type A2UISurfaceSnapshotContent struct {
-	Epoch          string          `json:"epoch,omitempty"`
-	Sequence       uint64          `json:"seq,omitempty"`
-	PendingActions []string        `json:"pendingActions,omitempty"`
-	Snapshot       json.RawMessage `json:"snapshot"`
+type GenUISnapshotContent struct {
+	Epoch          string          `json:"epoch"`
+	Sequence       uint64          `json:"sequence"`
+	PendingActions []string        `json:"pendingActions"`
+	Items          json.RawMessage `json:"items"`
 }
 
-type A2UISurfaceDeltaContent struct {
+type GenUIDeltaContent struct {
 	Epoch      string          `json:"epoch"`
-	Sequence   uint64          `json:"seq"`
-	Operations json.RawMessage `json:"operations"`
+	Sequence   uint64          `json:"sequence"`
+	Operations json.RawMessage `json:"ops"`
 	Fallback   string          `json:"fallback,omitempty"`
 	PreviewID  string          `json:"previewId,omitempty"`
 }
 
-type A2UIPreviewContent struct {
-	PreviewID       string          `json:"previewId"`
-	ToolCallID      string          `json:"toolCallId,omitempty"`
-	TargetSurfaceID string          `json:"targetSurfaceId,omitempty"`
-	State           string          `json:"state"`
-	Revision        uint64          `json:"revision"`
-	Surface         json.RawMessage `json:"surface,omitempty"`
+type GenUIPreviewContent struct {
+	PreviewID   string          `json:"previewId"`
+	ToolCallID  string          `json:"toolCallId,omitempty"`
+	Kind        string          `json:"kind"`
+	Title       string          `json:"title,omitempty"`
+	CanvasChunk string          `json:"canvasChunk,omitempty"`
+	CanvasKind  string          `json:"canvasKind,omitempty"`
+	State       string          `json:"state"`
+	Revision    uint64          `json:"revision"`
+	Card        json.RawMessage `json:"card,omitempty"`
 }
 
 type ApprovalActivityContent struct {

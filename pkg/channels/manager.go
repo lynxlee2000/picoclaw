@@ -842,14 +842,14 @@ func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content str
 	return s.reasoning.FinalizeReasoning(ctx, redact.Content(content))
 }
 
-func (s *splitMarkerStreamer) UpdateA2UIPreview(ctx context.Context, event bus.A2UIPreviewEvent) error {
+func (s *splitMarkerStreamer) UpdateGenUIPreview(ctx context.Context, event bus.GenUIPreviewEvent) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if ps, ok := s.current.(bus.A2UIPreviewStreamer); ok {
-		return ps.UpdateA2UIPreview(ctx, event)
+	if ps, ok := s.current.(bus.GenUIPreviewStreamer); ok {
+		return ps.UpdateGenUIPreview(ctx, event)
 	}
-	if ps, ok := s.reasoning.(bus.A2UIPreviewStreamer); ok {
-		return ps.UpdateA2UIPreview(ctx, event)
+	if ps, ok := s.reasoning.(bus.GenUIPreviewStreamer); ok {
+		return ps.UpdateGenUIPreview(ctx, event)
 	}
 	return nil
 }
@@ -1052,9 +1052,9 @@ func (s *finalizeHookStreamer) FinalizeReasoning(ctx context.Context, content st
 	return nil
 }
 
-func (s *finalizeHookStreamer) UpdateA2UIPreview(ctx context.Context, event bus.A2UIPreviewEvent) error {
-	if streamer, ok := s.Streamer.(bus.A2UIPreviewStreamer); ok {
-		return streamer.UpdateA2UIPreview(ctx, event)
+func (s *finalizeHookStreamer) UpdateGenUIPreview(ctx context.Context, event bus.GenUIPreviewEvent) error {
+	if streamer, ok := s.Streamer.(bus.GenUIPreviewStreamer); ok {
+		return streamer.UpdateGenUIPreview(ctx, event)
 	}
 	return nil
 }

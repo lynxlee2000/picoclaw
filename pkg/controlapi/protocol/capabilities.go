@@ -3,7 +3,6 @@ package protocol
 import (
 	"slices"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 )
 
@@ -12,7 +11,7 @@ import (
 type (
 	ApprovalMode        = bus.ApprovalMode
 	ToolActivityCap     = bus.ToolActivityCap
-	A2UIClientCap       = bus.A2UIClientCap
+	GenUIClientCap      = bus.GenUIClientCap
 	MultimodalClientCap = bus.MultimodalClientCap
 	ClientCapabilities  = bus.ClientCapabilities
 )
@@ -30,7 +29,7 @@ const (
 
 // NativeClientCapabilities returns the full native PicoBot client capability set.
 func NativeClientCapabilities() ClientCapabilities {
-	return bus.NativeClientCapabilities(a2ui.PicoClawCatalogID)
+	return bus.NativeClientCapabilities()
 }
 
 // WebClientCapabilities returns the standard Web UI client capability set.
@@ -50,7 +49,7 @@ type AgentCapabilities struct {
 	Multimodal      *AgentMultimodalCap `json:"multimodal,omitempty"`
 	MultiAgent      *AgentMultiAgentCap `json:"multi_agent,omitempty"`
 	HumanInTheLoop  *AgentHITLCap       `json:"human_in_the_loop,omitempty"`
-	A2UI            *AgentA2UICap       `json:"a2ui,omitempty"`
+	GenUI           *AgentGenUICap      `json:"genui,omitempty"`
 }
 
 type AgentIdentityCap struct {
@@ -97,11 +96,7 @@ type AgentHITLCap struct {
 	ExactTurnStop bool `json:"exact_turn_stop"`
 }
 
-type AgentA2UICap struct {
-	Supported bool     `json:"supported"`
-	Versions  []string `json:"versions,omitempty"`
-	Catalogs  []string `json:"catalogs,omitempty"`
-}
+type AgentGenUICap = GenUIClientCap
 
 // DefaultAgentCapabilities describes the capabilities offered by a PicoClaw Gateway.
 func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities {
@@ -143,11 +138,7 @@ func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities 
 			Interrupts:    true,
 			ExactTurnStop: true,
 		},
-		A2UI: &AgentA2UICap{
-			Supported: true,
-			Versions:  []string{"1.0"},
-			Catalogs:  []string{a2ui.PicoClawCatalogID},
-		},
+		GenUI: &AgentGenUICap{Card: true, Canvas: []string{"html", "svg", "mermaid"}},
 	}
 }
 
@@ -177,27 +168,14 @@ func NegotiateCapabilities(client ClientCapabilities, server AgentCapabilities) 
 	if server.HumanInTheLoop == nil || !server.HumanInTheLoop.Approvals {
 		out.Approvals = ApprovalNone
 	}
-	if out.A2UI != nil && out.A2UI.Supported {
-		if server.A2UI == nil || !server.A2UI.Supported {
-			out.A2UI = nil
+	if out.GenUI != nil {
+		if server.GenUI == nil {
+			out.GenUI = nil
 		} else {
-			versions := intersectStrings(out.A2UI.Versions, server.A2UI.Versions)
-			catalogs := intersectStrings(out.A2UI.Catalogs, server.A2UI.Catalogs)
-			if len(out.A2UI.Versions) > 0 && len(versions) == 0 ||
-				len(out.A2UI.Catalogs) > 0 && len(catalogs) == 0 {
-				out.A2UI = nil
-			} else {
-				if len(versions) == 0 {
-					versions = slices.Clone(server.A2UI.Versions)
-				}
-				if len(catalogs) == 0 {
-					catalogs = slices.Clone(server.A2UI.Catalogs)
-				}
-				out.A2UI = &A2UIClientCap{
-					Supported: true,
-					Versions:  versions,
-					Catalogs:  catalogs,
-				}
+			out.GenUI.Card = out.GenUI.Card && server.GenUI.Card
+			out.GenUI.Canvas = intersectStrings(out.GenUI.Canvas, server.GenUI.Canvas)
+			if !out.HasGenUI() {
+				out.GenUI = nil
 			}
 		}
 	}

@@ -47,9 +47,9 @@ func TestSessionStreamAndReplay(t *testing.T) {
 		return conn
 	}
 	const room = "session_id=one"
-	rich := dial(room, p.WebClientCapabilities())
+	rich := dial(room, p.WebClientCapabilities().WithoutGenUI())
 	plain := dial(room, bus.TextOnlyCapabilities())
-	other := dial("session_id=two", p.WebClientCapabilities())
+	other := dial("session_id=two", p.WebClientCapabilities().WithoutGenUI())
 	if err := rich.WriteJSON(p.MustStreamFrame(p.FrameInputSend, "", "", p.InputSendPayload{ClientMessageID: "msg-later", Content: "queued"})); err != nil {
 		t.Fatal(err)
 	}

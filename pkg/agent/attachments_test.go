@@ -144,7 +144,7 @@ func TestPicoHandledMediaPersistsBeforeSteering(t *testing.T) {
 			for _, r := range page.Rows {
 				if len(r.Attachments) > 0 {
 					found++
-					if !r.Delivery || r.ID == "" || r.ID != want.HistoryID || len(r.Attachments) != 1 ||
+					if !r.Presentation || r.ID == "" || r.ID != want.HistoryID || len(r.Attachments) != 1 ||
 						r.Attachments[0].Ref != want.Parts[0].Ref {
 						t.Fatalf("delivery=%+v", r)
 					}

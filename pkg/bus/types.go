@@ -7,6 +7,7 @@ import (
 // Interaction identifies a control verified by the receiving transport.
 // Form data is user input; this reference grants no tool permissions.
 type Interaction struct {
+	Kind       string // Verified GenUI track, card or canvas.
 	InstanceID string
 	Revision   uint64
 	TargetID   string

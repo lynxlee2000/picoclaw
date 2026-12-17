@@ -109,11 +109,11 @@ type Message struct {
 
 type SessionDetail struct {
 	SessionSummary
-	CardEpoch    string    `json:"card_epoch,omitempty"`
-	CardSequence uint64    `json:"card_sequence,omitempty"`
-	Messages     []Message `json:"messages"`
-	NextBefore   int       `json:"next_before,omitempty"`
-	HistoryEpoch string    `json:"history_epoch,omitempty"`
+	CardEpoch     string    `json:"card_epoch,omitempty"`
+	GenUISequence uint64    `json:"genui_sequence,omitempty"`
+	Messages      []Message `json:"messages"`
+	NextBefore    int       `json:"next_before,omitempty"`
+	HistoryEpoch  string    `json:"history_epoch,omitempty"`
 }
 
 type Approval struct {

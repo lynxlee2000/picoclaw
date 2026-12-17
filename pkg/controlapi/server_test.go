@@ -1127,7 +1127,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 					Function:     &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"docs.md"}`},
 					ExtraContent: &providers.ExtraContent{ToolFeedbackExplanation: "private metadata"},
 				},
-				{ID: "ui", Function: &providers.FunctionCall{Name: "render_ui", Arguments: "private UI"}},
+				{ID: "ui", Function: &providers.FunctionCall{Name: "render_card", Arguments: "private UI"}},
 			}},
 		}
 		if err := store.SetHistory(t.Context(), key, history); err != nil {

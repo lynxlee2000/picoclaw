@@ -1,0 +1,77 @@
+{
+  "id": "mortgage",
+  "instanceId": "mortgage",
+  "revision": 1,
+  "title": "Mortgage planner",
+  "kind": "card",
+  "fallback": "Mortgage planner",
+  "card": {
+    "stage": true,
+    "accent": "emerald",
+    "root": {
+      "type": "Stack",
+      "props": {
+        "gap": "md"
+      },
+      "children": [
+        {
+          "type": "Metric",
+          "props": {
+            "label": "Monthly payment",
+            "value": "{{formatCurrency(/amount * /rate / 1200 / (1 - pow(1 + /rate / 1200, -12 * /years)), 'USD')}}",
+            "accent": "emerald"
+          }
+        },
+        {
+          "type": "Slider",
+          "props": {
+            "label": "Principal ($)",
+            "path": "/amount",
+            "min": 50000,
+            "max": 1000000,
+            "step": 5000
+          }
+        },
+        {
+          "type": "Stepper",
+          "props": {
+            "label": "APR (%)",
+            "path": "/rate",
+            "min": 0.25,
+            "max": 15,
+            "step": 0.25
+          }
+        },
+        {
+          "type": "Choice",
+          "props": {
+            "label": "Term in years",
+            "path": "/years",
+            "style": "segmented",
+            "options": [
+              10,
+              15,
+              20,
+              30
+            ]
+          }
+        },
+        {
+          "type": "Button",
+          "props": {
+            "text": "Reset",
+            "variant": "primary"
+          },
+          "action": {
+            "type": "reset"
+          }
+        }
+      ]
+    },
+    "data": {
+      "amount": 320000,
+      "rate": 5.5,
+      "years": 30
+    }
+  }
+}

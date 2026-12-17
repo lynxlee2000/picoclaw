@@ -1,6 +1,7 @@
 package memory
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -19,8 +20,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/transcript"
@@ -64,8 +65,9 @@ type SessionMeta struct {
 	// it in the same write as the new record, leaving earlier bytes intact.
 	Unterminated bool `json:"unterminated,omitempty"`
 	// Stable across appends. Rewriting the retained prefix invalidates all source cursors.
-	HistoryEpoch string `json:"history_epoch,omitempty"`
-	CardSequence uint64 `json:"card_sequence,omitempty"`
+	HistoryEpoch        string `json:"history_epoch,omitempty"`
+	PresentationVersion int    `json:"presentation_version"`
+	GenUISequence       uint64 `json:"genui_sequence,omitempty"`
 	// Recent claims survive a rollback or compaction. The retained journal
 	// covers older requests without growing metadata with the conversation.
 	RecentRequests []string `json:"recent_requests,omitempty"`
@@ -76,18 +78,18 @@ type SessionMeta struct {
 	ForkRowID      string   `json:"fork_row_id,omitempty"`
 	// ForkIndex is the exclusive source record cursor, before any trailing
 	// tool results copied to keep the group complete.
-	ForkIndex        int             `json:"fork_index,omitempty"`
-	ForkDisplayIndex int             `json:"fork_display_index,omitempty"`
-	ForkHistoryEpoch string          `json:"fork_history_epoch,omitempty"`
-	ForkCardSequence uint64          `json:"fork_card_sequence,omitempty"`
-	ForkTitle        string          `json:"fork_title,omitempty"`
-	ForkDepth        int             `json:"fork_depth,omitempty"`
-	Skip             int             `json:"skip"`
-	Count            int             `json:"count"`
-	CreatedAt        time.Time       `json:"created_at"`
-	UpdatedAt        time.Time       `json:"updated_at"`
-	Scope            json.RawMessage `json:"scope,omitempty"`
-	Aliases          []string        `json:"aliases,omitempty"`
+	ForkIndex         int             `json:"fork_index,omitempty"`
+	ForkDisplayIndex  int             `json:"fork_display_index,omitempty"`
+	ForkHistoryEpoch  string          `json:"fork_history_epoch,omitempty"`
+	ForkGenUISequence uint64          `json:"fork_genui_sequence,omitempty"`
+	ForkTitle         string          `json:"fork_title,omitempty"`
+	ForkDepth         int             `json:"fork_depth,omitempty"`
+	Skip              int             `json:"skip"`
+	Count             int             `json:"count"`
+	CreatedAt         time.Time       `json:"created_at"`
+	UpdatedAt         time.Time       `json:"updated_at"`
+	Scope             json.RawMessage `json:"scope,omitempty"`
+	Aliases           []string        `json:"aliases,omitempty"`
 
 	// Usage is the cumulative provider-reported usage of the session. Truncation,
 	// compaction, and clearing do not reduce it. See usage.go.
@@ -100,9 +102,10 @@ type SessionMeta struct {
 
 func (m *SessionMeta) observeMessage(r transcript.Record) {
 	*m.DisplayCount = max(0, *m.DisplayCount+r.VisibleDelta())
-	if r.Delivery != nil {
-		if r.Delivery.Epoch != "" {
-			m.CardSequence = r.Delivery.Sequence
+	m.PresentationVersion = 2
+	if r.Presentation != nil {
+		if r.Presentation.Epoch != "" {
+			m.GenUISequence = r.Presentation.Sequence
 		}
 		return
 	}
@@ -116,7 +119,8 @@ func (m *SessionMeta) summarizeRecords(records []transcript.Record) {
 	m.Count, m.Skip, m.MessageCount, m.Preview = len(records), 0, 0, ""
 	m.DisplayCount = new(int)
 	m.Unterminated = false
-	m.CardSequence = 0
+	m.PresentationVersion = 2
+	m.GenUISequence = 0
 	m.HistoryEpoch = rand.Text()
 	for _, r := range records {
 		m.observeMessage(r)
@@ -125,7 +129,7 @@ func (m *SessionMeta) summarizeRecords(records []transcript.Record) {
 
 // MatchesJournal detects an interrupted append and unindexed legacy metadata.
 func (m *SessionMeta) MatchesJournal(size int64) bool {
-	if m.DisplayCount == nil || m.HistoryEpoch == "" || m.JournalBytes != size {
+	if m.PresentationVersion != 2 || m.DisplayCount == nil || m.HistoryEpoch == "" || m.JournalBytes != size {
 		return false
 	}
 	if size == 0 {
@@ -730,7 +734,7 @@ func (s *JSONLStore) promoteAliasHistoryLocked(
 	canonicalMeta.ForkIndex = aliasMeta.ForkIndex
 	canonicalMeta.ForkDisplayIndex = aliasMeta.ForkDisplayIndex
 	canonicalMeta.ForkHistoryEpoch = aliasMeta.ForkHistoryEpoch
-	canonicalMeta.ForkCardSequence = aliasMeta.ForkCardSequence
+	canonicalMeta.ForkGenUISequence = aliasMeta.ForkGenUISequence
 	canonicalMeta.ForkRowID = aliasMeta.ForkRowID
 	canonicalMeta.RecentRequests = slices.Clone(aliasMeta.RecentRequests)
 	canonicalMeta.ForkTitle = aliasMeta.ForkTitle
@@ -1027,7 +1031,7 @@ func (s *JSONLStore) TruncateHistory(
 		meta.Skip = meta.Count
 		meta.Title, meta.TitleRequest, meta.Preview = "", "", ""
 		meta.DisplayCount = new(int)
-		meta.CardSequence = 0
+		meta.GenUISequence = 0
 	case keepLast < activeRetainedCount:
 		activeRawLines := retainedRawLines[activeStart:]
 		meta.Skip = activeRawLines[activeRetainedCount-keepLast-1]
@@ -1121,8 +1125,8 @@ func (s *JSONLStore) EditHistory(ctx context.Context, key string, edit transcrip
 // skipped lines. This reclaims disk space that accumulates after
 // repeated TruncateHistory calls.
 //
-// It is safe to call at any time; if there is nothing to compact
-// (skip == 0) the method returns immediately.
+// It also removes obsolete delivery records from untruncated journals.
+
 func (s *JSONLStore) Compact(
 	_ context.Context, sessionKey string,
 ) error {
@@ -1135,7 +1139,29 @@ func (s *JSONLStore) Compact(
 		return err
 	}
 	if meta.Skip == 0 {
-		return nil
+		f, err := os.Open(s.jsonlPath(sessionKey))
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		found := false
+		scanner := bufio.NewScanner(f)
+		scanner.Buffer(nil, maxLineSize)
+		for scanner.Scan() {
+			if legacyDelivery(scanner.Bytes()) {
+				found = true
+				break
+			}
+		}
+		f.Close()
+		if err := scanner.Err(); err != nil {
+			return err
+		}
+		if !found {
+			return nil
+		}
 	}
 
 	// Read only the active messages, skipping truncated lines
@@ -1146,9 +1172,9 @@ func (s *JSONLStore) Compact(
 	}
 
 	// A retained suffix can start with edits for an already trimmed card.
-	var replay a2ui.Replay
+	var replay genui.Replay
 	for i := range active {
-		if err = replay.Retain(active[i].Delivery, true); err != nil {
+		if err = replay.Retain(active[i].Presentation, true); err != nil {
 			return err
 		}
 	}

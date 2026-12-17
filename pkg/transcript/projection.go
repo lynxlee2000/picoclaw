@@ -5,15 +5,13 @@ import (
 	"maps"
 	"slices"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 // Text clients and search need only these fields, without control trees or private data.
 type caption struct {
-	Surface struct {
-		InstanceID string `json:"instanceId"`
-	} `json:"surface"`
-	Fallback string `json:"fallback"`
+	InstanceID string `json:"instanceId"`
+	Fallback   string `json:"fallback"`
 }
 
 // CaptionRecord is the lightweight counterpart of Record.
@@ -38,7 +36,7 @@ func (r CaptionRecord) ForTranscript(index int) (Row, bool) {
 }
 
 func (p *DeliveryIndex) Append(position int, r CaptionRecord) error {
-	d := r.Delivery
+	d := r.Presentation
 	if d == nil {
 		return nil
 	}
@@ -59,15 +57,15 @@ func (p *DeliveryIndex) Append(position int, r CaptionRecord) error {
 		p.retire(id, false)
 	}
 	for _, card := range d.Created {
-		id := card.Surface.InstanceID
-		if _, exists := p.anchors[id]; id == "" || exists || len(p.anchors) >= a2ui.MaxSurfaces {
+		id := card.InstanceID
+		if _, exists := p.anchors[id]; id == "" || exists || len(p.anchors) >= genui.MaxItems {
 			return errors.New("invalid card creation in session")
 		}
 		p.anchors[id] = len(p.Rows)
 		p.Rows = append(p.Rows, cardRow(position, r.Message, r.TurnID, id, card.Fallback))
 	}
 	for _, card := range d.Updated {
-		if index, ok := p.anchors[card.Surface.InstanceID]; ok {
+		if index, ok := p.anchors[card.InstanceID]; ok {
 			p.Rows[index].Content = card.Fallback
 		}
 	}

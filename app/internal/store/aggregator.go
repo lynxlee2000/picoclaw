@@ -27,8 +27,9 @@ type Result[T any] struct {
 // Actions complete on buffered result channels. Dispatch marshals notifications
 // to the UI thread. Set Dispatch and Notify before starting the store.
 type AppStore struct {
-	Dispatch func(func())
-	Notify   func(Change)
+	Thumbnails *ThumbnailCache
+	Dispatch   func(func())
+	Notify     func(Change)
 
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -97,14 +98,16 @@ type Snapshot struct {
 	ChatError              error
 	CardError              error
 	// A nil set means the first authoritative snapshot is still pending.
-	activeCards      cardIndex
-	previewInstances map[string]bool
-	HistoryFailed    bool
-	HistoryBusy   bool
-	HistoryBefore int
-	Details       []DetailRoute
-	Approvals     []GatewayApproval
-	FeedGroups    []FeedGroup
+	ActiveStageItemID string
+	Revision          uint64
+	activeCards       cardIndex
+	previewInstances  map[string]bool
+	HistoryFailed     bool
+	HistoryBusy       bool
+	HistoryBefore     int
+	Details           []DetailRoute
+	Approvals         []GatewayApproval
+	FeedGroups        []FeedGroup
 }
 
 // CardRetired uses the complete live set, including cards whose history
@@ -113,7 +116,7 @@ func (snapshot Snapshot) CardRetired(id string) bool {
 	if snapshot.previewInstances[id] {
 		return false
 	}
-	return snapshot.activeCards != nil && snapshot.activeCards[id].Surface == nil
+	return snapshot.activeCards != nil && snapshot.activeCards[id].InstanceID == ""
 }
 
 func NewAppStore(ctx context.Context, registry *Registry, local LocalConnector) *AppStore {
@@ -192,6 +195,10 @@ func (s *AppStore) Snapshot() Snapshot {
 		}
 		out.WaitingForReply = out.Typing && chat.turnCardSeq == chat.cards.Sequence && len(chat.cardPreviews) == 0 && !chat.hasTurnOutput()
 		out.CardError = chat.cardError
+		out.ActiveStageItemID, out.Revision = chat.stageID, chat.stageRevision
+		if out.Revision == 0 {
+			out.Revision = chat.activeCards[chat.stageID].Revision
+		}
 		out.activeCards = chat.activeCards
 		if len(chat.cardPreviews) > 0 {
 			out.previewInstances = make(map[string]bool, len(chat.cardPreviews))

@@ -494,7 +494,10 @@ func DefaultConfig() *Config {
 				},
 			},
 			Reaction: ToolConfig{},
-			RenderUI: ToolConfig{
+			RenderCard: ToolConfig{
+				Enabled: true,
+			},
+			RenderCanvas: ToolConfig{
 				Enabled: true,
 			},
 			ReadFile: ReadFileToolConfig{

@@ -33,17 +33,18 @@ interface SteeringInjected {
   message_ids?: string[]
 }
 
-interface A2UISurfaceSnapshotContent {
+interface GenUISnapshotContent {
   epoch?: string
-  seq?: number
+  sequence: number
   pendingActions?: string[]
-  snapshot: unknown
+  items: unknown[]
 }
 
-interface A2UISurfaceDeltaContent {
+interface GenUIDeltaContent {
   epoch: string
-  seq: number
-  operations: unknown
+  sequence: number
+  ops: unknown[]
+  previewId?: string
   fallback?: string
 }
 
@@ -130,10 +131,9 @@ interface ToolActivityCap {
   feedback?: boolean
 }
 
-interface A2UIClientCap {
-  supported: boolean
-  versions?: string[]
-  catalogs?: string[]
+interface GenUIClientCap {
+  card?: boolean
+  canvas?: ("html" | "svg" | "mermaid")[]
 }
 
 interface MultimodalClientCap {
@@ -148,7 +148,7 @@ interface ClientCapabilities {
   reasoning?: boolean
   tool_activity?: ToolActivityCap
   approvals?: ApprovalMode
-  a2ui?: A2UIClientCap
+  genui?: GenUIClientCap
   multimodal?: MultimodalClientCap
   ephemeral_ui?: string[]
   steering?: boolean
@@ -169,8 +169,16 @@ interface InputSendPayload {
 
 interface InteractionSubmitPayload {
   client_msg_id: string
-  kind: string
-  a2ui?: unknown
+  kind: "genui"
+  event: {
+    instanceId: string
+    id: string
+    kind: "card" | "canvas"
+    revision: number
+    name: string
+    payload?: Record<string, unknown>
+    userMessage?: string
+  }
   stream?: boolean
 }
 
@@ -218,10 +226,9 @@ interface AgentHITLCap {
   exact_turn_stop: boolean
 }
 
-interface AgentA2UICap {
-  supported: boolean
-  versions?: string[]
-  catalogs?: string[]
+interface AgentGenUICap {
+  card?: boolean
+  canvas?: ("html" | "svg" | "mermaid")[]
 }
 
 interface AgentCapabilities {
@@ -234,7 +241,7 @@ interface AgentCapabilities {
   multimodal?: AgentMultimodalCap
   multi_agent?: AgentMultiAgentCap
   human_in_the_loop?: AgentHITLCap
-  a2ui?: AgentA2UICap
+  genui?: AgentGenUICap
 }
 
 interface ServerHelloPayload {
@@ -404,8 +411,22 @@ type Activity = { messageId?: string } & (
   | { activityType: "tool_feedback"; content: ToolFeedbackActivityContent }
   | { activityType: "tool_output"; content: ToolOutputActivityContent }
   | {
-      activityType: "a2ui-surface"
-      content: A2UISurfaceSnapshotContent | A2UISurfaceDeltaContent
+      activityType: "genui-snapshot"
+      content: GenUISnapshotContent
+    }
+  | { activityType: "genui-delta"; content: GenUIDeltaContent }
+  | {
+      activityType: "genui-preview"
+      content: {
+        previewId: string
+        kind: "card" | "canvas"
+        state: "streaming" | "clear"
+        title?: string
+        revision: number
+        card?: unknown
+        canvasChunk?: string
+        canvasKind?: string
+      }
     }
 )
 
@@ -477,7 +498,7 @@ export function clientHello(observer: boolean): StreamFrame {
           live_output: true,
         },
         approvals: "interactive",
-        a2ui: { supported: false },
+        genui: { card: true, canvas: ["html", "svg", "mermaid"] },
         multimodal: { image: true, audio: true, video: true, file: true },
         attachments: true,
         steering: true,

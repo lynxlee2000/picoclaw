@@ -3,10 +3,11 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
@@ -225,7 +226,7 @@ func TestTurnFoldSteerAndInterruption(t *testing.T) {
 		{TurnID: "q", ID: "question", Kind: "approval"},
 		{TurnID: "q", ID: "instruction", Kind: "user", Steered: true, CreatedAt: start.Add(8 * time.Second)},
 		{TurnID: "q", ID: "tool", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
-		{TurnID: "q", ID: "card", Kind: "a2ui"},
+		{TurnID: "q", ID: "card", Kind: "genui"},
 		{TurnID: "q", ID: "reply", Kind: "assistant", Done: true},
 	}
 	p := new(Pane)
@@ -470,7 +471,7 @@ func TestSteeringClockUsesServerInjectionTime(t *testing.T) {
 
 func TestCompletedCardKeepsHeadingWithoutAnExtraTextRow(t *testing.T) {
 	p := new(Pane)
-	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "a2ui", Done: true}
+	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "genui", Done: true}
 	s := store.Snapshot{
 		Messages:      []*store.ChatMessage{{ID: "q", TurnID: "q", Kind: "user", Done: true}, card},
 		CurrentTurnID: "q", Typing: true,

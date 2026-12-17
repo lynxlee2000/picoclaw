@@ -250,17 +250,17 @@ func (s *picoStreamer) FinalizeReasoning(_ context.Context, content string) erro
 	return s.publish(MessageKindThought, content, true, nil)
 }
 
-func (s *picoStreamer) UpdateA2UIPreview(_ context.Context, event bus.A2UIPreviewEvent) error {
+func (s *picoStreamer) UpdateGenUIPreview(_ context.Context, event bus.GenUIPreviewEvent) error {
 	if s == nil || s.channel == nil || strings.TrimSpace(event.PreviewID) == "" {
 		return nil
 	}
-	var rawSurface json.RawMessage
-	if event.Surface != nil {
-		data, err := json.Marshal(event.Surface)
+	var rawCard json.RawMessage
+	if event.Card != nil {
+		data, err := json.Marshal(event.Card)
 		if err != nil {
 			return err
 		}
-		rawSurface = data
+		rawCard = data
 	}
 	c := s.channel
 	c.typingMu.Lock()
@@ -274,18 +274,21 @@ func (s *picoStreamer) UpdateA2UIPreview(_ context.Context, event bus.A2UIPrevie
 		turnID = s.turn.id
 	}
 	frame, err := protocol.NewActivityFrame(
-		protocol.EventActivitySnapshot,
+		protocol.EventActivityDelta,
 		sid,
 		turnID,
-		"a2ui-preview-"+event.PreviewID,
-		protocol.ActivityA2UIPreview,
-		protocol.A2UIPreviewContent{
-			PreviewID:       event.PreviewID,
-			ToolCallID:      event.ToolCallID,
-			TargetSurfaceID: event.TargetSurfaceID,
-			State:           event.State,
-			Revision:        event.Revision,
-			Surface:         rawSurface,
+		"genui-preview-"+event.PreviewID,
+		protocol.ActivityGenUIPreview,
+		protocol.GenUIPreviewContent{
+			PreviewID:   event.PreviewID,
+			ToolCallID:  event.ToolCallID,
+			Kind:        event.Kind,
+			Title:       event.Title,
+			CanvasChunk: event.CanvasChunk,
+			CanvasKind:  event.CanvasKind,
+			State:       event.State,
+			Revision:    event.Revision,
+			Card:        rawCard,
 		},
 	)
 	if err != nil {
@@ -295,7 +298,7 @@ func (s *picoStreamer) UpdateA2UIPreview(_ context.Context, event bus.A2UIPrevie
 		return c.sendFrames(s.chatID, []protocol.StreamFrame{frame})
 	}
 	for _, pc := range c.sessionConnectionsSnapshot(sid) {
-		if pc.closed.Load() || !pc.caps.HasA2UI() {
+		if pc.closed.Load() || !pc.caps.HasGenUI() {
 			continue
 		}
 		_ = pc.project(frame)

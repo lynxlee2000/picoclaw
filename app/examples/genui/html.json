@@ -1,0 +1,14 @@
+{
+  "id": "html",
+  "instanceId": "html",
+  "revision": 1,
+  "title": "Light lab",
+  "kind": "canvas",
+  "fallback": "Light lab",
+  "canvas": {
+    "kind": "html",
+    "interactive": true,
+    "summary": "Drag the dial to explore complementary colors.",
+    "source": "<style>body{font:18px system-ui;text-align:center;padding:8vw;color-scheme:light dark}div{height:45vh;border-radius:24px}input{width:80%;margin:2rem}</style><div></div><input type=range min=0 max=360 value=210><output></output><script>const slider=document.querySelector('input');function paint(){const h=+slider.value;document.querySelector('div').style.background='linear-gradient(120deg,hsl('+h+' 80% 55%),hsl('+(h+180)+' 80% 55%))';document.querySelector('output').textContent=h+'°'}slider.oninput=paint;paint()</script>"
+  }
+}

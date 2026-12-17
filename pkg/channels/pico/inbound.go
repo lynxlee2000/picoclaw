@@ -195,7 +195,7 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg protocol.StreamFrame, ses
 	inbound.Attachments = []protocoltypes.Attachment{}
 	inbound.Context.Capabilities = pc.caps.Clone()
 	if sessionID != pc.sessionID {
-		inbound.Context.Capabilities = inbound.Context.Capabilities.WithoutA2UI()
+		inbound.Context.Capabilities = inbound.Context.Capabilities.WithoutGenUI()
 	}
 	if !c.IsAllowedSender(inbound.Sender) {
 		return "delivery_failed", "message was not accepted"
@@ -217,10 +217,10 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg protocol.StreamFrame, ses
 		}
 	}()
 	if msg.Type == protocol.FrameInteractionSubmit {
-		if !pc.caps.HasA2UI() || action.Kind != "a2ui" {
+		if !pc.caps.HasGenUI() || action.Kind != "genui" {
 			return protocol.ErrInvalidCard, "Card actions require a subscribed connection"
 		}
-		code, detail = c.prepareAction(action.A2UI, &inbound)
+		code, detail = c.prepareGenUIEvent(action.Event, &inbound)
 	} else {
 		code, detail = c.prepareChat(input, &inbound)
 	}

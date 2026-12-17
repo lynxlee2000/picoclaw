@@ -155,7 +155,7 @@ type turnExecution struct {
 	allResponsesHandled bool
 	handledAttachments  []providers.Attachment
 	streamingPublisher  *streamingChunkPublisher
-	a2uiPreviews        *a2uiPreviewTracker
+	genuiPreviews       *genuiPreviewTracker
 	streamingFallback   bool
 	suppressReasoning   bool
 	callMessages        []providers.Message

@@ -140,49 +140,34 @@ Every event uses the same envelope with `type` and optional `session_id`, `turn_
 
 ### Interactive cards
 
-A native client declares `"a2ui":{"supported":true,"versions":["1.0"]}` in its hello capabilities. The Gateway offers `render_ui` to top-level turns from this connection when the tool profile allows it. Other clients on the same chat and nested turns keep their own capabilities. The agent can choose text, cards or both.
+GenUI has two tracks. Include `"genui":{"card":true,"canvas":["html","svg","mermaid"]}` in hello capabilities, listing only supported formats. Tool availability depends on the requesting connection and tool profile. Clients without a matching renderer receive fallback text.
 
 #### Restoring and updating a chat
 
-After hello, a subscribed connection receives an `ACTIVITY_SNAPSHOT` of type `a2ui-surface`. Its `payload.content.snapshot` carries `epoch`, `sequence` and `cards`. Each card has a `surface`, `createdAt`, `createdSeq` and optional `fallback`. The separate `payload.content.pendingActions` lists outstanding interaction request IDs. An empty chat may omit the epoch until the first card arrives.
+Read `payload.activityType` and `payload.content` on activity frames.
 
-1. Load `GET /v1/sessions/{id}` and join each history row's `card_id` to the live surface's `instanceId`. Keep the row's original position and stable `id`. Use `next_before` to fetch older pages. The page limit counts record groups as described above. In-place edits and private inputs leave gaps in `index`. Several cards created in one batch share the same record `index` and fork position. To include a row in a fork, pass its `index` plus one as `at_index`.
-2. Within the same epoch, append only snapshot cards with `createdSeq` greater than the HTTP page's `card_sequence`. This covers the interval between reading history and subscribing. Earlier cards can belong to unloaded pages. A different `card_epoch` starts a new card timeline.
-3. For each `ACTIVITY_DELTA` with `activityType` set to `a2ui-surface`, apply the ordered batch in `payload.content.operations` once. Use the Gateway timestamp, instance IDs and fallback in `payload.content.fallback`. Ignore duplicate sequence numbers within an `epoch`. Reconnect on a gap in `seq`.
-
-The session summary’s `count` reports retained model messages. A fork’s `fork_index` stores the exclusive source record cursor, before any trailing tool results are included. The session JSONL stores model messages and committed deliveries in a single order. A delivery records the changed card revisions, explicit deletions and evictions. Restoring a chat never invokes a tool. Updates change the original row. Deletion removes its content. Capacity eviction keeps the last fallback text. A fork replays the selected prefix with a fresh epoch and new instance IDs. It keeps the trailing tool results that belong to the selected record. Selecting any card from one batch yields the same cut. The Web UI derives the branch title from the card at creation and omits later summaries on a partial fork. Clients without a subscription receive text through `TEXT_MESSAGE_*` and `picoclaw.message.retract` under the same row IDs. The all-sessions observer receives only activity.
-
-The Gateway gives every changed card the batch sequence as its `revision`. Multiple operations on the same card produce a single published revision. If a turn is canceled after publishing a change, a rollback restores the earlier content and advances the cursor within that epoch. Clients replace their view from the new snapshot. A later update cannot reuse the canceled revision. If the chat has no surviving card history, its next creation starts a fresh epoch.
-
-#### A2UI operations
-
-Use [A2UI 1.0](https://a2ui.org/specification/v1.0/schemas/) with `"version":"1.0"` on each operation and event. The Gateway and PicoBot use this version exclusively. The Gateway reads cards from the session log and does not import old standalone snapshots.
-
-- `createSurface` accepts a fresh `surfaceId`, a flat `components` array and a `dataModel` object. Specify a Basic or PicoClaw `catalogId`, or provide `@catalogId` on each component and `catalogId` on catalog function calls. The Gateway assigns `instanceId`. The native client supplies the theme.
-- `updateComponents` merges definitions by component ID. Rendering begins when `root` is available. Pico's `"replace":true` replaces the whole component tree, including `root`, and retains the surface identity.
-- `updateDataModel` replaces the JSON Pointer location at `path`, or the entire model at `/`. Supply `value` explicitly. Use `null` to delete the target.
-- `deleteSurface` retires a card and its controls. A new creation using the same surface ID receives a new instance ID.
+- `ACTIVITY_SNAPSHOT` / `genui-snapshot` replaces the session projection with `epoch`, `sequence`, `items` and outstanding request IDs in `pendingActions`. Each item has a logical `id`, an `instanceId`, a `revision`, a `kind`, fallback text and a card or canvas document.
+- `ACTIVITY_DELTA` / `genui-preview` carries transient progress keyed by `previewId`. Display the partial card or Canvas building indicator without enabling actions. Discard cleared previews. They never advance the committed sequence.
+- `ACTIVITY_DELTA` / `genui-delta` commits an ordered batch of `ops` atomically. Apply `upsert_card`, `patch_card`, `upsert_canvas`, `patch_canvas` and `delete` in order. Replace the matching preview when `previewId` is supplied. Ignore duplicates and request a fresh snapshot on an epoch change or sequence gap. Session JSONL presentation records restore committed items on reconnect.
 
 #### Interactions
 
-Send `interaction.submit` with `payload.kind` set to `a2ui` on the subscribed session with a unique `payload.client_msg_id`. Include the version and `action` inside `payload.a2ui`. Copy `instanceId`, `surfaceId` and `revision` from the displayed surface. Supply `sourceComponentId`, event `name`, timestamp, resolved `context` and an optional resolved `userMessage`. Reuse the original request ID on retries.
+Local bindings, filters and validation need no round trip. For a validated submit, send an `interaction.submit` frame with a unique ID and this payload, substituting the displayed item's identity and declared event.
 
-The Gateway checks the current control and any catalog-defined selection values. Mismatches return `stale_action`. If another turn is running, the interaction waits for its own turn and the Gateway checks its revision again. Subsequent chat inputs wait behind the interaction. Read-only commands, stop and approval replies can still run while it waits. Form values are user input. The usual tools, approval rules and sender budget still apply.
+```json
+{"client_msg_id":"req-1","kind":"genui","event":{"id":"quote","instanceId":"instance-1","kind":"card","revision":2,"name":"save","payload":{"qty":3}}}
+```
 
-- `input.ack` confirms receipt. Keep the action pending until its own `interaction.done` or `input.rejected` with the matching `payload.request_id`, or until its card revision changes.
-- `RUN_FINISHED` can belong to a previous turn. On reconnect, reconcile acknowledged requests against `pendingActions`. Retry any unacknowledged requests with their original IDs.
-- A form button sends `submit_layout` by default or its chosen `event`, with `context.button` and `context.fields`. A URL button opens locally. Product choices send `selectedId` and `selectedName`. Table events include `row` and the original zero-based `rowIndex`, even after sorting.
+The inner kind is `card` or `canvas`. Optional `userMessage` is display text. The Gateway rejects stale instances and revisions with `stale_action`. Accepted events start a turn subject to normal approvals. Keep submissions pending after `input.ack` until the matching `interaction.done`, rejection or item revision change. Reuse request IDs on retries.
 
 #### Authoring and limits
 
-Each `render_ui` call uses one of two inputs.
+Both tools require `fallback_text`. See the [GenUI gallery](../../app/examples/genui/README.md) for working documents.
 
-- A [layout](../../app/examples/a2ui/README.md#compose-a-custom-card) is an inline tree. It can contain native components such as `Weather`, `ProductComparison`, `TravelPlan` and `DataDashboard`. New layouts receive an automatic surface ID. On an interaction the default target is the source card. Use `surface_id` to replace another existing card in the same chat or `new_card: true` to create one. A replacement gets fresh controls and bindings under `/_layout`.
-- `messages` provides ordered operations for templates, incremental changes, multi-card updates and deletion. Each operation names its target. The authenticated conversation determines the destination for both inputs.
-
-A chat holds up to 64 active cards in an 8 MiB snapshot. After validating a batch both peers evict the oldest untouched cards until the snapshot fits. Each card supports 512 components, 32 nesting levels, 2,048 expanded nodes and 1 MiB of model data. Arrays hold up to 4,096 entries. A batch can contain up to 128 operations within 2 MiB.
-
-A batch that cannot fit on its own fails atomically. Limit errors identify the resource and its cap. The model can reduce the input and retry or answer in text. For a new card, `fallback_on_limit: true` opts into delivering `fallback_text` once if the limit still applies. Failed updates leave the previous card intact.
+- `render_card` accepts a native tree under `card.root` and bindings under `card.data`. Reuse the ID with `mode: "patch"` and `patches` to change data or replace nodes. Limits are 384 nodes, depth 20 and 256 KiB of data.
+- `render_canvas` accepts an ID, title, kind and source up to 512 KiB. Send `edits` with unique `old_text` matches and `new_text` replacements to create a revision. Up to five earlier versions remain available.
+- Stage loads `canvas://<instanceId>/v<revision>/index.html` in an untrusted WebView. The offline CSP blocks remote resources. Stage supplies theme variables and bundled Mermaid. For an interactive canvas, `window.picoclaw.sendAction` posts to `/_pico/action`. The bridge checks the caller page, origin and document token, limits the body to 64 KiB and supplies the displayed identity.
+- A snapshot holds up to 64 items. A batch is limited to 4 MiB and an action payload to 64 KiB.
 
 ### Saved attachments
 

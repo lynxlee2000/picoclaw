@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -114,8 +114,8 @@ func TestIndexedPagesFollowTruncationReplacementAndRestart(t *testing.T) {
 		key,
 		nil,
 		&transcript.Output{
-			Operations: []a2ui.ServerMessage{
-				{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "x"}},
+			Operations: []genui.Op{
+				{Kind: genui.OpDelete, ID: "x"},
 			},
 		},
 	)
@@ -413,8 +413,8 @@ func deleteTestForm(t *testing.T, s *JSONLStore) {
 		nil,
 		&transcript.Output{
 			CreatedAt: time.Now(),
-			Operations: []a2ui.ServerMessage{
-				{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "form"}},
+			Operations: []genui.Op{
+				{Kind: genui.OpDelete, ID: "form"},
 			},
 		},
 	)
@@ -434,8 +434,8 @@ func TestHistoryCutKeepsDeletionOfSurvivingCard(t *testing.T) {
 	appendChatInput(t, s, "retain tail")
 	presentTestCard(t, s, "room", "form", "last", true)
 	view, err := s.Present(ctx, "room", nil, nil)
-	if err != nil || len(view.Cards) != 1 || view.Cards[0].Fallback != "last" {
-		t.Fatalf("setup %d %v", len(view.Cards), err)
+	if err != nil || len(view.Items) != 1 || view.Items[0].Fallback != "last" {
+		t.Fatalf("setup %d %v", len(view.Items), err)
 	}
 	history, err := s.GetHistory(ctx, "room")
 	if err != nil {
@@ -449,8 +449,8 @@ func TestHistoryCutKeepsDeletionOfSurvivingCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	view, err = s.Present(ctx, "room", nil, nil)
-	if err != nil || len(view.Cards) != 1 || view.Cards[0].Fallback != "last" {
-		t.Errorf("successful EditHistory left %d cards, replay err=%v", len(view.Cards), err)
+	if err != nil || len(view.Items) != 1 || view.Items[0].Fallback != "last" {
+		t.Errorf("successful EditHistory left %d cards, replay err=%v", len(view.Items), err)
 	}
 }
 
@@ -539,11 +539,11 @@ func TestCardCacheFollowsCommitsFromOtherStores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(c.Cards) != 1 {
+	if len(c.Items) != 1 {
 		t.Fatalf("expected current card: %+v", c)
 	}
-	if c.Sequence != b.Sequence || c.Cards[0].Fallback != "second" {
-		t.Errorf("original %d writer %d reader %d current=%q", a.Sequence, b.Sequence, c.Sequence, c.Cards[0].Fallback)
+	if c.Sequence != b.Sequence || c.Items[0].Fallback != "second" {
+		t.Errorf("original %d writer %d reader %d current=%q", a.Sequence, b.Sequence, c.Sequence, c.Items[0].Fallback)
 	}
 	d := presentTestCard(t, s, "room", "form", "third", false)
 	if d.Sequence <= b.Sequence {
@@ -683,8 +683,8 @@ func TestForkPositionTracksCardDeletion(t *testing.T) {
 	if err != nil || fork.ForkDisplayIndex != 1 {
 		t.Fatal(fork, err)
 	}
-	if _, err = s.Present(ctx, key, nil, &transcript.Output{CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{
-		{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "card"}},
+	if _, err = s.Present(ctx, key, nil, &transcript.Output{CreatedAt: time.Now(), Operations: []genui.Op{
+		{Kind: genui.OpDelete, ID: "card"},
 	}}); err != nil {
 		t.Fatal(err)
 	}

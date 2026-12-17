@@ -209,7 +209,7 @@ func (s *server) sessionDetail(w http.ResponseWriter, r *http.Request) {
 		NextBefore:     page.Start,
 		HistoryEpoch:   meta.HistoryEpoch,
 		CardEpoch:      page.Epoch,
-		CardSequence:   page.Sequence,
+		GenUISequence:  page.Sequence,
 	}
 	caps := channels.SessionCapabilitiesFor(nil, result.ChatTransport())
 	activity := caps.StructuredActivity() && hasScope(principalFrom(r).Device, "chat")

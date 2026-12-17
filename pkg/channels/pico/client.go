@@ -298,7 +298,7 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	}
 	// input.send starts a peer turn. Apply the same presentation boundary
 	// in both directions, before dropping the original kind from the frame.
-	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindA2UI {
+	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindGenUI {
 		return nil, nil
 	}
 	c.mu.Lock()

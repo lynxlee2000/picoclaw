@@ -756,7 +756,13 @@ func TestAgentPluginsHookLifecycle(t *testing.T) {
 	entry.AllowHooks = true
 	entry.Agents = []string{al.registry.GetDefaultAgent().ID}
 	cfg.Plugins.Entries["test-plugin"] = entry
-	al.waitPlugins(context.Background())
+	// The normal startup budget permits background loading. This test needs
+	// the subprocess hook to be registered before invoking it.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	if err := al.startPlugins().Wait(ctx); err != nil {
+		t.Fatal(err)
+	}
 	request, _ := al.hooks.BeforeLLM(
 		context.Background(),
 		&LLMHookRequest{Meta: HookMeta{AgentID: al.registry.GetDefaultAgent().ID}, Model: "original"},

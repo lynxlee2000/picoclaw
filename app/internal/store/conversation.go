@@ -10,8 +10,8 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 type conversation struct {
@@ -21,23 +21,25 @@ type conversation struct {
 	cancel  context.CancelFunc
 	stream  *client.ChatStream
 	messageTimeline
-	cardMu       sync.Mutex // Serializes card projections without blocking UI snapshots.
-	cards        a2ui.Snapshot
-	cardError    error
-	cardRequests map[string]cardRequest
-	activeCards  cardIndex
-	cardPreviews map[string]cardPreview
-	turnCardSeq  uint64
-	activity     []ActivityStep
-	usage        ContextUsage
-	stop         *pendingStop
-	turnID       string
-	turns        map[string]Turn
-	workingSince time.Time
-	compactionID string
-	connected    bool
-	err          error
-	history      historyWindow
+	cardMu        sync.Mutex // Serializes card projections without blocking UI snapshots.
+	stageID       string
+	stageRevision uint64
+	cards         genui.Snapshot
+	cardError     error
+	cardRequests  map[string]cardRequest
+	activeCards   cardIndex
+	cardPreviews  map[string]cardPreview
+	turnCardSeq   uint64
+	activity      []ActivityStep
+	usage         ContextUsage
+	stop          *pendingStop
+	turnID        string
+	turns         map[string]Turn
+	workingSince  time.Time
+	compactionID  string
+	connected     bool
+	err           error
+	history       historyWindow
 }
 
 // MainChatID is the stable Pico conversation on each Gateway. It uses normal
@@ -338,11 +340,11 @@ func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest, r
 	return id, err
 }
 
-func (s *AppStore) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
-	if msg.Action == nil || strings.TrimSpace(msg.Action.Name) == "" {
-		return "", errors.New("a2ui action is empty")
+func (s *AppStore) SendGenUIEvent(msg genui.ClientEvent) (string, error) {
+	if strings.TrimSpace(msg.Name) == "" {
+		return "", errors.New("genui action is empty")
 	}
-	request, err := client.PrepareA2UIAction(msg)
+	request, err := client.PrepareGenUIEvent(msg)
 	if err != nil {
 		return "", err
 	}
@@ -356,7 +358,7 @@ func (s *AppStore) SendA2UIAction(msg a2ui.ClientMessage) (string, error) {
 		s.mu.Unlock()
 		return "", err
 	}
-	instance := msg.Action.InstanceID
+	instance := msg.InstanceID
 	if previous, ok := chat.cardRequests[instance]; ok {
 		s.mu.Unlock()
 		return previous.id, nil

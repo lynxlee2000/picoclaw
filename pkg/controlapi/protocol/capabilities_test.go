@@ -10,16 +10,17 @@ func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	a.HumanInTheLoop.Approvals = false
 	a.Transport.Steering = false
 	n := NegotiateCapabilities(c, a)
-	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasA2UI() || n.Approvals != ApprovalNone || n.Steering || n.Multimodal.Image || !n.Multimodal.Audio {
+	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasGenUI() || n.Approvals != ApprovalNone || n.Steering || n.Multimodal.Image || !n.Multimodal.Audio {
 		t.Fatal(n)
 	}
-	n.A2UI.Versions[0] = "changed"
+	n.GenUI.Canvas[0] = "changed"
 	n.EphemeralUI[0] = "changed"
-	if c.A2UI.Versions[0] != "1.0" || c.EphemeralUI[0] == "changed" || !c.Streaming {
+	if c.GenUI.Canvas[0] != "html" || c.EphemeralUI[0] == "changed" || !c.Streaming {
 		t.Fatal("negotiation mutated client")
 	}
-	c.A2UI.Catalogs = []string{"unknown"}
-	if NegotiateCapabilities(c, a).HasA2UI() {
+	c.GenUI.Card = false
+	c.GenUI.Canvas = []string{"unknown"}
+	if NegotiateCapabilities(c, a).HasGenUI() {
 		t.Fatal("incompatible catalog accepted")
 	}
 	if n = NegotiateCapabilities(c, AgentCapabilities{}); n.HasStructuredActivity() || n.Steering || n.Attachments || n.Streaming {

@@ -60,7 +60,7 @@ func TestStreamScenarios(t *testing.T) {
 					t.Fatal(rows)
 				}
 			case "surface":
-				if snap.CardError != nil || chat.cards.Sequence != 1 || len(chat.cards.Cards) != 1 {
+				if snap.CardError != nil || chat.cards.Sequence != 1 || len(chat.cards.Items) != 1 {
 					t.Fatal(snap.CardError, chat.cards)
 				}
 			case "stop":

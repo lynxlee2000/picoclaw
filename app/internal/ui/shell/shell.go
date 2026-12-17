@@ -23,7 +23,14 @@ const iconPressScale = 0.88
 var slotTitleFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseInOut}
 
 // Slots defines the three independent content regions of the application skeleton.
+type Stage interface {
+	ActiveID() string
+	Suspend()
+	Close()
+	View(*ui.Context, theme.Palette, *bool, func())
+}
 type Slots struct {
+	Stage   Stage
 	Left    func(c *ui.Context, p theme.Palette, narrow bool)
 	Content func(c *ui.Context, p theme.Palette, narrow bool)
 	Right   func(c *ui.Context, p theme.Palette, narrow bool)
@@ -31,14 +38,16 @@ type Slots struct {
 
 // State holds only shell-level layout and navigation state.
 type State struct {
-	Tab        store.NavTab
-	LeftWidth  float32
-	RightWidth float32
-	RightOpen  bool
-	DrawerOpen bool
-	SheetOpen  bool
-	ThemeMode  theme.Mode
-	Language   string
+	stageID         string
+	full, wasNarrow bool
+	Tab             store.NavTab
+	LeftWidth       float32
+	RightWidth      float32
+	RightOpen       bool
+	DrawerOpen      bool
+	SheetOpen       bool
+	ThemeMode       theme.Mode
+	Language        string
 }
 
 // New returns a State initialized with default proportions.
@@ -47,7 +56,7 @@ func New() *State {
 		Tab:        store.TabChat,
 		LeftWidth:  theme.LeftWidth,
 		RightWidth: theme.RightWidth,
-		RightOpen:  true,
+		RightOpen:  false,
 	}
 }
 
@@ -89,7 +98,35 @@ func View(c *ui.Context, s *State, slots Slots) {
 	t, p := theme.Build(effectiveDark(c, s))
 	w, _ := c.Size()
 	narrow := Mobile || (w > 0 && w < theme.NarrowWidth)
+	var fullscreen func()
+	if stage := slots.Stage; stage != nil {
+		id := stage.ActiveID()
+		if id != "" {
+			s.full = true
+			closeStage := func() { stage.Close(); s.full = false; s.stageID = "" }
+			fullscreen = func() {
+				top := float32(0)
+				if !narrow {
+					top = desktopTopBandHeight(c.TitleBar())
+				} else {
+					top, _, _, _ = c.SafeArea()
+				}
+				ui.Column(c).Fill().Background(p.Surface).PaddingTop(top).ContentTransition(ui.ContentTransition{Animation: &slotTitleFade}).Children(func() {
+					stage.View(c, p, &s.full, closeStage)
+				})
+			}
+		} else {
+			stage.Suspend()
+			s.full = false
+		}
+		s.stageID, s.wasNarrow = id, narrow
+	}
 	ui.Themed(c, t).Fill().Background(p.Bg).Children(func() {
+		if fullscreen != nil {
+			fullscreen()
+			toastViewport(c, p, s, narrow)
+			return
+		}
 		if narrow {
 			mobileView(c, p, s, slots)
 		} else {
@@ -165,20 +202,8 @@ func WithChat(s *State, chat Chat) Slots {
 			if !narrow {
 				bar := c.TitleBar()
 				topBand := desktopTopBandHeight(bar)
-				rightPad := t.Space(4)
-				if !s.RightOpen && bar.Right > 0 {
-					rightPad = bar.Right + t.Space(3)
-				}
 				ui.Column(c).Fill().Background(p.Bg).Children(func() {
-					ui.Row(c).FillWidth().Height(topBand).Padding(0, rightPad, 0, t.Space(4)).
-						AlignItems(ui.Center).DragWindow().Children(func() {
-						ui.Spacer(c)
-						if !s.RightOpen {
-							if compactIconButton(c, p, "panel", l.ToggleRight()).Clicked() {
-								s.RightOpen = true
-							}
-						}
-					})
+					ui.Box(c).FillWidth().Height(topBand).DragWindow()
 					body()
 				})
 				return
@@ -195,48 +220,9 @@ func WithChat(s *State, chat Chat) Slots {
 					} else {
 						ui.Spacer(c)
 					}
-					if circleIconButton(c, p, "panel", l.ToggleRight()).Clicked() {
-						s.SheetOpen = true
-					}
+					ui.Box(c).Size(theme.CircleSize, theme.CircleSize)
 				})
 				body()
-			})
-		},
-		Right: func(c *ui.Context, p theme.Palette, narrow bool) {
-			t, l := c.Theme(), locales.In(c.Locale())
-			if !narrow {
-				bar := c.TitleBar()
-				topBand := desktopTopBandHeight(bar)
-				rightPad := t.Space(4)
-				if bar.Right > 0 {
-					rightPad = bar.Right + t.Space(3)
-				}
-				ui.Column(c).Fill().Background(p.Surface).Children(func() {
-					ui.Row(c).FillWidth().Height(topBand).Padding(0, rightPad, 0, t.Space(3)).
-						AlignItems(ui.Center).Gap(t.Space(2)).DragWindow().Children(func() {
-						if compactIconButton(c, p, "chev-r", l.HideRight()).Clicked() {
-							s.RightOpen = false
-						}
-						ui.Text(c, l.RightTitle()).FontSize(t.Rem(0.95)).Bold().TextColor(p.Text)
-						ui.Spacer(c)
-					})
-					ui.Divider(c)
-					ui.Column(c).Grow(1).FillWidth().Padding(t.Space(3), t.Space(4), t.Space(4), t.Space(4)).Children(func() {
-						slotPlaceholder(c, p, l.RightTitle(), l.RightHint())
-					})
-				})
-				return
-			}
-			ui.Column(c).Fill().Background(p.Surface).Padding(t.Space(3), t.Space(4)).Gap(t.Space(3)).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
-					if circleIconButton(c, p, "x", l.HideRight()).Clicked() {
-						s.SheetOpen = false
-					}
-					ui.Text(c, l.RightTitle()).FontSize(t.Rem(1.0)).Bold().TextColor(p.Text)
-					ui.Spacer(c)
-				})
-				ui.Divider(c)
-				slotPlaceholder(c, p, l.RightTitle(), l.RightHint())
 			})
 		},
 	}
@@ -249,17 +235,6 @@ func circleIconButton(c *ui.Context, p theme.Palette, icon, label string) ui.Ele
 		Center().Label(label).Tooltip(label)
 	btn.Children(func() {
 		motion.PressScale(btn, icons.Draw(c, icon, t.Space(4.5), p.Text), iconPressScale)
-	})
-	return btn
-}
-
-func compactIconButton(c *ui.Context, p theme.Palette, icon, label string) ui.Element {
-	t := c.Theme()
-	btn := ui.ButtonBase(c).Size(30, 30).Radius(theme.PillRadius).
-		Background(p.Surface).Border(1, p.LineStrong).Shadow(0, 1, 2, 0, p.Shadow).
-		Center().Label(label).Tooltip(label)
-	btn.Children(func() {
-		motion.PressScale(btn, icons.Draw(c, icon, t.Space(4), p.Text), iconPressScale)
 	})
 	return btn
 }

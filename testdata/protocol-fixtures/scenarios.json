@@ -320,13 +320,11 @@
         "timestamp": 1700000000000,
         "payload": {
           "messageId": "",
-          "activityType": "a2ui-surface",
+          "activityType": "genui-snapshot",
           "content": {
-            "snapshot": {
-              "epoch": "e",
-              "cards": [],
-              "sequence": 0
-            }
+            "epoch": "e",
+            "sequence": 0,
+            "items": []
           }
         }
       },
@@ -336,25 +334,21 @@
         "turn_id": "q",
         "timestamp": 1700000000000,
         "payload": {
-          "messageId": "card:instance",
-          "activityType": "a2ui-surface",
+          "messageId": "genui:instance",
+          "activityType": "genui-delta",
           "content": {
             "epoch": "e",
-            "seq": 1,
-            "operations": [
+            "sequence": 1,
+            "ops": [
               {
-                "version": "1.0",
-                "createSurface": {
-                  "surfaceId": "card",
-                  "instanceId": "instance",
-                  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-                  "components": [
-                    {
-                      "id": "root",
-                      "component": "Text",
-                      "text": "Travel"
-                    }
-                  ]
+                "kind": "upsert_card",
+                "id": "card",
+                "instanceId": "instance",
+                "card": {
+                  "root": {
+                    "type": "Text",
+                    "props": { "text": "Travel" }
+                  }
                 }
               }
             ],
@@ -376,7 +370,7 @@
         "turn_id": "q",
         "timestamp": 1700000000000,
         "payload": {
-          "messageId": "card:instance",
+          "messageId": "genui:instance",
           "role": "assistant"
         }
       },
@@ -386,7 +380,7 @@
         "turn_id": "q",
         "timestamp": 1700000000000,
         "payload": {
-          "messageId": "card:instance",
+          "messageId": "genui:instance",
           "delta": "Travel",
           "snapshot": true
         }
@@ -397,7 +391,7 @@
         "turn_id": "q",
         "timestamp": 1700000000000,
         "payload": {
-          "messageId": "card:instance"
+          "messageId": "genui:instance"
         }
       }
     ]

@@ -2,7 +2,6 @@
 package teststream
 
 import (
-	"encoding/json"
 	"time"
 
 	"github.com/gorilla/websocket"
@@ -16,7 +15,7 @@ func Welcome(ws *websocket.Conn) bool {
 		return false
 	}
 	hello, e := p.DecodePayload[p.ClientHelloPayload](f)
-	if e != nil || hello.ProtocolVersion != p.StreamProtocolVersion || !hello.Capabilities.HasA2UI() {
+	if e != nil || hello.ProtocolVersion != p.StreamProtocolVersion || !hello.Capabilities.HasGenUI() {
 		return false
 	}
 	return ws.WriteJSON(p.MustStreamFrame(p.FrameServerHello, f.SessionID, "", p.ServerHelloPayload{
@@ -260,65 +259,6 @@ func Approval(turnID, id string, content p.ApprovalActivityContent) p.StreamFram
 
 func ApprovalDelta(turnID, id string, content p.ApprovalActivityContent) p.StreamFrame {
 	f, err := p.NewActivityFrame(p.EventActivityDelta, "", turnID, id, p.ActivityApproval, content)
-	if err != nil {
-		panic(err)
-	}
-	return f
-}
-
-func A2UISnapshot(snapshot any, pending ...string) p.StreamFrame {
-	raw, err := json.Marshal(snapshot)
-	if err != nil {
-		panic(err)
-	}
-	f, err := p.NewActivityFrame(p.EventActivitySnapshot, "", "", "", p.ActivityA2UISurface, p.A2UISurfaceSnapshotContent{
-		Snapshot:       raw,
-		PendingActions: pending,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return f
-}
-
-func A2UIDelta(turnID, id, epoch string, seq uint64, ops any, fallback string) p.StreamFrame {
-	return A2UIDeltaWithPreview(turnID, id, epoch, seq, ops, fallback, "")
-}
-
-func A2UIDeltaWithPreview(turnID, id, epoch string, seq uint64, ops any, fallback, previewID string) p.StreamFrame {
-	raw, err := json.Marshal(ops)
-	if err != nil {
-		panic(err)
-	}
-	f, err := p.NewActivityFrame(p.EventActivityDelta, "", turnID, id, p.ActivityA2UISurface, p.A2UISurfaceDeltaContent{
-		Epoch:      epoch,
-		Sequence:   seq,
-		Operations: raw,
-		Fallback:   fallback,
-		PreviewID:  previewID,
-	})
-	if err != nil {
-		panic(err)
-	}
-	return f
-}
-
-func A2UIPreview(turnID, previewID, targetSurfaceID, state string, rev uint64, surface any) p.StreamFrame {
-	var raw json.RawMessage
-	if surface != nil {
-		data, err := json.Marshal(surface)
-		if err != nil {
-			panic(err)
-		}
-		raw = data
-	}
-	f, err := p.NewActivityFrame(p.EventActivitySnapshot, "", turnID, "a2ui-preview-"+previewID, p.ActivityA2UIPreview, p.A2UIPreviewContent{
-		PreviewID:       previewID,
-		TargetSurfaceID: targetSurfaceID,
-		State:           state,
-		Revision:        rev,
-		Surface:         raw,
-	})
 	if err != nil {
 		panic(err)
 	}

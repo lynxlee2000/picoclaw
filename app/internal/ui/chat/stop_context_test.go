@@ -489,7 +489,7 @@ func TestSteeringUsesOriginatingJournalID(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(dir, "guide.txt"), []byte("ok"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(local.url, "http")+"/pico/ws?session_id=main", http.Header{"Authorization": []string{"Bearer " + local.token}})
+			ws, _, err := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(local.URL, "http")+"/pico/ws?session_id=main", http.Header{"Authorization": []string{"Bearer " + local.Token}})
 			if err != nil {
 				t.Fatal(err)
 			}

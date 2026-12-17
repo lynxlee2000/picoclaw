@@ -22,7 +22,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	toolDefsForCall []providers.ToolDefinition,
 ) (*providers.LLMResponse, bool, error) {
 	exec.streamingPublisher = nil
-	exec.a2uiPreviews = nil
+	exec.genuiPreviews = nil
 	exec.streamingFallback = false
 	if !p.configuredStreamingEligible(ts, exec) {
 		return nil, false, nil
@@ -87,13 +87,9 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		}
 		lastChunkAt = now
 	}
-	var previewTracker *a2uiPreviewTracker
+	var previewTracker *genuiPreviewTracker
 	if ts.depth == 0 {
-		defaultTarget := ""
-		if event := ts.opts.Dispatch.Interaction(); event != nil {
-			defaultTarget = event.TargetID
-		}
-		previewTracker = newA2UIPreviewTracker(streamer, ts.opts.Dispatch.ReplyRecordID(), defaultTarget)
+		previewTracker = newGenUIPreviewTracker(streamer, ts.opts.Dispatch.ReplyRecordID())
 	}
 
 	var response *providers.LLMResponse
@@ -214,7 +210,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		if previewTracker != nil {
 			if len(response.ToolCalls) > 0 {
 				previewTracker.Flush(ctx)
-				exec.a2uiPreviews = previewTracker
+				exec.genuiPreviews = previewTracker
 			} else {
 				previewTracker.ClearRemaining(context.Background())
 			}

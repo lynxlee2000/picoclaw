@@ -9,8 +9,8 @@ import (
 	"unicode"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 type NavTab uint8
@@ -62,12 +62,12 @@ type ChatMessage struct {
 	FailoverInfo        *FailoverInfo
 	ApprovalCard        *ApprovalCard
 	ArtifactCard        *ArtifactCard
-	// A2UISurface is an immutable, revision-scoped snapshot shared by frames.
+	// GenUIItem is an immutable, revision-scoped snapshot shared by frames.
 	cardInstance                   string
 	cardPreviewID                  string
-	A2UISurface                    *a2ui.Surface
-	A2UIPending                    bool
-	A2UIStreaming                  bool
+	GenUIItem                      *genui.Item
+	GenUIPending                   bool
+	GenUIStreaming                 bool
 	UsageMeta                      *UsageMeta
 	TurnID                         string
 	Media                          []protocol.Attachment

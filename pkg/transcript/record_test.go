@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -181,7 +181,7 @@ func TestRecordVisibilitySurvivesSerialization(t *testing.T) {
 		t.Fatal("a literal user message was hidden")
 	}
 	out := Output{CreatedAt: time.Now(), Text: "visible fallback"}
-	_, delivered, err := out.Apply(a2ui.Snapshot{})
+	_, delivered, err := out.Apply(genui.Snapshot{})
 	if err != nil {
 		t.Fatal(err)
 	}

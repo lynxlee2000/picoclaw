@@ -140,7 +140,7 @@ func (row Row) DisplayCounts() (messages, withThoughts, bodies int) {
 // VisibleDelta updates the retained chat count without replaying earlier
 // entries. Card updates keep their position, and evictions retain a caption.
 func (r Record) VisibleDelta() int {
-	if d := r.Delivery; d != nil && d.Epoch != "" {
+	if d := r.Presentation; d != nil && d.Epoch != "" {
 		return len(d.Created) - len(d.Deleted)
 	}
 	if row, ok := r.ForTranscript(0); ok {

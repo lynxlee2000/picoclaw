@@ -12,15 +12,15 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/store"
-	a2uiui "github.com/sipeed/picoclaw/app/internal/ui/a2ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+	genuiui "github.com/sipeed/picoclaw/app/internal/ui/genui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
@@ -28,10 +28,10 @@ type conversation struct{ gateway, chat string }
 
 type draft struct {
 	*composer.Composer
-	title             string
-	quote             string
-	sessionKey        string
-	cards             map[string]a2uiui.Draft
+	title      string
+	quote      string
+	sessionKey string
+
 	attachments       []draftAttachment
 	attachmentLoads   []attachmentLoad
 	attachmentScroll  ui.ScrollState
@@ -50,7 +50,7 @@ type conversationUI struct {
 	expandedTurns      map[turnKey]bool
 	rows               []timelineRow
 	sources            map[any]*sourceView
-	surfaces           map[string]*a2uiui.State
+	surfaces           map[string]*genuiui.State
 	list               ui.ListState
 	failovers          map[any]bool
 	openStatsKey       any
@@ -62,7 +62,7 @@ func newConversationUI() conversationUI {
 	return conversationUI{
 		list:     ui.ListState{FollowEnd: true},
 		sent:     make(map[string]sentMessage),
-		surfaces: make(map[string]*a2uiui.State),
+		surfaces: make(map[string]*genuiui.State),
 	}
 }
 
@@ -92,6 +92,9 @@ type Pane struct {
 
 	// MessageSlots can replace or augment individual parts of a message.
 	MessageSlots func(store.ChatMessage, message.Slots) message.Slots
+
+	// CanvasHost renders interactive HTML/SVG/Mermaid canvases directly inline inside chat messages.
+	CanvasHost genuiui.CanvasHost
 
 	record                             recordFunc
 	recording                          *recording
@@ -304,15 +307,7 @@ func (p *Pane) bind(snapshot store.Snapshot) {
 	p.reviewToken = ""
 	p.slots, p.approvalSlotsState = composer.SlotState{}, composer.SlotState{}
 	p.viewer.Close()
-	for id, state := range p.ui.surfaces {
-		if d, ok := state.Draft(); ok {
-			if p.input.cards == nil {
-				p.input.cards = make(map[string]a2uiui.Draft)
-			}
-			p.input.cards[id] = d
-		}
-	}
-	if d := p.input.Draft(); len(d) > 0 || p.input.quote != "" || len(p.input.cards) > 0 || len(p.input.attachments) > 0 || p.input.sending || len(p.input.attachmentLoads) > 0 {
+	if d := p.input.Draft(); len(d) > 0 || p.input.quote != "" || len(p.input.attachments) > 0 || p.input.sending || len(p.input.attachmentLoads) > 0 {
 		line, _, _ := strings.Cut(strings.TrimSpace(d.String()), "\n")
 		if line == "" {
 			line, _, _ = strings.Cut(p.input.quote, "\n")
@@ -344,24 +339,17 @@ func (p *Pane) bind(snapshot store.Snapshot) {
 // when the last card disappears and the timeline is no longer built.
 func (p *Pane) syncCards(snapshot store.Snapshot) {
 	for _, m := range snapshot.Messages {
-		card := m.A2UISurface
+		card := m.GenUIItem
 		if card == nil {
 			continue
 		}
 		id := card.InstanceID
 		state := p.ui.surfaces[id]
 		if state == nil {
-			state = p.input.cards[id].NewState()
-			delete(p.input.cards, id)
+			state = &genuiui.State{}
 			p.ui.surfaces[id] = state
 		}
 		state.Update(card)
-	}
-	// The snapshot may precede the history page containing the anchors.
-	for id := range p.input.cards {
-		if snapshot.CardRetired(id) {
-			delete(p.input.cards, id)
-		}
 	}
 	for id := range p.ui.surfaces {
 		if snapshot.CardRetired(id) {
@@ -502,7 +490,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		switch {
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
-		case errors.Is(snapshot.CardError, a2ui.ErrStaleAction):
+		case errors.Is(snapshot.CardError, genui.ErrStaleAction):
 			ui.Text(c, l.ChatCardExpired()).TextColor(t.Danger).Role(ui.RoleStatus)
 		case snapshot.CardError != nil:
 			ui.Text(c, l.ChatCardUnavailable()).TextColor(t.Danger).Role(ui.RoleStatus)

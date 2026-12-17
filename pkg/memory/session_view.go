@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -22,14 +22,14 @@ type cachedView struct {
 	key      string
 	file     os.FileInfo
 	epoch    string
-	snapshot a2ui.Snapshot
+	snapshot genui.Snapshot
 }
 
-func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (a2ui.Snapshot, bool) {
+func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (genui.Snapshot, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for i, entry := range v.entries {
-		if entry.key == key && entry.epoch == meta.HistoryEpoch && entry.snapshot.Sequence == meta.CardSequence &&
+		if entry.key == key && entry.epoch == meta.HistoryEpoch && entry.snapshot.Sequence == meta.GenUISequence &&
 			os.SameFile(entry.file, file) &&
 			meta.MatchesJournal(file.Size()) {
 			copy(v.entries[1:i+1], v.entries[:i])
@@ -37,7 +37,7 @@ func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (a2ui.Sn
 			return entry.snapshot, true
 		}
 	}
-	return a2ui.Snapshot{}, false
+	return genui.Snapshot{}, false
 }
 
 func (v *viewCache) drop(key string) {
@@ -46,7 +46,7 @@ func (v *viewCache) drop(key string) {
 	v.entries = slices.DeleteFunc(v.entries, func(e cachedView) bool { return e.key == key })
 }
 
-func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot a2ui.Snapshot) {
+func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot genui.Snapshot) {
 	const maxCachedSessions = 8
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -57,37 +57,37 @@ func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot a2ui.Snaps
 	v.entries = slices.Insert(v.entries, 0, cachedView{key: key, epoch: epoch, file: file, snapshot: snapshot})
 }
 
-func (s *JSONLStore) viewLocked(ctx context.Context, key string, meta SessionMeta) (a2ui.Snapshot, error) {
+func (s *JSONLStore) viewLocked(ctx context.Context, key string, meta SessionMeta) (genui.Snapshot, error) {
 	// A file-backed Web client may delete and recreate this chat. Model
 	// appends preserve file identity, replacements invalidate the cache.
 	file, err := os.Stat(s.jsonlPath(key))
 	if os.IsNotExist(err) {
 		s.views.drop(key)
-		return a2ui.Snapshot{}, nil
+		return genui.Snapshot{}, nil
 	}
 	if err != nil {
-		return a2ui.Snapshot{}, err
+		return genui.Snapshot{}, err
 	}
 	// Text and media deliveries do not advance the card sequence. Avoid
 	// replaying a large card-free journal just to append an attachment.
-	if meta.CardSequence == 0 && meta.MatchesJournal(file.Size()) {
-		return a2ui.Snapshot{}, nil
+	if meta.GenUISequence == 0 && meta.MatchesJournal(file.Size()) {
+		return genui.Snapshot{}, nil
 	}
 	if snapshot, ok := s.views.get(key, meta, file); ok {
 		return snapshot, nil
 	}
-	var replay a2ui.Replay
+	var replay genui.Replay
 	_, found, err := scanRecords(
 		ctx,
 		s.jsonlPath(key),
 		meta.Skip,
 		deliveryRecords,
 		func(_ int, r transcript.Record) error {
-			return replay.Append(r.Delivery)
+			return replay.Append(r.Presentation)
 		},
 	)
 	if err != nil || !found {
-		return a2ui.Snapshot{}, err
+		return genui.Snapshot{}, err
 	}
 	view, err := replay.Snapshot()
 	if err == nil {
@@ -135,5 +135,5 @@ func (s *JSONLStore) Present(
 	if file, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
 		s.views.put(key, meta.HistoryEpoch, file, next)
 	}
-	return transcript.Commit{Snapshot: next, Delta: record.Delivery}, nil
+	return transcript.Commit{Snapshot: next, Delta: record.Presentation}, nil
 }

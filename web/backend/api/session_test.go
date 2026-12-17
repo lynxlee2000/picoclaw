@@ -13,8 +13,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -2193,14 +2193,14 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 func TestPicoTranscriptPreservesTextAndProjectsWorkspaceUploads(t *testing.T) {
 	const id = "74743deb-1eb0-49c6-9daf-376bc2e599c3"
 	const ref = "/workspace/.artifacts/uploads/" + id + "/report.txt"
-	const literal = "[A2UI Action] Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + ref + "\",\"type\":\"file\"}]\n</uploaded_files>"
+	const literal = "[GenUI Action] Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + ref + "\",\"type\":\"file\"}]\n</uploaded_files>"
 	rows := sessionTranscriptMessages(testSessionRows([]providers.Message{
 		{Role: "user", Content: literal, Attachments: []providers.Attachment{}},
 		{Role: "user", Attachments: []providers.Attachment{{Type: "file", Filename: "report.txt", Ref: ref}}},
 		{Role: "user", Content: literal},
 	}), 100, true)
 	if len(rows) != 3 || rows[0].Content != literal || len(rows[0].Attachments) != 0 ||
-		rows[1].Content != "" || rows[2].Content != "[A2UI Action] Example" {
+		rows[1].Content != "" || rows[2].Content != "[GenUI Action] Example" {
 		t.Fatalf("invalid history projection: %+v", rows)
 	}
 	for _, row := range rows[1:] {
@@ -2238,33 +2238,31 @@ func TestSessionSearchAndDetailUseCommittedCards(t *testing.T) {
 	if err = store.AddMessage(ctx, key, "user", "compare"); err != nil {
 		t.Fatal(err)
 	}
-	op := a2ui.ServerMessage{
-		Version:       a2ui.Version,
-		CreateSurface: &a2ui.CreateSurface{SurfaceID: "options", CatalogID: a2ui.BasicCatalogID},
+	op := genui.Op{
+		Kind: genui.OpUpsertCard, ID: "options", Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
 	}
 	view, err := store.Present(
 		ctx,
 		key,
 		nil,
-		&transcript.Output{Text: "earlier options", CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{op}},
+		&transcript.Output{Text: "earlier options", CreatedAt: time.Now(), Operations: []genui.Op{op}},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := a2ui.CardMessageID(view.Cards[0].Surface.InstanceID)
+	id := genui.CardMessageID(view.Items[0].InstanceID)
 	private := providers.Message{Role: "user", Content: "hidden form values"}
 	if err = store.AddModelMessage(ctx, key, private); err != nil {
 		t.Fatal(err)
 	}
-	op = a2ui.ServerMessage{
-		Version:         a2ui.Version,
-		UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "options", Path: "/value", Value: "done"},
+	op = genui.Op{
+		Kind: genui.OpPatchCard, ID: "options", Patches: []genui.Patch{{Path: "/value", Value: "done"}},
 	}
 	if _, err = store.Present(
 		ctx,
 		key,
 		nil,
-		&transcript.Output{Text: "current options", CreatedAt: time.Now(), Operations: []a2ui.ServerMessage{op}},
+		&transcript.Output{Text: "current options", CreatedAt: time.Now(), Operations: []genui.Op{op}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -2329,16 +2327,15 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 		ReasoningContent: "preparing",
 		Content:          "two options",
 		ToolCalls: []providers.ToolCall{
-			{ID: "one", Type: "function", Function: &providers.FunctionCall{Name: "render_ui", Arguments: "{}"}},
+			{ID: "one", Type: "function", Function: &providers.FunctionCall{Name: "render_card", Arguments: "{}"}},
 		},
 	})
 	create := transcript.Output{CreatedAt: time.Now(), Text: "original"}
 	for _, id := range []string{"a", "b"} {
 		create.Operations = append(
 			create.Operations,
-			a2ui.ServerMessage{
-				Version:       a2ui.Version,
-				CreateSurface: &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID},
+			genui.Op{
+				Kind: genui.OpUpsertCard, ID: id, Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
 			},
 		)
 	}
@@ -2352,8 +2349,8 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 		ctx,
 		key,
 		nil,
-		&transcript.Output{CreatedAt: time.Now(), Text: "updated later", Operations: []a2ui.ServerMessage{
-			{Version: a2ui.Version, UpdateDataModel: &a2ui.UpdateDataModel{SurfaceID: "b", Path: "/x", Value: "new"}},
+		&transcript.Output{CreatedAt: time.Now(), Text: "updated later", Operations: []genui.Op{
+			{Kind: genui.OpPatchCard, ID: "b", Patches: []genui.Patch{{Path: "/x", Value: "new"}}},
 		}},
 	); err != nil {
 		t.Fatal(err)
@@ -2398,8 +2395,8 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 				t.Errorf("tool result not attached: %d %v", len(history), cause)
 			}
 			branch, cause := store.Present(ctx, child, nil, nil)
-			if cause != nil || len(branch.Cards) != 2 || branch.Epoch == original.Epoch ||
-				branch.Cards[1].Fallback != "original" {
+			if cause != nil || len(branch.Items) != 2 || branch.Epoch == original.Epoch ||
+				branch.Items[1].Fallback != "original" {
 				t.Errorf("invalid batch in fork: %+v %v", branch, cause)
 			}
 			meta, _, cause := memory.ReadSessionMeta(dir, child)
@@ -2430,24 +2427,22 @@ func TestWebForkByMessageIDRejectsDeletedCard(t *testing.T) {
 	}
 	create := transcript.Output{CreatedAt: time.Now(), Text: "cards"}
 	for _, id := range []string{"a", "b"} {
-		create.Operations = append(create.Operations, a2ui.ServerMessage{
-			Version:       a2ui.Version,
-			CreateSurface: &a2ui.CreateSurface{SurfaceID: id, CatalogID: a2ui.BasicCatalogID},
+		create.Operations = append(create.Operations, genui.Op{
+			Kind: genui.OpUpsertCard, ID: id, Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
 		})
 	}
 	created, err := store.Present(ctx, key, nil, &create)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cardAID := a2ui.CardMessageID(created.Cards[0].Surface.InstanceID)
-	cardBID := a2ui.CardMessageID(created.Cards[1].Surface.InstanceID)
+	cardAID := genui.CardMessageID(created.Items[0].InstanceID)
+	cardBID := genui.CardMessageID(created.Items[1].InstanceID)
 
 	// Delete card A so card B shifts into card A's previous display index.
 	if _, err := store.Present(ctx, key, nil, &transcript.Output{
 		CreatedAt: time.Now(),
-		Operations: []a2ui.ServerMessage{{
-			Version:       a2ui.Version,
-			DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "a"},
+		Operations: []genui.Op{{
+			Kind: genui.OpDelete, ID: "a",
 		}},
 	}); err != nil {
 		t.Fatal(err)

@@ -7,7 +7,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -30,21 +30,21 @@ const (
 
 // Both full replay and transcript indexing decode the same record shape.
 type logEntry[T any] struct {
-	Generation        string           `json:"journal_generation,omitempty"`
-	Delivery          *a2ui.Changes[T] `json:"delivery,omitempty"`
-	ID                string           `json:"record_id,omitempty"`
-	TurnID            string           `json:"turn_id,omitempty"`
-	TurnStatus        TurnStatus       `json:"turn_status,omitempty"`
-	CancelledInputIDs []string         `json:"cancelled_input_ids,omitempty"`
-	ModelOnly         bool             `json:"model_only,omitempty"`
-	Split             bool             `json:"split_on_marker,omitempty"`
-	ToolState         string           `json:"tool_state,omitempty"`
-	Steered           bool             `json:"steered,omitempty"`
+	Generation        string            `json:"journal_generation,omitempty"`
+	Presentation      *genui.Changes[T] `json:"presentation,omitempty"`
+	ID                string            `json:"record_id,omitempty"`
+	TurnID            string            `json:"turn_id,omitempty"`
+	TurnStatus        TurnStatus        `json:"turn_status,omitempty"`
+	CancelledInputIDs []string          `json:"cancelled_input_ids,omitempty"`
+	ModelOnly         bool              `json:"model_only,omitempty"`
+	Split             bool              `json:"split_on_marker,omitempty"`
+	ToolState         string            `json:"tool_state,omitempty"`
+	Steered           bool              `json:"steered,omitempty"`
 	protocoltypes.Message
 }
 
 // Record is one JSONL entry with full card revisions.
-type Record logEntry[a2ui.Card]
+type Record logEntry[genui.Item]
 
 // HistoryEdit describes a compaction in source message coordinates.
 // Messages contains the retained history after dropping [Start, End).
@@ -80,7 +80,7 @@ type Entry struct {
 // The model sees the stop boundary even when no answer text was produced.
 // The client receives the partial text and a structured status instead.
 const stopNote = "[The user stopped this turn. Work may be incomplete. Follow the latest request and verify uncertain effects before repeating any action.]"
-const cardStopNote = "[Any temporary UI changes from this turn were reverted. Earlier render_ui receipts do not describe the current cards.]"
+const cardStopNote = "[Any temporary UI changes from this turn were reverted. Earlier render_card receipts do not describe the current cards.]"
 
 func StoppedReply(id, partial string, revertCards bool) Entry {
 	if strings.TrimSpace(partial) != "" {
@@ -109,7 +109,7 @@ func (e Entry) Record() Record {
 	if e.TurnStatus == TurnFailed {
 		// A failed provider call has no assistant reply. Store the outcome
 		// as a display-only record without adding a message to the prompt.
-		r.Delivery = &a2ui.Delta{}
+		r.Presentation = &genui.Delta{}
 	}
 	return r
 }
@@ -119,14 +119,14 @@ func ModelRecord(msg protocoltypes.Message) Record {
 }
 
 func (r Record) ForModel() (protocoltypes.Message, bool) {
-	if r.Delivery != nil {
+	if r.Presentation != nil {
 		return protocoltypes.Message{}, false
 	}
 	return r.Message, true
 }
 
 // ToolVisible reports whether the call has its own row in addition to its delivery.
-func ToolVisible(name string) bool { return name != "render_ui" }
+func ToolVisible(name string) bool { return name != "render_card" && name != "render_canvas" }
 
 // Row keeps the stored record position, including invisible records. Thus a
 // page cursor or fork position is independent of formatting and client type.
@@ -138,7 +138,7 @@ type Row struct {
 	CancelledInputIDs []string
 	Index             int
 	CardID            string
-	Delivery          bool
+	Presentation      bool
 	Steered           bool
 	Split             bool
 	ToolState         string
@@ -148,11 +148,11 @@ type Row struct {
 // A private acknowledgement can carry public attachments. The model's
 // acknowledgement text, form input and private reasoning stay internal.
 func (r Record) ForTranscript(index int) (Row, bool) {
-	return logEntry[a2ui.Card](r).forTranscript(index)
+	return logEntry[genui.Item](r).forTranscript(index)
 }
 
 func (r logEntry[T]) forTranscript(index int) (Row, bool) {
-	if r.Delivery != nil && r.Delivery.Epoch != "" {
+	if r.Presentation != nil && r.Presentation.Epoch != "" {
 		return Row{}, false
 	}
 	m := r.Message
@@ -183,7 +183,7 @@ func (r logEntry[T]) forTranscript(index int) (Row, bool) {
 		Index:             index,
 		ToolState:         r.ToolState,
 		Split:             r.Split,
-		Delivery:          r.Delivery != nil,
+		Presentation:      r.Presentation != nil,
 	}, true
 }
 
@@ -201,10 +201,10 @@ func (r Record) OriginalRow(index int, id string) (Row, bool) {
 		}
 		return row, row.ID == id
 	}
-	if r.Delivery != nil {
-		for _, card := range r.Delivery.Created {
-			if card.Surface != nil && a2ui.CardMessageID(card.Surface.InstanceID) == id {
-				return cardRow(index, r.Message, r.TurnID, card.Surface.InstanceID, card.Fallback), true
+	if r.Presentation != nil {
+		for _, card := range r.Presentation.Created {
+			if genui.CardMessageID(card.InstanceID) == id {
+				return cardRow(index, r.Message, r.TurnID, card.InstanceID, card.Fallback), true
 			}
 		}
 	}
@@ -212,7 +212,7 @@ func (r Record) OriginalRow(index int, id string) (Row, bool) {
 }
 
 func cardRow(index int, msg protocoltypes.Message, turnID, id, fallback string) Row {
-	row := Row{ID: a2ui.CardMessageID(id), TurnID: turnID, CardID: id, Index: index, Message: msg, Delivery: true}
+	row := Row{ID: genui.CardMessageID(id), TurnID: turnID, CardID: id, Index: index, Message: msg, Presentation: true}
 	row.Content = fallback
 	return row
 }
@@ -224,17 +224,17 @@ type Output struct {
 	TurnID      string
 	Text        string
 	CreatedAt   time.Time
-	Operations  []a2ui.ServerMessage
+	Operations  []genui.Op
 }
 
 // Commit binds a published view to the exact delta that produced it.
 // A read has no delta.
 type Commit struct {
-	a2ui.Snapshot
-	Delta *a2ui.Delta `json:"-"`
+	genui.Snapshot
+	Delta *genui.Delta `json:"-"`
 }
 
-func (out Output) Apply(previous a2ui.Snapshot) (a2ui.Snapshot, Record, error) {
+func (out Output) Apply(previous genui.Snapshot) (genui.Snapshot, Record, error) {
 	record := Record{ID: out.ID, TurnID: out.TurnID, Message: protocoltypes.Message{Role: "assistant", CreatedAt: &out.CreatedAt}}
 	if record.ID == "" {
 		record.ID = rand.Text()
@@ -242,24 +242,24 @@ func (out Output) Apply(previous a2ui.Snapshot) (a2ui.Snapshot, Record, error) {
 	if len(out.Operations) == 0 {
 		record.Content = out.Text
 		record.Attachments = out.Attachments
-		record.Delivery = &a2ui.Delta{}
+		record.Presentation = &genui.Delta{}
 		return previous, record, nil
 	}
 	next, delta, err := previous.Apply(out.Operations, out.Text, out.CreatedAt)
 	if err != nil {
 		return previous, Record{}, err
 	}
-	record.Delivery = delta
+	record.Presentation = delta
 	return next, record, nil
 }
 
 // Rollback records a new cursor without a visible row or any abandoned data.
 // The next batch must not reuse a revision that was already sent to clients.
-func Rollback(published *a2ui.Delta) Record {
+func Rollback(published *genui.Delta) Record {
 	return Record{
-		ID:       rand.Text(),
-		Delivery: &a2ui.Delta{Epoch: published.Epoch, Sequence: published.Sequence + 1},
-		Message:  protocoltypes.Message{Role: "assistant"},
+		ID:           rand.Text(),
+		Presentation: &genui.Delta{Epoch: published.Epoch, Sequence: published.Sequence + 1},
+		Message:      protocoltypes.Message{Role: "assistant"},
 	}
 }
 
@@ -292,16 +292,14 @@ func Rekey(records []Record) {
 		} else {
 			r.ID = rand.Text()
 		}
-		d := r.Delivery
+		d := r.Presentation
 		if d == nil || d.Epoch == "" {
 			continue
 		}
 		d.Epoch = epoch
-		for _, cards := range [][]a2ui.Card{d.Created, d.Updated} {
-			for _, c := range cards {
-				if c.Surface != nil {
-					c.Surface.InstanceID = remap(c.Surface.InstanceID)
-				}
+		for _, cards := range [][]genui.Item{d.Created, d.Updated} {
+			for j := range cards {
+				cards[j].InstanceID = remap(cards[j].InstanceID)
 			}
 		}
 		for _, removed := range [][]string{d.Deleted, d.Evicted} {

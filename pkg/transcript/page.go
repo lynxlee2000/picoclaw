@@ -25,7 +25,7 @@ func (g *Groups) Clone() Groups { return Groups{pending: maps.Clone(g.pending)} 
 func (g *Groups) Starts(row Row) bool {
 	if len(g.pending) > 0 {
 		switch {
-		case row.Delivery:
+		case row.Presentation:
 			return false
 		case row.Role == "tool" && g.pending[row.ToolCallID]:
 			delete(g.pending, row.ToolCallID)

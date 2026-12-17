@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/sipeed/picoclaw/pkg/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/transcript"
@@ -67,18 +67,18 @@ func scanReader(
 			// be large, and JSON field order is not part of the format.
 			header := struct {
 				*transcript.Record
-				Delivery *struct{} `json:"delivery"`
+				Presentation *struct{} `json:"presentation"`
 			}{Record: &r}
 			err = json.Unmarshal(line, &header)
-			if header.Delivery != nil {
-				r.Delivery = &a2ui.Delta{}
+			if header.Presentation != nil {
+				r.Presentation = &genui.Delta{}
 			}
 		case deliveryRecords:
 			var entry struct {
-				Delivery *a2ui.Delta `json:"delivery"`
+				Presentation *genui.Delta `json:"presentation"`
 			}
 			err = json.Unmarshal(line, &entry)
-			r.Delivery = entry.Delivery
+			r.Presentation = entry.Presentation
 		default:
 			err = json.Unmarshal(line, &r)
 		}
@@ -86,7 +86,7 @@ func scanReader(
 			log.Printf("memory: skipping corrupt line %d in %s: %v", n, filepath.Base(name), err)
 			return nil
 		}
-		if filter == deliveryRecords && r.Delivery == nil || filter == modelRecords && r.Delivery != nil ||
+		if filter == deliveryRecords && r.Presentation == nil || filter == modelRecords && r.Presentation != nil ||
 			messageutil.IsTransientAssistantThoughtMessage(r.Message) {
 			return nil
 		}
@@ -123,6 +123,9 @@ func scanOffsets(ctx context.Context, source io.Reader, skip int, visit func(int
 		}
 		n++
 		if n <= skip {
+			continue
+		}
+		if legacyDelivery(line) {
 			continue
 		}
 		if err := visit(n, offset, line); err != nil {
@@ -176,7 +179,7 @@ func scanRetainedMessageLines(path string) (int, []int, error) {
 		0,
 		positionRecords,
 		func(line int, r transcript.Record) error {
-			if r.Delivery == nil {
+			if r.Presentation == nil {
 				retained = append(retained, line)
 			} else if len(retained) > 0 {
 				retained[len(retained)-1] = line
@@ -213,8 +216,9 @@ func (m *SessionMeta) recount(path string) error {
 		return err
 	}
 	m.Preview, m.MessageCount, m.DisplayCount = "", 0, new(int)
-	m.CardSequence = 0
-	var replay a2ui.Replay
+	m.PresentationVersion = 2
+	m.GenUISequence = 0
+	var replay genui.Replay
 	source := io.NewSectionReader(f, 0, info.Size())
 	count, err := scanReader(
 		context.Background(),
@@ -223,7 +227,7 @@ func (m *SessionMeta) recount(path string) error {
 		m.Skip,
 		allRecords,
 		func(_ int, r transcript.Record) error {
-			if replayErr := replay.Retain(r.Delivery, true); replayErr != nil {
+			if replayErr := replay.Retain(r.Presentation, true); replayErr != nil {
 				return replayErr
 			}
 			m.observeMessage(r)
@@ -273,14 +277,14 @@ func ScanTranscriptFile(ctx context.Context, path string, skip int, visit func(t
 	return err
 }
 
-var deliveryFieldMarker = []byte(`"delivery"`)
+var deliveryFieldMarker = []byte(`"presentation"`)
 
 func readDeliveryIndex(ctx context.Context, source io.Reader, path string, skip int) (transcript.DeliveryIndex, error) {
 	var p transcript.DeliveryIndex
 	_, err := scanLines(ctx, source, skip, func(position int, data []byte) error {
 		// DeliveryIndex.Append ignores non-delivery records; skip decoding
 		// ordinary prompt/assistant/tool payloads on the delivery pass.
-		if !bytes.Contains(data, deliveryFieldMarker) {
+		if !bytes.Contains(data, deliveryFieldMarker) && !bytes.Contains(data, []byte(`\u`)) {
 			return nil
 		}
 		var caption transcript.CaptionRecord
@@ -322,7 +326,7 @@ func scanTranscript(
 	_, err = scanReader(ctx, reader(), path, skip, positionRecords, func(line int, r transcript.Record) error {
 		index := nextIndex
 		nextIndex++
-		if r.Delivery == nil {
+		if r.Presentation == nil {
 			if row, ok := r.ForTranscript(index); ok && !visit(row) {
 				return io.EOF
 			}
@@ -365,13 +369,13 @@ func (s *JSONLStore) recordsForHistory(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var cards a2ui.Replay
-	var published, retained *a2ui.Delta
+	var cards genui.Replay
+	var published, retained *genui.Delta
 	out := make([]transcript.Record, 0, len(history))
 	source, target := 0, 0
 	keep, matching := false, true
 	_, _, err := scanRecords(ctx, s.jsonlPath(key), skip, allRecords, func(_ int, r transcript.Record) error {
-		if d := r.Delivery; d != nil {
+		if d := r.Presentation; d != nil {
 			if d.Epoch == "" {
 				if keep {
 					out = append(out, r)
@@ -453,4 +457,14 @@ func encodeRecord(r transcript.Record) ([]byte, error) {
 		return nil, fmt.Errorf("memory: session record too large (%d bytes, maximum %d)", len(line)+1, maxLineSize)
 	}
 	return append(line, '\n'), nil
+}
+
+func legacyDelivery(line []byte) bool {
+	if !bytes.Contains(line, []byte(`"delivery"`)) && !bytes.Contains(line, []byte(`\u`)) {
+		return false
+	}
+	var old struct {
+		Legacy json.RawMessage `json:"delivery"`
+	}
+	return json.Unmarshal(line, &old) == nil && old.Legacy != nil
 }
