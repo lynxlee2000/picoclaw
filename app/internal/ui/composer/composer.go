@@ -77,6 +77,7 @@ type Composer struct {
 	source, matches   []Item
 	selected          string
 	submit            bool
+	history           inputHistory
 }
 
 func New(scope string) *Composer {
@@ -253,6 +254,11 @@ func (c *Composer) Resolve(ref Reference) (Reference, bool) {
 // Restore uses the current providers to rebuild the editor. Unavailable
 // references remain readable as plain text. Restore(nil) clears undo too.
 func (c *Composer) Restore(d Draft) {
+	c.history = inputHistory{}
+	c.loadDraft(d)
+}
+
+func (c *Composer) loadDraft(d Draft) {
 	t := richtext.NewText("")
 	for _, part := range d {
 		if part.Ref == nil {

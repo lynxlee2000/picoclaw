@@ -416,6 +416,12 @@ func TestMobileRestoresMainAndSwitchesInDrawer(t *testing.T) {
 	if !f.HasText("已完成") || !f.HasText("主会话") || f.pane.current.chat != "main" {
 		t.Fatalf("paired launch did not restore main: %q", f.Texts())
 	}
+	f.click(t, "消息")
+	f.Key(0, ui.KeyUp)
+	if got := f.pane.input.Draft().String(); got != "查看进度" {
+		t.Fatalf("recalled saved history = %q", got)
+	}
+	f.Key(0, ui.KeyDown)
 	for _, action := range []string{"新建会话", "主会话"} {
 		f.click(t, "打开侧边栏")
 		f.Advance(time.Second)
@@ -425,6 +431,13 @@ func TestMobileRestoresMainAndSwitchesInDrawer(t *testing.T) {
 		f.ready(t)
 		if f.HasText("新建会话") || f.HasText("已完成") != (action == "主会话") || f.HasText("主会话") != (action == "主会话") {
 			t.Fatalf("wrong view after %s: %q", action, f.Texts())
+		}
+		if action == "新建会话" {
+			f.click(t, "消息")
+			f.Key(0, ui.KeyUp)
+			if len(f.pane.input.Draft()) != 0 {
+				t.Fatal("new chat recalled another session's input")
+			}
 		}
 	}
 }
@@ -479,6 +492,11 @@ func TestDesktopContextToGateway(t *testing.T) {
 		t.Fatal("new chat should stay in the sidebar after the first reply")
 	}
 	f.snapshot(t, "chat-sent")
+	f.Key(0, ui.KeyUp)
+	if d := f.pane.input.Draft(); len(d) < 4 || d[0].Ref == nil || d[0].Ref.ID != "summarize" {
+		t.Fatalf("recalled input lost its references: %+v", d)
+	}
+	f.Key(0, ui.KeyDown)
 	f.Type("/he")
 	f.Key(0, ui.KeyEnter)
 	f.click(t, "发送")
@@ -1576,4 +1594,40 @@ func TestCustomComposerSlots(t *testing.T) {
 	if !f.HasText("Upload details") || f.HasText("Hide upload") {
 		t.Fatal("wrong content in mobile slot")
 	}
+}
+
+func TestInputHistory(t *testing.T) {
+	f := newHarness(t, 760, 530, true)
+	f.ready(t)
+	f.click(t, "消息")
+	for i, text := range []string{"第一条", "第二条"} {
+		f.Type(text)
+		f.Key(0, ui.KeyEnter)
+		f.checkFrame(t, text)
+		f.wait(t, func() bool {
+			return !f.pane.input.sending && len(f.pane.snapshot.Messages) == 2*(i+1)
+		})
+	}
+	check := func(key ui.Key, want string) {
+		t.Helper()
+		f.Key(0, key)
+		if got := f.pane.input.Draft().String(); got != want {
+			t.Fatalf("after %v got %q, want %q", key, got, want)
+		}
+	}
+	f.Type("草稿")
+	f.Key(0, ui.KeyLeft)
+	check(ui.KeyUp, "第二条")
+	f.Type("改")
+	check(ui.KeyUp, "第一条")
+	check(ui.KeyUp, "第一条")
+	check(ui.KeyDown, "第二条改")
+	check(ui.KeyDown, "草稿")
+	f.Type("原")
+	check(ui.KeyDown, "草原稿")
+	f.Key(ui.Shift, ui.KeyEnter)
+	f.Type("下一行")
+	check(ui.KeyUp, "草原稿\n下一行")
+	check(ui.KeyUp, "第二条")
+	check(ui.KeyDown, "草原稿\n下一行")
 }

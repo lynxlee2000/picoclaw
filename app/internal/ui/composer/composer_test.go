@@ -268,3 +268,36 @@ func TestDictationRetainsReferencesAndUndo(t *testing.T) {
 		t.Fatal("reference or typed content changed", c.Draft())
 	}
 }
+
+func TestHistoryRespectsEditorNavigation(t *testing.T) {
+	c := editor("one")
+	tt := ui.NewTester(func(ctx *ui.Context) {
+		c.View(ctx, composer.Options{
+			Label: "Message", AutoFocus: true,
+			History: func() []composer.Draft {
+				return []composer.Draft{{{Text: "/help"}}, {{Text: "older"}}}
+			},
+		})
+	}, 360, 540)
+	long := strings.Repeat("自动换行", 20)
+	tt.Type(long)
+	tt.Key(0, ui.KeyUp)
+	if got := c.Draft().String(); got != long {
+		t.Fatal("history interrupted soft-wrapped navigation")
+	}
+	c.Restore(nil)
+	tt.Type("draft")
+	tt.Key(ui.Shift, ui.KeyLeft)
+	tt.Key(0, ui.KeyUp)
+	if got := c.Draft().String(); got != "draft" {
+		t.Fatal("history replaced a selection")
+	}
+	c.Restore(nil)
+	tt.Frame()
+	for _, want := range []string{"/help", "older"} {
+		tt.Key(0, ui.KeyUp)
+		if got := c.Draft().String(); got != want {
+			t.Fatalf("recalled %q, want %q", got, want)
+		}
+	}
+}

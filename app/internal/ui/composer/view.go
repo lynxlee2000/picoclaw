@@ -18,6 +18,7 @@ type Options struct {
 	Content                                             func(height float32)
 	LeadingAction, TrailingMeta, TrailingAction         func(size float32)
 	OnPaste                                             func(ui.Services) bool
+	History                                             func() []Draft // Newest first, fetched when browsing starts.
 }
 
 func chip(ref Reference) *richtext.Attachment {
@@ -90,6 +91,9 @@ func (c *Composer) key(k ui.Key, mods ui.Modifiers, o Options, svc ui.Services) 
 			c.selected = items[i].ID
 			c.list.ScrollIntoView(i)
 			return true
+		}
+		if o.History != nil && (k == ui.KeyUp || k == ui.KeyDown) {
+			return c.browse(k, o.History)
 		}
 	}
 	if k == ui.KeyEnter && (mods == ui.Cmd || (mods == 0 && o.EnterSends)) {

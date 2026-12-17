@@ -352,6 +352,25 @@ func (p *Pane) syncCards(snapshot store.Snapshot) {
 	}
 }
 
+func (p *Pane) inputHistory() []composer.Draft {
+	var history []composer.Draft
+	for _, m := range slices.Backward(p.snapshot.Messages) {
+		if m.Kind != "user" {
+			continue
+		}
+		sent, local := p.ui.sent[m.ID]
+		d := sent.text
+		if !local {
+			_, text := protocol.SplitQuote(m.Text)
+			d = composer.Draft{{Text: text}}
+		}
+		if strings.TrimSpace(d.String()) != "" {
+			history = append(history, d)
+		}
+	}
+	return history
+}
+
 func (p *Pane) send(l locales.Messages) {
 	p.ui.dismissedChatErr = ""
 	input := p.input
@@ -505,7 +524,8 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			content = func(height float32) { p.recordingWaveform(c, l, height) }
 		}
 		if input.View(c, composer.Options{
-			Label: l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
+			History: p.inputHistory,
+			Label:   l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
 			Content:        content,
 			TrailingAction: stop,
 			Compact:        narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
