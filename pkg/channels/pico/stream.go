@@ -2,6 +2,7 @@ package pico
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"strings"
 	"sync"
@@ -247,6 +248,59 @@ func (s *picoStreamer) UpdateReasoning(_ context.Context, content string) error 
 
 func (s *picoStreamer) FinalizeReasoning(_ context.Context, content string) error {
 	return s.publish(MessageKindThought, content, true, nil)
+}
+
+func (s *picoStreamer) UpdateA2UIPreview(_ context.Context, event bus.A2UIPreviewEvent) error {
+	if s == nil || s.channel == nil || strings.TrimSpace(event.PreviewID) == "" {
+		return nil
+	}
+	var rawSurface json.RawMessage
+	if event.Surface != nil {
+		data, err := json.Marshal(event.Surface)
+		if err != nil {
+			return err
+		}
+		rawSurface = data
+	}
+	c := s.channel
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	sid := SessionID(s.chatID)
+	turnID := ""
+	if s.turn != nil {
+		if c.activeTurns[sid] != s.turn {
+			return nil
+		}
+		turnID = s.turn.id
+	}
+	frame, err := protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		sid,
+		turnID,
+		"a2ui-preview-"+event.PreviewID,
+		protocol.ActivityA2UIPreview,
+		protocol.A2UIPreviewContent{
+			PreviewID:       event.PreviewID,
+			ToolCallID:      event.ToolCallID,
+			TargetSurfaceID: event.TargetSurfaceID,
+			State:           event.State,
+			Revision:        event.Revision,
+			Surface:         rawSurface,
+		},
+	)
+	if err != nil {
+		return err
+	}
+	if c.broadcastFn != nil {
+		return c.sendFrames(s.chatID, []protocol.StreamFrame{frame})
+	}
+	for _, pc := range c.sessionConnectionsSnapshot(sid) {
+		if pc.closed.Load() || !pc.caps.HasA2UI() {
+			continue
+		}
+		_ = pc.project(frame)
+	}
+	return nil
 }
 
 func (s *picoStreamer) Cancel(ctx context.Context) {

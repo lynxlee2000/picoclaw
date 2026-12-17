@@ -204,6 +204,7 @@ func (t *RenderUITool) Execute(ctx context.Context, args map[string]any) *toolsh
 		if t.sendCallback == nil {
 			return toolshared.ErrorResult("render_ui sending not configured")
 		}
+		req.batch.PreviewID = toolshared.A2UIPreviewID(ctx)
 		err = t.sendCallback(ctx, &req.batch, req.text)
 	}
 	if err == nil {

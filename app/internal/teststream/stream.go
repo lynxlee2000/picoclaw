@@ -282,6 +282,10 @@ func A2UISnapshot(snapshot any, pending ...string) p.StreamFrame {
 }
 
 func A2UIDelta(turnID, id, epoch string, seq uint64, ops any, fallback string) p.StreamFrame {
+	return A2UIDeltaWithPreview(turnID, id, epoch, seq, ops, fallback, "")
+}
+
+func A2UIDeltaWithPreview(turnID, id, epoch string, seq uint64, ops any, fallback, previewID string) p.StreamFrame {
 	raw, err := json.Marshal(ops)
 	if err != nil {
 		panic(err)
@@ -291,6 +295,29 @@ func A2UIDelta(turnID, id, epoch string, seq uint64, ops any, fallback string) p
 		Sequence:   seq,
 		Operations: raw,
 		Fallback:   fallback,
+		PreviewID:  previewID,
+	})
+	if err != nil {
+		panic(err)
+	}
+	return f
+}
+
+func A2UIPreview(turnID, previewID, targetSurfaceID, state string, rev uint64, surface any) p.StreamFrame {
+	var raw json.RawMessage
+	if surface != nil {
+		data, err := json.Marshal(surface)
+		if err != nil {
+			panic(err)
+		}
+		raw = data
+	}
+	f, err := p.NewActivityFrame(p.EventActivitySnapshot, "", turnID, "a2ui-preview-"+previewID, p.ActivityA2UIPreview, p.A2UIPreviewContent{
+		PreviewID:       previewID,
+		TargetSurfaceID: targetSurfaceID,
+		State:           state,
+		Revision:        rev,
+		Surface:         raw,
 	})
 	if err != nil {
 		panic(err)

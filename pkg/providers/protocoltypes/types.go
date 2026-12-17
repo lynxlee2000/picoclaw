@@ -51,9 +51,17 @@ type LLMResponse struct {
 	ReasoningDetails []ReasoningDetail `json:"reasoning_details"`
 }
 
+type ToolCallDelta struct {
+	Index          int
+	ID             string
+	Name           string
+	ArgumentsDelta string
+}
+
 type StreamChunk struct {
 	Content          string
 	ReasoningContent string
+	ToolCallDeltas   []ToolCallDelta
 }
 
 type ReasoningDetail struct {

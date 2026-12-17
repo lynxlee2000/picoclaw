@@ -179,6 +179,7 @@ func (c *PicoChannel) sendA2UI(ctx context.Context, msg bus.OutboundMessage) ([]
 			Sequence:   next.Sequence,
 			Operations: raw,
 			Fallback:   out.Text,
+			PreviewID:  batch.PreviewID,
 		})
 		if e != nil {
 			return nil, e

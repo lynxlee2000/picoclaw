@@ -135,6 +135,12 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 			return nil
 		}
 
+	case protocol.ActivityA2UIPreview:
+		if !caps.HasA2UI() {
+			return nil
+		}
+		return []protocol.StreamFrame{frame}
+
 	case protocol.ActivityA2UISurface:
 		if caps.HasA2UI() {
 			return []protocol.StreamFrame{frame}

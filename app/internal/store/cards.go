@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/a2ui"
@@ -51,14 +52,27 @@ func (chat *conversation) finishCardRequest(id string) {
 }
 
 type cardChange struct {
-	turnID   string
-	snapshot bool
-	pending  map[string]bool
-	delta    *a2ui.Delta
-	next     a2ui.Snapshot
-	fallback *ChatMessage
-	resync   bool
-	err      error
+	turnID    string
+	snapshot  bool
+	pending   map[string]bool
+	delta     *a2ui.Delta
+	next      a2ui.Snapshot
+	fallback  *ChatMessage
+	previewID string
+	resync    bool
+	err       error
+}
+
+type cardPreview struct {
+	previewID       string
+	targetSurfaceID string
+	revision        uint64
+	turnID          string
+	surface         *a2ui.Surface
+}
+
+func previewRowID(previewID string) string {
+	return "a2ui-preview-" + previewID
 }
 
 func streamActivity(f protocol.StreamFrame) protocol.ActivitySnapshotPayload {
@@ -125,6 +139,7 @@ func projectCardFrame(current a2ui.Snapshot, frame protocol.StreamFrame, created
 		if applyErr == nil {
 			change.next = next
 			change.delta = delta
+			change.previewID = p.PreviewID
 			return change
 		}
 	}
@@ -177,6 +192,7 @@ func (chat *conversation) commitCard(change cardChange) bool {
 		}
 	}
 	if change.snapshot {
+		chat.clearAllPreviews()
 		if !chat.history.opening() {
 			if active != nil {
 				chat.appendNewCards(previous.Epoch, previous.Sequence)
@@ -187,10 +203,155 @@ func (chat *conversation) commitCard(change cardChange) bool {
 		return true
 	}
 	chat.retireCardRows(active, change.delta)
-	for _, card := range change.delta.Created {
+	for _, card := range change.delta.Updated {
+		chat.clearPreviewsForTarget(card.Surface.ID)
+	}
+	promoted := false
+	if change.previewID != "" {
+		delete(chat.cardPreviews, change.previewID)
+		pRowID := previewRowID(change.previewID)
+		if len(change.delta.Created) > 0 {
+			if idx := chat.index(pRowID); idx >= 0 {
+				first := change.delta.Created[0]
+				row := cardRow(first.Surface.InstanceID, first.Fallback, first.CreatedAt)
+				row.TurnID = firstText(change.turnID, chat.turnID)
+				row.delivery = deliveryLive
+				chat.renameMessage(idx, row.ID)
+				m := chat.edit(idx)
+				*m = row
+				promoted = true
+			}
+		} else {
+			chat.removeMessage(pRowID)
+		}
+	}
+	start := 0
+	if promoted {
+		start = 1
+	}
+	for _, card := range change.delta.Created[start:] {
 		row := cardRow(card.Surface.InstanceID, card.Fallback, card.CreatedAt)
 		row.TurnID = firstText(change.turnID, chat.turnID)
 		chat.addMessage(row)
 	}
 	return true
+}
+
+func (chat *conversation) applyCardPreview(frame protocol.StreamFrame, created time.Time) {
+	a := streamActivity(frame)
+	var p protocol.A2UIPreviewContent
+	if json.Unmarshal(a.Content, &p) != nil {
+		return
+	}
+	previewID := strings.TrimSpace(p.PreviewID)
+	if previewID == "" {
+		return
+	}
+	rowID := previewRowID(previewID)
+	if p.State == "clear" {
+		delete(chat.cardPreviews, previewID)
+		chat.removeMessage(rowID)
+		return
+	}
+	if p.State != "streaming" || len(p.Surface) == 0 {
+		return
+	}
+	if prev, ok := chat.cardPreviews[previewID]; ok && p.Revision != 0 && p.Revision <= prev.revision {
+		return
+	}
+	var surf a2ui.Surface
+	if err := json.Unmarshal(p.Surface, &surf); err != nil || surf.RootID() == "" {
+		return
+	}
+	if err := surf.ValidateRender(); err != nil {
+		return
+	}
+	if surf.InstanceID == "" {
+		surf.InstanceID = "preview-" + previewID
+	}
+	if surf.Revision == 0 {
+		surf.Revision = p.Revision
+	}
+	if surf.Revision == 0 {
+		surf.Revision = 1
+	}
+	if chat.cardPreviews == nil {
+		chat.cardPreviews = make(map[string]cardPreview)
+	}
+	turnID := firstText(frame.TurnID, chat.turnID)
+	target := strings.TrimSpace(p.TargetSurfaceID)
+	chat.cardPreviews[previewID] = cardPreview{
+		previewID:       previewID,
+		targetSurfaceID: target,
+		revision:        surf.Revision,
+		turnID:          turnID,
+		surface:         &surf,
+	}
+	if target != "" && chat.cards.Has(target) {
+		// In-place preview over an existing card: no separate preview row needed.
+		chat.removeMessage(rowID)
+		return
+	}
+	if idx := chat.index(rowID); idx >= 0 {
+		m := chat.edit(idx)
+		if m.TurnID == "" {
+			m.TurnID = turnID
+		}
+		return
+	}
+	chat.addMessage(ChatMessage{
+		ID:            rowID,
+		Kind:          a2ui.PresentationType,
+		cardPreviewID: previewID,
+		TurnID:        turnID,
+		Done:          false,
+		delivery:      deliveryTemporary,
+		CreatedAt:     created,
+	})
+}
+
+func (chat *conversation) previewForTarget(surfaceID string) (cardPreview, bool) {
+	if surfaceID == "" || len(chat.cardPreviews) == 0 {
+		return cardPreview{}, false
+	}
+	var best cardPreview
+	found := false
+	for _, pv := range chat.cardPreviews {
+		if pv.targetSurfaceID == surfaceID && (!found || pv.revision > best.revision) {
+			best = pv
+			found = true
+		}
+	}
+	return best, found
+}
+
+func (chat *conversation) clearPreviewsForTarget(surfaceID string) {
+	if surfaceID == "" || len(chat.cardPreviews) == 0 {
+		return
+	}
+	for id, pv := range chat.cardPreviews {
+		if pv.targetSurfaceID == surfaceID {
+			delete(chat.cardPreviews, id)
+			chat.removeMessage(previewRowID(id))
+		}
+	}
+}
+
+func (chat *conversation) clearTurnPreviews(turnID string) {
+	if len(chat.cardPreviews) == 0 {
+		return
+	}
+	for id, pv := range chat.cardPreviews {
+		if turnID == "" || pv.turnID == "" || pv.turnID == turnID {
+			delete(chat.cardPreviews, id)
+			chat.removeMessage(previewRowID(id))
+		}
+	}
+}
+
+func (chat *conversation) clearAllPreviews() {
+	for id := range chat.cardPreviews {
+		chat.removeMessage(previewRowID(id))
+	}
+	clear(chat.cardPreviews)
 }

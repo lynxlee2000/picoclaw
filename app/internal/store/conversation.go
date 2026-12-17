@@ -26,6 +26,7 @@ type conversation struct {
 	cardError    error
 	cardRequests map[string]cardRequest
 	activeCards  cardIndex
+	cardPreviews map[string]cardPreview
 	turnCardSeq  uint64
 	activity     []ActivityStep
 	usage        ContextUsage

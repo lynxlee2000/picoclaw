@@ -277,6 +277,8 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 	case protocol.EventActivitySnapshot, protocol.EventActivityDelta:
 		a := streamActivity(frame)
 		switch a.ActivityType {
+		case protocol.ActivityA2UIPreview:
+			chat.applyCardPreview(frame, created)
 		case protocol.ActivityToolOutput:
 			var p protocol.ToolOutputActivityContent
 			if json.Unmarshal(a.Content, &p) == nil {

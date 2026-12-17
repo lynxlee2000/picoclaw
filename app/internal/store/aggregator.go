@@ -97,8 +97,9 @@ type Snapshot struct {
 	ChatError              error
 	CardError              error
 	// A nil set means the first authoritative snapshot is still pending.
-	activeCards   cardIndex
-	HistoryFailed bool
+	activeCards      cardIndex
+	previewInstances map[string]bool
+	HistoryFailed    bool
 	HistoryBusy   bool
 	HistoryBefore int
 	Details       []DetailRoute
@@ -109,6 +110,9 @@ type Snapshot struct {
 // CardRetired uses the complete live set, including cards whose history
 // page has not loaded. Missing rows alone do not expire drafts.
 func (snapshot Snapshot) CardRetired(id string) bool {
+	if snapshot.previewInstances[id] {
+		return false
+	}
 	return snapshot.activeCards != nil && snapshot.activeCards[id].Surface == nil
 }
 
@@ -186,9 +190,17 @@ func (s *AppStore) Snapshot() Snapshot {
 		if out.Typing {
 			out.WorkingSince = chat.workingSince
 		}
-		out.WaitingForReply = out.Typing && chat.turnCardSeq == chat.cards.Sequence && !chat.hasTurnOutput()
+		out.WaitingForReply = out.Typing && chat.turnCardSeq == chat.cards.Sequence && len(chat.cardPreviews) == 0 && !chat.hasTurnOutput()
 		out.CardError = chat.cardError
 		out.activeCards = chat.activeCards
+		if len(chat.cardPreviews) > 0 {
+			out.previewInstances = make(map[string]bool, len(chat.cardPreviews))
+			for _, pv := range chat.cardPreviews {
+				if pv.surface != nil && pv.surface.InstanceID != "" {
+					out.previewInstances[pv.surface.InstanceID] = true
+				}
+			}
+		}
 		out.ChatError = errors.Join(chat.err, chat.history.failure)
 		out.HistoryFailed = chat.history.failure != nil
 		out.HistoryBusy = chat.history.request != nil

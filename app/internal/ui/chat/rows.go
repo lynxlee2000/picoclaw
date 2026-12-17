@@ -73,9 +73,9 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 		slots.Body = func(c *ui.Context) {
 			if m.A2UISurface != nil {
 				st := p.ui.surfaces[m.A2UISurface.InstanceID]
-				a2uiui.View(c, st, a2uiui.Options{
-					Fallback: m.Text, Pending: m.A2UIPending,
-					OnAction: func(msg a2ui.ClientMessage) {
+				var onAction func(a2ui.ClientMessage)
+				if !m.A2UIStreaming {
+					onAction = func(msg a2ui.ClientMessage) {
 						if _, err := p.store.SendA2UIAction(msg); err != nil {
 							if errors.Is(err, a2ui.ErrStaleAction) {
 								c.Toast(l.ChatCardExpired())
@@ -83,7 +83,13 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 								c.Toast(l.ChatCardUnavailable())
 							}
 						}
-					},
+					}
+				}
+				a2uiui.View(c, st, a2uiui.Options{
+					Fallback:  m.Text,
+					Pending:   m.A2UIPending || m.A2UIStreaming,
+					Streaming: m.A2UIStreaming,
+					OnAction:  onAction,
 				})
 			} else if strings.TrimSpace(m.Text) != "" {
 				messageMarkdown(c, m.Text, m.Done, &p.md)

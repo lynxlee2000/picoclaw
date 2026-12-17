@@ -842,6 +842,18 @@ func (s *splitMarkerStreamer) FinalizeReasoning(ctx context.Context, content str
 	return s.reasoning.FinalizeReasoning(ctx, redact.Content(content))
 }
 
+func (s *splitMarkerStreamer) UpdateA2UIPreview(ctx context.Context, event bus.A2UIPreviewEvent) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if ps, ok := s.current.(bus.A2UIPreviewStreamer); ok {
+		return ps.UpdateA2UIPreview(ctx, event)
+	}
+	if ps, ok := s.reasoning.(bus.A2UIPreviewStreamer); ok {
+		return ps.UpdateA2UIPreview(ctx, event)
+	}
+	return nil
+}
+
 func (s *splitMarkerStreamer) SetRecordID(id string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1036,6 +1048,13 @@ func (s *finalizeHookStreamer) UpdateReasoning(ctx context.Context, content stri
 func (s *finalizeHookStreamer) FinalizeReasoning(ctx context.Context, content string) error {
 	if streamer, ok := s.Streamer.(bus.ReasoningStreamer); ok {
 		return streamer.FinalizeReasoning(ctx, redact.Content(content))
+	}
+	return nil
+}
+
+func (s *finalizeHookStreamer) UpdateA2UIPreview(ctx context.Context, event bus.A2UIPreviewEvent) error {
+	if streamer, ok := s.Streamer.(bus.A2UIPreviewStreamer); ok {
+		return streamer.UpdateA2UIPreview(ctx, event)
 	}
 	return nil
 }

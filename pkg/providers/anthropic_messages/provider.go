@@ -26,6 +26,8 @@ type (
 	ToolCall               = protocoltypes.ToolCall
 	FunctionCall           = protocoltypes.FunctionCall
 	LLMResponse            = protocoltypes.LLMResponse
+	ToolCallDelta          = protocoltypes.ToolCallDelta
+	StreamChunk            = protocoltypes.StreamChunk
 	UsageInfo              = protocoltypes.UsageInfo
 	Message                = protocoltypes.Message
 	ToolDefinition         = protocoltypes.ToolDefinition
@@ -140,6 +142,47 @@ func (p *Provider) Chat(
 	model string,
 	options map[string]any,
 ) (*LLMResponse, error) {
+	return p.doChat(ctx, messages, tools, model, options, false, nil)
+}
+
+// ChatStream streams text chunks from the Anthropic Messages API.
+func (p *Provider) ChatStream(
+	ctx context.Context,
+	messages []Message,
+	tools []ToolDefinition,
+	model string,
+	options map[string]any,
+	onChunk func(accumulated string),
+) (*LLMResponse, error) {
+	return p.ChatStreamEvents(ctx, messages, tools, model, options, func(chunk StreamChunk) {
+		if onChunk != nil && chunk.Content != "" {
+			onChunk(chunk.Content)
+		}
+	})
+}
+
+// ChatStreamEvents streams text, thinking, and tool call argument deltas from
+// the Anthropic Messages API.
+func (p *Provider) ChatStreamEvents(
+	ctx context.Context,
+	messages []Message,
+	tools []ToolDefinition,
+	model string,
+	options map[string]any,
+	onChunk func(StreamChunk),
+) (*LLMResponse, error) {
+	return p.doChat(ctx, messages, tools, model, options, true, onChunk)
+}
+
+func (p *Provider) doChat(
+	ctx context.Context,
+	messages []Message,
+	tools []ToolDefinition,
+	model string,
+	options map[string]any,
+	forceStream bool,
+	onChunk func(StreamChunk),
+) (*LLMResponse, error) {
 	oauth := p.tokenSource != nil
 	apiKey := p.apiKey
 	if oauth {
@@ -153,13 +196,14 @@ func (p *Provider) Chat(
 		return nil, fmt.Errorf("API key not configured")
 	}
 
+	stream := oauth || forceStream
+
 	// Build request body
 	requestBody, err := buildRequestBody(messages, tools, model, options)
 	if err != nil {
 		return nil, fmt.Errorf("building request body: %w", err)
 	}
-	if oauth {
-		// Claude subscription tokens are only accepted on the streaming path.
+	if stream {
 		requestBody["stream"] = true
 	}
 
@@ -181,9 +225,11 @@ func (p *Provider) Chat(
 	if oauth {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		req.Header.Set("Anthropic-Beta", anthropicOAuthBetaHeader)
-		req.Header.Set("Accept", "text/event-stream")
 	} else {
 		req.Header.Set("X-Api-Key", apiKey)
+	}
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
 	}
 	req.Header.Set("Anthropic-Version", defaultAPIVersion)
 	if p.userAgent != "" {
@@ -198,7 +244,7 @@ func (p *Provider) Chat(
 
 	// Streaming responses can outlive the regular request timeout.
 	client := p.httpClient
-	if oauth {
+	if stream {
 		client = &http.Client{Transport: p.httpClient.Transport}
 	}
 
@@ -214,10 +260,11 @@ func (p *Provider) Chat(
 		return nil, httpStatusError(resp.StatusCode, body)
 	}
 
-	if oauth {
+	if stream {
 		return parseStreamResponse(
 			ctx,
 			common.WithStreamingReadIdleTimeout(resp.Body, streamingReadIdleTimeout),
+			onChunk,
 		)
 	}
 
@@ -635,7 +682,7 @@ func parseResponseBody(body []byte) (*LLMResponse, error) {
 // parseStreamResponse consumes an Anthropic Messages SSE stream. Claude
 // subscription tokens only accept streaming requests, so this path mirrors
 // the non-streaming response parser while accumulating incremental deltas.
-func parseStreamResponse(ctx context.Context, body io.Reader) (*LLMResponse, error) {
+func parseStreamResponse(ctx context.Context, body io.Reader, onChunk func(StreamChunk)) (*LLMResponse, error) {
 	scanner := bufio.NewScanner(body)
 	scanner.Buffer(make([]byte, 4096), 10*1024*1024)
 
@@ -671,6 +718,13 @@ func parseStreamResponse(ctx context.Context, body io.Reader) (*LLMResponse, err
 					name: event.ContentBlock.Name,
 				}
 				toolOrder = append(toolOrder, event.Index)
+				if onChunk != nil {
+					onChunk(StreamChunk{ToolCallDeltas: []ToolCallDelta{{
+						Index: event.Index,
+						ID:    event.ContentBlock.ID,
+						Name:  event.ContentBlock.Name,
+					}}})
+				}
 			}
 		case "content_block_delta":
 			if event.Delta == nil {
@@ -679,11 +733,25 @@ func parseStreamResponse(ctx context.Context, body io.Reader) (*LLMResponse, err
 			switch event.Delta.Type {
 			case "text_delta":
 				content.WriteString(event.Delta.Text)
+				if onChunk != nil && event.Delta.Text != "" {
+					onChunk(StreamChunk{Content: content.String()})
+				}
 			case "thinking_delta":
 				reasoning.WriteString(event.Delta.Thinking)
+				if onChunk != nil && event.Delta.Thinking != "" {
+					onChunk(StreamChunk{ReasoningContent: reasoning.String()})
+				}
 			case "input_json_delta":
 				if acc := toolAccums[event.Index]; acc != nil {
 					acc.argsJSON.WriteString(event.Delta.PartialJSON)
+					if onChunk != nil && event.Delta.PartialJSON != "" {
+						onChunk(StreamChunk{ToolCallDeltas: []ToolCallDelta{{
+							Index:          event.Index,
+							ID:             acc.id,
+							Name:           acc.name,
+							ArgumentsDelta: event.Delta.PartialJSON,
+						}}})
+					}
 				}
 			}
 		case "message_delta":

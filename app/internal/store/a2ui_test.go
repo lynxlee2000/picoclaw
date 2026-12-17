@@ -337,3 +337,95 @@ func TestMissingGatewayIdentityCannotCreateALocalCard(t *testing.T) {
 		}
 	}
 }
+
+func TestA2UIPreviewProgressivePromoteAndRevert(t *testing.T) {
+	s := NewAppStore(t.Context(), nil, nil)
+	chat := &conversation{ctx: t.Context(), turns: map[string]Turn{}, cardRequests: map[string]cardRequest{}}
+	s.chat = chat
+
+	// Start a turn so WaitingForReply is observable.
+	s.ApplyStreamFrame(teststream.RunStarted("turn-1", time.Now()))
+	if !s.Snapshot().WaitingForReply {
+		t.Fatal("expected WaitingForReply before any preview arrives")
+	}
+
+	// 1. Progressive preview frame 1 (partial text).
+	pv1, ok := a2ui.CompilePreview(`{"layout":[{"component":"Text","text":"## Building`, "rec-0", "", 1)
+	if !ok {
+		t.Fatal("CompilePreview frame 1 failed")
+	}
+	s.ApplyStreamFrame(teststream.A2UIPreview("turn-1", "rec-0", "", "streaming", 1, pv1.Surface))
+	snap := s.Snapshot()
+	if snap.WaitingForReply {
+		t.Fatal("expected WaitingForReply=false once preview card is visible")
+	}
+	if len(snap.Messages) != 1 || !snap.Messages[0].A2UIStreaming || !snap.Messages[0].A2UIPending {
+		t.Fatalf("unexpected preview snapshot messages: %+v", snap.Messages)
+	}
+	if snap.CardRetired(pv1.Surface.InstanceID) {
+		t.Fatal("active preview instance must not be reported retired")
+	}
+
+	// 2. Progressive preview frame 2 (more components).
+	pv2, ok := a2ui.CompilePreview(`{"layout":[{"component":"Text","text":"## Building Report"},{"component":"Button","text":"Approve"}]}`, "rec-0", "", 2)
+	if !ok {
+		t.Fatal("CompilePreview frame 2 failed")
+	}
+	s.ApplyStreamFrame(teststream.A2UIPreview("turn-1", "rec-0", "", "streaming", 2, pv2.Surface))
+	snap = s.Snapshot()
+	if len(snap.Messages) != 1 || snap.Messages[0].A2UISurface.Revision != 2 {
+		t.Fatalf("expected in-place preview update, got %+v", snap.Messages)
+	}
+
+	// 3. Authoritative committed delta promotes preview row in place.
+	s.ApplyStreamFrame(teststream.A2UIDeltaWithPreview("turn-1", "ui-1", "live", 1, []map[string]any{
+		{
+			"version": a2ui.Version,
+			"createSurface": map[string]any{
+				"surfaceId":  "report-1",
+				"instanceId": "inst-1",
+				"catalogId":  a2ui.PicoClawCatalogID,
+				"components": []map[string]any{
+					{"id": "root", "component": "Text", "text": "## Final Report"},
+				},
+			},
+		},
+	}, "Final Report", "rec-0"))
+	snap = s.Snapshot()
+	if len(snap.Messages) != 1 {
+		t.Fatalf("expected single promoted card row, got %d messages", len(snap.Messages))
+	}
+	m := snap.Messages[0]
+	if m.A2UIStreaming || m.A2UIPending || !m.Done || m.A2UISurface == nil || m.A2UISurface.InstanceID != "inst-1" {
+		t.Fatalf("unexpected promoted row: %+v", m)
+	}
+	if !snap.CardRetired(pv1.Surface.InstanceID) {
+		t.Fatal("promoted preview instance should now be retired")
+	}
+
+	// 4. Updating existing card overlays preview in place, then reverts cleanly on clear.
+	pvUpdate, ok := a2ui.CompilePreview(`{"surface_id":"report-1","layout":[{"component":"Text","text":"## Updating..."}]}`, "rec-1", "", 1)
+	if !ok {
+		t.Fatal("CompilePreview update failed")
+	}
+	s.ApplyStreamFrame(teststream.A2UIPreview("turn-1", "rec-1", "report-1", "streaming", 1, pvUpdate.Surface))
+	snap = s.Snapshot()
+	if len(snap.Messages) != 1 || !snap.Messages[0].A2UIStreaming || snap.Messages[0].A2UISurface.InstanceID != "inst-1" {
+		t.Fatalf("expected in-place overlay on existing card, got %+v", snap.Messages)
+	}
+	s.ApplyStreamFrame(teststream.A2UIPreview("turn-1", "rec-1", "report-1", "clear", 2, nil))
+	snap = s.Snapshot()
+	if len(snap.Messages) != 1 || snap.Messages[0].A2UIStreaming || snap.Messages[0].A2UISurface.Revision != 1 {
+		t.Fatalf("expected revert to authoritative card on clear, got %+v", snap.Messages)
+	}
+
+	// 5. Dangling preview is cleaned up when turn finishes.
+	s.ApplyStreamFrame(teststream.A2UIPreview("turn-1", "dangling", "", "streaming", 1, pv1.Surface))
+	if len(s.Snapshot().Messages) != 2 {
+		t.Fatalf("expected dangling preview row, got %d", len(s.Snapshot().Messages))
+	}
+	s.ApplyStreamFrame(teststream.RunFinished("turn-1", protocol.TurnCompleted, 100))
+	if len(s.Snapshot().Messages) != 1 {
+		t.Fatalf("expected dangling preview cleared on turn finish, got %d", len(s.Snapshot().Messages))
+	}
+}

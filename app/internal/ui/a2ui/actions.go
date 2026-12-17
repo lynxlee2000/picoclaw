@@ -155,13 +155,15 @@ func (p *passContext) renderButton(c *ui.Context, comp proto.Component, scope st
 		btn.Disabled(true).Description(reason)
 	}
 	act, _ := proto.ParseAction(comp.Props["action"])
-	if p.opts.Pending && act != nil && act.Event != nil {
+	if p.opts.Streaming {
+		btn.Disabled(true)
+	} else if p.opts.Pending && act != nil && act.Event != nil {
 		btn.Disabled(true).Busy(true)
 	}
 	p.applyWeight(btn, comp)
 	p.applyAccessibility(btn, comp, scope)
 
-	if btn.Clicked() {
+	if btn.Clicked() && !p.opts.Streaming {
 		if onTrigger != nil {
 			onTrigger()
 		}

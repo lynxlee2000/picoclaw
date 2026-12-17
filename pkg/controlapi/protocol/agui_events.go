@@ -60,6 +60,7 @@ const (
 // Standard activityType discriminators for ACTIVITY_SNAPSHOT / ACTIVITY_DELTA.
 const (
 	ActivityA2UISurface  = "a2ui-surface"
+	ActivityA2UIPreview  = "a2ui-preview"
 	ActivityApproval     = "approval"
 	ActivityToolOutput   = "tool_output"
 	ActivityToolFeedback = "tool_feedback"
@@ -348,6 +349,16 @@ type A2UISurfaceDeltaContent struct {
 	Sequence   uint64          `json:"seq"`
 	Operations json.RawMessage `json:"operations"`
 	Fallback   string          `json:"fallback,omitempty"`
+	PreviewID  string          `json:"previewId,omitempty"`
+}
+
+type A2UIPreviewContent struct {
+	PreviewID       string          `json:"previewId"`
+	ToolCallID      string          `json:"toolCallId,omitempty"`
+	TargetSurfaceID string          `json:"targetSurfaceId,omitempty"`
+	State           string          `json:"state"`
+	Revision        uint64          `json:"revision"`
+	Surface         json.RawMessage `json:"surface,omitempty"`
 }
 
 type ApprovalActivityContent struct {

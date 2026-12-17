@@ -131,3 +131,28 @@ func TestProjectFrame_EphemeralAndMultimodalFiltering(t *testing.T) {
 		t.Fatalf("expected 1 media frame + 3 text fallback frames, got %d: %+v", len(got), got)
 	}
 }
+
+func TestProjectFrame_A2UIPreviewRequiresA2UICapability(t *testing.T) {
+	previewFrame, err := protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		"s1",
+		"t1",
+		"a2ui-preview-p1",
+		protocol.ActivityA2UIPreview,
+		protocol.A2UIPreviewContent{
+			PreviewID: "p1",
+			State:     "streaming",
+			Revision:  1,
+		},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := ProjectFrame(previewFrame, bus.TextOnlyCapabilities()); len(got) != 0 {
+		t.Fatalf("text-only client should not receive a2ui-preview, got %d frames", len(got))
+	}
+	a2uiCaps := bus.ClientCapabilities{A2UI: &bus.A2UIClientCap{Supported: true, Versions: []string{"1.0"}}}
+	if got := ProjectFrame(previewFrame, a2uiCaps); len(got) != 1 || got[0].Type != protocol.EventActivitySnapshot {
+		t.Fatalf("A2UI client expected 1 preview frame, got %+v", got)
+	}
+}

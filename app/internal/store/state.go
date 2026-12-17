@@ -64,8 +64,10 @@ type ChatMessage struct {
 	ArtifactCard        *ArtifactCard
 	// A2UISurface is an immutable, revision-scoped snapshot shared by frames.
 	cardInstance                   string
+	cardPreviewID                  string
 	A2UISurface                    *a2ui.Surface
 	A2UIPending                    bool
+	A2UIStreaming                  bool
 	UsageMeta                      *UsageMeta
 	TurnID                         string
 	Media                          []protocol.Attachment

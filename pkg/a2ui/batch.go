@@ -10,6 +10,9 @@ import (
 // An empty batch requests delivery of only that text.
 type Batch struct {
 	Operations []ServerMessage
+	// PreviewID links this committed batch to an ephemeral streaming preview so
+	// clients can replace the preview row in place without visual flicker.
+	PreviewID string
 }
 
 const PresentationType = "a2ui"
@@ -19,7 +22,7 @@ func (*Batch) PresentationType() string { return PresentationType }
 // WithFreshInstances assigns trusted identities at the gateway boundary.
 // Never mutate tool arguments or accept a model-supplied instance ID.
 func (b *Batch) WithFreshInstances() Batch {
-	fresh := Batch{Operations: slices.Clone(b.Operations)}
+	fresh := Batch{Operations: slices.Clone(b.Operations), PreviewID: b.PreviewID}
 	for i, op := range b.Operations {
 		if op.CreateSurface != nil {
 			create := *op.CreateSurface

@@ -76,7 +76,13 @@ func (p *passContext) renderText(c *ui.Context, comp proto.Component, scope stri
 		block := ui.Column(c.Key(p.key(comp.ID, scope, "md"))).MinWidth(0)
 		p.applyWeight(block, comp)
 		p.applyAccessibility(block, comp, scope)
-		block.Children(func() { markdown.View(c, source, p.opts.Markdown) })
+		block.Children(func() {
+			if p.opts.Streaming {
+				markdown.Stream(c, source, p.opts.Markdown)
+			} else {
+				markdown.View(c, source, p.opts.Markdown)
+			}
+		})
 		return
 	}
 	el := ui.Text(c.Key(p.key(comp.ID, scope, "text")), text).MinWidth(0).Shrink(1)

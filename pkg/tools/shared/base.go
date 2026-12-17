@@ -45,6 +45,18 @@ func Interaction(ctx context.Context) bus.Interaction {
 	return event
 }
 
+func WithA2UIPreviewID(ctx context.Context, previewID string) context.Context {
+	if previewID == "" {
+		return ctx
+	}
+	return context.WithValue(ctx, ctxKeyA2UIPreviewID, previewID)
+}
+
+func A2UIPreviewID(ctx context.Context) string {
+	id, _ := ctx.Value(ctxKeyA2UIPreviewID).(string)
+	return id
+}
+
 type PromptMetadataProvider interface {
 	PromptMetadata() PromptMetadata
 }
@@ -76,6 +88,7 @@ type toolCtxKey struct{ name string }
 
 var (
 	ctxKeyInteraction      = &toolCtxKey{"interaction"}
+	ctxKeyA2UIPreviewID    = &toolCtxKey{"a2uiPreviewID"}
 	ctxKeyChannel          = &toolCtxKey{"channel"}
 	ctxKeyChatID           = &toolCtxKey{"chatID"}
 	ctxKeyMessageID        = &toolCtxKey{"messageID"}

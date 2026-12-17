@@ -24,6 +24,7 @@ type (
 	ToolCall               = protocoltypes.ToolCall
 	FunctionCall           = protocoltypes.FunctionCall
 	LLMResponse            = protocoltypes.LLMResponse
+	ToolCallDelta          = protocoltypes.ToolCallDelta
 	StreamChunk            = protocoltypes.StreamChunk
 	UsageInfo              = protocoltypes.UsageInfo
 	Message                = protocoltypes.Message
@@ -688,6 +689,13 @@ func (p *Provider) responsesStream(
 
 	var result *orc.Response
 	var textContent, reasoning strings.Builder
+	type responsesToolMeta struct {
+		index int
+		id    string
+		name  string
+	}
+	toolMetaByItemID := map[string]responsesToolMeta{}
+	toolMetaByIndex := map[int]responsesToolMeta{}
 	scanner := bufio.NewScanner(withStreamingReadIdleTimeout(resp.Body, defaultStreamingReadIdleTimeout))
 	scanner.Buffer(make([]byte, 4096), 10*1024*1024)
 	var event, data string
@@ -696,9 +704,17 @@ func (p *Provider) responsesStream(
 			return nil
 		}
 		var payload struct {
-			Type     string        `json:"type"`
-			Delta    string        `json:"delta"`
-			Message  string        `json:"message"` // "error" events carry it top-level
+			Type        string        `json:"type"`
+			Delta       string        `json:"delta"`
+			Message     string        `json:"message"` // "error" events carry it top-level
+			OutputIndex int           `json:"output_index"`
+			ItemID      string        `json:"item_id"`
+			Item        *struct {
+				Type   string `json:"type"`
+				ID     string `json:"id"`
+				CallID string `json:"call_id"`
+				Name   string `json:"name"`
+			} `json:"item"`
 			Response *orc.Response `json:"response"`
 		}
 		if err := json.Unmarshal([]byte(data), &payload); err != nil {
@@ -718,6 +734,46 @@ func (p *Provider) responsesStream(
 			reasoning.WriteString(payload.Delta)
 			if onChunk != nil {
 				onChunk(StreamChunk{ReasoningContent: reasoning.String()})
+			}
+		case "response.output_item.added":
+			if payload.Item != nil && payload.Item.Type == "function_call" {
+				callID := payload.Item.CallID
+				if callID == "" {
+					callID = payload.Item.ID
+				}
+				meta := responsesToolMeta{
+					index: payload.OutputIndex,
+					id:    callID,
+					name:  payload.Item.Name,
+				}
+				if payload.Item.ID != "" {
+					toolMetaByItemID[payload.Item.ID] = meta
+				}
+				toolMetaByIndex[payload.OutputIndex] = meta
+				if onChunk != nil && (meta.id != "" || meta.name != "") {
+					onChunk(StreamChunk{ToolCallDeltas: []ToolCallDelta{{
+						Index: meta.index,
+						ID:    meta.id,
+						Name:  meta.name,
+					}}})
+				}
+			}
+		case "response.function_call_arguments.delta":
+			if onChunk != nil && payload.Delta != "" {
+				meta, ok := toolMetaByItemID[payload.ItemID]
+				if !ok {
+					meta, ok = toolMetaByIndex[payload.OutputIndex]
+				}
+				idx := payload.OutputIndex
+				if ok {
+					idx = meta.index
+				}
+				onChunk(StreamChunk{ToolCallDeltas: []ToolCallDelta{{
+					Index:          idx,
+					ID:             meta.id,
+					Name:           meta.name,
+					ArgumentsDelta: payload.Delta,
+				}}})
 			}
 		case "response.completed", "response.incomplete":
 			if payload.Response != nil {
@@ -947,12 +1003,14 @@ func parseStreamResponse(
 		}
 
 		// Accumulate tool call deltas
+		var toolDeltas []ToolCallDelta
 		for _, tc := range choice.Delta.ToolCalls {
 			acc, ok := activeTools[tc.Index]
 			if !ok {
 				acc = &toolAccum{}
 				activeTools[tc.Index] = acc
 			}
+			var argsDelta string
 			if tc.ID != "" {
 				acc.id = tc.ID
 			}
@@ -961,7 +1019,8 @@ func parseStreamResponse(
 					acc.name = tc.Function.Name
 				}
 				if tc.Function.Arguments != "" {
-					acc.argsJSON.WriteString(tc.Function.Arguments)
+					argsDelta = tc.Function.Arguments
+					acc.argsJSON.WriteString(argsDelta)
 				}
 				if tc.Function.ThoughtSignature != "" {
 					acc.thoughtSignature = tc.Function.ThoughtSignature
@@ -972,6 +1031,17 @@ func parseStreamResponse(
 					acc.thoughtSignature = ec.Google.ThoughtSignature
 				}
 			}
+			if onChunk != nil && (tc.ID != "" || (tc.Function != nil && (tc.Function.Name != "" || argsDelta != ""))) {
+				toolDeltas = append(toolDeltas, ToolCallDelta{
+					Index:          tc.Index,
+					ID:             acc.id,
+					Name:           acc.name,
+					ArgumentsDelta: argsDelta,
+				})
+			}
+		}
+		if onChunk != nil && len(toolDeltas) > 0 {
+			onChunk(StreamChunk{ToolCallDeltas: toolDeltas})
 		}
 
 		if choice.FinishReason != nil {

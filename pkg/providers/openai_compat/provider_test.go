@@ -2033,6 +2033,73 @@ func TestProviderChatStreamEvents_EmitsReasoningBeforeContentFromSameEvent(t *te
 	}
 }
 
+func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunk1, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{
+				"delta": map[string]any{
+					"tool_calls": []map[string]any{{
+						"index": 0,
+						"id":    "call_ui",
+						"function": map[string]any{
+							"name":      "render_ui",
+							"arguments": `{"layout":[{"component":"Text",`,
+						},
+					}},
+				},
+			}},
+		})
+		chunk2, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{{
+				"delta": map[string]any{
+					"tool_calls": []map[string]any{{
+						"index": 0,
+						"function": map[string]any{
+							"arguments": `"text":"hello"}]}`,
+						},
+					}},
+				},
+				"finish_reason": "tool_calls",
+			}},
+		})
+		_, _ = w.Write([]byte("data: " + string(chunk1) + "\n\ndata: " + string(chunk2) + "\n\ndata: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	p := NewProvider("key", server.URL, "")
+	var deltas []ToolCallDelta
+	out, err := p.ChatStreamEvents(
+		t.Context(),
+		[]Message{{Role: "user", Content: "hi"}},
+		nil,
+		"gpt-test",
+		nil,
+		func(chunk StreamChunk) {
+			deltas = append(deltas, chunk.ToolCallDeltas...)
+		},
+	)
+	if err != nil {
+		t.Fatalf("ChatStreamEvents() error = %v", err)
+	}
+	if len(deltas) != 2 {
+		t.Fatalf("deltas = %+v, want 2", deltas)
+	}
+	var assembled strings.Builder
+	for _, d := range deltas {
+		if d.ID != "call_ui" || d.Name != "render_ui" {
+			t.Fatalf("unexpected delta metadata: %+v", d)
+		}
+		assembled.WriteString(d.ArgumentsDelta)
+	}
+	if assembled.String() != `{"layout":[{"component":"Text","text":"hello"}]}` {
+		t.Fatalf("assembled args = %q", assembled.String())
+	}
+	if len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "call_ui" {
+		t.Fatalf("ToolCalls = %+v", out.ToolCalls)
+	}
+}
+
 func TestProviderChatStream_ParsesMultilineSSEEvent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")

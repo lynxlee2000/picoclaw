@@ -249,11 +249,31 @@ func (chat *conversation) mergeHistory(history []ChatMessage, saved map[string]T
 func (chat *conversation) timeline() []*ChatMessage {
 	result := make([]*ChatMessage, 0, len(chat.messages))
 	for _, row := range chat.messages {
-		if id := row.cardInstance; id != "" {
+		if previewID := row.cardPreviewID; previewID != "" {
+			if pv, ok := chat.cardPreviews[previewID]; ok && pv.surface != nil {
+				m := *row
+				m.A2UISurface = pv.surface
+				m.A2UIPending = true
+				m.A2UIStreaming = true
+				row = &m
+			} else {
+				continue
+			}
+		} else if id := row.cardInstance; id != "" {
 			if card, ok := chat.activeCards[id]; ok {
 				m := *row
 				m.Text, m.A2UISurface, m.CreatedAt = card.Fallback, card.Surface, card.CreatedAt
 				_, m.A2UIPending = chat.cardRequests[id]
+				if pv, ok := chat.previewForTarget(card.Surface.ID); ok && pv.surface != nil {
+					// Preserve the existing card's instance ID for stable widget keys
+					// while using a distinct high revision so reverting restores cleanly.
+					overlay := *pv.surface
+					overlay.InstanceID = card.Surface.InstanceID
+					overlay.Revision = ^uint64(0) - pv.revision
+					m.A2UISurface = &overlay
+					m.A2UIPending = true
+					m.A2UIStreaming = true
+				}
 				row = &m
 			} else if chat.activeCards != nil || chat.cardError == nil {
 				continue

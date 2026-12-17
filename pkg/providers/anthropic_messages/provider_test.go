@@ -1494,7 +1494,7 @@ func TestProvider_TokenSourceError(t *testing.T) {
 func TestParseStreamResponse_APIErrorEvent(t *testing.T) {
 	_, err := parseStreamResponse(context.Background(), strings.NewReader(
 		"data: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n",
-	))
+	), nil)
 	if err == nil || !strings.Contains(err.Error(), "busy") {
 		t.Fatalf("parseStreamResponse() error = %v, want busy", err)
 	}
@@ -1506,7 +1506,7 @@ func TestParseStreamResponse_InvalidToolJSON(t *testing.T) {
 			`data: {"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"not-json"}}`+"\n\n"+
 			`data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":1}}`+"\n\n"+
 			`data: {"type":"message_stop"}`+"\n\n",
-	))
+	), nil)
 	if err != nil {
 		t.Fatalf("parseStreamResponse() error = %v", err)
 	}
@@ -1519,7 +1519,7 @@ func TestParseStreamResponse_InvalidToolJSON(t *testing.T) {
 }
 
 func TestParseStreamResponse_EmptyStream(t *testing.T) {
-	if _, err := parseStreamResponse(context.Background(), strings.NewReader("")); err == nil {
+	if _, err := parseStreamResponse(context.Background(), strings.NewReader(""), nil); err == nil {
 		t.Fatal("parseStreamResponse() error = nil, want empty-stream error")
 	}
 }
@@ -1533,7 +1533,7 @@ func TestParseStreamResponse_EventLinesAndCRLF(t *testing.T) {
 		"data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\r\n\r\n" +
 		"event: message_stop\r\n" +
 		"data: {\"type\":\"message_stop\"}\r\n\r\n"
-	resp, err := parseStreamResponse(context.Background(), strings.NewReader(stream))
+	resp, err := parseStreamResponse(context.Background(), strings.NewReader(stream), nil)
 	if err != nil {
 		t.Fatalf("parseStreamResponse() error = %v", err)
 	}
@@ -1542,6 +1542,54 @@ func TestParseStreamResponse_EventLinesAndCRLF(t *testing.T) {
 	}
 	if resp.Usage.PromptTokens != 2 || resp.Usage.CompletionTokens != 1 {
 		t.Fatalf("usage = %+v, want prompt 2 completion 1", resp.Usage)
+	}
+}
+
+func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeSSE(
+			w,
+			`{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ui","name":"render_ui","input":{}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"layout\":[{\"component\":\"Text\","}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"text\":\"hi\"}]}"}}`,
+			`{"type":"content_block_stop","index":0}`,
+			`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}`,
+			`{"type":"message_stop"}`,
+		)
+	}))
+	defer server.Close()
+
+	p := NewProvider("api-key", server.URL, "")
+	var deltas []ToolCallDelta
+	resp, err := p.ChatStreamEvents(
+		t.Context(),
+		[]Message{{Role: "user", Content: "show card"}},
+		nil,
+		"claude-sonnet-4-6",
+		map[string]any{"max_tokens": 512},
+		func(chunk StreamChunk) {
+			deltas = append(deltas, chunk.ToolCallDeltas...)
+		},
+	)
+	if err != nil {
+		t.Fatalf("ChatStreamEvents() error = %v", err)
+	}
+	if len(deltas) != 3 {
+		t.Fatalf("deltas = %+v, want 3 events", deltas)
+	}
+	var assembled strings.Builder
+	for _, d := range deltas {
+		if d.ID != "toolu_ui" || d.Name != "render_ui" {
+			t.Fatalf("unexpected tool metadata: %+v", d)
+		}
+		assembled.WriteString(d.ArgumentsDelta)
+	}
+	if assembled.String() != `{"layout":[{"component":"Text","text":"hi"}]}` {
+		t.Fatalf("assembled args = %q", assembled.String())
+	}
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "render_ui" {
+		t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
 	}
 }
 

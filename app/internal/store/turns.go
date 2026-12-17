@@ -194,6 +194,7 @@ func (chat *conversation) finishTurn(id string, status protocol.TurnStatus, comp
 			}
 		}
 	}
+	chat.clearTurnPreviews(id)
 }
 
 // Edits retain their original turn. In particular an asynchronous update to

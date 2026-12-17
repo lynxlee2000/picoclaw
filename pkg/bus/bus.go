@@ -87,6 +87,23 @@ type ReasoningStreamer interface {
 	FinalizeReasoning(ctx context.Context, content string) error
 }
 
+// A2UIPreviewEvent describes an ephemeral progressive-rendering update for an
+// in-flight render_ui tool call. It is never persisted to transcript snapshots.
+type A2UIPreviewEvent struct {
+	PreviewID       string
+	ToolCallID      string
+	TargetSurfaceID string
+	State           string // "streaming" or "clear"
+	Revision        uint64
+	Surface         any
+}
+
+// A2UIPreviewStreamer pushes ephemeral A2UI preview snapshots while a model is
+// still streaming render_ui arguments.
+type A2UIPreviewStreamer interface {
+	UpdateA2UIPreview(ctx context.Context, event A2UIPreviewEvent) error
+}
+
 type InboundReservation interface{ Release() }
 
 type ReserveInbound func(InboundMessage) (InboundReservation, error)

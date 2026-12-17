@@ -22,6 +22,9 @@ type Options struct {
 	Fallback string
 	// Pending prevents a second submission until the host completes the request.
 	Pending bool
+	// Streaming marks an ephemeral progressive preview whose content is still
+	// growing and whose controls must not submit actions yet.
+	Streaming bool
 	// ImageSource optionally supplies already decoded assets for offline hosts.
 	// The default loader fetches HTTP(S) images off the UI thread.
 	ImageSource func(url string) ui.ImageSource
