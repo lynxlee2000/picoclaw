@@ -48,7 +48,7 @@ func (ctx InboundContext) isZero() bool {
 		ctx.MessageID == "" &&
 		!ctx.Mentioned &&
 		ctx.Stream == nil &&
-		ctx.Capabilities == 0 && ctx.Interaction == nil &&
+		ctx.Capabilities.IsZero() && ctx.Interaction == nil &&
 		ctx.UserRecordID == "" && ctx.ReplyRecordID == "" &&
 		ctx.ReplyToMessageID == "" &&
 		ctx.ReplyToSenderID == "" &&
@@ -82,6 +82,7 @@ func (ctx InboundContext) Clone() InboundContext {
 		stream := *ctx.Stream
 		ctx.Stream = &stream
 	}
+	ctx.Capabilities = ctx.Capabilities.Clone()
 	ctx.ReplyHandles = cloneStringMap(ctx.ReplyHandles)
 	ctx.Raw = cloneStringMap(ctx.Raw)
 	return ctx

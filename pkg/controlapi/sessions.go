@@ -212,10 +212,10 @@ func (s *server) sessionDetail(w http.ResponseWriter, r *http.Request) {
 		CardSequence:   page.Sequence,
 	}
 	caps := channels.SessionCapabilitiesFor(nil, result.ChatTransport())
-	activity := caps.StructuredActivity && hasScope(principalFrom(r).Device, "chat")
+	activity := caps.StructuredActivity() && hasScope(principalFrom(r).Device, "chat")
 	query := r.URL.Query()
 	view := sessionview.Options{
-		Attachments: caps.Attachments,
+		Attachments: caps.Attachments(),
 		Thoughts:    activity && query.Get("include_thoughts") == "1",
 		Tools:       activity && query.Get("include_tools") == "1",
 	}

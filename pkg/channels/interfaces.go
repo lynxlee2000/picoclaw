@@ -27,7 +27,14 @@ type InputCancellationReporter interface {
 	InputsCancelled(chatID string, ids []string)
 }
 
+// TurnProgress reports steps and steering for the current root execution.
+type TurnProgress interface {
+	ModelStep(chatID, turnID string, iteration int, started bool)
+	SteeringInjected(chatID, turnID string, initial, count, length int, ids []string)
+}
+
 type TurnResult struct {
+	Usage             *bus.TokenUsage
 	Status            transcript.TurnStatus
 	ElapsedMS         int64
 	CancelledInputIDs []string

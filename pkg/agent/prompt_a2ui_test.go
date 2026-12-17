@@ -17,8 +17,8 @@ func TestA2UIPolicyIsScopedToTheRequest(t *testing.T) {
 	t.Setenv(config.EnvHome, t.TempDir())
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
 	cfg := config.DefaultConfig()
-	a2uiPresentationPolicy := integrationtools.NewRenderUITool().ClientGuidance(false)
-	a2uiInteractionPolicy := integrationtools.NewRenderUITool().ClientGuidance(true)
+	a2uiPresentationPolicy := integrationtools.NewRenderUITool().ClientGuidance(bus.NativeClientCapabilities(), false)
+	a2uiInteractionPolicy := integrationtools.NewRenderUITool().ClientGuidance(bus.NativeClientCapabilities(), true)
 	cb := NewContextBuilder(t.TempDir())
 	registry := tools.NewToolRegistry()
 	registry.Register(integrationtools.NewRenderUITool())
@@ -52,7 +52,7 @@ func TestA2UIPolicyIsScopedToTheRequest(t *testing.T) {
 			}
 			inbound := &bus.InboundContext{Channel: channel, ChatID: "pico:shared"}
 			if !tc.plain && !tc.other {
-				inbound.Capabilities = bus.NativeCards
+				inbound.Capabilities = bus.NativeClientCapabilities()
 			}
 			ts := &turnState{
 				agent:      agent,
@@ -121,7 +121,7 @@ func TestA2UIActionsCanContinueWithAnotherTool(t *testing.T) {
 					ChatID:       "pico:form",
 					SenderID:     "user",
 					ChatType:     "direct",
-					Capabilities: bus.NativeCards,
+					Capabilities: bus.NativeClientCapabilities(),
 					Interaction:  &bus.Interaction{InstanceID: "verified", TargetID: "form", Name: event},
 				},
 				Content: "[A2UI Action] action=" + event,
@@ -171,7 +171,7 @@ func TestA2UITurnToolsFollowClientAndProfile(t *testing.T) {
 				ts.depth = 1
 			}
 			if tc.native {
-				ts.opts.Dispatch.InboundContext.Capabilities = bus.NativeCards
+				ts.opts.Dispatch.InboundContext.Capabilities = bus.NativeClientCapabilities()
 			}
 			if tc.action != "" {
 				ts.opts.Dispatch.InboundContext.Interaction = &bus.Interaction{InstanceID: "instance", Name: tc.action}
@@ -247,7 +247,7 @@ func TestA2UIInteractionWaitsForItsOwnTurn(t *testing.T) {
 		m := bus.InboundMessage{Context: base, Content: content}
 		m.Context.MessageID = content
 		if interaction != nil {
-			m.Context.Capabilities = bus.NativeCards
+			m.Context.Capabilities = bus.NativeClientCapabilities()
 			m.Context.Interaction = interaction
 		}
 		if err := b.PublishInbound(ctx, m); err != nil {
@@ -312,7 +312,7 @@ func TestA2UIInteractionWaitsForItsOwnTurn(t *testing.T) {
 	defer provider.mu.Unlock()
 	messages := provider.secondCallMessages
 	if provider.calls != 2 || len(messages) == 0 ||
-		!strings.Contains(messages[0].Content, renderer.ClientGuidance(true)) {
+		!strings.Contains(messages[0].Content, renderer.ClientGuidance(bus.NativeClientCapabilities(), true)) {
 		t.Fatal("a queued click lost its connection capabilities or ran a stale turn")
 	}
 	if messages[len(messages)-1].Content != "accepted selection" {
@@ -365,7 +365,7 @@ func TestStoppingSessionRetiresQueuedInteractions(t *testing.T) {
 				Revision:   2,
 				Name:       "search",
 			}
-			click.Context.Capabilities = bus.NativeCards
+			click.Context.Capabilities = bus.NativeClientCapabilities()
 			click.Content = "queued form"
 			loop.acceptRequest(ctx, click)
 			if name == "control API" {
@@ -408,9 +408,11 @@ func TestStoppingSessionRetiresQueuedInteractions(t *testing.T) {
 // Hiding a schema must not erase the capability needed to invoke the tool.
 type nativeOnlyEcho struct{ echoTextRewrittenTool }
 
-func (*nativeOnlyEcho) AllowExactNameExecution() bool    { return true }
-func (*nativeOnlyEcho) Capability() bus.ClientCapability { return bus.NativeCards }
-func (*nativeOnlyEcho) ClientGuidance(bool) string       { return "native only" }
+func (*nativeOnlyEcho) AllowExactNameExecution() bool { return true }
+func (*nativeOnlyEcho) RequiredCapabilities(caps bus.ClientCapabilities) bool {
+	return caps.HasA2UI()
+}
+func (*nativeOnlyEcho) ClientGuidance(bus.ClientCapabilities, bool) string { return "native only" }
 
 func TestClientRequirementSurvivesHiddenRegistration(t *testing.T) {
 	registry := tools.NewToolRegistry()
@@ -425,7 +427,7 @@ func TestClientRequirementSurvivesHiddenRegistration(t *testing.T) {
 	if !batch.denyUnavailable(&preparedCall{name: restricted.Name()}) {
 		t.Error("exact-name execution bypassed the client requirement")
 	}
-	ts.opts.Dispatch.InboundContext = &bus.InboundContext{Capabilities: bus.NativeCards}
+	ts.opts.Dispatch.InboundContext = &bus.InboundContext{Capabilities: bus.NativeClientCapabilities()}
 	if batch.denyUnavailable(&preparedCall{name: restricted.Name()}) {
 		t.Fatal("native client lost the exact-name tool")
 	}

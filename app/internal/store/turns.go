@@ -19,7 +19,7 @@ func (chat *conversation) settled(id string) bool {
 }
 
 // A final reply can precede the transport acknowledgement, including for
-// commands that never emit typing.start or typing.stop.
+// commands that never emit RUN_STARTED or RUN_FINISHED.
 func (chat *conversation) confirmInput(id string) {
 	i := chat.index(id)
 	if i < 0 {
@@ -71,8 +71,8 @@ func (chat *conversation) pauseTurn() {
 	}
 }
 
-func (chat *conversation) beginTurn(p protocol.ChatPayload, created time.Time) {
-	id, started := p.TurnID, p.StartedAt.Time
+func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.Time) {
+	id, started := p.RunID, p.StartedAt.Time
 	if id == "" || chat.turns[id].Status != "" {
 		return
 	}
@@ -102,17 +102,17 @@ func (chat *conversation) beginTurn(p protocol.ChatPayload, created time.Time) {
 	chat.putTurn(id, Turn{StartedAt: started, Status: protocol.TurnRunning})
 }
 
-func (chat *conversation) endTurn(p protocol.ChatPayload, created time.Time) {
-	if p.TurnID == "" {
+func (chat *conversation) endTurn(p protocol.RunFinishedPayload, created time.Time) {
+	if p.RunID == "" {
 		return
 	}
-	switch p.TurnStatus {
+	switch p.Status {
 	case protocol.TurnStopped, protocol.TurnCompleted, protocol.TurnFailed:
 		chat.cancelInputs(p.CancelledInputIDs)
 	default:
 		return
 	}
-	chat.finishTurn(p.TurnID, p.TurnStatus, created, p.ElapsedMS)
+	chat.finishTurn(p.RunID, p.Status, created, p.ElapsedMS)
 }
 
 func (chat *conversation) noteUsage(id string, usage *UsageMeta) {

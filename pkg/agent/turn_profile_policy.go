@@ -48,7 +48,7 @@ type toolAccess struct {
 	agent        *AgentInstance
 	catalog      tools.ProviderCatalog
 	allowed      map[string]struct{} // nil allows all, an empty set disables tools
-	capabilities bus.ClientCapability
+	capabilities bus.ClientCapabilities
 }
 
 func defaultToolAccess(agent *AgentInstance) toolAccess {
@@ -77,7 +77,7 @@ func toolsForRequest(
 	if inbound != nil {
 		access.capabilities = inbound.Capabilities
 		if noHistory || profile.HistoryMode == config.TurnProfileModeOff {
-			access.capabilities &^= bus.NativeCards
+			access.capabilities = access.capabilities.WithoutA2UI()
 		}
 	}
 	return access
@@ -107,7 +107,7 @@ func (v toolAccess) denial(name string) string {
 		}
 	}
 	if tool := v.catalog.ClientTool(name); tool != nil {
-		if required := tool.Capability(); v.capabilities&required != required {
+		if !tool.RequiredCapabilities(v.capabilities) {
 			return "not supported by the client in this turn"
 		}
 	}

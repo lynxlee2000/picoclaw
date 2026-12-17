@@ -436,7 +436,7 @@ func TestFullStackA2UIEndToEnd(t *testing.T) {
 		t.Fatalf("OpenedURLs = %v, want [https://a2ui.org]", urls)
 	}
 
-	// 3. Fill interactive A2UI form and submit -> a2ui.action -> AgentLoop -> in-place update!
+	// 3. Fill interactive A2UI form and submit -> interaction.submit -> AgentLoop -> in-place update!
 	if err := tt.Click("目标环境"); err != nil {
 		t.Fatalf("Click 目标环境: %v", err)
 	}

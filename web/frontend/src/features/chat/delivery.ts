@@ -30,7 +30,7 @@ export function disconnectedInput(row: ChatMessage): ChatMessage {
     : row
 }
 
-// Final replies can race their ACK. Commands do not have a typing.stop of
+// Final replies can race their ACK. Commands do not have a RUN_FINISHED of
 // their own, so a final response also retires the matching optimistic input.
 export function confirmInput(messages: ChatMessage[], id: string) {
   return messages.map((row): ChatMessage =>
@@ -58,7 +58,9 @@ export function reconcileDelivery(
   }
   return messages.map((row) => {
     if (row.delivery === "cancelled") return row
-    if (localInput(row) && cancelled.has(row.id)) {
+    // A consumed steer belongs to the running execution. A late withdrawal
+    // for its former queue entry cannot make it available to send again.
+    if (localInput(row) && !row.steered && cancelled.has(row.id)) {
       return { ...row, delivery: "cancelled", control: undefined }
     }
     const receipt = turns.get(row.turnId ?? row.id)

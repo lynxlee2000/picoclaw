@@ -8,24 +8,21 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
-func (chat *conversation) applyMedia(m *ChatMessage, p protocol.ChatPayload, mediaFrame bool) {
+func (chat *conversation) applyMedia(m *ChatMessage, p protocol.MediaEventValue) {
 	attachments := p.Attachments
-	if mediaFrame && p.URL != "" {
-		attachments = append(attachments, protocol.Attachment{Type: p.MediaType, Filename: p.Filename, URL: p.URL, ContentType: p.ContentType})
-	}
 	for _, item := range attachments {
 		if item.URL == "" || slices.ContainsFunc(m.Media, func(existing protocol.Attachment) bool { return existing.URL == item.URL }) {
 			continue
 		}
 		m.Media = append(m.Media, item)
 	}
-	if len(attachments) > 0 && mediaFrame {
+	if len(attachments) > 0 {
 		m.Done = true
 	}
-	classifyMediaMessage(m, p.Title, p.FilePath, p.URL, p.ContentType)
+	classifyMediaMessage(m, p.Title, p.FilePath)
 }
 
-func classifyMediaMessage(m *ChatMessage, title, filePath, url, mimeType string) {
+func classifyMediaMessage(m *ChatMessage, title, filePath string) {
 	if strings.TrimSpace(m.Text) == "" && m.Kind == "assistant" {
 		for _, item := range m.Media {
 			switch item.Type {
@@ -43,8 +40,6 @@ func classifyMediaMessage(m *ChatMessage, title, filePath, url, mimeType string)
 		artifact := &ArtifactCard{
 			Title:    title,
 			FilePath: filePath,
-			URL:      url,
-			MIMEType: mimeType,
 		}
 		if len(m.Media) > 0 {
 			artifact.Title = firstText(artifact.Title, m.Media[0].Filename)
@@ -57,7 +52,7 @@ func classifyMediaMessage(m *ChatMessage, title, filePath, url, mimeType string)
 	}
 }
 
-func (chat *conversation) applyUsage(p protocol.ChatPayload) {
+func (chat *conversation) applyUsage(p protocol.TextMessageEndPayload) {
 	u := &chat.usage
 	if data := p.ContextUsage; data != nil {
 		u.Percent, u.UsedTokens, u.TotalTokens = data.Percent, data.UsedTokens, data.TotalTokens

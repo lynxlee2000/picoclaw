@@ -1328,7 +1328,7 @@ func TestAgentLoop_Run_SlowVoiceTranscriptionSpanningTurnEndStillContinues(t *te
 	voice := pico.SessionMessage("voice-chat", "msg-followup")
 	voice.Content, voice.Media = "[voice]", []string{ref}
 	voice.Context.Stream = new(false)
-	voice.Context.Capabilities = bus.NativeCards
+	voice.Context.Capabilities = bus.NativeClientCapabilities()
 	key, _, _ := al.resolveSteeringTarget(first)
 
 	pubCtx, pubCancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1370,7 +1370,7 @@ func TestAgentLoop_Run_SlowVoiceTranscriptionSpanningTurnEndStillContinues(t *te
 	select {
 	case out := <-msgBus.OutboundChan():
 		if out.HistoryID != voice.Context.ReplyRecordID || out.Context.ReplyToMessageID != voice.MessageID ||
-			out.Context.Stream == nil || *out.Context.Stream || out.Context.Capabilities != bus.NativeCards {
+			out.Context.Stream == nil || *out.Context.Stream || !out.Context.Capabilities.HasA2UI() {
 			t.Errorf("follow-up lost its identity or delivery preferences: %+v", out)
 		}
 		if out.Content != "continued response" {

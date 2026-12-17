@@ -33,7 +33,7 @@ func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 		return nil, fmt.Errorf("no media store available: %w", channels.ErrSendFailed)
 	}
 
-	attachments := make([]map[string]any, 0, len(msg.Parts))
+	attachments := make([]protocol.Attachment, 0, len(msg.Parts))
 	caption := ""
 
 	for _, part := range msg.Parts {
@@ -73,13 +73,12 @@ func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 			continue
 		}
 
-		attachments = append(attachments, map[string]any{
-			"type":         attachmentType,
-			"url":          attachmentURL,
-			"filename":     filename,
-			"content_type": contentType,
+		attachments = append(attachments, protocol.Attachment{
+			Type:        attachmentType,
+			URL:         attachmentURL,
+			Filename:    filename,
+			ContentType: contentType,
 		})
-
 		if caption == "" && strings.TrimSpace(part.Caption) != "" {
 			caption = strings.TrimSpace(part.Caption)
 		}
@@ -93,16 +92,13 @@ func (c *PicoChannel) SendMedia(ctx context.Context, msg bus.OutboundMediaMessag
 	if msgID == "" {
 		msgID = uuid.New().String()
 	}
-	outMsg := newMessage(TypeMessageCreate, map[string]any{
-		PayloadKeyContent: caption,
-		"attachments":     attachments,
-		"message_id":      msgID,
+	outMsg := custom(msg.Context.UserRecordID, protocol.CustomMedia, protocol.MediaEventValue{
+		MessageID:   msgID,
+		Role:        "assistant",
+		Content:     caption,
+		Attachments: attachments,
+		ModelName:   strings.TrimSpace(msg.Context.Raw["model_name"]),
 	})
-	setTurnID(outMsg.Payload, msg.Context.UserRecordID)
-	if modelName := strings.TrimSpace(msg.Context.Raw[PayloadKeyModelName]); modelName != "" {
-		outMsg.Payload[PayloadKeyModelName] = modelName
-	}
-
 	if err := c.broadcastToSession(msg.ChatID, outMsg); err != nil {
 		return nil, err
 	}

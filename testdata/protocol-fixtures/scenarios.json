@@ -1,0 +1,754 @@
+[
+  {
+    "name": "stream",
+    "frames": [
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "delta": "Hello",
+          "snapshot": false
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "delta": " world",
+          "snapshot": false
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "final": true,
+          "usage": {
+            "input_tokens": 4,
+            "output_tokens": 3,
+            "total_tokens": 7,
+            "requests": 1,
+            "turns": 1
+          }
+        }
+      }
+    ],
+    "textTypes": [
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END"
+    ],
+    "answer": "Hello world"
+  },
+  {
+    "name": "reasoning",
+    "frames": [
+      {
+        "type": "REASONING_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r"
+        }
+      },
+      {
+        "type": "REASONING_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r",
+          "role": "reasoning"
+        }
+      },
+      {
+        "type": "REASONING_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r",
+          "delta": "think"
+        }
+      },
+      {
+        "type": "REASONING_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r",
+          "delta": " twice"
+        }
+      },
+      {
+        "type": "REASONING_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r",
+          "state": "done"
+        }
+      },
+      {
+        "type": "REASONING_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "r"
+        }
+      }
+    ],
+    "textTypes": [],
+    "answer": "think twice"
+  },
+  {
+    "name": "tool",
+    "frames": [
+      {
+        "type": "TOOL_CALL_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "exec1",
+          "batchId": "batch",
+          "toolCallName": "exec"
+        }
+      },
+      {
+        "type": "TOOL_CALL_ARGS",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "exec1",
+          "batchId": "batch",
+          "delta": "{\"x\":"
+        }
+      },
+      {
+        "type": "TOOL_CALL_ARGS",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "exec1",
+          "batchId": "batch",
+          "delta": "1}"
+        }
+      },
+      {
+        "type": "TOOL_CALL_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "exec1",
+          "batchId": "batch"
+        }
+      },
+      {
+        "type": "ACTIVITY_DELTA",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "log",
+          "activityType": "tool_output",
+          "content": {
+            "toolCallId": "exec1",
+            "batchId": "batch",
+            "content": "live",
+            "state": "run"
+          }
+        }
+      },
+      {
+        "type": "TOOL_CALL_RESULT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "result",
+          "toolCallId": "exec1",
+          "batchId": "batch",
+          "content": "finished",
+          "state": "done"
+        }
+      }
+    ],
+    "textTypes": []
+  },
+  {
+    "name": "approval",
+    "frames": [
+      {
+        "type": "ACTIVITY_SNAPSHOT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "activityType": "approval",
+          "content": {
+            "token": "token",
+            "status": "pending",
+            "command": "ls",
+            "text": "Approve ls?"
+          }
+        }
+      },
+      {
+        "type": "ACTIVITY_DELTA",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "activityType": "approval",
+          "content": {
+            "token": "token",
+            "status": "approved",
+            "notice": "Approved"
+          }
+        }
+      }
+    ],
+    "textTypes": [
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END",
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END"
+    ],
+    "fallback": "Approved",
+    "textFrames": [
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "delta": "Approve ls?",
+          "snapshot": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval",
+          "delta": "Approved",
+          "snapshot": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "approval"
+        }
+      }
+    ]
+  },
+  {
+    "name": "surface",
+    "frames": [
+      {
+        "type": "ACTIVITY_SNAPSHOT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "",
+          "activityType": "a2ui-surface",
+          "content": {
+            "snapshot": {
+              "epoch": "e",
+              "cards": [],
+              "sequence": 0
+            }
+          }
+        }
+      },
+      {
+        "type": "ACTIVITY_DELTA",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "card:instance",
+          "activityType": "a2ui-surface",
+          "content": {
+            "epoch": "e",
+            "seq": 1,
+            "operations": [
+              {
+                "version": "1.0",
+                "createSurface": {
+                  "surfaceId": "card",
+                  "instanceId": "instance",
+                  "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                  "components": [
+                    {
+                      "id": "root",
+                      "component": "Text",
+                      "text": "Travel"
+                    }
+                  ]
+                }
+              }
+            ],
+            "fallback": "Travel"
+          }
+        }
+      }
+    ],
+    "textTypes": [
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END"
+    ],
+    "fallback": "Travel",
+    "textFrames": [
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "card:instance",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "card:instance",
+          "delta": "Travel",
+          "snapshot": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "card:instance"
+        }
+      }
+    ]
+  },
+  {
+    "name": "resume",
+    "frames": [
+      {
+        "type": "RUN_STARTED",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "threadId": "room",
+          "runId": "q",
+          "startedAt": 1699999999000
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "delta": "old",
+          "snapshot": false
+        }
+      },
+      {
+        "type": "RUN_STARTED",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "threadId": "room",
+          "runId": "q",
+          "startedAt": 1699999999000,
+          "resumed": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "delta": "fresh",
+          "snapshot": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "delta": "!",
+          "snapshot": false
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "a",
+          "final": true,
+          "usage": {
+            "input_tokens": 4,
+            "output_tokens": 3,
+            "total_tokens": 7,
+            "requests": 1,
+            "turns": 1
+          }
+        }
+      }
+    ],
+    "textTypes": [
+      "RUN_STARTED",
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "RUN_STARTED",
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END"
+    ],
+    "answer": "fresh!"
+  },
+  {
+    "name": "stop",
+    "frames": [
+      {
+        "type": "RUN_STARTED",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "threadId": "room",
+          "runId": "q",
+          "startedAt": 1699999999000
+        }
+      },
+      {
+        "type": "input.ack",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "client_msg_id": "follow"
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "name": "picoclaw.steering_injected",
+          "value": {
+            "turn_id": "q",
+            "initial_count": 0,
+            "count": 1,
+            "total_content_len": 5,
+            "message_ids": [
+              "follow"
+            ]
+          }
+        }
+      },
+      {
+        "type": "input.cancelled",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "cancelled_input_ids": [
+            "withdrawn"
+          ]
+        }
+      },
+      {
+        "type": "RUN_FINISHED",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "threadId": "room",
+          "runId": "q",
+          "status": "stopped",
+          "elapsedMs": 400,
+          "cancelledInputIds": [
+            "next"
+          ]
+        }
+      }
+    ],
+    "textTypes": [
+      "RUN_STARTED",
+      "input.ack",
+      "input.cancelled",
+      "RUN_FINISHED"
+    ]
+  },
+  {
+    "name": "media",
+    "frames": [
+      {
+        "type": "CUSTOM",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "name": "picoclaw.media",
+          "value": {
+            "messageId": "media",
+            "attachments": [
+              {
+                "type": "image",
+                "filename": "out.png",
+                "url": "/pico/media/img"
+              }
+            ]
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "name": "picoclaw.context_usage",
+          "value": {
+            "used_tokens": 5,
+            "total_tokens": 10,
+            "used_percent": 50
+          }
+        }
+      },
+      {
+        "type": "CUSTOM",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "name": "picoclaw.session_compaction",
+          "value": {
+            "phase": "completed",
+            "id": "marker"
+          }
+        }
+      }
+    ],
+    "textTypes": [
+      "TEXT_MESSAGE_START",
+      "TEXT_MESSAGE_CONTENT",
+      "TEXT_MESSAGE_END"
+    ],
+    "fallback": "[out.png] /pico/media/img",
+    "textFrames": [
+      {
+        "type": "TEXT_MESSAGE_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "media",
+          "role": "assistant"
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_CONTENT",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "media",
+          "delta": "[out.png] /pico/media/img",
+          "snapshot": true
+        }
+      },
+      {
+        "type": "TEXT_MESSAGE_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "messageId": "media"
+        }
+      }
+    ]
+  },
+  {
+    "name": "tool_keyless",
+    "frames": [
+      {
+        "type": "TOOL_CALL_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "toolCallName": "read_file",
+          "position": 0
+        }
+      },
+      {
+        "type": "TOOL_CALL_ARGS",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "position": 0,
+          "delta": "{\"path\":\"a.md\"}"
+        }
+      },
+      {
+        "type": "TOOL_CALL_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "position": 0
+        }
+      },
+      {
+        "type": "TOOL_CALL_START",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "toolCallName": "read_file",
+          "position": 1
+        }
+      },
+      {
+        "type": "TOOL_CALL_ARGS",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "position": 1,
+          "delta": "{\"path\":\"b.md\"}"
+        }
+      },
+      {
+        "type": "TOOL_CALL_END",
+        "session_id": "room",
+        "turn_id": "q",
+        "timestamp": 1700000000000,
+        "payload": {
+          "toolCallId": "",
+          "batchId": "batch-keyless",
+          "position": 1
+        }
+      }
+    ],
+    "textTypes": []
+  }
+]

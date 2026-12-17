@@ -13,33 +13,12 @@ type toolUpdate struct {
 	name, args, output, path, state     string
 }
 
-func (chat *conversation) applyToolFrame(kind, messageID string, p protocol.ChatPayload, created time.Time) {
-	if kind == "tool_calls" {
-		for i, call := range p.ToolCalls {
-			card := chat.applyToolCard(toolUpdate{
-				kind: kind, turnID: p.TurnID, wireID: messageID, callID: call.ID,
-				rowID: protocol.ToolRowID(messageID, call.ID, i),
-				name:  call.Function.Name, args: firstText(call.Input, call.Function.Arguments),
-				output: call.Output, state: "run",
-			}, created)
-			card.Explanation = call.ExtraContent.Explanation
-		}
+func (chat *conversation) toolResult(p protocol.ToolCallResultPayload, turn string, at time.Time) {
+	if p.BatchID == "" || p.ToolCallID == "" {
 		return
 	}
-	id := messageID
-	if kind == "tool_result" {
-		// Call IDs may be reused across batches, even within one turn.
-		if p.ToolBatchID == "" || p.ToolCallID == "" {
-			return
-		}
-		id = protocol.ToolRowID(p.ToolBatchID, p.ToolCallID, 0)
-	}
-	chat.applyToolCard(toolUpdate{
-		kind: kind, rowID: id, turnID: p.TurnID, wireID: messageID, callID: p.ToolCallID,
-		output: p.Text(), path: p.FilePath, state: p.ToolState(kind),
-	}, created)
+	chat.applyToolCard(toolUpdate{kind: "tool_result", rowID: protocol.ToolRowID(p.BatchID, p.ToolCallID, 0), turnID: turn, wireID: p.MessageID, callID: p.ToolCallID, output: p.Content, path: p.FilePath, state: firstText(p.State, "done")}, at)
 }
-
 func (chat *conversation) applyToolCard(update toolUpdate, created time.Time) *ToolCard {
 	m := chat.editOutput(chat.index(update.rowID), update.rowID, "tool", update.turnID, created)
 	if m.ToolCard == nil {

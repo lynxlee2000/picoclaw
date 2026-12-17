@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -21,7 +22,7 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	protocol, attach, ok := c.authorize(r)
+	subprotocol, attach, ok := c.authorize(r)
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
@@ -32,10 +33,17 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 	if maxConns <= 0 || c.controlLimits.MaxPicoConnections > 0 {
 		maxConns = c.controlLimits.Limits().MaxPicoConnections
 	}
-	if c.currentConnCount() >= maxConns {
+	// Count upgraded peers waiting for hello, without exposing them to broadcasts.
+	c.connsMu.Lock()
+	if len(c.connections)+c.handshakes >= maxConns {
+		c.connsMu.Unlock()
 		http.Error(w, "too many connections", http.StatusServiceUnavailable)
 		return
 	}
+
+	c.handshakes++
+	c.connsMu.Unlock()
+	defer func() { c.connsMu.Lock(); c.handshakes--; c.connsMu.Unlock() }()
 
 	// Determine session ID from query param or generate one. The all_sessions
 	// observer connection is indexed under a reserved ID and only receives
@@ -53,8 +61,8 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 
 	// Echo the matched subprotocol back so the browser accepts the upgrade.
 	var responseHeader http.Header
-	if protocol != "" {
-		responseHeader = http.Header{"Sec-WebSocket-Protocol": {protocol}}
+	if subprotocol != "" {
+		responseHeader = http.Header{"Sec-WebSocket-Protocol": {subprotocol}}
 	}
 
 	conn, err := c.upgrader.Upgrade(w, r, responseHeader)
@@ -74,7 +82,22 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	pc, err := c.connectChat(conn, sessionID, maxConns, r.URL.Query().Get("a2ui") == "1")
+	conn.SetReadLimit(64 << 10)
+	_ = conn.SetReadDeadline(time.Now().Add(10 * time.Second))
+	var first protocol.StreamFrame
+	if conn.ReadJSON(&first) != nil || first.Type != protocol.FrameClientHello {
+		untrack()
+		_ = conn.Close()
+		return
+	}
+	hello, decodeErr := protocol.DecodePayload[protocol.ClientHelloPayload](first)
+	if decodeErr != nil || hello.ProtocolVersion != protocol.StreamProtocolVersion {
+		untrack()
+		_ = conn.Close()
+		return
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(c.readTimeout()))
+	pc, err := c.connectChat(conn, sessionID, maxConns, hello.Capabilities)
 	if err != nil {
 		untrack()
 		_ = conn.WriteControl(
@@ -90,8 +113,6 @@ func (c *PicoChannel) handleWebSocket(w http.ResponseWriter, r *http.Request) {
 		"conn_id":    pc.id,
 		"session_id": sessionID,
 	})
-
-	c.sendTypingSnapshot(pc)
 
 	go func() {
 		defer untrack()
@@ -201,9 +222,9 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 
 		_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
 
-		var msg PicoMessage
+		var msg protocol.StreamFrame
 		if err := json.Unmarshal(rawMsg, &msg); err != nil {
-			errMsg := newError("invalid_message", "failed to parse message")
+			errMsg := rejected("", "invalid_message", "failed to parse message")
 			pc.writeJSON(errMsg)
 			continue
 		}
@@ -213,18 +234,18 @@ func (c *PicoChannel) readLoop(pc *picoConn) {
 }
 
 // handleMessage processes an inbound Pico Protocol message.
-func (c *PicoChannel) handleMessage(pc *picoConn, msg PicoMessage) {
+func (c *PicoChannel) handleMessage(pc *picoConn, msg protocol.StreamFrame) {
 	switch msg.Type {
-	case TypePing:
-		pong := newMessage(TypePong, nil)
+	case protocol.FramePing:
+		pong := protocol.MustStreamFrame(protocol.FramePong, pc.sessionID, "", nil)
 		pong.ID = msg.ID
 		pc.writeJSON(pong)
 
-	case TypeMessageSend, TypeMediaSend, TypeA2UIAction:
+	case protocol.FrameInputSend, protocol.FrameInteractionSubmit:
 		c.handleMessageSend(pc, msg)
 
 	default:
-		errMsg := newError("unknown_type", fmt.Sprintf("unknown message type: %s", msg.Type))
+		errMsg := rejected("", "unknown_type", fmt.Sprintf("unknown message type: %s", msg.Type))
 		pc.writeJSON(errMsg)
 	}
 }

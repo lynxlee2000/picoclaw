@@ -15,6 +15,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
 func TestNewPicoClientChannel_MissingURL(t *testing.T) {
@@ -55,7 +56,7 @@ func TestSend_NotRunning(t *testing.T) {
 	}
 }
 
-// testServer starts a WS server that echoes message.send back as message.create.
+// testServer starts a WS server that echoes input.send back as text events.
 func testServer(t *testing.T, token string) *httptest.Server {
 	t.Helper()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -82,26 +83,25 @@ func testServer(t *testing.T, token string) *httptest.Server {
 				return
 			}
 
-			var msg PicoMessage
-			if err := json.Unmarshal(raw, &msg); err != nil {
-				continue
+			var f protocol.StreamFrame
+			if json.Unmarshal(raw, &f) != nil {
+				return
 			}
-
-			if msg.Type == TypeTypingStart || msg.Type == TypeTypingStop {
-				t.Error("Pico clients must not send server-only typing events")
-			}
-			if msg.Type == TypeMessageSend {
-				if msg.Payload[PayloadKeyStream] != false {
-					t.Errorf(
-						"Pico client bridge must request a complete reply, got stream=%v",
-						msg.Payload[PayloadKeyStream],
-					)
+			switch f.Type {
+			case protocol.FrameClientHello:
+				h, _ := protocol.DecodePayload[protocol.ClientHelloPayload](f)
+				if h.Capabilities.Streaming || h.Capabilities.Reasoning {
+					t.Error("expected text only")
 				}
-				reply := newMessage(TypeMessageCreate, msg.Payload)
-				reply.SessionID = msg.SessionID
-				if err := conn.WriteJSON(reply); err != nil {
-					return
+				_ = conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameServerHello, "", "", protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion}))
+			case protocol.FrameInputSend:
+				input, _ := protocol.DecodePayload[protocol.InputSendPayload](f)
+				for _, part := range messageFrames("", input.ClientMessageID, "", input.Content, false, true, true, true, protocol.TextMessageEndPayload{Final: true}) {
+					part.SessionID = f.SessionID
+					_ = conn.WriteJSON(part)
 				}
+			default:
+				t.Errorf("unexpected client event %s", f.Type)
 			}
 		}
 	}))
@@ -194,7 +194,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 	defer ch.Stop(ctx)
 
 	// A presentation event would return as a plain user prompt if the bridge
-	// serialized its fallback into message.send.
+	// serialized its fallback into input.send.
 	_, err = ch.Send(ctx, bus.OutboundMessage{
 		ChatID:  "pico_client:sess-echo",
 		Content: "card fallback",
@@ -204,7 +204,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Send a message; the echo server replies with message.create
+	// Send a message; the echo server replies with text events
 	_, err = ch.Send(ctx, bus.OutboundMessage{
 		ChatID:  "pico_client:sess-echo",
 		Content: "ping",
@@ -213,7 +213,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 		t.Fatalf("Send: %v", err)
 	}
 
-	// The echoed message.create is processed by handleServerMessage which
+	// The echoed text events is processed by handleServerMessage which
 	// calls HandleMessage → PublishInbound. Consume it from the bus.
 	select {
 	case msg := <-mb.InboundChan():
@@ -262,79 +262,6 @@ func TestSend_ClosedConnection(t *testing.T) {
 	ch.Stop(ctx)
 }
 
-func TestParseInlineImageMedia_Valid(t *testing.T) {
-	media, err := parseInlineImageMedia(map[string]any{
-		"media": []any{
-			"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=",
-		},
-	})
-	if err != nil {
-		t.Fatalf("parseInlineImageMedia() error = %v", err)
-	}
-	if len(media) != 1 {
-		t.Fatalf("len(media) = %d, want 1", len(media))
-	}
-}
-
-func TestParseInlineImageMedia_Attachments(t *testing.T) {
-	imageURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII="
-	media, err := parseInlineImageMedia(map[string]any{
-		"attachments": []any{
-			map[string]any{
-				"type": "image",
-				"url":  imageURL,
-			},
-		},
-	})
-	if err != nil {
-		t.Fatalf("parseInlineImageMedia() error = %v", err)
-	}
-	if len(media) != 1 || media[0] != imageURL {
-		t.Fatalf("media = %#v, want attachment image payload", media)
-	}
-}
-
-func TestPicoChannel_HandleMessageSend_AllowsMediaOnly(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: "pico", Enabled: true}
-	ch, err := NewPicoChannel(bc, &config.PicoSettings{
-		Token: *config.NewSecureString("test-token"),
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoChannel() error = %v", err)
-	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	if err := ch.Start(ctx); err != nil {
-		t.Fatalf("Start() error = %v", err)
-	}
-	defer ch.Stop(ctx)
-
-	pc := &picoConn{id: "conn-1", sessionID: "sess-1"}
-	ch.handleMessageSend(pc, PicoMessage{
-		ID: "msg-1",
-		Payload: map[string]any{
-			"media": []any{
-				"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII=",
-			},
-		},
-	})
-
-	select {
-	case msg := <-mb.InboundChan():
-		if msg.Content != "" {
-			t.Fatalf("msg.Content = %q, want empty", msg.Content)
-		}
-		if len(msg.Media) != 1 || !strings.HasPrefix(msg.Media[0], "data:image/png;base64,") {
-			t.Fatalf("msg.Media = %#v, want inline image payload", msg.Media)
-		}
-	case <-ctx.Done():
-		t.Fatal("timed out waiting for inbound media message")
-	}
-}
-
 func newTestPicoClientChannel(t *testing.T) (*PicoClientChannel, *bus.MessageBus) {
 	t.Helper()
 
@@ -351,294 +278,31 @@ func newTestPicoClientChannel(t *testing.T) (*PicoClientChannel, *bus.MessageBus
 	return ch, mb
 }
 
-func assertInboundMessage(
-	t *testing.T,
-	mb *bus.MessageBus,
-	wantContent string,
-	wantMedia []string,
-	timeoutMessage string,
-) {
-	t.Helper()
-
-	select {
-	case msg := <-mb.InboundChan():
-		if msg.Content != wantContent {
-			t.Fatalf("msg.Content = %q, want %s", msg.Content, wantContent)
-		}
-		if len(msg.Media) != len(wantMedia) {
-			t.Fatalf("msg.Media = %#v, want %#v", msg.Media, wantMedia)
-		}
-		for i := range wantMedia {
-			if msg.Media[i] != wantMedia[i] {
-				t.Fatalf("msg.Media = %#v, want %#v", msg.Media, wantMedia)
-			}
-		}
-	case <-time.After(time.Second):
-		t.Fatal(timeoutMessage)
-	}
-}
-
-func TestPicoClientChannel_HandleServerMessage_ForwardsMedia(t *testing.T) {
+func TestBridgeAssemblesOnlyPublicText(t *testing.T) {
 	ch, mb := newTestPicoClientChannel(t)
-	pc := &picoConn{sessionID: "sess-media"}
-	imageURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII="
-
-	ch.handleServerMessage(pc, PicoMessage{
-		Type: TypeMessageCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "describe this",
-			"attachments": []any{
-				map[string]any{
-					"type": "image",
-					"url":  imageURL,
-				},
-			},
-		},
-	})
-
-	assertInboundMessage(
-		t,
-		mb,
-		"describe this",
-		[]string{imageURL},
-		"timed out waiting for forwarded media message",
-	)
-}
-
-func TestPicoClientChannel_HandleInbound_ForwardsMediaCreate(t *testing.T) {
-	ch, mb := newTestPicoClientChannel(t)
-	pc := &picoConn{sessionID: "sess-media-create"}
-	imageURL := "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2ioAAAAASUVORK5CYII="
-
-	ch.handleInbound(pc, PicoMessage{
-		Type: TypeMediaCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "describe media.create",
-			"attachments": []any{
-				map[string]any{
-					"type": "image",
-					"url":  imageURL,
-				},
-			},
-		},
-	})
-
-	assertInboundMessage(
-		t,
-		mb,
-		"describe media.create",
-		[]string{imageURL},
-		"timed out waiting for media.create message",
-	)
-}
-
-func TestPicoClientChannel_HandleServerMessage_ForwardsTextWithDownloadAttachment(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL: "ws://localhost:8080/ws",
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoClientChannel() error = %v", err)
+	pc := &picoConn{sessionID: "one"}
+	messages := make(map[string]string)
+	for _, f := range messageFrames("", "hidden", "", "private", true, true, true, true, protocol.TextMessageEndPayload{}) {
+		ch.handleInbound(pc, messages, f)
 	}
-
-	ch.ctx = context.Background()
-	pc := &picoConn{sessionID: "sess-download-attachment"}
-
-	ch.handleServerMessage(pc, PicoMessage{
-		Type: TypeMessageCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "see attached",
-			"attachments": []any{
-				map[string]any{
-					"type":         "image",
-					"url":          "/pico/media/abc",
-					"filename":     "image.png",
-					"content_type": "image/png",
-				},
-			},
-		},
-	})
-
+	for _, f := range messageFrames("", "reply", "", "a", false, true, false, false, protocol.TextMessageEndPayload{}) {
+		ch.handleInbound(pc, messages, f)
+	}
+	for _, f := range messageFrames("", "reply", "", "ab", false, false, true, false, protocol.TextMessageEndPayload{}) {
+		ch.handleInbound(pc, messages, f)
+	}
+	if len(mb.InboundChan()) != 0 {
+		t.Fatal("partial or private content escaped")
+	}
+	for _, f := range messageFrames("", "reply", "", "c", false, false, false, true, protocol.TextMessageEndPayload{}) {
+		ch.handleInbound(pc, messages, f)
+	}
 	select {
-	case msg := <-mb.InboundChan():
-		if msg.Content != "see attached" {
-			t.Fatalf("msg.Content = %q, want see attached", msg.Content)
-		}
-		if len(msg.Media) != 0 {
-			t.Fatalf("msg.Media = %#v, want no inline media", msg.Media)
+	case m := <-mb.InboundChan():
+		if m.Content != "abc" {
+			t.Fatal(m.Content)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for text message with download attachment")
-	}
-}
-
-func TestPicoClientChannel_HandleServerMessage_ForwardsTextWithInvalidMediaPayload(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL: "ws://localhost:8080/ws",
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoClientChannel() error = %v", err)
-	}
-
-	ch.ctx = context.Background()
-	pc := &picoConn{sessionID: "sess-invalid-media"}
-
-	ch.handleServerMessage(pc, PicoMessage{
-		Type: TypeMessageCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "hello despite invalid media",
-			"attachments":     "not-an-array",
-		},
-	})
-
-	select {
-	case msg := <-mb.InboundChan():
-		if msg.Content != "hello despite invalid media" {
-			t.Fatalf("msg.Content = %q, want hello despite invalid media", msg.Content)
-		}
-		if len(msg.Media) != 0 {
-			t.Fatalf("msg.Media = %#v, want no inline media", msg.Media)
-		}
-	case <-time.After(time.Second):
-		t.Fatal("timed out waiting for text message with invalid media payload")
-	}
-}
-
-func TestIsPresentationPayload(t *testing.T) {
-	tests := []struct {
-		name    string
-		payload map[string]any
-		want    bool
-	}{
-		{
-			name:    "explicit thought kind",
-			payload: map[string]any{PayloadKeyKind: MessageKindThought},
-			want:    true,
-		},
-		{
-			name:    "thought kind ignores case and whitespace",
-			payload: map[string]any{PayloadKeyKind: "  ThOuGhT  "},
-			want:    true,
-		},
-		{
-			name:    "tool calls kind",
-			payload: map[string]any{PayloadKeyKind: MessageKindToolCalls},
-			want:    true,
-		},
-		{
-			name:    "non-string kind ignored",
-			payload: map[string]any{PayloadKeyKind: true},
-			want:    false,
-		},
-		{
-			name:    "default normal",
-			payload: map[string]any{PayloadKeyContent: "hello"},
-			want:    false,
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := isPresentationPayload(tt.payload); got != tt.want {
-				t.Fatalf("isPresentationPayload() = %v, want %v", got, tt.want)
-			}
-		})
-	}
-}
-
-func TestPicoClientChannel_HandleServerMessage_IgnoresThought(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL: "ws://localhost:8080/ws",
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoClientChannel() error = %v", err)
-	}
-
-	ch.ctx = context.Background()
-	pc := &picoConn{sessionID: "sess-thought"}
-
-	ch.handleServerMessage(pc, PicoMessage{
-		Type: TypeMessageCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "internal reasoning",
-			PayloadKeyKind:    MessageKindThought,
-		},
-	})
-
-	select {
-	case msg := <-mb.InboundChan():
-		t.Fatalf("expected no inbound publish for thought payload, got %+v", msg)
-	case <-time.After(150 * time.Millisecond):
-	}
-}
-
-func TestPicoClientChannel_HandleServerMessage_IgnoresPresentationEvents(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL: "ws://localhost:8080/ws",
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoClientChannel() error = %v", err)
-	}
-
-	ch.ctx = context.Background()
-	pc := &picoConn{sessionID: "sess-tools"}
-
-	for _, kind := range []string{
-		MessageKindToolCalls,
-		MessageKindToolResult,
-		MessageKindToolFeedback,
-		MessageKindA2UI,
-		MessageKindApproval,
-		MessageKindApprovalNotice,
-		MessageKindModelFailover,
-	} {
-		ch.handleServerMessage(pc, PicoMessage{
-			Type: TypeMessageCreate,
-			Payload: map[string]any{
-				PayloadKeyContent: "tool card content",
-				PayloadKeyKind:    kind,
-			},
-		})
-	}
-
-	select {
-	case msg := <-mb.InboundChan():
-		t.Fatalf("expected no inbound publish for presentation event, got %+v", msg)
-	case <-time.After(150 * time.Millisecond):
-	}
-}
-
-func TestPicoClientChannel_HandleServerMessage_IgnoresLegacyThoughtBool(t *testing.T) {
-	mb := bus.NewMessageBus()
-	bc := &config.Channel{Type: config.ChannelPicoClient, Enabled: true}
-	ch, err := NewPicoClientChannel(bc, &config.PicoClientSettings{
-		URL: "ws://localhost:8080/ws",
-	}, mb)
-	if err != nil {
-		t.Fatalf("NewPicoClientChannel() error = %v", err)
-	}
-
-	ch.ctx = context.Background()
-	pc := &picoConn{sessionID: "sess-thought-legacy"}
-
-	ch.handleServerMessage(pc, PicoMessage{
-		Type: TypeMessageCreate,
-		Payload: map[string]any{
-			PayloadKeyContent: "legacy internal reasoning",
-			"thought":         true,
-		},
-	})
-
-	select {
-	case msg := <-mb.InboundChan():
-		t.Fatalf("expected no inbound publish for legacy thought payload, got %+v", msg)
-	case <-time.After(150 * time.Millisecond):
+		t.Fatal("missing answer")
 	}
 }

@@ -21,14 +21,25 @@ var (
 	sessionCapabilities = map[string]SessionCapabilities{}
 )
 
-// SessionCapabilities describes a transport's durable chat contract. Unlike
-// per-connection permissions, this is also needed when reading an offline
-// session or emitting activity from an asynchronous hook.
+// SessionCapabilities describes a transport's durable chat contract and
+// static client capabilities. Unlike per-connection permissions, this is also
+// needed when reading an offline session or emitting activity from an
+// asynchronous hook.
 type SessionCapabilities struct {
-	StructuredActivity bool
-	Attachments        bool
-	PublicChatID       func(chatID string) string
-	ResumeKey          func(chatID string) string
+	Capabilities bus.ClientCapabilities
+	PublicChatID func(chatID string) string
+	ResumeKey    func(chatID string) string
+}
+
+// StructuredActivity reports whether this transport handles structured
+// execution activity (reasoning, tools, interactive approvals, or native cards).
+func (c SessionCapabilities) StructuredActivity() bool {
+	return c.Capabilities.HasStructuredActivity()
+}
+
+// Attachments reports whether this transport persists structured attachments.
+func (c SessionCapabilities) Attachments() bool {
+	return c.Capabilities.Attachments
 }
 
 // RegisterSessionCapabilities declares session behavior alongside a channel factory.

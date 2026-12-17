@@ -54,7 +54,7 @@ func (al *AgentLoop) channel(name string) channels.Channel {
 }
 
 func (al *AgentLoop) supportsActivity(channel string) bool {
-	return channels.SessionCapabilitiesFor(al.GetConfig(), channel).StructuredActivity
+	return channels.SessionCapabilitiesFor(al.GetConfig(), channel).StructuredActivity()
 }
 
 // GetRegistry returns the current agent registry.

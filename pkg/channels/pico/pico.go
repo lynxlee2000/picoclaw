@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
@@ -33,6 +34,7 @@ type PicoChannel struct {
 	connections        map[string]*picoConn            // connID -> *picoConn
 	sessionConnections map[string]map[string]*picoConn // sessionID -> connID -> *picoConn
 	connsMu            sync.RWMutex
+	handshakes         int // protected by connsMu, not eligible for session fan-out
 	ctx                context.Context
 	cancel             context.CancelFunc
 	deleteMessageFn    func(context.Context, string, string) error
@@ -44,7 +46,7 @@ type PicoChannel struct {
 	requestLookup channels.RequestLookup
 	views         sessionViews
 	// broadcastFn lets tests intercept outbound broadcasts. nil → broadcastToSession.
-	broadcastFn func(chatID string, msg PicoMessage) error
+	broadcastFn func(chatID string, msg protocol.StreamFrame) error
 }
 
 // NewPicoChannel creates a new Pico Protocol channel.
@@ -91,7 +93,7 @@ func newPicoChannel(bc *config.Channel, cfg *config.PicoSettings, messageBus *bu
 	}
 	ch.deleteMessageFn = ch.DeleteMessage
 	ch.ToolFeedbackTracker = channels.NewToolFeedbackTracker(
-		channels.NewToolFeedbackAnimator(ch.EditMessage),
+		channels.NewToolFeedbackAnimator(ch.updateToolFeedback),
 		nil, // dismiss path is handled by the per-channel DismissToolFeedbackMessage override
 	)
 	return ch
@@ -138,7 +140,10 @@ func (c *PicoChannel) WebhookPath() string { return "/pico/" }
 func (c *PicoChannel) SetPicoAccess(access channels.PicoAccess) { c.access = access }
 
 func (c *PicoChannel) ApprovalResolved(chatID, token, status string) {
-	_ = c.broadcastToSession(chatID, newMessage(TypeApprovalResolved, map[string]any{"token": token, "status": status}))
+	f, err := protocol.NewActivityFrame(protocol.EventActivityDelta, SessionID(chatID), "", token, protocol.ActivityApproval, protocol.ApprovalActivityContent{Token: token, Status: status})
+	if err == nil {
+		_ = c.broadcast(chatID, f)
+	}
 }
 
 // ServeHTTP implements http.Handler for the shared HTTP server.

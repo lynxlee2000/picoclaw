@@ -1,5 +1,6 @@
-import type { PicoMessage } from "@/features/chat/protocol"
 import type { ConnectionState } from "@/store/chat"
+
+import { type StreamFrame, clientHello, protocolVersion } from "./agui-protocol"
 
 function reconnectDelay(attempt: number) {
   const delay = Math.min(1000 * 2 ** attempt, 5000)
@@ -10,13 +11,19 @@ function reconnectDelay(attempt: number) {
 // makes even an already queued browser event from the old socket harmless.
 export function createPicoSocket(
   query: string,
-  onMessage: (message: PicoMessage) => void,
+  onMessage: (message: StreamFrame) => void,
   onState: (state: ConnectionState) => void,
 ) {
   let socket: WebSocket | null = null
   let state: ConnectionState = "disconnected"
   let timer: number | undefined
+  let handshakeTimer: number | undefined
   let attempts = 0
+
+  function clearHandshakeTimer() {
+    if (handshakeTimer !== undefined) window.clearTimeout(handshakeTimer)
+    handshakeTimer = undefined
+  }
 
   function setState(next: ConnectionState) {
     if (state === next) return
@@ -31,6 +38,7 @@ export function createPicoSocket(
   }
 
   function detach() {
+    clearHandshakeTimer()
     const previous = socket
     socket = null
     if (!previous) return
@@ -69,18 +77,48 @@ export function createPicoSocket(
     socket = ws
     ws.onopen = () => {
       if (socket !== ws) return
-      attempts = 0
-      setState("connected")
+      clearHandshakeTimer()
+      handshakeTimer = window.setTimeout(() => {
+        if (socket === ws && state !== "connected") retry("error")
+      }, 10_000)
+      try {
+        ws.send(
+          JSON.stringify(
+            clientHello(new URLSearchParams(query).get("all_sessions") === "1"),
+          ),
+        )
+      } catch {
+        retry("error")
+      }
     }
     ws.onmessage = (event) => {
       if (socket !== ws) return
-      let message: PicoMessage
+      let message: StreamFrame
       try {
         message = JSON.parse(event.data)
       } catch {
         console.warn("Non-JSON message from pico:", event.data)
         return
       }
+      if (!message || typeof message.type !== "string") return
+      if (state !== "connected") {
+        if (
+          message.type !== "server.hello" ||
+          message.payload?.protocol_version !== protocolVersion
+        ) {
+          retry("error")
+          return
+        }
+        clearHandshakeTimer()
+        attempts = 0
+        setState("connected")
+        return
+      }
+      if (
+        message.type !== "pong" &&
+        (!message.payload || typeof message.payload !== "object")
+      )
+        return
       onMessage(message)
     }
     ws.onclose = () => {
@@ -97,7 +135,7 @@ export function createPicoSocket(
       return state
     },
     get current() {
-      return socket
+      return state === "connected" ? socket : null
     },
     connect,
     reconnect() {

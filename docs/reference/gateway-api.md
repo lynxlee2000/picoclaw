@@ -64,7 +64,7 @@ When the response contains `history_epoch`, keep it with the page cursor. Append
 
 `GET /v1/info` reports the configured Pico instance name in `chat_channel`. Session summaries keep that instance name in `channel` and identify its protocol in `transport`. Older Gateways can omit both new fields. Use `channel` as the protocol in that case.
 
-For chat messages, `message.ack` confirms transport acceptance. The running Gateway reserves an identified input in its session before acknowledging it. This reservation covers the time the message spends in the transport inbox. It is in memory and does not imply that the model received the input. Match `payload.client_msg_id` to the outgoing request. Use `payload.user_record_id` for the journal, turn and cancellation events. The IDs can differ for custom client IDs. Preserve the mapping on a deduplicated acknowledgement.
+For chat messages, `input.ack` confirms transport acceptance. The running Gateway reserves an identified input in its session before acknowledging it. This reservation covers the time the message spends in the transport inbox. It is in memory and does not imply that the model received the input. Match `payload.client_msg_id` to the outgoing request. Use `payload.user_record_id` for the journal, turn and cancellation events. The IDs can differ for custom client IDs. Preserve the mapping on a deduplicated acknowledgement.
 
 An acknowledgement with `control` set to `stop` or `approval_reply` identifies an immediate control. These inputs have no journal row or turn of their own. Retire their local pending state without stopping another turn's clock. A lone `approve` or `deny` with no outstanding approval is ordinary chat. A final reply also settles its matching input if it arrives before the acknowledgement.
 
@@ -84,7 +84,7 @@ A successful `/clear` or `/new` broadcasts `session.cleared` to the open clients
 
 The session stop endpoints return HTTP 204 after the current turn stops and its final writes finish. With history enabled, a user stop or `/stop` keeps the prompt, injected steering, recorded tool results and partial answer for the next turn. Each call gets a result. Completed calls retain their actual results, interrupted calls use `stopped`, and undispatched calls use `skipped`. The assistant record carries `turn_status: "stopped"` in activity history and can have an empty body when no reply was streamed. The model receives an interruption notice that is omitted from the displayed text.
 
-When the scheduler withdraws unconsumed inputs, `message.cancelled` lists their IDs in `cancelled_input_ids`. This notification is independent of a successful journal write or a running turn. A `typing.stop` event can carry the same list even if saving the interrupted turn failed. When the write succeeds, the terminal record also preserves the IDs. Apply each cancellation once by input ID. A late acknowledgement cannot undo a cancellation. Keep the original text and attachments locally for an explicit resend with a fresh ID.
+When the scheduler withdraws unconsumed inputs, `input.cancelled` lists their IDs in `cancelled_input_ids`. This notification is independent of a successful journal write or a running turn. A `RUN_FINISHED` event can carry the same list even if saving the interrupted turn failed. When the write succeeds, the terminal record also preserves the IDs. Apply each cancellation once by input ID. A late acknowledgement cannot undo a cancellation. Keep the original text and attachments locally for an explicit resend with a fresh ID.
 
 On reconnect the Gateway replays withdrawals for the subscribed conversation while its in-memory receipts are retained. The retry window is five minutes, with up to 256 receipts per session. The cache is cleared when the channel stops. An all-session observer receives no input IDs. Reconcile longer disconnections with any cancellation IDs in the saved history.
 
@@ -112,60 +112,45 @@ A successful response contains `text` and optionally `language` and `duration`. 
 
 - **Authentication**: `Authorization: Bearer <pico-token>`, or `Sec-WebSocket-Protocol: token.<token>` (echoed back on upgrade), or `?token=` only when `allow_token_query` is enabled.
 - **Session**: pass `?session_id=<id>` on the URL to continue an existing session; otherwise the server generates one. The channel treats the conversation as `pico:<sessionID>`.
-- **All-session observer**: pass `?all_sessions=1` to open a read-only observer connection that receives lightweight `session.activity` events for every session. Observer connections do not receive message content and reject `message.send`/`media.send` frames.
-- **Limits**: the endpoint returns 503 when the channel is not running or the connection limit (`max_connections`, default 100) is exceeded.
+- **All-session observer** — pass `?all_sessions=1` and declare `ephemeral_ui: ["session_activity"]`. Observers receive active-session snapshots and live `session.activity` events without content. Attempts to send inputs receive `input.rejected` with code `read_only`.
+- **Limits** — the endpoint returns 503 when the channel is stopped or full. Send the first frame within ten seconds. The hello limit is 64 KiB and the input limit is 24 MiB.
 
-Every frame is a JSON envelope:
+Send `client.hello` first. The Gateway returns `server.hello` with `protocol_version`, `agent_capabilities` and `negotiated_capabilities`. The triggering client determines tool availability for a turn. The Gateway projects each outgoing event independently for each connection.
 
 ```json
-{
-  "type": "message.send",
-  "id": "optional-frame-id",
-  "session_id": "optional-session-id",
-  "timestamp": 0,
-  "payload": {
-    "content": "Explain this error",
-    "stream": true
-  }
-}
+{"type":"client.hello","payload":{"protocol_version":"2.0","capabilities":{"streaming":true,"reasoning":true,"approvals":"interactive","tool_activity":{"calls":true,"results":true,"feedback":true,"live_output":true},"ephemeral_ui":["context_usage","compaction","model_failover"],"attachments":true}}}
 ```
 
-`message.send`, `media.send` and `a2ui.action` accept a boolean `payload.stream`. Omit it to follow the model’s `streaming.enabled` setting. Set it to `true` to request streaming or `false` to receive a complete model answer for this turn. Other values result in `invalid_message`. PicoBot and the Web UI request streaming explicitly. The Pico bridge requests complete answers.
+After the hello exchange send one incremental input per request.
 
-Streaming requires an enabled, streaming-capable channel and provider and a single model candidate. Clients should handle both a complete reply and a sequence of updates. Apply each `message.update` to the same `message_id` by replacing the content with the cumulative text. Clients that only consume `message.create` should request `"stream": false`. Typing indicators, approvals, and tool progress are separate events in either mode.
+```json
+{"type":"input.send","id":"msg-1","payload":{"client_msg_id":"msg-1","content":"Hello","attachments":[]}}
+```
 
-| Direction | `type` values |
-| --- | --- |
-| Client → server | `message.send`, `media.send`, `a2ui.action`, `ping` |
-| Server → client | `a2ui.snapshot`, `a2ui.action.done`, `message.ack`, `message.cancelled`, `message.create`, `message.update`, `message.delete`, `media.create`, `typing.start`, `typing.stop`, `session.cleared`, `session.compaction`, `context.usage`, `session.activity`, `error`, `pong` |
+Use the same `client_msg_id` on retry. An `input.ack` includes the canonical `user_record_id` and can flag a duplicate. Acknowledgement only confirms delivery. A rejected request returns `input.rejected` with a request ID and code. Treat `receipt_unavailable` as unconfirmed. The Gateway can return withdrawn inputs via `input.cancelled` or `RUN_FINISHED.cancelledInputIds`. Use `ping` for a `pong` with the same envelope ID.
 
-On a session connection, `typing.start` and `typing.stop` carry the same `turn_id`. A queued input starts a timer only when the agent begins a new execution. On reconnect, the Gateway replays the active start with its original ID and `started_at` (epoch milliseconds). The stop payload carries `turn_status` (`completed`, `stopped` or `failed`) and, when available, `elapsed_ms`. Correlate output by `turn_id` even when the final reply or its last segment arrives after the stop. Its `usage.elapsed_ms` belongs to the same turn.
+Every event uses the same envelope with `type` and optional `session_id`, `turn_id`, `id`, `timestamp` (epoch milliseconds) and `payload`. See the [Go payload definitions](../../pkg/controlapi/protocol/agui_events.go) and [shared scenarios](../../testdata/protocol-fixtures/scenarios.json).
 
-After replaying `typing.start`, the Gateway sends the active stream's latest thought and answer as separate `message.create` frames in their original order. Replace existing rows by `message_id` to avoid duplicates. Cancelling the stream or ending the turn releases the snapshot. Closing a socket leaves generation running. Reopen the session history to retrieve a completed answer.
-
-Message payloads can include `content`, `message_id`, `kind`, `model_name`, `usage` and `final`. Activity uses the same `message.create` and `message.update` envelopes. The `kind` field identifies `thought`, `tool_calls`, `tool_result`, `tool_feedback`, `approval`, `approval_notice`, `model_failover` and `a2ui`.
-
-The Gateway sends two transient events on the session connection. `session.compaction` reports `phase` as `running` during summarization, `completed` after a change or `idle` when no summary was produced. Before each model call, `context.usage` refreshes the context ring. Its `context_usage` object includes `used_tokens`, `total_tokens`, `history_tokens`, `compress_at_tokens`, `summarize_at_tokens` and `used_percent`, as on final messages.
-
-All-session observers receive `session.activity` with the originating `session_id` and an `event` naming the underlying event. A running turn appears as a `typing.start` snapshot with `started_at`. For message activity, use `final: true` to mark a completed answer unread. Observers receive no message content, tool calls, tool results or context usage.
-
-An `approval` message can carry `payload.approval.tool_call_id` alongside its token. Match that ID to a call in the current chat to show that it is waiting for a decision. Use the approval token to submit the decision. Text replies to approval requests bypass the model input queue. A short reply such as `deny` binds to the requesting user's single pending approval when the Gateway accepts it. If that request expires, the reply cannot decide a later one.
-
-Tool results carry `kind: "tool_result"`, the original `tool_call_id` and the batch’s `message_id` as `tool_batch_id`. Use both IDs to locate the call because later batches can reuse call IDs. For foreground `exec` commands, each snapshot with `final: false` replaces the previous output. The Gateway deduplicates snapshots and sends at most four per second. The terminal update replaces the snapshot with the complete bounded result. Terminal results can carry `state` set to `done`, `failed`, `denied`, `skipped` or `stopped`. A terminal tool result ends that call. The assistant can still make another call or send a reply.
+- `RUN_STARTED` starts the timer for `runId` at `startedAt`. A queued input can join that run through steering. Use the exact turn ID to stop it. `RUN_FINISHED` carries status, elapsed milliseconds and any withdrawn IDs. `RUN_ERROR` reports a failed execution. Late output still belongs to its original turn.
+- `STEP_STARTED` and `STEP_FINISHED` delimit model calls. `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END` identify one row by `messageId`. Append `delta` verbatim unless `snapshot: true` requests full replacement. Reasoning has separate `REASONING_MESSAGE_*` events and lifecycle boundaries. A non-streaming peer receives a full replacement when the message finishes. Setting `input.send.payload.stream` to false disables streaming for the request.
+- Reconnect with the same session ID. After hello the Gateway replays the negotiated card snapshot, withdrawn IDs and an active `RUN_STARTED` with `resumed: true`, followed by accumulated reasoning and answer snapshots. Use session history for completed turns.
+- `TOOL_CALL_START`, `TOOL_CALL_ARGS` and `TOOL_CALL_END` describe a call. Match the pair `batchId` and `toolCallId` when applying live output or the terminal `TOOL_CALL_RESULT`. A `tool_output` activity delta carries the latest bounded output. Replace the previous preview.
+- `ACTIVITY_SNAPSHOT` and `ACTIVITY_DELTA` carry `activityType` and `content`. Interactive approval decisions use the token. Match a pending approval to a call by `toolCallId`. Text-only approval prompts accept a decision such as `deny` when a single request is pending.
+- `CUSTOM` wraps a `name` and `value`. Extensions include `picoclaw.media`, `picoclaw.context_usage`, `picoclaw.session_compaction`, `picoclaw.model_failover`, `picoclaw.steering_injected` and `picoclaw.message.retract`. A `session.cleared` control resets the session window.
 
 ### Interactive cards
 
-A native client connects to `/pico/ws?session_id={id}&a2ui=1`. The Gateway offers `render_ui` to top-level turns from this connection when the tool profile allows it. Other clients on the same chat and nested turns keep their own capabilities. The agent can choose text, cards or both.
+A native client declares `"a2ui":{"supported":true,"versions":["1.0"]}` in its hello capabilities. The Gateway offers `render_ui` to top-level turns from this connection when the tool profile allows it. Other clients on the same chat and nested turns keep their own capabilities. The agent can choose text, cards or both.
 
 #### Restoring and updating a chat
 
-The first frame on each subscribed connection is `a2ui.snapshot`. Its `payload.a2ui` carries `epoch`, `sequence` and `cards`. Each card has a `surface`, `createdAt`, `createdSeq` and optional `fallback`. The separate `payload.pending_actions` lists outstanding interaction request IDs. An empty chat may omit the epoch until the first card arrives.
+After hello, a subscribed connection receives an `ACTIVITY_SNAPSHOT` of type `a2ui-surface`. Its `payload.content.snapshot` carries `epoch`, `sequence` and `cards`. Each card has a `surface`, `createdAt`, `createdSeq` and optional `fallback`. The separate `payload.content.pendingActions` lists outstanding interaction request IDs. An empty chat may omit the epoch until the first card arrives.
 
 1. Load `GET /v1/sessions/{id}` and join each history row's `card_id` to the live surface's `instanceId`. Keep the row's original position and stable `id`. Use `next_before` to fetch older pages. The page limit counts record groups as described above. In-place edits and private inputs leave gaps in `index`. Several cards created in one batch share the same record `index` and fork position. To include a row in a fork, pass its `index` plus one as `at_index`.
 2. Within the same epoch, append only snapshot cards with `createdSeq` greater than the HTTP page's `card_sequence`. This covers the interval between reading history and subscribing. Earlier cards can belong to unloaded pages. A different `card_epoch` starts a new card timeline.
-3. For each `message.create` with `payload.kind` set to `a2ui`, apply the entire ordered batch in `payload.a2ui` once. Use the Gateway timestamp, instance IDs and fallback in `payload.content`. Ignore duplicate sequence numbers within an `a2ui_epoch`. Reconnect on a gap in `a2ui_seq`.
+3. For each `ACTIVITY_DELTA` with `activityType` set to `a2ui-surface`, apply the ordered batch in `payload.content.operations` once. Use the Gateway timestamp, instance IDs and fallback in `payload.content.fallback`. Ignore duplicate sequence numbers within an `epoch`. Reconnect on a gap in `seq`.
 
-The session summary’s `count` reports retained model messages. A fork’s `fork_index` stores the exclusive source record cursor, before any trailing tool results are included. The session JSONL stores model messages and committed deliveries in a single order. A delivery records the changed card revisions, explicit deletions and evictions. Restoring a chat never invokes a tool. Updates change the original row. Deletion removes its content. Capacity eviction keeps the last fallback text. A fork replays the selected prefix with a fresh epoch and new instance IDs. It keeps the trailing tool results that belong to the selected record. Selecting any card from one batch yields the same cut. The Web UI derives the branch title from the card at creation and omits later summaries on a partial fork. Clients without a subscription receive text through `message.create`, `message.update` and `message.delete` under the same row IDs. The all-sessions observer receives only activity.
+The session summary’s `count` reports retained model messages. A fork’s `fork_index` stores the exclusive source record cursor, before any trailing tool results are included. The session JSONL stores model messages and committed deliveries in a single order. A delivery records the changed card revisions, explicit deletions and evictions. Restoring a chat never invokes a tool. Updates change the original row. Deletion removes its content. Capacity eviction keeps the last fallback text. A fork replays the selected prefix with a fresh epoch and new instance IDs. It keeps the trailing tool results that belong to the selected record. Selecting any card from one batch yields the same cut. The Web UI derives the branch title from the card at creation and omits later summaries on a partial fork. Clients without a subscription receive text through `TEXT_MESSAGE_*` and `picoclaw.message.retract` under the same row IDs. The all-sessions observer receives only activity.
 
 The Gateway gives every changed card the batch sequence as its `revision`. Multiple operations on the same card produce a single published revision. If a turn is canceled after publishing a change, a rollback restores the earlier content and advances the cursor within that epoch. Clients replace their view from the new snapshot. A later update cannot reuse the canceled revision. If the chat has no surviving card history, its next creation starts a fresh epoch.
 
@@ -180,12 +165,12 @@ Use [A2UI 1.0](https://a2ui.org/specification/v1.0/schemas/) with `"version":"1.
 
 #### Interactions
 
-Send `a2ui.action` on the subscribed session with a unique `payload.client_msg_id`. Include the version and `action` inside `payload.a2ui`. Copy `instanceId`, `surfaceId` and `revision` from the displayed surface. Supply `sourceComponentId`, event `name`, timestamp, resolved `context` and an optional resolved `userMessage`. Reuse the original request ID on retries.
+Send `interaction.submit` with `payload.kind` set to `a2ui` on the subscribed session with a unique `payload.client_msg_id`. Include the version and `action` inside `payload.a2ui`. Copy `instanceId`, `surfaceId` and `revision` from the displayed surface. Supply `sourceComponentId`, event `name`, timestamp, resolved `context` and an optional resolved `userMessage`. Reuse the original request ID on retries.
 
 The Gateway checks the current control and any catalog-defined selection values. Mismatches return `stale_action`. If another turn is running, the interaction waits for its own turn and the Gateway checks its revision again. Subsequent chat inputs wait behind the interaction. Read-only commands, stop and approval replies can still run while it waits. Form values are user input. The usual tools, approval rules and sender budget still apply.
 
-- `message.ack` confirms receipt. Keep the action pending until its own `a2ui.action.done` or `error` with the matching `payload.request_id`, or until its card revision changes.
-- `typing.stop` can belong to a previous turn. On reconnect, reconcile acknowledged requests against `pending_actions`. Retry any unacknowledged requests with their original IDs.
+- `input.ack` confirms receipt. Keep the action pending until its own `interaction.done` or `input.rejected` with the matching `payload.request_id`, or until its card revision changes.
+- `RUN_FINISHED` can belong to a previous turn. On reconnect, reconcile acknowledged requests against `pendingActions`. Retry any unacknowledged requests with their original IDs.
 - A form button sends `submit_layout` by default or its chosen `event`, with `context.button` and `context.fields`. A URL button opens locally. Product choices send `selectedId` and `selectedName`. Table events include `row` and the original zero-based `rowIndex`, even after sorting.
 
 #### Authoring and limits

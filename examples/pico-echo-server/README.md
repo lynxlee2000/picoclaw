@@ -19,9 +19,9 @@ go run ./examples/pico-echo-server -addr :9090 -token secret
 
 - Listens for WebSocket connections at `/ws`
 - Authenticates via `Authorization: Bearer <token>` header or `?token=<token>` query param
-- Prints received `message.send` content to stdout
+- Prints received `input.send` content to stdout
 - Responds to `ping` with `pong`
-- Lines typed into stdin are broadcast as `message.create` to all connected clients
+- Lines typed into stdin are broadcast as `TEXT_MESSAGE_*` to all connected clients
 
 ## Testing with pico_client
 

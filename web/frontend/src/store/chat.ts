@@ -85,6 +85,7 @@ export type MessageDelivery =
 export interface ChatMessage {
   id: string
   turnId?: string
+  steered?: boolean
   turnElapsedMs?: number
   stream?: boolean
   /** Display position for scroll anchors. Paging uses the journal cursor. */

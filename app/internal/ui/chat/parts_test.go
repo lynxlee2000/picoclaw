@@ -5,8 +5,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/app/internal/teststream"
+
 	"github.com/egoist/mygo/transfer"
 	"github.com/egoist/mygo/ui"
+
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
@@ -41,14 +44,12 @@ func TestMessageParts(t *testing.T) {
 				f.UsePointer(ui.PointerTouch, 1)
 				f.SetInsets(44, 0, 34, 0)
 			}
-			f.receive("message.create", "user", map[string]any{"role": "user", "content": "帮我比较一下这两个 Go 包的适用场景"})
+			f.receive(teststream.UserText("", "user", "帮我比较一下这两个 Go 包的适用场景")...)
 			f.beginTurn("user")
-			f.receive("message.create", "think", map[string]any{"kind": "thought", "content": "先核对两个包各自负责的功能，再比较它们的接口。"})
-			f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-				map[string]any{"id": "search", "function": map[string]any{"name": "web_search", "arguments": `{"query":"Go net/http 和 net/url"}`}},
-			}})
-			f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "search", "content": "找到两份包文档。"})
-			f.receive("message.create", "reply", map[string]any{"content": "**发送请求**用 [net/http](https://pkg.go.dev/net/http)，**解析地址**用 [net/url](https://pkg.go.dev/net/url)。\n\n如果要先处理查询参数、再访问接口，可以把两者组合起来。", "final": true})
+			f.receive(teststream.Thought("", "think", "先核对两个包各自负责的功能，再比较它们的接口。", false)...)
+			f.receive(teststream.ToolCall("", "tools", 0, "search", "web_search", `{"query":"Go net/http 和 net/url"}`, "")...)
+			f.receive(teststream.ToolResult("", "result", "tools", "search", "找到两份包文档。", "", ""))
+			f.receive(teststream.AssistantText("", "reply", "**发送请求**用 [net/http](https://pkg.go.dev/net/http)，**解析地址**用 [net/url](https://pkg.go.dev/net/url)。\n\n如果要先处理查询参数、再访问接口，可以把两者组合起来。", true)...)
 			f.completeTurn("user")
 			f.snapshot(t, "parts-"+size.name)
 			heading := f.openWork(t)
@@ -82,10 +83,9 @@ func TestToolDisclosure(t *testing.T) {
 	f.SetDark(true)
 	const args = `{"command":"go version","working_dir":"."}`
 	f.beginTurn("cmd")
-	f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-		map[string]any{"id": "command", "function": map[string]any{"name": "exec", "arguments": "short…"}, "input": args},
-		map[string]any{"id": "other", "function": map[string]any{"name": "read_file", "arguments": `{}`}, "extra_content": map[string]any{"tool_feedback_explanation": "检查项目依赖"}},
-	}})
+	f.receive(append(
+		teststream.ToolCall("", "tools", 0, "command", "exec", args, ""),
+		teststream.ToolCall("", "tools", 1, "other", "read_file", `{}`, "检查项目依赖")...)...)
 	if !f.HasText("检查项目依赖") {
 		t.Fatal("missing tool explanation")
 	}
@@ -95,12 +95,12 @@ func TestToolDisclosure(t *testing.T) {
 	if f.Clipboard() != args {
 		t.Fatalf("expected exact input, got %q, %q", f.Clipboard(), f.Texts())
 	}
-	f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "command", "content": "partial", "final": false})
+	f.receive(teststream.ToolOutput("", "result", "tools", "command", "partial"))
 	if !f.HasText("partial") {
 		t.Fatalf("partial output: %q", f.Texts())
 	}
-	f.receive("message.create", "final", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "command", "content": "go version go1.27.4 darwin/arm64", "final": true})
-	f.receive("message.create", "r2", map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": "other", "content": "permission denied", "state": "failed"})
+	f.receive(teststream.ToolResult("", "final", "tools", "command", "go version go1.27.4 darwin/arm64", "done", ""))
+	f.receive(teststream.ToolResult("", "r2", "tools", "other", "permission denied", "failed", ""))
 	f.snapshot(t, "tool-details")
 	if !f.HasText("执行失败") || f.HasText("permission denied") || f.HasText("partial") {
 		t.Fatalf("incorrect state: %q", f.Texts())
@@ -132,7 +132,7 @@ func TestQuoteAndCopy(t *testing.T) {
 			f.SetInsets(44, 0, 330, 0)
 		}
 		const answer = "第一行**原文**\n\n第二行文字。"
-		f.receive("message.create", "reply", map[string]any{"content": answer, "final": true})
+		f.receive(teststream.AssistantText("", "reply", answer, true)...)
 		f.click(t, "复制消息")
 		if f.Clipboard() != answer {
 			t.Fatalf("copy: %q", f.Clipboard())
@@ -176,7 +176,7 @@ func TestQuoteAndCopy(t *testing.T) {
 func TestQuoteSelection(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("message.create", "reply", map[string]any{"content": "引用这里的几句话。\n\n并保留正文。", "final": true})
+	f.receive(teststream.AssistantText("", "reply", "引用这里的几句话。\n\n并保留正文。", true)...)
 	r, _ := f.Find("引用这里的几句话。")
 	f.Press(r.X+1, r.Y+r.H/2)
 	f.Move(r.X+61, r.Y+r.H/2)
@@ -209,10 +209,7 @@ func TestSelectionMenuDismissesOnDeselect(t *testing.T) {
 		rows := f.pane.snapshot.Messages
 		return len(rows) == 2 && rows[1].Done
 	})
-	f.receive("message.create", "reply", map[string]any{
-		"content": "引用这里的几句话，并访问 [文档](https://example.org)。\n\n第二段正文内容。",
-		"final":   true,
-	})
+	f.receive(teststream.AssistantText("", "reply", "引用这里的几句话，并访问 [文档](https://example.org)。\n\n第二段正文内容。", true)...)
 	r, ok := f.Find("引用这里的几句话，并访问 文档。")
 	if !ok {
 		t.Fatal("missing message paragraph")
@@ -329,7 +326,7 @@ func TestMessageSlotsAndQuoteDraft(t *testing.T) {
 		}
 		return s
 	}
-	f.receive("message.create", "reply", map[string]any{"content": "需要保留的引用", "final": true})
+	f.receive(teststream.AssistantText("", "reply", "需要保留的引用", true)...)
 	if !f.HasText("自定义状态") {
 		t.Fatal("missing slot")
 	}
@@ -356,9 +353,9 @@ func TestToolDisclosureAtEnd(t *testing.T) {
 	f.pane.phone = true
 	f.SetInsets(44, 0, 330, 0)
 	f.UsePointer(ui.PointerTouch, 1)
-	f.receive("message.create", "older", map[string]any{"content": strings.Repeat("上文。\n\n", 30), "final": true})
-	f.receive("message.create", "read", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("call", "read_file", `{"path":"very-long-file-name-with-many-words.md"}`)}})
-	f.receive("message.create", "output", map[string]any{"kind": "tool_result", "tool_batch_id": "read", "tool_call_id": "call", "content": strings.Repeat("大段内容\n", 140)})
+	f.receive(teststream.AssistantText("", "older", strings.Repeat("上文。\n\n", 30), true)...)
+	f.receive(teststream.ToolCall("", "read", 0, "call", "read_file", `{"path":"very-long-file-name-with-many-words.md"}`, "")...)
+	f.receive(teststream.ToolResult("", "output", "read", "call", strings.Repeat("大段内容\n", 140), "", ""))
 	f.click(t, "read_file")
 	f.Advance(time.Second)
 	f.snapshot(t, "tool-at-bottom")
@@ -378,11 +375,18 @@ func TestMessageSourcesAndActionsFollowStream(t *testing.T) {
 	f.ready(t)
 	f.SetLocale("en")
 	f.beginTurn("sources")
-	f.receive("message.create", "answer", map[string]any{"content": "A [source](https://example.org/", "sources": []any{map[string]any{"url": "https://example.org/path", "title": "From the server", "snippet": "A short extract."}}})
+	f.receive(teststream.AssistantText("", "answer", "A [source](https://example.org/", false)...)
 	if f.HasText("Copy message") || f.HasText("Quote message") || f.HasText("Sources (1)") {
 		t.Fatal("premature actions")
 	}
-	f.receive("message.update", "answer", map[string]any{"content": "A [source](https://example.org/path)", "final": true})
+	f.receive(
+		teststream.TextContent("", "answer", "A [source](https://example.org/path)", true),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{
+			MessageID: "answer",
+			Final:     true,
+			Sources:   &[]protocol.Source{{URL: "https://example.org/path", Title: "From the server", Snippet: "A short extract."}},
+		}),
+	)
 	f.click(t, "Sources (1)")
 	f.Advance(time.Second)
 	if !f.HasText("A short extract.") {
@@ -401,7 +405,14 @@ func TestMessageSourcesAndActionsFollowStream(t *testing.T) {
 	if !f.HasText("Copy message") {
 		t.Fatal("copy confirmation did not reset")
 	}
-	f.receive("message.update", "answer", map[string]any{"content": "Replaced.", "sources": []any{}, "final": true})
+	f.receive(
+		teststream.TextContent("", "answer", "Replaced.", true),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{
+			MessageID: "answer",
+			Final:     true,
+			Sources:   &[]protocol.Source{},
+		}),
+	)
 	if f.HasText("Sources (1)") || f.HasText("A short extract.") {
 		t.Fatal("retired sources retained")
 	}
@@ -426,22 +437,21 @@ func TestTurnFoldKeepsIndividualDisclosures(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
 	f.SetDark(true)
-	f.receive("message.create", "question", map[string]any{"role": "user", "content": "这个项目发送 HTTP 请求要装第三方库吗？"})
+	f.receive(teststream.UserText("", "question", "这个项目发送 HTTP 请求要装第三方库吗？")...)
 	f.beginTurn("question")
-	f.receive("message.create", "before", map[string]any{"kind": "thought", "content": "先查看项目依赖，再核对 Go 标准库的接口。"})
-	f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-		testToolCall("a", "web_search", `{"query":"Go 标准库"}`),
-		testToolCall("b", "read_file", `{"path":"README.md"}`),
-		testToolCall("c", "web_fetch", `{"url":"https://pkg.go.dev/std"}`),
-	}})
+	f.receive(teststream.Thought("", "before", "先查看项目依赖，再核对 Go 标准库的接口。", false)...)
+	f.receive(append(append(
+		teststream.ToolCall("", "batch", 0, "a", "web_search", `{"query":"Go 标准库"}`, ""),
+		teststream.ToolCall("", "batch", 1, "b", "read_file", `{"path":"README.md"}`, "")...),
+		teststream.ToolCall("", "batch", 2, "c", "web_fetch", `{"url":"https://pkg.go.dev/std"}`, "")...)...)
 	results := map[string]string{"a": "Go 标准库索引", "b": "HTTP 客户端使用标准库 net/http。", "c": "Package http provides HTTP client and server implementations."}
 	for _, id := range []string{"b", "a", "c"} {
-		f.receive("message.create", "r-"+id, map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": id, "content": results[id]})
+		f.receive(teststream.ToolResult("", "r-"+id, "batch", id, results[id], "", ""))
 	}
 	if !f.HasText("read_file") || f.HasText("工作了 ") {
 		t.Fatal("hid tool progress before answer")
 	}
-	f.receive("message.create", "reply", map[string]any{"content": "**不用安装。** 项目已经使用 [net/http](https://pkg.go.dev/net/http)。要设置超时，可以配置 `http.Client` 的 `Timeout` 字段。", "final": true})
+	f.receive(teststream.AssistantText("", "reply", "**不用安装。** 项目已经使用 [net/http](https://pkg.go.dev/net/http)。要设置超时，可以配置 `http.Client` 的 `Timeout` 字段。", true)...)
 	f.completeTurn("question")
 	if f.HasText("read_file") || f.HasText("思考过程") {
 		t.Fatalf("activity not compacted: %q", f.Texts())
@@ -507,7 +517,7 @@ func TestQuoteWithAttachmentAndKeyboard(t *testing.T) {
 	f.pane.phone = true
 	f.UsePointer(ui.PointerTouch, 1)
 	f.SetInsets(44, 0, 330, 0)
-	f.receive("message.create", "answer", map[string]any{"content": "先核对图表，再检查单位。", "final": true})
+	f.receive(teststream.AssistantText("", "answer", "先核对图表，再检查单位。", true)...)
 	f.click(t, "引用消息")
 	f.Type("帮我检查这张图")
 	addImage := func() {
@@ -539,8 +549,8 @@ func TestQuoteWithAttachmentAndKeyboard(t *testing.T) {
 	f.click(t, "发送")
 	select {
 	case frame := <-f.sent:
-		files, _ := frame.Payload["attachments"].([]any)
-		if frame.Payload["content"] != "> 先核对图表，再检查单位。\n\n帮我检查这张图" || len(files) != 1 {
+		files := teststream.Input(frame).Attachments
+		if teststream.Input(frame).Content != "> 先核对图表，再检查单位。\n\n帮我检查这张图" || len(files) != 1 {
 			t.Fatalf("incomplete reply: %+v", frame.Payload)
 		}
 	case <-time.After(4 * time.Second):
@@ -558,7 +568,7 @@ func TestSelectionMenuTouch(t *testing.T) {
 	f.SetLocale("en")
 	f.SetDark(true)
 	f.SetInsets(44, 0, 330, 0)
-	f.receive("message.create", "answer", map[string]any{"content": "Select this sentence to follow up.", "final": true})
+	f.receive(teststream.AssistantText("", "answer", "Select this sentence to follow up.", true)...)
 	r, ok := f.Find("Select this sentence to follow up.")
 	if !ok {
 		t.Fatal("missing message")

@@ -10,7 +10,7 @@ import (
 
 func init() {
 	channels.RegisterSessionCapabilities(config.ChannelPico, channels.SessionCapabilities{
-		StructuredActivity: true, Attachments: true, PublicChatID: SessionID, ResumeKey: resumeSessionKey,
+		Capabilities: bus.NativeClientCapabilities(), PublicChatID: SessionID, ResumeKey: resumeSessionKey,
 	})
 	channels.RegisterSafeFactoryFull(
 		config.ChannelPico,

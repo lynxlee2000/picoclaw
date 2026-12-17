@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -134,7 +135,7 @@ func TestHistoryImagesLoadInViewAndRetireOnClear(t *testing.T) {
 				t.Fatalf("%d concurrent downloads", peak.Load())
 			}
 			f.pane.ui.sent["removed"] = sentMessage{quote: "retire"}
-			f.receive(protocol.TypeSessionCleared, "", map[string]any{"request_id": "clear"})
+			f.receive(teststream.SessionCleared("clear"))
 			f.wait(t, func() bool { return cache.loading == 0 })
 			if len(cache.images) != 0 || len(f.pane.ui.sent) != 0 {
 				t.Fatal("cleared history retained previews")

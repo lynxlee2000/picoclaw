@@ -23,7 +23,7 @@ func (s *server) workspaceUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	if info.Size() > protocol.MaxPicoFrameBytes {
+	if info.Size() > protocol.MaxStreamFrameBytes {
 		problem(w, http.StatusRequestEntityTooLarge, "upload_too_large")
 		return
 	}

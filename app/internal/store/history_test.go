@@ -2,6 +2,7 @@ package store
 
 import (
 	"encoding/json"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -28,6 +29,9 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 			return
 		}
 		defer conn.Close()
+		if !teststream.Welcome(conn) {
+			return
+		}
 		sockets.Add(1)
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
@@ -104,8 +108,10 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("no revalidation on reconnect")
 	}
-	app.ApplyPicoFrame(protocol.PicoFrame{ID: "r", Type: protocol.TypeMessageUpdate, Payload: map[string]any{"content": "live"}})
-	app.ApplyPicoFrame(protocol.PicoFrame{ID: "removed", Type: protocol.TypeMessageDelete})
+	teststream.Apply(app,
+		teststream.TextContent("", "r", "live", true),
+		teststream.Retract("removed"),
+	)
 	id, err := app.SendMessage("send during refresh")
 	if err != nil {
 		t.Fatal(err)

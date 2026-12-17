@@ -79,7 +79,7 @@ channel_list:
 picoclaw gateway
 ```
 
-The Pico server uses the shared Gateway HTTP server at `/pico/ws`. PicoBot and the Web UI request streaming explicitly. Omitting [`payload.stream`](../../reference/gateway-api.md#pico-websocket-protocol) follows the selected model’s default. Set it to `false` for a complete answer.
+The Pico server uses the shared Gateway HTTP server at `/pico/ws`. PicoBot and the Web UI negotiate streaming in [`client.hello`](../../reference/gateway-api.md#pico-websocket-protocol). Set `input.send.payload.stream` to `false` for a complete answer.
 
 ---
 

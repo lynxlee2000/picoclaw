@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"hash/fnv"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -17,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -68,49 +68,58 @@ func (c *PicoChannel) present(ctx context.Context, id string, out *transcript.Ou
 	return transcript.Commit{Snapshot: next, Delta: record.Delivery}, nil
 }
 
-func (c *PicoChannel) snapshotFrame(id string, snapshot a2ui.Snapshot, err error) PicoMessage {
-	frame := newMessage(protocol.PicoA2UISnapshot, map[string]any{
-		PayloadKeyA2UI:              snapshot,
-		protocol.PicoPendingActions: c.messageIDs.pendingActions(id),
-	})
-	if err != nil {
-		frame = newError(protocol.ErrCardsUnavailable, "Could not load saved cards")
+func (c *PicoChannel) snapshotFrame(id string, s a2ui.Snapshot, loadErr error) protocol.StreamFrame {
+	raw, err := json.Marshal(s)
+	if loadErr != nil || err != nil {
+		return rejected("", protocol.ErrCardsUnavailable, "Could not load saved cards")
 	}
-	frame.SessionID = id
-	return frame
+	f, _ := protocol.NewActivityFrame(protocol.EventActivitySnapshot, id, "", "", protocol.ActivityA2UISurface, protocol.A2UISurfaceSnapshotContent{
+		Epoch:          s.Epoch,
+		Sequence:       s.Sequence,
+		PendingActions: c.messageIDs.pendingActions(id),
+		Snapshot:       raw,
+	})
+	return f
 }
 
-// The initial frame precedes queued writes. Registering the connection in the
-// same critical section closes the gap between loading the snapshot and subscribing.
-func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, subscribe bool) (*picoConn, error) {
-	if id == allSessionsSessionID || !subscribe && c.views.storage != nil {
-		return c.createAndAddConnection(conn, id, limit)
-	}
+func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, client protocol.ClientCapabilities) (*picoConn, error) {
+	agent := protocol.DefaultAgentCapabilities(config.GetVersion(), c.config.Streaming.Enabled)
+	caps := protocol.NegotiateCapabilities(client, agent)
 	lock := c.views.lock(id)
 	lock.Lock()
 	defer lock.Unlock()
-	current, err := c.present(c.ctx, id, nil)
-	var first [][]byte
-	if subscribe {
-		encoded, marshalErr := json.Marshal(c.snapshotFrame(id, current.Snapshot, err))
-		if marshalErr != nil {
-			return nil, marshalErr
+	frames := []protocol.StreamFrame{protocol.MustStreamFrame(protocol.FrameServerHello, id, "", protocol.ServerHelloPayload{
+		ProtocolVersion:        protocol.StreamProtocolVersion,
+		AgentCapabilities:      agent,
+		NegotiatedCapabilities: caps,
+	})}
+	var current transcript.Commit
+	if id != allSessionsSessionID && (caps.HasA2UI() || c.views.storage == nil) {
+		var err error
+		current, err = c.present(c.ctx, id, nil)
+		if caps.HasA2UI() {
+			frames = append(frames, c.snapshotFrame(id, current.Snapshot, err))
 		}
-		first = append(first, encoded)
 	}
-	pc, err := c.createAndAddConnection(conn, id, limit, first...)
-	if err != nil {
-		return nil, err
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	var first [][]byte
+	for _, f := range append(frames, c.replay(id, caps.Streaming)...) {
+		for _, out := range channels.ProjectFrame(f, caps) {
+			raw, err := json.Marshal(out)
+			if err != nil {
+				return nil, err
+			}
+			first = append(first, raw)
+		}
 	}
-	pc.viewSubscribed = subscribe
-	if c.views.storage == nil {
+	pc, err := c.createAndAddConnection(conn, id, limit, caps, first...)
+	if err == nil && c.views.storage == nil {
 		pc.view = &current.Snapshot
 	}
-	return pc, nil
+	return pc, err
 }
 
-// RefreshSessionView follows a clear, deletion or rollback. Read inside
-// the publication lock so a concurrent update cannot be overwritten.
 func (c *PicoChannel) RefreshSessionView(ctx context.Context, chatID string) {
 	id := SessionID(chatID)
 	lock := c.views.lock(id)
@@ -126,8 +135,8 @@ func (c *PicoChannel) RefreshSessionView(ctx context.Context, chatID string) {
 	frame := c.snapshotFrame(id, current.Snapshot, err)
 	var versions map[string]uint64
 	for _, pc := range clients {
-		if pc.viewSubscribed {
-			pc.writeJSON(frame)
+		if pc.caps.HasA2UI() {
+			pc.project(frame)
 		} else if err == nil && pc.textCards != nil {
 			if versions == nil {
 				versions = cardVersions(current.Cards)
@@ -158,26 +167,22 @@ func (c *PicoChannel) sendA2UI(ctx context.Context, msg bus.OutboundMessage) ([]
 	if err != nil {
 		return nil, fmt.Errorf("%w: commit presentation: %w", channels.ErrSendFailed, err)
 	}
-	payload := map[string]any{
-		PayloadKeyContent:            out.Text,
-		protocol.PayloadKeyMessageID: out.ID,
-		protocol.PayloadKeyTimestamp: out.CreatedAt,
-	}
-	setTurnID(payload, out.TurnID)
-	if len(out.Operations) > 0 {
-		payload[PayloadKeyKind] = MessageKindA2UI
-		payload[PayloadKeyA2UI] = out.Operations
-		payload[protocol.PicoA2UISequence] = next.Sequence
-		payload[protocol.PicoA2UIEpoch] = next.Epoch
-	} else {
-		payload[PayloadKeyFinal] = true
-	}
-	// Only enqueue a frame once the journal has committed. Socket writers
-	// own network I/O. Registration and queue order share the chat lock.
-	frame := newMessage(TypeMessageCreate, payload)
 	if len(out.Operations) == 0 {
-		err = c.broadcastToSession(msg.ChatID, frame)
+		err = c.sendFrames(id, messageFrames(out.TurnID, out.ID, "", out.Text, false, true, true, true, protocol.TextMessageEndPayload{Final: true}))
 	} else {
+		raw, e := json.Marshal(out.Operations)
+		if e != nil {
+			return nil, e
+		}
+		frame, e := protocol.NewActivityFrame(protocol.EventActivityDelta, id, out.TurnID, out.ID, protocol.ActivityA2UISurface, protocol.A2UISurfaceDeltaContent{
+			Epoch:      next.Epoch,
+			Sequence:   next.Sequence,
+			Operations: raw,
+			Fallback:   out.Text,
+		})
+		if e != nil {
+			return nil, e
+		}
 		err = c.broadcastCards(id, frame, next)
 	}
 	if err != nil && !(c.views.storage != nil && errors.Is(err, channels.ErrSendFailed)) {
@@ -188,62 +193,33 @@ func (c *PicoChannel) sendA2UI(ctx context.Context, msg bus.OutboundMessage) ([]
 
 // Native clients receive one ordered operation batch. Text clients receive
 // only the corresponding visible row edits, under stable transcript IDs.
-func (c *PicoChannel) broadcastCards(id string, frame PicoMessage, commit transcript.Commit) error {
-	delta := commit.Delta
-	frame.SessionID = id
-	encoded, err := json.Marshal(frame)
-	if err != nil {
-		return err
-	}
-	var plain [][]byte
-	appendText := func(kind, instance, content string) error {
-		data, err := json.Marshal(textCardFrame(id, kind, instance, content))
-		if err == nil {
-			plain = append(plain, data)
-		}
-		return err
-	}
-	clients := c.sessionConnectionsSnapshot(id)
-	var versions map[string]uint64
-	if slices.ContainsFunc(clients, func(pc *picoConn) bool { return !pc.viewSubscribed }) {
-		versions = cardVersions(commit.Cards)
-		for _, instance := range delta.Deleted {
-			if err := appendText(TypeMessageDelete, instance, ""); err != nil {
-				return err
-			}
-		}
-		for _, card := range delta.Created {
-			if err := appendText(TypeMessageCreate, card.Surface.InstanceID, card.Fallback); err != nil {
-				return err
-			}
-		}
-		for _, card := range delta.Updated {
-			if err := appendText(TypeMessageUpdate, card.Surface.InstanceID, card.Fallback); err != nil {
-				return err
-			}
-		}
-	}
-	var sent bool
-	for _, pc := range clients {
-		if pc.writer == nil || pc.closed.Load() {
-			continue
-		}
-		if pc.viewSubscribed {
-			if pc.writer.Send(encoded) == nil {
+func (c *PicoChannel) broadcastCards(id string, frame protocol.StreamFrame, commit transcript.Commit) error {
+	versions := cardVersions(commit.Cards)
+	sent := false
+	for _, pc := range c.sessionConnectionsSnapshot(id) {
+		if pc.caps.HasA2UI() {
+			if pc.project(frame) == nil {
 				sent = true
 			}
-		} else {
-			allSent := true
-			for _, data := range plain {
-				if pc.writer.Send(data) == nil {
-					sent = true
-				} else {
-					allSent = false
+			continue
+		}
+		// Plain peers track stable surface instances, even for multi-card batches.
+		ok := true
+		for _, instance := range commit.Delta.Deleted {
+			if pc.retractCard(instance) != nil {
+				ok = false
+			}
+		}
+		for _, cards := range [][]a2ui.Card{commit.Delta.Created, commit.Delta.Updated} {
+			for _, card := range cards {
+				if pc.textCard(frame.TurnID, card) != nil {
+					ok = false
 				}
 			}
-			if allSent {
-				pc.textCards = versions
-			}
+		}
+		if ok {
+			pc.textCards = versions
+			sent = true
 		}
 	}
 	if !sent {
@@ -252,14 +228,18 @@ func (c *PicoChannel) broadcastCards(id string, frame PicoMessage, commit transc
 	return nil
 }
 
-func textCardFrame(session, kind, instance, text string) PicoMessage {
-	frame := newMessage(kind, map[string]any{
-		PayloadKeyKind:               MessageKindA2UI,
-		protocol.PayloadKeyMessageID: a2ui.CardMessageID(instance),
-		PayloadKeyContent:            text,
-	})
-	frame.SessionID = session
-	return frame
+func (pc *picoConn) retractCard(id string) error {
+	f := custom("", protocol.CustomMessageRetract, protocol.MessageRetractEventValue{MessageID: a2ui.CardMessageID(id)})
+	f.SessionID = pc.sessionID
+	return pc.project(f)
+}
+
+func (pc *picoConn) textCard(turn string, card a2ui.Card) error {
+	f, err := protocol.NewActivityFrame(protocol.EventActivityDelta, pc.sessionID, turn, a2ui.CardMessageID(card.Surface.InstanceID), protocol.ActivityA2UISurface, protocol.A2UISurfaceDeltaContent{Fallback: card.Fallback})
+	if err != nil {
+		return err
+	}
+	return pc.project(f)
 }
 
 func cardVersions(cards []a2ui.Card) map[string]uint64 {
@@ -275,26 +255,22 @@ func cardVersions(cards []a2ui.Card) map[string]uint64 {
 func (pc *picoConn) refreshTextCards(cards []a2ui.Card, versions map[string]uint64) {
 	for id := range pc.textCards {
 		if _, ok := versions[id]; !ok {
-			pc.writeJSON(textCardFrame(pc.sessionID, TypeMessageDelete, id, ""))
+			_ = pc.retractCard(id)
 		}
 	}
 	for _, card := range cards {
 		id := card.Surface.InstanceID
 		if pc.textCards[id] != versions[id] {
-			pc.writeJSON(textCardFrame(pc.sessionID, TypeMessageUpdate, id, card.Fallback))
+			_ = pc.textCard("", card)
 		}
 	}
 	pc.textCards = versions
 }
 
-func actionDoneFrame(id, requestID string) PicoMessage {
-	frame := newMessage(protocol.TypeA2UIActionDone, map[string]any{protocol.PayloadKeyRequestID: requestID})
-	frame.SessionID = id
-	return frame
+func actionDoneFrame(id, requestID string) protocol.StreamFrame {
+	return protocol.MustStreamFrame(protocol.FrameInteractionDone, id, "", protocol.InteractionDonePayload{RequestID: requestID})
 }
 
-// FinishInteraction shares the subscription lock with snapshotFrame. A new
-// subscriber observes either the pending ID and its completion or neither.
 func (c *PicoChannel) FinishInteraction(chatID, requestID string) {
 	c.finishAction(SessionID(chatID), requestID, nil)
 }
@@ -308,8 +284,8 @@ func (c *PicoChannel) finishAction(id, requestID string, expected *messageReceip
 	}
 	frame := actionDoneFrame(id, requestID)
 	for _, pc := range c.sessionConnectionsSnapshot(id) {
-		if pc.viewSubscribed {
-			pc.writeJSON(frame)
+		if pc.caps.HasA2UI() {
+			pc.project(frame)
 		}
 	}
 }
@@ -330,12 +306,9 @@ func (c *PicoChannel) InteractionCurrent(
 	return view.AtRevision(interaction.TargetID, interaction.InstanceID, interaction.Revision), nil
 }
 
-func (c *PicoChannel) prepareAction(payload map[string]any, inbound *bus.InboundMessage) (code, detail string) {
-	raw := payload[PayloadKeyA2UI]
-
-	data, err := json.Marshal(raw)
+func (c *PicoChannel) prepareAction(data json.RawMessage, inbound *bus.InboundMessage) (code, detail string) {
 	var event a2ui.ClientMessage
-	if err != nil || len(data) > a2ui.MaxBatchBytes || json.Unmarshal(data, &event) != nil ||
+	if len(data) > a2ui.MaxBatchBytes || json.Unmarshal(data, &event) != nil ||
 		!a2ui.SupportedVersion(
 			event.Version,
 		) || event.Error != nil || event.Action == nil || strings.TrimSpace(event.Action.Name) == "" {

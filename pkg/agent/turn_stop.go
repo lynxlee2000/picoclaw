@@ -66,7 +66,7 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 			entries = append(entries, pm.Message)
 		}
 	} else if len(entries) == 0 && ts.currentIteration() == 0 {
-		// Stop may win the race with prompt assembly after typing.start.
+		// Stop may win the race with prompt assembly after RUN_STARTED.
 		input := ts.inputEntry()
 		if strings.TrimSpace(input.Content) != "" || len(input.Attachments)+len(input.Media) > 0 {
 			if err := ts.appendEntry(ctx, al, input); err != nil {
@@ -127,7 +127,7 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 }
 
 // Update can accept a throttled chunk without broadcasting it. Force the last
-// accepted text through the usual split/redaction path before typing.stop.
+// accepted text through the usual split/redaction path before RUN_FINISHED.
 // There is no final outbound message to consume the stream deduplication flag.
 func (p *streamingChunkPublisher) flushStopped(ctx context.Context, body, thought string) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)

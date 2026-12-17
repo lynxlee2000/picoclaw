@@ -1088,7 +1088,7 @@ Resolution rules:
 
 PicoBot and the Web UI explicitly request streaming with [`payload.stream`](../reference/gateway-api.md#pico-websocket-protocol) set to `true`. This preference also applies to PicoBot card actions. Set the field to `false` for a single complete reply. When a client omits the field, the agent follows the model entry’s `streaming.enabled` setting.
 
-The channel must allow streaming through `settings.streaming.enabled`, both channel and provider must support it, and the turn must have a single model candidate. Otherwise the agent uses `Chat()`. Pico sends `message.create` and applies `message.update` to the same reply.
+The channel must allow streaming through `settings.streaming.enabled`, both channel and provider must support it, and the turn must have a single model candidate. Otherwise the agent uses `Chat()`. Pico streams `TEXT_MESSAGE_CONTENT` deltas. A snapshot replaces the previous text.
 
 To disable streaming for every request on a channel, set its `settings.streaming.enabled` to `false`.
 

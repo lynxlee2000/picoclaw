@@ -2,13 +2,11 @@ package store
 
 import (
 	"testing"
+	"time"
 
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
-
-func readFileCall(id string) map[string]any {
-	return map[string]any{"id": id, "function": map[string]any{"name": "read_file"}}
-}
 
 func TestHistoryToolCallsJoinWithinTheirTurn(t *testing.T) {
 	detail := protocol.SessionDetail{Messages: []protocol.Message{
@@ -42,10 +40,12 @@ func TestLiveToolIDsAreScopedToTurn(t *testing.T) {
 	defer s.Close()
 	s.chat = &conversation{gateway: &gatewayState{}, ctx: s.ctx, cancel: func() {}}
 	for _, output := range []string{"first", "second"} {
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: "typing.start", Payload: map[string]any{"turn_id": output}})
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: output, Payload: map[string]any{"kind": "tool_calls", "tool_calls": []any{readFileCall("call_0")}}})
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: output + "-result", Payload: map[string]any{"kind": "tool_result", "tool_batch_id": output, "tool_call_id": "call_0", "content": output}})
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: "typing.stop", Payload: map[string]any{"turn_id": output, "turn_status": "completed"}})
+		teststream.Apply(s, teststream.RunStarted(output, time.Time{}))
+		teststream.Apply(s, teststream.ToolCall("", output, 0, "call_0", "read_file", "", "")...)
+		teststream.Apply(s,
+			teststream.ToolResult("", output+"-result", output, "call_0", output, "", ""),
+			teststream.RunFinished(output, protocol.TurnCompleted, 0),
+		)
 	}
 	rows := s.Snapshot().Messages
 	if len(rows) != 2 || rows[0].Text != "first" || rows[1].Text != "second" || rows[0].ID == rows[1].ID {
@@ -57,19 +57,16 @@ func TestToolCleanupDoesNotManufactureSuccess(t *testing.T) {
 	s := NewAppStore(t.Context(), nil, nil)
 	defer s.Close()
 	s.chat = &conversation{ctx: s.ctx, cancel: func() {}}
-	send := func(kind, id string, payload map[string]any) {
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: kind, ID: id, Payload: payload})
-	}
-	send("typing.start", "", map[string]any{"turn_id": "q"})
-	send("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-		readFileCall("missing"),
-		readFileCall("failed"),
-	}})
-	send("message.create", "output", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "failed", "state": "failed", "content": "error"})
-	send("message.delete", "batch", nil)
-	send("message.delete", "output", nil)
-	send("message.create", "late", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "failed", "state": "run", "content": "partial"})
-	send("typing.stop", "", map[string]any{"turn_id": "q", "turn_status": "completed"})
+	teststream.Apply(s, teststream.RunStarted("q", time.Time{}))
+	teststream.Apply(s, teststream.ToolCall("", "batch", 0, "missing", "read_file", "", "")...)
+	teststream.Apply(s, teststream.ToolCall("", "batch", 1, "failed", "read_file", "", "")...)
+	teststream.Apply(s,
+		teststream.ToolResult("", "output", "batch", "failed", "error", "failed", ""),
+		teststream.Retract("batch"),
+		teststream.Retract("output"),
+		teststream.ToolOutput("", "late", "batch", "failed", "partial"),
+		teststream.RunFinished("q", protocol.TurnCompleted, 0),
+	)
 	rows := s.Snapshot().Messages
 	if len(rows) != 2 || rows[0].ToolCard.State != "recorded" || rows[1].ToolCard.State != "failed" || rows[1].Text != "error" {
 		t.Fatalf("tool cleanup lost the real result: %+v", rows)
@@ -80,20 +77,26 @@ func TestStreamSourcesAndToolProgress(t *testing.T) {
 	s := NewAppStore(t.Context(), nil, nil)
 	defer s.Close()
 	s.chat = &conversation{gateway: &gatewayState{ctx: s.ctx}, ctx: s.ctx, cancel: func() {}}
-	apply := func(kind, id string, p map[string]any) {
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: kind, ID: id, Payload: p})
-	}
-	apply("message.create", "progress", map[string]any{"kind": "tool_feedback", "content": "working"})
-	apply("message.create", "call", map[string]any{"kind": "tool_calls", "tool_calls": []any{readFileCall("id")}})
-	apply("message.create", "output", map[string]any{"kind": "tool_result", "tool_batch_id": "call", "tool_call_id": "id", "content": "part", "final": false})
-	apply("message.delete", "progress", nil)
+	teststream.Apply(s, teststream.ToolFeedback("", "progress", "working", "run"))
+	teststream.Apply(s, teststream.ToolCall("", "call", 0, "id", "read_file", "", "")...)
+	teststream.Apply(s,
+		teststream.ToolOutput("", "output", "call", "id", "part"),
+		teststream.Retract("progress"),
+	)
 	rows := s.Snapshot().Messages
 	if len(rows) != 1 || rows[0].ToolCard.State != "run" || rows[0].ToolCard.Output != "part" {
 		t.Fatalf("progress: %+v", rows)
 	}
-	apply("message.create", "done", map[string]any{"kind": "tool_result", "tool_batch_id": "call", "tool_call_id": "id", "content": "access denied", "state": "denied"})
-	apply("message.create", "answer", map[string]any{"content": "reply", "sources": []any{map[string]any{"url": "https://example.org", "title": "Example"}}})
-	apply("message.update", "answer", map[string]any{"final": true})
+	teststream.Apply(s,
+		teststream.ToolResult("", "done", "call", "id", "access denied", "denied", ""),
+		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "answer", Role: "assistant"}),
+		teststream.TextContent("", "answer", "reply", true),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{
+			MessageID: "answer",
+			Final:     true,
+			Sources:   &[]protocol.Source{{URL: "https://example.org", Title: "Example"}},
+		}),
+	)
 	rows = s.Snapshot().Messages
 	if len(rows) != 2 || rows[0].ToolCard.State != "denied" || !rows[0].Done || len(rows[1].Sources) != 1 || rows[1].Sources[0].Title != "Example" {
 		t.Fatalf("final state: %+v", rows)
@@ -102,7 +105,10 @@ func TestStreamSourcesAndToolProgress(t *testing.T) {
 	if s.Snapshot().Messages[1].Sources[0].Title != "Example" {
 		t.Fatal("source references shared across snapshots")
 	}
-	apply("message.update", "answer", map[string]any{"sources": []any{}})
+	teststream.Apply(s, teststream.TextEnd("", protocol.TextMessageEndPayload{
+		MessageID: "answer",
+		Sources:   &[]protocol.Source{},
+	}))
 	if len(s.Snapshot().Messages[1].Sources) > 0 {
 		t.Fatal("source retraction lost")
 	}

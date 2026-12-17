@@ -71,6 +71,16 @@ export function recordHistoryToolResult(
     if (load.sessionId !== sessionId) continue
     const batch = load.changes.get(id)
     if (batch === null) continue
+    // A delayed preview must never replace a completed result while the
+    // history page is still loading.
+    const prior = batch?.get(update.toolCallId)?.state
+    if (
+      update.state === "run" &&
+      prior &&
+      prior !== "run" &&
+      prior !== "recorded"
+    )
+      continue
     if (batch) batch.set(update.toolCallId, update)
     else load.changes.set(id, new Map([[update.toolCallId, update]]))
   }

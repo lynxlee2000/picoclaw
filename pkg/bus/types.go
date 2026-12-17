@@ -4,11 +4,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
-// ClientCapability is granted by the connection that accepted a request.
-type ClientCapability uint32
-
-const NativeCards ClientCapability = 1 << iota
-
 // Interaction identifies a control verified by the receiving transport.
 // Form data is user input; this reference grants no tool permissions.
 type Interaction struct {
@@ -55,8 +50,8 @@ type InboundContext struct {
 	UserRecordID  string `json:"-"`
 	ReplyRecordID string `json:"-"`
 
-	Capabilities ClientCapability `json:"-"`
-	Interaction  *Interaction     `json:"-"`
+	Capabilities ClientCapabilities `json:"-"`
+	Interaction  *Interaction       `json:"-"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
 	ReplyToSenderID  string `json:"reply_to_sender_id,omitempty"`

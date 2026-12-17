@@ -61,6 +61,7 @@ type MessageLengthProvider interface {
 }
 
 type BaseChannel struct {
+	staticCaps          bus.ClientCapabilities
 	config              any
 	bus                 *bus.MessageBus
 	running             atomic.Bool
@@ -99,6 +100,10 @@ func NewBaseChannel(
 		bus:       bus,
 		name:      name,
 		allowList: allowList,
+	}
+	// Pico negotiates every connection, including explicit text-only clients.
+	if name != "pico" {
+		bc.staticCaps = SessionCapabilitiesFor(nil, name).Capabilities.Clone()
 	}
 	for _, opt := range opts {
 		opt(bc)
@@ -309,6 +314,9 @@ func (c *BaseChannel) HandleInboundMessage(
 		}
 	}
 
+	if inboundCtx.Capabilities.IsZero() {
+		inboundCtx.Capabilities = c.staticCaps.Clone()
+	}
 	inboundCtx.Channel = c.name
 	if inboundCtx.ChatID == "" {
 		inboundCtx.ChatID = deliveryChatID

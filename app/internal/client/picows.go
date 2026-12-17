@@ -18,6 +18,8 @@ import (
 
 const maxPendingMessages = 32
 
+var chatHandshakeTimeout = 10 * time.Second
+
 var ErrChatFrameTooLarge = errors.New("message exceeds the Gateway's 24 MiB frame limit")
 
 // PreparedChatRequest holds the original ID and wire bytes across reconnects.
@@ -42,16 +44,40 @@ type ChatStream struct {
 	pending []PreparedChatRequest
 }
 
-func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(protocol.PicoEvent), status func(error), pending ...PreparedChatRequest) *ChatStream {
+func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(protocol.StreamFrame), status func(error), pending ...PreparedChatRequest) *ChatStream {
 	stream := &ChatStream{loop: newSocketLoop(ctx), pending: pending}
-	route := withQuery("/pico/ws", url.Values{"session_id": {session}, protocol.PayloadKeyA2UI: {"1"}})
+	route := withQuery("/pico/ws", url.Values{"session_id": {session}})
 	go stream.loop.run(func(ctx context.Context) bool {
 		raw, err := c.dial(ctx, route)
 		if err != nil {
 			reportSocketStatus(ctx, status, err)
 			return false
 		}
-		conn, cleanup := prepareSocket(ctx, raw, 64, protocol.MaxPicoFrameBytes)
+		raw.SetReadLimit(protocol.MaxStreamFrameBytes)
+		stopHandshake := context.AfterFunc(ctx, func() { _ = raw.Close() })
+		hello := protocol.MustStreamFrame(protocol.FrameClientHello, session, "", protocol.ClientHelloPayload{
+			ProtocolVersion: protocol.StreamProtocolVersion,
+			Capabilities:    protocol.NativeClientCapabilities(),
+		})
+		handshakeDeadline := time.Now().Add(chatHandshakeTimeout)
+		_ = raw.SetWriteDeadline(handshakeDeadline)
+		_ = raw.SetReadDeadline(handshakeDeadline)
+		var reply protocol.StreamFrame
+		if err = raw.WriteJSON(hello); err == nil {
+			err = raw.ReadJSON(&reply)
+		}
+		stopHandshake()
+		welcome, decodeErr := protocol.DecodePayload[protocol.ServerHelloPayload](reply)
+		if err != nil || decodeErr != nil || reply.Type != protocol.FrameServerHello || welcome.ProtocolVersion != protocol.StreamProtocolVersion {
+			_ = raw.Close()
+			if err == nil {
+				err = errors.New("invalid chat handshake")
+			}
+			reportSocketStatus(ctx, status, err)
+			return false
+		}
+		_ = raw.SetWriteDeadline(time.Time{})
+		conn, cleanup := prepareSocket(ctx, raw, 64, protocol.MaxStreamFrameBytes)
 		defer cleanup()
 		stream.mu.Lock()
 		stream.conn = conn
@@ -71,7 +97,7 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 		}()
 		reportSocketStatus(ctx, status, nil)
 		for ctx.Err() == nil {
-			var frame protocol.PicoEvent
+			var frame protocol.StreamFrame
 			if err := raw.ReadJSON(&frame); err != nil {
 				reportSocketStatus(ctx, status, err)
 				break
@@ -84,27 +110,33 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 				receive(frame)
 			}
 			switch frame.Type {
-			case protocol.TypeTypingStart, protocol.TypeTypingStop:
-				// Execution can overtake the ACK. Never put an input whose
-				// turn already exists back on the wire on reconnect.
-				stream.clear(frame.Payload.TurnID)
-				fallthrough
-			case protocol.TypeMessageCancelled:
-				for _, id := range frame.Payload.CancelledInputIDs {
+			case protocol.EventRunStarted, protocol.EventRunError:
+				stream.clear(frame.TurnID)
+			case protocol.EventRunFinished:
+				p, _ := protocol.DecodePayload[protocol.RunFinishedPayload](frame)
+				stream.clear(frame.TurnID)
+				for _, id := range p.CancelledInputIDs {
 					stream.clear(id)
 				}
-			case protocol.TypeMessageCreate, protocol.TypeMessageUpdate, protocol.TypeMediaCreate:
-				if frame.Payload.Complete() {
-					stream.clear(frame.Payload.TurnID)
+			case protocol.FrameInputCancelled:
+				p, _ := protocol.DecodePayload[protocol.InputCancelledPayload](frame)
+				for _, id := range p.CancelledInputIDs {
+					stream.clear(id)
 				}
-			case protocol.TypeMessageAck:
-				id := frame.Payload.ClientMessageID
-				if id == "" {
-					id = frame.ID
+			case protocol.FrameInputAck:
+				p, _ := protocol.DecodePayload[protocol.InputAckPayload](frame)
+				stream.clear(p.ClientMessageID)
+			case protocol.FrameInputRejected:
+				p, _ := protocol.DecodePayload[protocol.InputRejectedPayload](frame)
+				stream.clear(p.RequestID)
+			case protocol.FrameInteractionDone:
+				p, _ := protocol.DecodePayload[protocol.InteractionDonePayload](frame)
+				stream.clear(p.RequestID)
+			case protocol.EventTextMessageEnd:
+				p, _ := protocol.DecodePayload[protocol.TextMessageEndPayload](frame)
+				if p.Final {
+					stream.clear(frame.TurnID)
 				}
-				stream.clear(id)
-			case protocol.TypeError, protocol.TypeA2UIActionDone:
-				stream.clear(frame.Payload.RequestID)
 			}
 		}
 		return true
@@ -132,37 +164,39 @@ func (s *ChatStream) Connected() bool {
 
 func PrepareA2UIAction(msg a2ui.ClientMessage) (PreparedChatRequest, error) {
 	id := rand.Text()
-	frame := protocol.PicoFrame{
-		Type: protocol.TypeA2UIAction,
-		ID:   id,
-		Payload: map[string]any{
-			protocol.PayloadKeyClientMsgID: id,
-			protocol.PayloadKeyA2UI:        msg,
-			protocol.PayloadKeyStream:      true,
-		},
+	data, err := json.Marshal(msg)
+	if err != nil {
+		return PreparedChatRequest{}, err
 	}
-	return prepareFrame(frame)
+	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "a2ui", A2UI: data})
+	if err != nil {
+		return PreparedChatRequest{}, err
+	}
+	f.ID = id
+	return prepareFrame(f)
 }
 
 func PrepareChatRequest(req ChatRequest) (PreparedChatRequest, error) {
 	id := "msg-" + rand.Text()
-	frame := protocol.PicoFrame{Type: protocol.TypeMessageSend, ID: id, Payload: map[string]any{
-		protocol.PayloadKeyContent:     req.Content,
-		protocol.PayloadKeyClientMsgID: id,
-		protocol.PayloadKeyStream:      req.Stream == nil || *req.Stream,
-	}}
-	if len(req.Attachments) != 0 {
-		frame.Payload["attachments"] = req.Attachments
+	f, err := protocol.NewStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{
+		ClientMessageID: id,
+		Content:         req.Content,
+		Attachments:     req.Attachments,
+		Stream:          req.Stream,
+	})
+	if err != nil {
+		return PreparedChatRequest{}, err
 	}
-	return prepareFrame(frame)
+	f.ID = id
+	return prepareFrame(f)
 }
 
-func prepareFrame(frame protocol.PicoFrame) (PreparedChatRequest, error) {
+func prepareFrame(frame protocol.StreamFrame) (PreparedChatRequest, error) {
 	data, err := json.Marshal(frame)
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
-	if len(data) > protocol.MaxPicoFrameBytes {
+	if len(data) > protocol.MaxStreamFrameBytes {
 		return PreparedChatRequest{}, ErrChatFrameTooLarge
 	}
 	return PreparedChatRequest{id: frame.ID, data: data}, nil

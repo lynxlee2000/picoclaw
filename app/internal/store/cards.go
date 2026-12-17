@@ -1,6 +1,7 @@
 package store
 
 import (
+	"encoding/json"
 	"errors"
 	"time"
 
@@ -60,21 +61,23 @@ type cardChange struct {
 	err      error
 }
 
-func isCardFrame(frame protocol.PicoEvent) bool {
-	switch frame.Type {
-	case protocol.PicoA2UISnapshot:
-		return true
-	case protocol.TypeMessageCreate:
-		return frame.Payload.Kind == protocol.PayloadKeyA2UI
+func streamActivity(f protocol.StreamFrame) protocol.ActivitySnapshotPayload {
+	if f.Type != protocol.EventActivitySnapshot && f.Type != protocol.EventActivityDelta {
+		return protocol.ActivitySnapshotPayload{}
 	}
-	return false
+	p, _ := protocol.DecodePayload[protocol.ActivitySnapshotPayload](f)
+	return p
 }
 
-func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created time.Time) cardChange {
-	change := cardChange{next: current, turnID: frame.Payload.TurnID}
-	p := frame.Payload
-	if frame.Type == protocol.PicoA2UISnapshot {
-		snapshot, err := a2ui.DecodeSnapshot(p.A2UI)
+func projectCardFrame(current a2ui.Snapshot, frame protocol.StreamFrame, created time.Time) cardChange {
+	change := cardChange{next: current, turnID: frame.TurnID}
+	a := streamActivity(frame)
+	if frame.Type == protocol.EventActivitySnapshot {
+		var p protocol.A2UISurfaceSnapshotContent
+		if json.Unmarshal(a.Content, &p) != nil {
+			return cardChange{err: errCardsUnavailable}
+		}
+		snapshot, err := a2ui.DecodeSnapshot(p.Snapshot)
 		if err != nil {
 			change.err = errCardsUnavailable
 			return change
@@ -88,6 +91,10 @@ func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created t
 			}
 		}
 		return change
+	}
+	var p protocol.A2UISurfaceDeltaContent
+	if json.Unmarshal(a.Content, &p) != nil {
+		return cardChange{err: errCardsUnavailable}
 	}
 	epoch, seq := p.Epoch, p.Sequence
 	if epoch == "" || len(epoch) > a2ui.MaxIDBytes || seq < 1 {
@@ -104,8 +111,8 @@ func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created t
 		change.resync = true
 		return change
 	}
-	fallback := p.Text()
-	msgs, err := a2ui.ParseMessages(p.A2UI)
+	fallback := p.Fallback
+	msgs, err := a2ui.ParseMessages(p.Operations)
 	if err == nil {
 		for _, op := range msgs {
 			if op.CreateSurface != nil && op.CreateSurface.InstanceID == "" {
@@ -125,7 +132,7 @@ func projectCardFrame(current a2ui.Snapshot, frame protocol.PicoEvent, created t
 	// An invalid update leaves the previous card intact. An invalid creation
 	// can still show the same fallback as a text client.
 	if fallback != "" && (len(msgs) == 0 || !current.Has(msgs[0].SurfaceID())) {
-		change.fallback = &ChatMessage{ID: firstText(p.MessageID, frame.ID), Kind: protocol.PayloadKeyA2UI, Text: fallback, Done: true, CreatedAt: created}
+		change.fallback = &ChatMessage{ID: firstText(a.MessageID, frame.ID), Kind: a2ui.PresentationType, Text: fallback, Done: true, CreatedAt: created}
 	}
 	return change
 }

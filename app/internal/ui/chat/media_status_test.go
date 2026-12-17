@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
 func sampleIllustrationPNG(t *testing.T, w, h int) []byte {
@@ -161,12 +163,12 @@ func TestAssistantMediaImageFileAndAudio(t *testing.T) {
 			}
 
 			// 1. Assistant generated image (first load fails, then retry succeeds).
-			f.receive("message.create", "img-msg", map[string]any{
-				"content": "",
-				"attachments": []map[string]any{{
-					"type": "image", "url": "/pico/media/gen-img", "filename": "cat.png", "content_type": "image/png",
+			f.receive(teststream.Media("", protocol.MediaEventValue{
+				MessageID: "img-msg",
+				Attachments: []protocol.Attachment{{
+					Type: "image", URL: "/pico/media/gen-img", Filename: "cat.png", ContentType: "image/png",
 				}},
-			})
+			}))
 			f.wait(t, func() bool { return f.HasText("图片不可用") })
 			f.click(t, "重试")
 			f.wait(t, func() bool {
@@ -185,12 +187,12 @@ func TestAssistantMediaImageFileAndAudio(t *testing.T) {
 			f.Frame()
 
 			// 2. Artifact file card: preview text + save file.
-			f.receive("message.create", "file-msg", map[string]any{
-				"content": "",
-				"attachments": []map[string]any{{
-					"type": "file", "url": "/pico/media/report-1", "filename": "report.txt", "content_type": "text/plain",
+			f.receive(teststream.Media("", protocol.MediaEventValue{
+				MessageID: "file-msg",
+				Attachments: []protocol.Attachment{{
+					Type: "file", URL: "/pico/media/report-1", Filename: "report.txt", ContentType: "text/plain",
 				}},
-			})
+			}))
 			f.wait(t, func() bool {
 				_, ok := f.AccessByRole(ui.RoleButton, "预览")
 				return f.HasText("report.txt") && ok
@@ -201,12 +203,12 @@ func TestAssistantMediaImageFileAndAudio(t *testing.T) {
 			f.Frame()
 
 			// 3. Voice audio card: play, pause, settle.
-			f.receive("message.create", "voice-msg", map[string]any{
-				"content": "",
-				"attachments": []map[string]any{{
-					"type": "audio", "url": "/pico/media/voice-1", "filename": "reply.mp3", "content_type": "audio/mpeg",
+			f.receive(teststream.Media("", protocol.MediaEventValue{
+				MessageID: "voice-msg",
+				Attachments: []protocol.Attachment{{
+					Type: "audio", URL: "/pico/media/voice-1", Filename: "reply.mp3", ContentType: "audio/mpeg",
 				}},
-			})
+			}))
 			f.wait(t, func() bool { return f.HasText("reply.mp3") })
 			f.click(t, "播放语音")
 			f.wait(t, func() bool {
@@ -232,23 +234,25 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	f.ready(t)
 
 	// Steered user message.
-	f.receive("message.create", "u-steer", map[string]any{
-		"role": "user", "content": "换一种方案", "steered": true,
-	})
+	f.receive(
+		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "u-steer", Role: "user", Steered: true}),
+		teststream.TextContent("", "u-steer", "换一种方案", true),
+	)
 	if !f.HasText("已插话引导") {
 		t.Fatalf("missing steered indicator: %q", f.Texts())
 	}
 
 	// Failover card (collapsed -> expand -> details -> collapse).
-	f.receive("message.create", "fo-1", map[string]any{"kind": "model_failover",
-		"model_failover": map[string]any{
-			"fallback_display_name": "GPT-5",
-			"failures": []map[string]any{
-				{"display_name": "Claude", "status": 429, "reason": "rate_limit", "message": "quota exceeded", "duration_ms": 420},
-				{"display_name": "Gemini", "reason": "timeout", "duration_ms": 1500},
+	f.receive(teststream.Failover("", protocol.ModelFailoverEventValue{
+		MessageID: "fo-1",
+		Failover: &protocol.FailoverInfo{
+			FallbackDisplayName: "GPT-5",
+			Failures: []protocol.FailoverFailure{
+				{DisplayName: "Claude", Status: 429, Reason: "rate_limit", Message: "quota exceeded", DurationMS: 420},
+				{DisplayName: "Gemini", Reason: "timeout", DurationMS: 1500},
 			},
 		},
-	})
+	}))
 	if !f.HasText("已切换至 GPT-5") || !f.HasText("· 2 次尝试失败") || f.HasText("quota exceeded") {
 		t.Fatalf("unexpected failover summary: %q", f.Texts())
 	}
@@ -264,17 +268,27 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	}
 
 	// Approval notice + assistant reply with UsageMeta.
-	f.receive("message.create", "notice-1", map[string]any{
-		"kind": "approval_notice", "content": "命令已批准并继续执行。",
-	})
-	f.receive("message.create", "ans-1", map[string]any{
-		"content":    "完成了。",
-		"final":      true,
-		"model_name": "gpt-5",
-		"usage": map[string]any{
-			"input_tokens": 1200, "output_tokens": 350, "cache_read_tokens": 600, "cost_usd": 0.012, "elapsed_ms": 2400,
-		},
-	})
+	f.receive(teststream.ApprovalDelta("", "notice-1", protocol.ApprovalActivityContent{
+		Notice: "命令已批准并继续执行。",
+	}))
+	f.receive(
+		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "ans-1", Role: "assistant", ModelName: "gpt-5"}),
+		teststream.TextContent("", "ans-1", "完成了。", true),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{
+			MessageID: "ans-1",
+			Final:     true,
+			ModelName: "gpt-5",
+			Usage: &protocol.UsageMeta{
+				UsageTotals: protocol.UsageTotals{
+					InputTokens:     1200,
+					OutputTokens:    350,
+					CacheReadTokens: 600,
+					CostUSD:         0.012,
+				},
+				ElapsedMS: 2400,
+			},
+		}),
+	)
 	if !f.HasText("命令已批准并继续执行。") {
 		t.Fatalf("missing approval notice: %q", f.Texts())
 	}
@@ -291,30 +305,30 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	f.Frame()
 
 	// Context compaction divider in timeline + context ring inside composer.
-	f.receive("session.compaction", "cmp-1", map[string]any{"phase": "running"})
-	f.receive("context.usage", "", map[string]any{
-		"context_usage": map[string]any{"used_tokens": 8800, "total_tokens": 10000, "used_percent": 88},
-	})
+	f.receive(
+		teststream.Compaction("cmp-1", "running"),
+		teststream.ContextUsage(protocol.ChatContextUsage{UsedTokens: 8800, TotalTokens: 10000, Percent: 88}),
+	)
 	if !f.HasText("正在压缩上下文…") {
 		t.Fatalf("missing compaction divider: %q", f.Texts())
 	}
 	if _, ok := f.AccessByRole(ui.RoleButton, "上下文 88%"); !ok {
 		t.Fatalf("missing context usage ring button inside composer: %q", f.Texts())
 	}
-	f.receive("session.compaction", "cmp-1", map[string]any{"phase": "completed"})
+	f.receive(teststream.Compaction("cmp-1", "completed"))
 	if f.HasText("正在压缩上下文…") {
 		t.Fatal("compaction indicator did not clear")
 	}
 
 	// Live Gateway chat error banner + dismiss.
-	f.receive("error", "err-1", map[string]any{"code": "provider_error", "message": "upstream overloaded"})
+	f.receive(teststream.InputRejected("err-1", "provider_error", "upstream overloaded"))
 	if !f.HasText("upstream overloaded") {
 		t.Fatalf("missing live chat error: %q", f.Texts())
 	}
 	// Expand failover & compaction divider and capture clean layout, then open context ring popover.
 	f.click(t, "已切换至 GPT-5")
 	f.Advance(time.Second)
-	f.receive("session.compaction", "cmp-2", map[string]any{"phase": "running"})
+	f.receive(teststream.Compaction("cmp-2", "running"))
 	f.Frame()
 	f.snapshot(t, "status-cards-light")
 	f.click(t, "上下文 88%")
@@ -329,7 +343,7 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	f.click(t, "上下文 88%")
 	f.Frame()
 	f.snapshot(t, "status-cards-dark")
-	f.receive("session.compaction", "cmp-2", map[string]any{"phase": "completed"})
+	f.receive(teststream.Compaction("cmp-2", "completed"))
 	f.click(t, "关闭错误提示")
 	f.Frame()
 	if f.HasText("upstream overloaded") {

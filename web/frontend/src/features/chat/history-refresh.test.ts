@@ -11,7 +11,7 @@ import {
   loadOlderChatHistory,
   sendChatMessage,
 } from "./controller"
-import { handlePicoMessage } from "./protocol"
+import { handleStreamFrame } from "./protocol"
 
 vi.mock("@/api/sessions", () => ({ getSessionHistory: vi.fn() }))
 vi.mock("@/i18n", () => ({ default: { t: (key: string) => key } }))
@@ -29,6 +29,7 @@ class Socket {
   static current: Socket
   readyState = Socket.CONNECTING
   onopen?: () => void
+  onmessage?: (event: { data: string }) => void
   onclose?: () => void
   send = vi.fn()
   constructor() {
@@ -74,6 +75,12 @@ async function open() {
   const ws = Socket.current
   ws.readyState = Socket.OPEN
   ws.onopen?.()
+  ws.onmessage?.({
+    data: JSON.stringify({
+      type: "server.hello",
+      payload: { protocol_version: "2.0" },
+    }),
+  })
   return ws
 }
 
@@ -164,7 +171,7 @@ it("resets only on confirmation and keeps newer sends when a stale page arrives"
   sendChatMessage({ content: "later" })
   const sent = rows().slice(1)
   expect(rows()[0]).toBe("first")
-  handlePicoMessage(
+  handleStreamFrame(
     { type: "session.cleared", payload: { request_id: request } },
     id,
   )

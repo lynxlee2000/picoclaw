@@ -69,11 +69,14 @@ func (al *AgentLoop) runTurn(
 		result.messages = turnHistoryMessages(exec.messages, result.finalContent)
 	}()
 
+	var progress channels.TurnProgress
 	turnStatus := TurnEndStatusCompleted
 	// Only a root execution owns the chat indicator. A queued request can
 	// become a steer, and subturns may share the parent's destination.
 	if id := ts.opts.Dispatch.UserRecordID(); id != "" && ts.parentTurnState == nil {
-		if reporter, ok := al.channel(ts.channel).(channels.TurnLifecycle); ok {
+		ch := al.channel(ts.channel)
+		progress, _ = ch.(channels.TurnProgress)
+		if reporter, ok := ch.(channels.TurnLifecycle); ok {
 			finish := reporter.BeginTurn(ts.chatID, id, ts.startedAt)
 			defer func() {
 				if recovered := recover(); recovered != nil {
@@ -92,6 +95,7 @@ func (al *AgentLoop) runTurn(
 				}
 				if usage := ts.terminalUsage(); usage != nil {
 					outcome.ElapsedMS = usage.ElapsedMS
+					outcome.Usage = usage.TokenUsage()
 				}
 				finish(outcome)
 			}()
@@ -323,6 +327,9 @@ func (al *AgentLoop) runTurn(
 					})
 			}
 			al.scheduler.steeringInjected(ts)
+			if progress != nil {
+				progress.SteeringInjected(ts.chatID, ts.opts.Dispatch.UserRecordID(), initialCount, len(pendingMessages), totalContentLen, messageIDs)
+			}
 			al.emitEvent(
 				runtimeevents.KindAgentSteeringInjected,
 				ts.eventMeta("runTurn", "turn.steering.injected"),
@@ -353,7 +360,13 @@ func (al *AgentLoop) runTurn(
 
 		// Execute LLM call via Pipeline
 		ts.setPhase(TurnPhaseRunning)
+		if progress != nil {
+			progress.ModelStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), iteration, true)
+		}
 		ctrl, callErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration)
+		if progress != nil {
+			progress.ModelStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), iteration, false)
+		}
 		if callErr != nil {
 			turnStatus = TurnEndStatusError
 			return turnResult{}, callErr

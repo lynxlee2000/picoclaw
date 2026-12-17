@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -15,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/identity"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
@@ -87,9 +89,35 @@ func (c *PicoClientChannel) dial() error {
 		header.Set("Authorization", "Bearer "+c.config.Token.String())
 	}
 
-	ws, err := wsutil.Dial(c.ctx, c.config.URL, header, 0)
+	endpoint, err := url.Parse(c.config.URL)
 	if err != nil {
 		return err
+	}
+	if c.config.SessionID != "" {
+		q := endpoint.Query()
+		q.Set("session_id", c.config.SessionID)
+		endpoint.RawQuery = q.Encode()
+	}
+	ws, err := wsutil.Dial(c.ctx, endpoint.String(), header, 0)
+	if err != nil {
+		return err
+	}
+	ws.SetReadLimit(protocol.MaxStreamFrameBytes)
+	ws.SetWriteTimeout(10 * time.Second)
+	_ = ws.SetReadDeadline(time.Now().Add(10 * time.Second))
+	hello := protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{
+		ProtocolVersion: protocol.StreamProtocolVersion,
+		Capabilities:    bus.TextOnlyCapabilities(),
+	})
+	var reply protocol.StreamFrame
+	if ws.WriteJSON(hello) != nil || ws.ReadJSON(&reply) != nil || reply.Type != protocol.FrameServerHello {
+		ws.Close()
+		return fmt.Errorf("gateway handshake failed")
+	}
+	welcome, e := protocol.DecodePayload[protocol.ServerHelloPayload](reply)
+	if e != nil || welcome.ProtocolVersion != protocol.StreamProtocolVersion {
+		ws.Close()
+		return fmt.Errorf("unexpected gateway protocol version")
 	}
 	ws.SetWriteTimeout(0)
 
@@ -101,6 +129,7 @@ func (c *PicoClientChannel) dial() error {
 	if readTimeout <= 0 {
 		readTimeout = pingInterval + 10*time.Second
 	}
+	_ = ws.SetReadDeadline(time.Now().Add(readTimeout))
 
 	pc := &picoConn{
 		id:        uuid.New().String(),
@@ -109,7 +138,7 @@ func (c *PicoClientChannel) dial() error {
 		writer:    wsutil.NewAsync(ws, 128, pingInterval, readTimeout),
 	}
 	if pc.sessionID == "" {
-		pc.sessionID = uuid.New().String()
+		pc.sessionID = reply.SessionID
 	}
 
 	c.mu.Lock()
@@ -160,6 +189,7 @@ func (c *PicoClientChannel) reconnectLoop() {
 
 func (c *PicoClientChannel) readLoop(pc *picoConn, readTimeout time.Duration) {
 	defer pc.close()
+	messages := make(map[string]string)
 
 	for {
 		select {
@@ -184,53 +214,51 @@ func (c *PicoClientChannel) readLoop(pc *picoConn, readTimeout time.Duration) {
 
 		_ = pc.conn.SetReadDeadline(time.Now().Add(readTimeout))
 
-		var msg PicoMessage
+		var msg protocol.StreamFrame
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			continue
 		}
 
-		c.handleInbound(pc, msg)
+		c.handleInbound(pc, messages, msg)
 	}
 }
 
 // handleInbound processes messages from the remote server.
-// In client mode the server sends message.create (responses) and the client
-// sends message.send (user input). We treat message.create from the server
+// In client mode the server sends text events (responses) and the client
+// sends input.send (user input). We treat text events from the server
 // as inbound user messages to feed into the agent loop.
-func (c *PicoClientChannel) handleInbound(pc *picoConn, msg PicoMessage) {
+func (c *PicoClientChannel) handleInbound(pc *picoConn, messages map[string]string, msg protocol.StreamFrame) {
 	switch msg.Type {
-	case TypePong:
-		// response to our ping, ignore
-	case TypeMessageCreate, TypeMediaCreate:
-		c.handleServerMessage(pc, msg)
-	default:
-		logger.DebugCF("pico_client", "Ignoring message type", map[string]any{
-			"type": msg.Type,
-		})
+	case protocol.EventTextMessageStart:
+		v, e := protocol.DecodePayload[protocol.TextMessageStartPayload](msg)
+		if e == nil && v.Role == "assistant" && !v.Placeholder {
+			messages[v.MessageID] = ""
+		}
+	case protocol.EventTextMessageContent:
+		v, e := protocol.DecodePayload[protocol.TextMessageContentPayload](msg)
+		if prev, ok := messages[v.MessageID]; ok && e == nil {
+			if v.Snapshot {
+				prev = ""
+			}
+			messages[v.MessageID] = prev + v.Delta
+		}
+	case protocol.EventTextMessageEnd:
+		v, e := protocol.DecodePayload[protocol.TextMessageEndPayload](msg)
+		if e != nil {
+			return
+		}
+		content := messages[v.MessageID]
+		delete(messages, v.MessageID)
+		if strings.TrimSpace(content) != "" {
+			msg.ID = v.MessageID
+			c.handleServerMessage(pc, msg, content)
+		}
+	case protocol.EventRunError, protocol.EventRunFinished, protocol.FrameSessionCleared:
+		clear(messages)
 	}
 }
 
-func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
-	// Never relay a remote peer's private reasoning as user input.
-	if private, _ := msg.Payload["thought"].(bool); private || isPresentationPayload(msg.Payload) {
-		return
-	}
-
-	content, _ := msg.Payload[PayloadKeyContent].(string)
-	media, err := parseInlineImageMedia(msg.Payload)
-	if err != nil {
-		logger.WarnCF("pico_client", "Ignoring invalid media payload", map[string]any{
-			"error": err.Error(),
-		})
-		if strings.TrimSpace(content) == "" {
-			return
-		}
-		media = nil
-	}
-	if strings.TrimSpace(content) == "" && len(media) == 0 {
-		return
-	}
-
+func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg protocol.StreamFrame, content string) {
 	sessionID := msg.SessionID
 	if sessionID == "" {
 		sessionID = pc.sessionID
@@ -260,7 +288,7 @@ func (c *PicoClientChannel) handleServerMessage(pc *picoConn, msg PicoMessage) {
 		},
 	}
 
-	c.HandleInboundContext(c.ctx, chatID, content, media, inboundCtx, sender)
+	c.HandleInboundContext(c.ctx, chatID, content, nil, inboundCtx, sender)
 }
 
 // Send sends a message to the remote server.
@@ -268,7 +296,7 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
 	}
-	// message.send starts a peer turn. Apply the same presentation boundary
+	// input.send starts a peer turn. Apply the same presentation boundary
 	// in both directions, before dropping the original kind from the frame.
 	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindA2UI {
 		return nil, nil
@@ -280,12 +308,10 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 		return nil, channels.ErrSendFailed
 	}
 
-	outMsg := newMessage(TypeMessageSend, map[string]any{
-		PayloadKeyContent: msg.Content,
-		// This bridge forwards message.create as a new inbound turn. It
-		// cannot consume subsequent edits to a partial answer.
-		PayloadKeyStream: false,
-	})
-	outMsg.SessionID = strings.TrimPrefix(msg.ChatID, "pico_client:")
+	session := strings.TrimPrefix(msg.ChatID, "pico_client:")
+	if session == "" {
+		session = pc.sessionID
+	}
+	outMsg := protocol.MustStreamFrame(protocol.FrameInputSend, session, "", protocol.InputSendPayload{Content: msg.Content, ClientMessageID: uuid.NewString()})
 	return nil, pc.writeJSON(outMsg)
 }

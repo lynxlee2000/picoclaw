@@ -194,7 +194,7 @@ func (c *GatewayClient) Media(ctx context.Context, route string) ([]byte, error)
 		if _, valid := protocol.PicoUploadPath(id, name); !found || !valid || u.RawQuery != "" || u.ForceQuery {
 			return nil, errors.New("invalid Gateway upload URL")
 		}
-		limit = protocol.MaxPicoFrameBytes
+		limit = protocol.MaxStreamFrameBytes
 	} else {
 		id, ok := strings.CutPrefix(u.Path, "/pico/media/")
 		if !ok || id == "" || id == "." || id == ".." || strings.ContainsAny(id, "/\\") {

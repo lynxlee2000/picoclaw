@@ -66,7 +66,7 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 			if rich && part.Kind == "" && !part.MoreSegments {
 				message.Media = item.Attachments
 				if item.Role == "assistant" && len(message.Media) > 0 {
-					classifyMediaMessage(&message, "", "", "", "")
+					classifyMediaMessage(&message, "", "")
 				}
 			}
 			history = append(history, message)

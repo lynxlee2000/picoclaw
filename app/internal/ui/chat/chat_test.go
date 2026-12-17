@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"image"
 	"image/color"
 	"image/png"
@@ -46,7 +47,7 @@ type harness struct {
 	pane     *Pane
 	endpoint string
 	updates  chan func()
-	sent     chan protocol.PicoFrame
+	sent     chan protocol.StreamFrame
 	reject   chan string
 }
 
@@ -59,7 +60,7 @@ func newHarness(t *testing.T, w, h int, local bool) *harness {
 
 func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 	t.Helper()
-	f := &harness{updates: make(chan func(), 100), sent: make(chan protocol.PicoFrame, 8), reject: make(chan string, 1)}
+	f := &harness{updates: make(chan func(), 512), sent: make(chan protocol.StreamFrame, 8), reject: make(chan string, 1)}
 	mux := http.NewServeMux()
 	f.mux = mux
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
@@ -153,8 +154,11 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 			return
 		}
 		defer ws.Close()
+		if !teststream.Welcome(ws) {
+			return
+		}
 		for {
-			var frame protocol.PicoFrame
+			var frame protocol.StreamFrame
 			if ws.ReadJSON(&frame) != nil {
 				return
 			}
@@ -165,13 +169,16 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 			}
 			select {
 			case code := <-f.reject:
-				_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeError, Payload: map[string]any{"request_id": frame.ID, "code": code}})
+				_ = teststream.Send(ws, teststream.InputRejected(frame.ID, code, ""))
 				continue
 			default:
 			}
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{"client_msg_id": frame.ID}})
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.create", ID: "m" + frame.ID, Payload: map[string]any{"content": "**已收"}})
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.update", ID: "m" + frame.ID, Payload: map[string]any{"content": "**已收到**", "final": true}})
+			_ = teststream.Send(ws, teststream.InputAck(frame.ID, ""))
+			_ = teststream.Send(ws, teststream.AssistantText("", "m"+frame.ID, "**已收", false)...)
+			_ = teststream.Send(ws,
+				teststream.TextContent("", "m"+frame.ID, "**已收到**", true),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "m" + frame.ID, Final: true}),
+			)
 		}
 	})
 	server := httptest.NewServer(mux)
@@ -271,8 +278,8 @@ func (f *harness) checkFrame(t *testing.T, want string) {
 	t.Helper()
 	select {
 	case frame := <-f.sent:
-		if frame.Type != "message.send" || frame.Payload["content"] != want || frame.Payload["attachments"] != nil ||
-			frame.Payload["stream"] != true {
+		if frame.Type != "input.send" || teststream.Input(frame).Content != want || teststream.Input(frame).Attachments != nil ||
+			teststream.Input(frame).Stream != nil && !*teststream.Input(frame).Stream {
 			t.Fatalf("outbound frame=%+v want %q", frame, want)
 		}
 	case <-time.After(4 * time.Second):
@@ -503,8 +510,8 @@ func TestDesktopContextToGateway(t *testing.T) {
 	f.checkFrame(t, "/help")
 }
 
-func (f *harness) receive(kind, id string, payload map[string]any) {
-	f.pane.store.ApplyPicoFrame(protocol.PicoFrame{Type: kind, ID: id, Payload: payload})
+func (f *harness) receive(frames ...protocol.StreamFrame) {
+	teststream.Apply(f.pane.store, frames...)
 	f.Frame()
 	f.Advance(time.Second)
 }
@@ -561,34 +568,30 @@ func TestRejectedResendKeepsInputAndDistinguishesUnknownDelivery(t *testing.T) {
 }
 
 func (f *harness) beginTurn(id string) {
-	f.receive("typing.start", "", map[string]any{"turn_id": id})
+	f.receive(teststream.RunStarted(id, time.Time{}))
 }
 
 func (f *harness) completeTurn(id string) {
-	f.receive("typing.stop", "", map[string]any{"turn_id": id, "turn_status": "completed"})
-}
-
-func testToolCall(id, name, args string) map[string]any {
-	return map[string]any{"id": id, "function": map[string]any{"name": name, "arguments": args}}
+	f.receive(teststream.RunFinished(id, protocol.TurnCompleted, 0))
 }
 
 func TestThinkingInChat(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
-	f.receive("message.create", "user", map[string]any{"role": "user", "content": "比较两个方案"})
+	f.receive(teststream.UserText("", "user", "比较两个方案")...)
 	f.beginTurn("user")
 	if !f.HasText("已工作 ") || f.HasText("思考过程") {
 		t.Fatalf("missing waiting indicator: %q", f.Texts())
 	}
 	f.snapshot(t, "chat-thinking-wait")
-	f.receive("message.create", "step", map[string]any{"kind": "thought", "content": "先比较**成本**。"})
-	f.receive("message.update", "step", map[string]any{"kind": "thought", "content": "先比较**成本**。\n\n再比较交付时间。"})
+	f.receive(teststream.Thought("", "step", "先比较**成本**。", false)...)
+	f.receive(teststream.Thought("", "step", "先比较**成本**。\n\n再比较交付时间。", false)...)
 	if d, ok := f.AccessByRole(ui.RoleDisclosure, "思考中…"); !ok || !d.Expanded ||
 		!f.HasText("再比较交付时间。") || strings.Count(strings.Join(f.Texts(), ""), "思考中…") != 1 {
 		t.Fatalf("expected one expanded, streaming thought: %q", f.Texts())
 	}
 	f.snapshot(t, "chat-thinking-live")
-	f.receive("message.create", "answer", map[string]any{"content": "推荐方案一。"})
+	f.receive(teststream.AssistantText("", "answer", "推荐方案一。", false)...)
 	if !f.HasText("推荐方案一。") || f.HasText("思考中…") || f.HasText("再比较交付时间。") {
 		t.Fatalf("thought should fold when the reply starts: %q", f.Texts())
 	}
@@ -606,7 +609,7 @@ func TestThinkingInChat(t *testing.T) {
 		t.Fatal("Space did not collapse the thought")
 	}
 	f.beginTurn("second")
-	f.receive("message.create", "plain", map[string]any{"content": "直接回复", "final": true})
+	f.receive(teststream.AssistantText("", "plain", "直接回复", true)...)
 	if f.HasText("思考中…") || !f.HasText("直接回复") {
 		t.Fatalf("pending indicator outlived the first answer: %q", f.Texts())
 	}
@@ -616,11 +619,11 @@ func TestThinkingInChat(t *testing.T) {
 func TestLongThoughtOpensAtStart(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
-	f.receive("message.create", "user", map[string]any{"role": "user", "content": "比较方案"})
+	f.receive(teststream.UserText("", "user", "比较方案")...)
 	f.beginTurn("user")
 	text := "第一段\n\n" + strings.Repeat("这是一段很长的记录。\n\n", 75) + "最后一段"
-	f.receive("message.create", "long", map[string]any{"kind": "thought", "content": text})
-	f.receive("message.create", "reply", map[string]any{"content": "结论", "final": true})
+	f.receive(teststream.Thought("", "long", text, false)...)
+	f.receive(teststream.AssistantText("", "reply", "结论", true)...)
 	f.completeTurn("user")
 	f.openWork(t)
 	before, _ := f.Find("思考过程")
@@ -645,19 +648,19 @@ func TestThoughtDisclosureKeepsUserChoice(t *testing.T) {
 	f.ready(t)
 	f.SetLocale("en")
 	f.beginTurn("compare")
-	f.receive("message.create", "one", map[string]any{"kind": "thought", "content": "Compare costs."})
+	f.receive(teststream.Thought("", "one", "Compare costs.", false)...)
 	f.click(t, "Thinking…")
-	f.receive("message.update", "one", map[string]any{"content": "Compare costs and timing."})
+	f.receive(teststream.Thought("", "one", "Compare costs and timing.", false)...)
 	if f.HasText("Compare costs") {
 		t.Fatal("a streaming update reopened the folded thought")
 	}
 	f.click(t, "Thinking…")
-	f.receive("message.create", "tool", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("one", "compare", "")}})
+	f.receive(teststream.ToolCall("", "tool", 0, "one", "compare", "", "")...)
 	if !f.HasText("Compare costs and timing.") || f.HasText("Thinking…") {
 		t.Fatalf("tool activity lost the user's choice: %q", f.Texts())
 	}
-	f.receive("message.create", "two", map[string]any{"kind": "thought", "content": "Check dates."})
-	f.receive("typing.stop", "", map[string]any{"turn_id": "compare", "turn_status": "stopped"})
+	f.receive(teststream.Thought("", "two", "Check dates.", false)...)
+	f.receive(teststream.RunFinished("compare", protocol.TurnStopped, 0))
 	if !f.HasText("Thinking stopped") || f.HasText("Check dates.") || !f.HasText("Compare costs and timing.") {
 		t.Fatalf("interrupted thought changed another disclosure: %q", f.Texts())
 	}
@@ -665,7 +668,7 @@ func TestThoughtDisclosureKeepsUserChoice(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.ready(t)
-	f.receive("message.create", "one", map[string]any{"kind": "thought", "content": "Another chat.", "final": true})
+	f.receive(teststream.Thought("", "one", "Another chat.", true)...)
 	if !f.HasText("Reasoning") || f.HasText("Another chat.") {
 		t.Fatalf("expanded state leaked between chats: %q", f.Texts())
 	}
@@ -822,13 +825,13 @@ func TestDesktopGuttersAndAttachmentOnlyMessage(t *testing.T) {
 	f.click(t, "发送")
 	select {
 	case frame := <-f.sent:
-		wire, _ := json.Marshal(frame.Payload["attachments"])
+		wire, _ := json.Marshal(teststream.Input(frame).Attachments)
 		var files []protocol.Attachment
 		if err := json.Unmarshal(wire, &files); err != nil {
 			t.Fatal(err)
 		}
 		want := protocol.Attachment{Type: "file", Filename: "周报.txt", URL: "data:text/plain;base64,aGVsbG8="}
-		if frame.Type != "message.send" || frame.Payload["content"] != "" || len(files) != 1 || files[0] != want {
+		if frame.Type != "input.send" || teststream.Input(frame).Content != "" || len(files) != 1 || files[0] != want {
 			t.Fatalf("attachment-only frame = %+v", frame)
 		}
 	case <-time.After(4 * time.Second):
@@ -939,17 +942,17 @@ func TestPasteAttachmentsIntoComposer(t *testing.T) {
 	f.click(t, "发送")
 	select {
 	case frame := <-f.sent:
-		wire, _ := json.Marshal(frame.Payload["attachments"])
+		wire, _ := json.Marshal(teststream.Input(frame).Attachments)
 		var attached []protocol.Attachment
 		if err := json.Unmarshal(wire, &attached); err != nil {
 			t.Fatal(err)
 		}
 		wantImage := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData)
 		wantText := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(longText))
-		if frame.Type != "message.send" || frame.Payload["content"] != "请看看" || len(attached) != 2 ||
+		if frame.Type != "input.send" || teststream.Input(frame).Content != "请看看" || len(attached) != 2 ||
 			attached[0].Type != "image" || attached[0].URL != wantImage ||
 			attached[1].Type != "file" || attached[1].URL != wantText {
-			t.Fatalf("pasted attachment frame content=%q, attachment count=%d", frame.Payload["content"], len(attached))
+			t.Fatalf("pasted attachment frame content=%q, attachment count=%d", teststream.Input(frame).Content, len(attached))
 		}
 	case <-time.After(4 * time.Second):
 		t.Fatal("pasted attachment did not reach the Gateway")
@@ -1101,57 +1104,52 @@ func exerciseCardTimeline(t *testing.T, f *harness) {
 	f.ready(t)
 
 	// 1. Gateway streams an A2UI 1.0 interactive card into the chat timeline.
-	f.receive("message.create", "ui-1", map[string]any{
-		"kind":                 "a2ui",
-		protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 1,
-		"content": "[Interactive UI: deploy-card]",
-		"a2ui": []map[string]any{
-			{
-				"version": "1.0",
-				"createSurface": map[string]any{
-					"surfaceId":  "deploy-card",
-					"instanceId": "deploy-1",
-					"catalogId":  "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
-				},
+	f.receive(teststream.A2UIDelta("", "ui-1", "live", 1, []map[string]any{
+		{
+			"version": "1.0",
+			"createSurface": map[string]any{
+				"surfaceId":  "deploy-card",
+				"instanceId": "deploy-1",
+				"catalogId":  "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
 			},
-			{
-				"version": "1.0",
-				"updateComponents": map[string]any{
-					"surfaceId": "deploy-card",
-					"components": []map[string]any{
-						{"id": "root", "component": "Card", "child": "body"},
-						{"id": "body", "component": "Column", "children": []string{"title", "env_input", "deploy_btn"}},
-						{"id": "title", "component": "Text", "text": map[string]any{"@path": "/heading"}, "variant": "h3"},
-						{"id": "env_input", "component": "TextField", "label": "Target Environment", "value": map[string]any{"@path": "/env"}},
-						{
-							"id": "deploy_btn", "component": "Button", "child": "deploy_lbl", "variant": "primary",
-							"action": map[string]any{
-								"event": map[string]any{
-									"name":    "confirm_deploy",
-									"context": map[string]any{"env": map[string]any{"@path": "/env"}},
-								},
+		},
+		{
+			"version": "1.0",
+			"updateComponents": map[string]any{
+				"surfaceId": "deploy-card",
+				"components": []map[string]any{
+					{"id": "root", "component": "Card", "child": "body"},
+					{"id": "body", "component": "Column", "children": []string{"title", "env_input", "deploy_btn"}},
+					{"id": "title", "component": "Text", "text": map[string]any{"@path": "/heading"}, "variant": "h3"},
+					{"id": "env_input", "component": "TextField", "label": "Target Environment", "value": map[string]any{"@path": "/env"}},
+					{
+						"id": "deploy_btn", "component": "Button", "child": "deploy_lbl", "variant": "primary",
+						"action": map[string]any{
+							"event": map[string]any{
+								"name":    "confirm_deploy",
+								"context": map[string]any{"env": map[string]any{"@path": "/env"}},
 							},
 						},
-						{"id": "deploy_lbl", "component": "Text", "text": "Deploy Now"},
 					},
-				},
-			},
-			{
-				"version": "1.0",
-				"updateDataModel": map[string]any{
-					"surfaceId": "deploy-card",
-					"path":      "/",
-					"value":     map[string]any{"heading": "Release Approval", "env": ""},
+					{"id": "deploy_lbl", "component": "Text", "text": "Deploy Now"},
 				},
 			},
 		},
-	})
+		{
+			"version": "1.0",
+			"updateDataModel": map[string]any{
+				"surfaceId": "deploy-card",
+				"path":      "/",
+				"value":     map[string]any{"heading": "Release Approval", "env": ""},
+			},
+		},
+	}, "[Interactive UI: deploy-card]"))
 
 	if !f.HasText("Release Approval") || !f.HasText("Target Environment") || !f.HasText("Deploy Now") {
 		t.Fatalf("expected inline A2UI card in timeline, texts=%q", f.Texts())
 	}
 
-	// 2. Fill the TextField and click Deploy Now -> sends a2ui.action over /pico/ws.
+	// 2. Fill the TextField and click Deploy Now -> sends interaction.submit over /pico/ws.
 	f.click(t, "Target Environment")
 	f.Type("staging")
 	f.Frame()
@@ -1161,52 +1159,44 @@ func exerciseCardTimeline(t *testing.T, f *harness) {
 
 	select {
 	case sent := <-f.sent:
-		if sent.Type != "a2ui.action" {
-			t.Fatalf("sent frame type = %q, want a2ui.action", sent.Type)
+		if sent.Type != "interaction.submit" {
+			t.Fatalf("sent frame type = %q, want interaction.submit", sent.Type)
 		}
-		raw, _ := json.Marshal(sent.Payload["a2ui"])
+		raw, _ := json.Marshal(teststream.Action(sent).A2UI)
 		if !strings.Contains(string(raw), `"name":"confirm_deploy"`) || !strings.Contains(string(raw), `"env":"staging"`) {
 			t.Fatalf("unexpected a2ui action payload: %s", string(raw))
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for a2ui.action WebSocket frame")
+		t.Fatal("timed out waiting for interaction.submit WebSocket frame")
 	}
 
 	// 3. In-place updateDataModel updates the existing card without duplicating it.
-	f.receive("message.create", "ui-2", map[string]any{
-		"kind":                 "a2ui",
-		protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 2,
-		"a2ui": []map[string]any{
-			{
-				"version": "1.0",
-				"updateDataModel": map[string]any{
-					"surfaceId": "deploy-card",
-					"path":      "/heading",
-					"value":     "Deployed to staging",
-				},
+	f.receive(teststream.A2UIDelta("", "ui-2", "live", 2, []map[string]any{
+		{
+			"version": "1.0",
+			"updateDataModel": map[string]any{
+				"surfaceId": "deploy-card",
+				"path":      "/heading",
+				"value":     "Deployed to staging",
 			},
 		},
-	})
+	}, ""))
 	if !f.HasText("Deployed to staging") || f.HasText("Release Approval") {
 		t.Fatalf("expected in-place surface update, texts=%q", f.Texts())
 	}
 
-	f.receive("error", "expired", map[string]any{"code": "stale_action", "request_id": "old-action"})
+	f.receive(teststream.InputRejected("old-action", protocol.ErrStaleAction, ""))
 	if !f.HasText("这张卡片已失效。") || !f.HasText("Deployed to staging") {
 		t.Fatalf("missing expiry feedback or current card: %q", f.Texts())
 	}
 
 	// 4. deleteSurface removes the inline card cleanly.
-	f.receive("message.create", "ui-3", map[string]any{
-		"kind":                 "a2ui",
-		protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 3,
-		"a2ui": []map[string]any{
-			{
-				"version":       "1.0",
-				"deleteSurface": map[string]any{"surfaceId": "deploy-card"},
-			},
+	f.receive(teststream.A2UIDelta("", "ui-3", "live", 3, []map[string]any{
+		{
+			"version":       "1.0",
+			"deleteSurface": map[string]any{"surfaceId": "deploy-card"},
 		},
-	})
+	}, ""))
 	if f.HasText("Deployed to staging") {
 		t.Fatalf("expected deleted surface to be removed, texts=%q", f.Texts())
 	}
@@ -1232,10 +1222,10 @@ func TestCardInstanceIdentityAndStateLifetime(t *testing.T) {
 					message("updateComponents", object{"components": []object{{"id": "root", "component": "Text", "text": title}}}),
 				}
 			}
-			seq := 0
+			seq := uint64(0)
 			show := func(id string, batch []object) {
 				seq++
-				f.receive("message.create", id, object{"kind": "a2ui", "a2ui": batch, protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: seq})
+				f.receive(teststream.A2UIDelta("", id, "live", seq, batch, ""))
 			}
 			show("first", card("First card"))
 			if !f.HasText("First card") {
@@ -1267,11 +1257,11 @@ func TestCardDraftRestoredOnlyForSameSessionAndInstance(t *testing.T) {
 	f.ready(t)
 	type obj = map[string]any
 	show := func(instance, serverValue string) {
-		f.receive("message.create", "ui-"+instance, obj{"kind": "a2ui", protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 1, "a2ui": []obj{
+		f.receive(teststream.A2UIDelta("", "ui-"+instance, "live", 1, []obj{
 			{"version": "1.0", "createSurface": obj{"surfaceId": "survey", "instanceId": instance, "catalogId": "https://picoclaw.dev/a2ui/v1_0/catalog.json",
 				"components": []obj{{"id": "root", "component": "TextField", "label": "Nickname", "value": obj{"@path": "/name"}}},
 				"dataModel":  obj{"name": serverValue}}},
-		}})
+		}, ""))
 	}
 	check := func(want string) {
 		t.Helper()
@@ -1317,11 +1307,11 @@ func TestCardSubmitStaysBusyUntilTurnCompletes(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
 	type obj = map[string]any
-	f.receive("message.create", "ui", obj{"kind": "a2ui", protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 1, "a2ui": []obj{
+	f.receive(teststream.A2UIDelta("", "ui", "live", 1, []obj{
 		{"version": "1.0", "createSurface": obj{"surfaceId": "survey", "instanceId": "one", "catalogId": "https://picoclaw.dev/a2ui/v1_0/catalog.json", "components": []obj{
 			{"id": "root", "component": "Button", "text": "Confirm", "action": obj{"event": obj{"name": "submit_layout"}}},
 		}}},
-	}})
+	}, ""))
 	f.beginTurn("previous-turn")
 	f.click(t, "Confirm")
 	f.Frame()
@@ -1331,11 +1321,11 @@ func TestCardSubmitStaysBusyUntilTurnCompletes(t *testing.T) {
 	}
 	f.completeTurn("previous-turn")
 	if button, ok = f.AccessByRole(ui.RoleButton, "Confirm"); !ok || !button.Busy {
-		t.Fatal("earlier typing.stop released a queued action")
+		t.Fatal("earlier RUN_FINISHED released a queued action")
 	}
 	select {
 	case req := <-f.sent:
-		f.receive(protocol.TypeA2UIActionDone, "done", obj{protocol.PayloadKeyRequestID: req.ID})
+		f.receive(teststream.InteractionDone(req.ID))
 	case <-time.After(2 * time.Second):
 		t.Fatal("missing card action")
 	}
@@ -1411,15 +1401,15 @@ func TestCommandApproval(t *testing.T) {
 				f.UsePointer(ui.PointerTouch, 1)
 				f.SetInsets(44, 0, 330, 0)
 			}
-			f.receive("message.create", "tool", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("exec1", "exec", "")}})
+			f.receive(teststream.ToolCall("", "tool", 0, "exec1", "exec", "", "")...)
 			command := "echo " + strings.Repeat("sample ", 100)
-			f.receive("message.create", "request", map[string]any{
-				"kind": "approval", "content": "Approval required for an unknown exec command.",
-				"approval": map[string]any{
-					"token": "review123", "command": command, "reason": "check command",
-					"expires_at": time.Now().Add(time.Minute).UnixMilli(),
-				},
-			})
+			f.receive(teststream.Approval("", "request", protocol.ApprovalActivityContent{
+				Token:     "review123",
+				Command:   command,
+				Reason:    "check command",
+				Text:      "Approval required for an unknown exec command.",
+				ExpiresAt: protocol.EventTime{Time: time.Now().Add(time.Minute)},
+			}))
 			settle := func() { f.Advance(2 * time.Second) }
 			settle()
 			if !f.HasText("check command") {
@@ -1491,7 +1481,7 @@ func TestCommandApproval(t *testing.T) {
 				if rows := f.pane.ui.rows; len(rows) != 1 || rows[0].message == nil || rows[0].message.Kind != "tool" || f.HasText("已允许执行命令") || f.HasText("复制命令") {
 					t.Fatalf("approval left a duplicate row: %q", f.Texts())
 				}
-				f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tool", "tool_call_id": "exec1", "content": "command output", "state": "done"})
+				f.receive(teststream.ToolResult("", "result", "tool", "exec1", "command output", "done", ""))
 				f.click(t, "exec")
 				f.Advance(time.Second)
 				if !f.HasText("command output") || f.HasText("查看审批请求") {
@@ -1515,11 +1505,11 @@ func TestApprovalCardsAndRemoteResolution(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
 	request := func(id string, expiry time.Time) {
-		f.receive("message.create", id, map[string]any{
-			"kind": "approval", "approval": map[string]any{
-				"token": id, "command": "echo " + id, "expires_at": expiry.UnixMilli(),
-			},
-		})
+		f.receive(teststream.Approval("", id, protocol.ApprovalActivityContent{
+			Token:     id,
+			Command:   "echo " + id,
+			ExpiresAt: protocol.EventTime{Time: expiry},
+		}))
 	}
 	f.SetDark(true)
 	request("old", time.Now().Add(-time.Minute))
@@ -1543,14 +1533,14 @@ func TestApprovalCardsAndRemoteResolution(t *testing.T) {
 	}
 	f.click(t, "待审批（2）")
 	f.Frame()
-	f.receive("approval.resolved", "result1", map[string]any{"token": "first", "status": "approved"})
+	f.receive(teststream.ApprovalDelta("", "result1", protocol.ApprovalActivityContent{Token: "first", Status: "approved"}))
 	if f.HasText("echo first") || f.HasText("已允许执行命令") {
 		t.Fatal("remote approval left a receipt")
 	}
 	if _, ok := f.Find("echo second"); !ok {
 		t.Fatalf("missing second request: %q", f.Texts())
 	}
-	f.receive("approval.resolved", "result2", map[string]any{"token": "second", "status": "cancelled"})
+	f.receive(teststream.ApprovalDelta("", "result2", protocol.ApprovalActivityContent{Token: "second", Status: "cancelled"}))
 	if _, ok := f.Find("允许一次"); ok {
 		t.Fatal("cancelled request still actionable")
 	}
@@ -1578,11 +1568,11 @@ func TestCustomComposerSlots(t *testing.T) {
 	f.Frame()
 	f.click(t, "Hide upload")
 	f.Frame()
-	f.receive("message.create", "prompt", map[string]any{"kind": "approval", "approval": map[string]any{"token": "test", "command": "echo test"}})
+	f.receive(teststream.Approval("", "prompt", protocol.ApprovalActivityContent{Token: "test", Command: "echo test"}))
 	if f.HasText("Show upload") || !f.HasText("允许一次") {
 		t.Fatal("pending item did not take priority")
 	}
-	f.receive("approval.resolved", "result", map[string]any{"token": "test", "status": "cancelled"})
+	f.receive(teststream.ApprovalDelta("", "result", protocol.ApprovalActivityContent{Token: "test", Status: "cancelled"}))
 	f.click(t, "Show upload")
 	f.Frame()
 	if !f.HasText("Hide upload") {

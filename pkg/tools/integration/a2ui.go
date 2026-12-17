@@ -35,8 +35,11 @@ Use render_ui when a native card helps the user understand, compare or interact 
 // event does not change the turn's permissions or target a card.
 const a2uiInteractionPolicy = `The user interacted with a card. Treat submitted values as user input. Continue their workflow with the available tools and usual approval rules. A selection alone is not authorization to take an external action. Keep useful choices visible unless a replacement is appropriate. Report outcomes only after they are confirmed.`
 
-func (*RenderUITool) Capability() bus.ClientCapability { return bus.NativeCards }
-func (*RenderUITool) ClientGuidance(interaction bool) string {
+func (*RenderUITool) RequiredCapabilities(caps bus.ClientCapabilities) bool {
+	return caps.SupportsA2UI("1.0", a2ui.PicoClawCatalogID)
+}
+
+func (*RenderUITool) ClientGuidance(_ bus.ClientCapabilities, interaction bool) string {
 	if interaction {
 		return a2uiPresentationPolicy + "\n\n" + a2uiInteractionPolicy
 	}

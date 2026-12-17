@@ -13,7 +13,7 @@ import {
   updateChatStore,
 } from "@/store/chat"
 
-import { handlePicoActivityMessage, handlePicoMessage } from "./protocol"
+import { handlePicoActivityMessage, handleStreamFrame } from "./protocol"
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
 
@@ -36,25 +36,24 @@ beforeEach(() => {
   vi.mocked(toast.error).mockClear()
 })
 
-describe("handlePicoMessage session filtering", () => {
+describe("handleStreamFrame session filtering", () => {
   it("ignores messages addressed to another session", () => {
-    handlePicoMessage(
-      {
-        type: "typing.start",
-        session_id: "another-session",
-        payload: { turn_id: "msg-a" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      session_id: "another-session",
+      turn_id: "msg-a",
+      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+    })
 
     expect(getChatState().isTyping).toBe(false)
   })
 
   it("accepts messages without a session id", () => {
-    handlePicoMessage(
-      { type: "typing.start", payload: { turn_id: "msg-a" } },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      turn_id: "msg-a",
+      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+    })
 
     expect(getChatState().isTyping).toBe(true)
   })
@@ -82,17 +81,28 @@ describe("text projection of native cards", () => {
       ],
     })
     const card = (type: string, content: string) =>
-      handlePicoMessage(
-        {
-          type,
-          session_id: SESSION,
-          payload: { kind: "a2ui", message_id: "card:trip", content },
-        },
+      handleStreamFrame(
+        type === "retract"
+          ? {
+              type: "CUSTOM",
+              payload: {
+                name: "picoclaw.message.retract",
+                value: { messageId: "card:trip" },
+              },
+            }
+          : {
+              type: "TEXT_MESSAGE_CONTENT",
+              payload: {
+                messageId: "card:trip",
+                snapshot: true,
+                delta: content,
+              },
+            },
         SESSION,
       )
-    card("message.create", "Current")
+    card("snapshot", "Current")
     expect(getChatState().isTyping).toBe(true)
-    card("message.update", "Selected")
+    card("snapshot", "Selected")
     expect(getChatState().messages).toMatchObject([
       {
         id: "card:trip",
@@ -103,40 +113,57 @@ describe("text projection of native cards", () => {
       },
       { id: "next", historyIndex: 5 },
     ])
-    card("message.delete", "")
+    card("retract", "")
     expect(getChatState().messages.map((m) => m.id)).toEqual(["next"])
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        payload: { turn_id: "msg-a", turn_status: "completed" },
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      turn_id: "msg-a",
+      payload: {
+        runId: "msg-a",
+        threadId: SESSION,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
     expect(getChatState().isTyping).toBe(false)
   })
 })
 
-describe("handlePicoMessage message.create", () => {
+describe("handleStreamFrame TEXT_MESSAGE_START", () => {
   it("appends an assistant message with attachments and context usage", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "CUSTOM",
         session_id: SESSION,
         timestamp: 1_700_000_000,
         payload: {
-          message_id: "m1",
-          content: "hello",
-          model_name: "  gpt-4  ",
-          attachments: [
-            {
-              type: "image",
-              url: "https://example.test/a.png",
-              filename: "a.png",
-              content_type: "image/png",
-            },
-            { type: "image", url: "" },
-          ],
-          context_usage: {
+          name: "picoclaw.media",
+          value: {
+            messageId: "m1",
+            content: "hello",
+            attachments: [
+              {
+                type: "image",
+                url: "https://example.test/a.png",
+                filename: "a.png",
+                content_type: "image/png",
+              },
+              { type: "image", url: "" },
+            ],
+            modelName: "  gpt-4  ",
+            final: false,
+          },
+        },
+      },
+      {
+        type: "TEXT_MESSAGE_END",
+        session_id: SESSION,
+        timestamp: 1_700_000_000,
+        payload: {
+          messageId: "m1",
+          final: undefined,
+          contextUsage: {
             used_tokens: 10,
             total_tokens: 100,
             history_tokens: 5,
@@ -144,9 +171,9 @@ describe("handlePicoMessage message.create", () => {
             summarize_at_tokens: 60,
             used_percent: 10,
           },
+          usage: undefined,
         },
       },
-      SESSION,
     )
 
     const state = getChatState()
@@ -181,13 +208,20 @@ describe("handlePicoMessage message.create", () => {
   })
 
   it("keeps turn timing metrics from the live usage payload", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TEXT_MESSAGE_CONTENT",
+        session_id: SESSION,
+        payload: { messageId: "m1", delta: "hello", snapshot: true },
+      },
+      {
+        type: "TEXT_MESSAGE_END",
         session_id: SESSION,
         payload: {
-          message_id: "m1",
-          content: "hello",
+          messageId: "m1",
+          final: undefined,
+          contextUsage: undefined,
           usage: {
             input_tokens: 100,
             output_tokens: 50,
@@ -199,7 +233,6 @@ describe("handlePicoMessage message.create", () => {
           },
         },
       },
-      SESSION,
     )
 
     expect(getChatState().messages[0].usage).toEqual({
@@ -214,24 +247,20 @@ describe("handlePicoMessage message.create", () => {
   })
 
   it("records tool calls from the payload", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TOOL_CALL_START",
         session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: {
-          message_id: "m1",
-          content: "running",
-          tool_calls: [
-            {
-              id: "call-1",
-              type: "function",
-              function: { name: "exec", arguments: "{}" },
-            },
-          ],
-        },
+        payload: { batchId: "m1", toolCallId: "call-1", toolCallName: "exec" },
       },
-      SESSION,
+      {
+        type: "TOOL_CALL_ARGS",
+        session_id: SESSION,
+        timestamp: 1_700_000_000_000,
+        payload: { batchId: "m1", toolCallId: "call-1", delta: "{}" },
+      },
     )
 
     expect(getChatState().messages[0]).toMatchObject({
@@ -247,36 +276,49 @@ describe("handlePicoMessage message.create", () => {
   })
 
   it("merges live tool output into the matching call", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TOOL_CALL_START",
         session_id: SESSION,
         payload: {
-          message_id: "tools-1",
-          tool_calls: [
-            { id: "call-1", function: { name: "exec", arguments: "{}" } },
-            { id: "call-2", function: { name: "read_file", arguments: "{}" } },
-          ],
+          batchId: "tools-1",
+          toolCallId: "call-1",
+          toolCallName: "exec",
         },
       },
-      SESSION,
+      {
+        type: "TOOL_CALL_ARGS",
+        session_id: SESSION,
+        payload: { batchId: "tools-1", toolCallId: "call-1", delta: "{}" },
+      },
+      {
+        type: "TOOL_CALL_START",
+        session_id: SESSION,
+        payload: {
+          batchId: "tools-1",
+          toolCallId: "call-2",
+          toolCallName: "read_file",
+        },
+      },
+      {
+        type: "TOOL_CALL_ARGS",
+        session_id: SESSION,
+        payload: { batchId: "tools-1", toolCallId: "call-2", delta: "{}" },
+      },
     )
 
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        payload: {
-          message_id: "result-1",
-          kind: "tool_result",
-          tool_batch_id: "tools-1",
-          tool_call_id: "call-2",
-          state: "failed",
-          content: "file result",
-        },
+    deliver(SESSION, {
+      type: "TOOL_CALL_RESULT",
+      session_id: SESSION,
+      payload: {
+        messageId: "result-1",
+        batchId: "tools-1",
+        toolCallId: "call-2",
+        state: "failed",
+        content: "file result",
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().messages).toHaveLength(1)
     expect(getChatState().messages[0].toolCalls?.[0].output).toBeUndefined()
@@ -288,69 +330,72 @@ describe("handlePicoMessage message.create", () => {
 
   it("routes a late result to its original batch despite a reused call ID", () => {
     for (const id of ["old:tools", "new:tools"]) {
-      handlePicoMessage(
+      deliver(
+        SESSION,
         {
-          type: "message.create",
+          type: "TOOL_CALL_START",
           payload: {
-            message_id: id,
-            kind: "tool_calls",
-            tool_calls: [
-              { id: "call", function: { name: "read_file", arguments: "{}" } },
-            ],
+            batchId: id,
+            toolCallId: "call",
+            toolCallName: "read_file",
           },
         },
-        SESSION,
+        {
+          type: "TOOL_CALL_ARGS",
+          payload: { batchId: id, toolCallId: "call", delta: "{}" },
+        },
       )
     }
-    handlePicoMessage(
-      {
-        type: "message.create",
-        payload: {
-          message_id: "result",
-          kind: "tool_result",
-          tool_batch_id: "old:tools",
-          tool_call_id: "call",
-          content: "late",
-        },
+    deliver(SESSION, {
+      type: "TOOL_CALL_RESULT",
+      payload: {
+        messageId: "result",
+        batchId: "old:tools",
+        toolCallId: "call",
+        state: "done",
+        content: "late",
       },
-      SESSION,
-    )
+    })
     const rows = getChatState().messages
     expect(rows[0].toolCalls?.[0].output).toBe("late")
     expect(rows[1].toolCalls?.[0].output).toBeUndefined()
   })
 
   it("updates the same call for repeated live tool results", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TOOL_CALL_START",
         session_id: SESSION,
         payload: {
-          message_id: "tools-live",
-          tool_calls: [
-            { id: "call-live", function: { name: "exec", arguments: "{}" } },
-          ],
+          batchId: "tools-live",
+          toolCallId: "call-live",
+          toolCallName: "exec",
         },
       },
-      SESSION,
+      {
+        type: "TOOL_CALL_ARGS",
+        session_id: SESSION,
+        payload: {
+          batchId: "tools-live",
+          toolCallId: "call-live",
+          delta: "{}",
+        },
+      },
     )
 
     for (const content of ["partial one", "partial two"]) {
-      handlePicoMessage(
-        {
-          type: "message.create",
-          session_id: SESSION,
-          payload: {
-            message_id: `result-live-${content}`,
-            kind: "tool_result",
-            tool_batch_id: "tools-live",
-            final: false,
-            tool_call_id: "call-live",
-            content,
-          },
+      deliver(SESSION, {
+        type: "TOOL_CALL_RESULT",
+        session_id: SESSION,
+        payload: {
+          messageId: `result-live-${content}`,
+          batchId: "tools-live",
+          toolCallId: "call-live",
+          state: "run",
+          content: content,
         },
-        SESSION,
-      )
+      })
     }
 
     expect(getChatState().messages).toHaveLength(1)
@@ -360,13 +405,23 @@ describe("handlePicoMessage message.create", () => {
   it("keeps typing active for placeholders", () => {
     updateChatStore({ isTyping: true })
 
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        payload: { message_id: "m1", content: "", placeholder: true },
-      },
+    deliver(
       SESSION,
+      {
+        type: "TEXT_MESSAGE_START",
+        session_id: SESSION,
+        payload: {
+          messageId: "m1",
+          role: "assistant",
+          modelName: undefined,
+          placeholder: true,
+        },
+      },
+      {
+        type: "TEXT_MESSAGE_CONTENT",
+        session_id: SESSION,
+        payload: { messageId: "m1", delta: "", snapshot: true },
+      },
     )
 
     expect(getChatState().messages).toHaveLength(1)
@@ -376,18 +431,15 @@ describe("handlePicoMessage message.create", () => {
   it("keeps typing active for approval outcome notices", () => {
     updateChatStore({ isTyping: true })
 
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        payload: {
-          message_id: "notice-1",
-          content: "Approval response received.",
-          kind: "approval_notice",
-        },
+    deliver(SESSION, {
+      type: "ACTIVITY_DELTA",
+      session_id: SESSION,
+      payload: {
+        activityType: "approval",
+        messageId: "notice-1",
+        content: { notice: "Approval response received." },
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().messages[0]).toMatchObject({
       id: "notice-1",
@@ -396,73 +448,90 @@ describe("handlePicoMessage message.create", () => {
     expect(getChatState().isTyping).toBe(true)
   })
 
-  it("stops typing for media.create", () => {
+  it("stops typing for picoclaw.media", () => {
     updateChatStore({ isTyping: true })
 
-    handlePicoMessage(
-      {
-        type: "media.create",
-        session_id: SESSION,
-        payload: { message_id: "m1", content: "", kind: "thought" },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.media",
+        value: {
+          messageId: "m1",
+          content: "",
+          attachments: [],
+          modelName: undefined,
+          final: true,
+        },
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().isTyping).toBe(false)
   })
 
   it("normalizes string second timestamps", () => {
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        timestamp: "1700000000",
-        payload: { message_id: "m1", content: "hi" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "TEXT_MESSAGE_CONTENT",
+      session_id: SESSION,
+      timestamp: "1700000000",
+      payload: { messageId: "m1", delta: "hi", snapshot: true },
+    })
 
     expect(getChatState().messages[0].timestamp).toBe(1_700_000_000_000)
   })
 
   it("ignores invalid context usage", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TEXT_MESSAGE_CONTENT",
+        session_id: SESSION,
+        payload: { messageId: "m1", delta: "hi", snapshot: true },
+      },
+      {
+        type: "TEXT_MESSAGE_END",
         session_id: SESSION,
         payload: {
-          message_id: "m1",
-          content: "hi",
-          context_usage: { used_tokens: 10, total_tokens: 0 },
+          messageId: "m1",
+          final: undefined,
+          contextUsage: { used_tokens: 10, total_tokens: 0 },
+          usage: undefined,
         },
       },
-      SESSION,
     )
 
     expect(getChatState().contextUsage).toBeUndefined()
   })
 })
 
-describe("handlePicoMessage message.update", () => {
+describe("handleStreamFrame TEXT_MESSAGE_END", () => {
   it("updates an existing message and keeps unspecified fields", () => {
-    handlePicoMessage(
+    deliver(
+      SESSION,
       {
-        type: "message.create",
+        type: "TEXT_MESSAGE_START",
         session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: { message_id: "m1", content: "a", model_name: "gpt-4" },
+        payload: {
+          messageId: "m1",
+          role: "assistant",
+          modelName: "gpt-4",
+          placeholder: undefined,
+        },
       },
-      SESSION,
+      {
+        type: "TEXT_MESSAGE_CONTENT",
+        session_id: SESSION,
+        timestamp: 1_700_000_000_000,
+        payload: { messageId: "m1", delta: "a", snapshot: true },
+      },
     )
 
-    handlePicoMessage(
-      {
-        type: "message.update",
-        session_id: SESSION,
-        payload: { message_id: "m1", content: "b", kind: "thought" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "REASONING_MESSAGE_CONTENT",
+      session_id: SESSION,
+      payload: { messageId: "m1", delta: "b", snapshot: true },
+    })
 
     expect(getChatState().messages).toEqual([
       {
@@ -478,15 +547,12 @@ describe("handlePicoMessage message.update", () => {
   })
 
   it("appends the message when the id is unknown", () => {
-    handlePicoMessage(
-      {
-        type: "message.update",
-        session_id: SESSION,
-        timestamp: 1_700_000_000_000,
-        payload: { message_id: "m9", content: "late" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "TEXT_MESSAGE_CONTENT",
+      session_id: SESSION,
+      timestamp: 1_700_000_000_000,
+      payload: { messageId: "m9", delta: "late", snapshot: true },
+    })
 
     expect(getChatState().messages).toEqual([
       {
@@ -502,20 +568,17 @@ describe("handlePicoMessage message.update", () => {
   })
 
   it("ignores updates without a message id", () => {
-    handlePicoMessage(
-      {
-        type: "message.update",
-        session_id: SESSION,
-        payload: { content: "x" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "TEXT_MESSAGE_CONTENT",
+      session_id: SESSION,
+      payload: { messageId: "", delta: "x", snapshot: true },
+    })
 
     expect(getChatState().messages).toEqual([])
   })
 })
 
-describe("handlePicoMessage message.delete", () => {
+describe("handleStreamFrame retraction", () => {
   it("removes the matching message", () => {
     updateChatStore({
       messages: [
@@ -534,14 +597,11 @@ describe("handlePicoMessage message.delete", () => {
       ],
     })
 
-    handlePicoMessage(
-      {
-        type: "message.delete",
-        session_id: SESSION,
-        payload: { message_id: "m1" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: { name: "picoclaw.message.retract", value: { messageId: "m1" } },
+    })
 
     expect(getChatState().messages.map((message) => message.id)).toEqual(["m2"])
   })
@@ -551,35 +611,36 @@ describe("handlePicoMessage message.delete", () => {
       messages: [{ id: "m1", role: "assistant", content: "a", timestamp: 1 }],
     })
 
-    handlePicoMessage(
-      { type: "message.delete", session_id: SESSION, payload: {} },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: { name: "picoclaw.message.retract", value: { messageId: "" } },
+    })
 
     expect(getChatState().messages).toHaveLength(1)
   })
 })
 
-describe("handlePicoMessage session.compaction", () => {
+describe("session compaction activity", () => {
   it("toggles the running state from the phase", () => {
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        session_id: SESSION,
-        payload: { phase: "running" },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: { phase: "running" },
       },
-      SESSION,
-    )
+    })
     expect(getChatState().isCompacting).toBe(true)
 
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        session_id: SESSION,
-        payload: { phase: "idle" },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: { phase: "idle" },
       },
-      SESSION,
-    )
+    })
     expect(getChatState().isCompacting).toBe(false)
     expect(getChatState().compactionMarkers).toEqual([])
   })
@@ -592,15 +653,15 @@ describe("handlePicoMessage session.compaction", () => {
       ],
     })
 
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        id: "compaction-1",
-        session_id: SESSION,
-        payload: { phase: "completed" },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      id: "compaction-1",
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: { phase: "completed" },
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().isCompacting).toBe(false)
     expect(getChatState().compactionMarkers).toEqual([
@@ -610,70 +671,82 @@ describe("handlePicoMessage session.compaction", () => {
 
   it("does not duplicate a completed marker with the same event id", () => {
     const completed = {
-      type: "session.compaction",
+      type: "CUSTOM",
       id: "compaction-1",
       session_id: SESSION,
       payload: { phase: "completed" },
     }
-    handlePicoMessage(completed, SESSION)
-    handlePicoMessage(completed, SESSION)
+    deliver(SESSION, {
+      ...completed,
+      type: "CUSTOM",
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: completed.payload,
+      },
+    })
+    deliver(SESSION, {
+      ...completed,
+      type: "CUSTOM",
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: completed.payload,
+      },
+    })
 
     expect(getChatState().compactionMarkers).toHaveLength(1)
   })
 
   it("ignores unknown compaction flags without a phase", () => {
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        session_id: SESSION,
-        payload: { active: true },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: { name: "picoclaw.session_compaction", value: { active: true } },
+    })
     expect(getChatState().isCompacting).toBe(false)
   })
 
   it("clears the running state when the turn ends", () => {
-    handlePicoMessage(
-      {
-        type: "session.compaction",
-        session_id: SESSION,
-        payload: { phase: "running" },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.session_compaction",
+        value: { phase: "running" },
       },
-      SESSION,
-    )
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        session_id: SESSION,
-        payload: { turn_id: "msg-a", turn_status: "completed" },
+    })
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      session_id: SESSION,
+      turn_id: "msg-a",
+      payload: {
+        runId: "msg-a",
+        threadId: SESSION,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().isCompacting).toBe(false)
   })
 })
 
-describe("handlePicoMessage context.usage", () => {
+describe("context usage events", () => {
   it("updates the context usage without adding a message", () => {
-    handlePicoMessage(
-      {
-        type: "context.usage",
-        session_id: SESSION,
-        payload: {
-          context_usage: {
-            used_tokens: 4000,
-            total_tokens: 16000,
-            history_tokens: 3000,
-            compress_at_tokens: 12000,
-            summarize_at_tokens: 9000,
-            used_percent: 33,
-          },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.context_usage",
+        value: {
+          used_tokens: 4000,
+          total_tokens: 16000,
+          history_tokens: 3000,
+          compress_at_tokens: 12000,
+          summarize_at_tokens: 9000,
+          used_percent: 33,
         },
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().messages).toEqual([])
     expect(getChatState().contextUsage).toEqual({
@@ -696,67 +769,69 @@ describe("handlePicoMessage context.usage", () => {
       },
     })
 
-    handlePicoMessage(
-      {
-        type: "context.usage",
-        session_id: SESSION,
-        payload: { context_usage: { used_tokens: 10, total_tokens: 0 } },
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.context_usage",
+        value: { used_tokens: 10, total_tokens: 0 },
       },
-      SESSION,
-    )
+    })
 
     expect(getChatState().contextUsage?.total_tokens).toBe(100)
   })
 })
 
-describe("handlePicoMessage typing and error events", () => {
+describe("handleStreamFrame typing and error events", () => {
   it("toggles the typing flag", () => {
-    handlePicoMessage(
-      {
-        type: "typing.start",
-        session_id: SESSION,
-        payload: { turn_id: "msg-a" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      session_id: SESSION,
+      turn_id: "msg-a",
+      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+    })
     expect(getChatState().isTyping).toBe(true)
 
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        session_id: SESSION,
-        payload: { turn_id: "msg-a", turn_status: "completed" },
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      session_id: SESSION,
+      turn_id: "msg-a",
+      payload: {
+        runId: "msg-a",
+        threadId: SESSION,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
     expect(getChatState().isTyping).toBe(false)
   })
 
   it("restores the server start time and clears it when typing stops", () => {
     const startedAt = 1_700_000_000_000
 
-    handlePicoMessage(
-      {
-        type: "typing.start",
-        session_id: SESSION,
-        timestamp: startedAt,
-        payload: { turn_id: "msg-a", started_at: startedAt },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      session_id: SESSION,
+      turn_id: "msg-a",
+      timestamp: startedAt,
+      payload: { runId: "msg-a", threadId: SESSION, startedAt: startedAt },
+    })
 
     expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({
       [SESSION]: startedAt,
     })
 
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        session_id: SESSION,
-        payload: { turn_id: "msg-a", turn_status: "completed" },
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      session_id: SESSION,
+      turn_id: "msg-a",
+      payload: {
+        runId: "msg-a",
+        threadId: SESSION,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
 
     expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({})
   })
@@ -770,14 +845,11 @@ describe("handlePicoMessage typing and error events", () => {
       ],
     })
 
-    handlePicoMessage(
-      {
-        type: "error",
-        session_id: SESSION,
-        payload: { request_id: "m1", message: "boom" },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "input.rejected",
+      session_id: SESSION,
+      payload: { request_id: "m1", message: "boom" },
+    })
 
     expect(getChatState().messages.map((message) => message.id)).toEqual(["m2"])
     expect(getChatState().isTyping).toBe(false)
@@ -785,16 +857,17 @@ describe("handlePicoMessage typing and error events", () => {
   })
 
   it("does not toast when the error has no message", () => {
-    handlePicoMessage(
-      { type: "error", session_id: SESSION, payload: { request_id: "m1" } },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "input.rejected",
+      session_id: SESSION,
+      payload: { request_id: "m1" },
+    })
 
     expect(toast.error).not.toHaveBeenCalled()
   })
 })
 
-describe("approval.resolved, duplicate-ID merge, session.cleared, and activity stream", () => {
+describe("approval results, duplicate-ID merge, session.cleared, and activity stream", () => {
   it("updates matching approval status on active and split sessions without creating orphans", () => {
     updateChatStore({
       messages: [
@@ -827,25 +900,25 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
       },
     })
 
-    handlePicoMessage(
-      {
-        type: "approval.resolved",
-        session_id: SESSION,
-        payload: { token: "tok-1", status: "approved" },
+    deliver(SESSION, {
+      type: "ACTIVITY_DELTA",
+      session_id: SESSION,
+      payload: {
+        activityType: "approval",
+        content: { token: "tok-1", status: "approved" },
       },
-      SESSION,
-    )
+    })
     expect(getChatState().messages[0].approval?.status).toBe("approved")
     expect(SESSION in getSplitSessionStates()).toBe(false)
 
-    handlePicoMessage(
-      {
-        type: "approval.resolved",
-        session_id: "split-1",
-        payload: { token: "tok-2", status: "denied" },
+    deliver("split-1", {
+      type: "ACTIVITY_DELTA",
+      session_id: "split-1",
+      payload: {
+        activityType: "approval",
+        content: { token: "tok-2", status: "denied" },
       },
-      "split-1",
-    )
+    })
     expect(
       getSplitSessionStates()["split-1"]?.messages[0].approval?.status,
     ).toBe("denied")
@@ -856,22 +929,24 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
       messages: [{ id: "m1", role: "user", content: "hi", timestamp: 1 }],
     })
 
-    handlePicoMessage(
-      { type: "session.cleared", session_id: SESSION, payload: {} },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "session.cleared",
+      session_id: SESSION,
+      payload: {},
+    })
 
     expect(getChatState().messages).toEqual([])
     expect(getSplitSessionStates()).toEqual({})
   })
 
-  it("preserves existing attachments on duplicate-ID message.create without attachments", () => {
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        payload: {
-          message_id: "m-att",
+  it("preserves existing attachments on duplicate-ID TEXT_MESSAGE_START without attachments", () => {
+    deliver(SESSION, {
+      type: "CUSTOM",
+      session_id: SESSION,
+      payload: {
+        name: "picoclaw.media",
+        value: {
+          messageId: "m-att",
           content: "initial",
           attachments: [
             {
@@ -880,22 +955,17 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
               filename: "pic.png",
             },
           ],
+          modelName: undefined,
+          final: false,
         },
       },
-      SESSION,
-    )
+    })
 
-    handlePicoMessage(
-      {
-        type: "message.create",
-        session_id: SESSION,
-        payload: {
-          message_id: "m-att",
-          content: "updated",
-        },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "TEXT_MESSAGE_CONTENT",
+      session_id: SESSION,
+      payload: { messageId: "m-att", delta: "updated", snapshot: true },
+    })
 
     expect(getChatState().messages).toHaveLength(1)
     expect(getChatState().messages[0].content).toBe("updated")
@@ -908,11 +978,11 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
     ])
   })
 
-  it("does not flip a non-typing session into running state on non-final media.create activity", () => {
+  it("does not flip a non-typing session into running state on non-final picoclaw.media activity", () => {
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
-      payload: { event: "media.create", final: false },
+      payload: { event: "picoclaw.media", final: false },
     })
 
     expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
@@ -920,7 +990,7 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
-      payload: { event: "typing.start" },
+      payload: { event: "RUN_STARTED" },
     })
     expect(getDefaultStore().get(sessionRunningAtom)["other-session"]).toBe(
       true,
@@ -929,7 +999,7 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
-      payload: { event: "media.create", final: true },
+      payload: { event: "picoclaw.media", final: true },
     })
     expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
     expect(
@@ -941,20 +1011,18 @@ describe("approval.resolved, duplicate-ID merge, session.cleared, and activity s
 describe("input cancellation receipts", () => {
   it("keeps the pane's clock when a late observer notification has no turn ID", () => {
     const startedAt = 1_700_000_000_000
-    handlePicoMessage(
-      {
-        type: "typing.start",
-        payload: { turn_id: "current", started_at: startedAt },
-      },
-      SESSION,
-    )
-    for (const event of ["typing.stop", "message.update", "typing.start"]) {
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      turn_id: "current",
+      payload: { runId: "current", threadId: SESSION, startedAt: startedAt },
+    })
+    for (const event of ["RUN_FINISHED", "TEXT_MESSAGE_END", "RUN_STARTED"]) {
       handlePicoActivityMessage({
         type: "session.activity",
         session_id: SESSION,
         payload: {
           event,
-          final: event === "message.update",
+          final: event === "TEXT_MESSAGE_END",
           started_at: startedAt - 5000,
         },
       })
@@ -962,17 +1030,20 @@ describe("input cancellation receipts", () => {
         startedAt,
       )
     }
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        payload: { turn_id: "current", turn_status: "completed" },
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      turn_id: "current",
+      payload: {
+        runId: "current",
+        threadId: SESSION,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
     expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBeUndefined()
   })
 
-  it.each(["message.cancelled", "typing.stop"])(
+  it.each(["input.cancelled", "RUN_FINISHED"])(
     "returns only the named input on %s",
     (type) => {
       updateChatStore({
@@ -984,30 +1055,73 @@ describe("input cancellation receipts", () => {
           delivery: "pending",
         })),
       })
-      handlePicoMessage({ type: "message.ack", id: "first" }, SESSION)
+      deliver(SESSION, {
+        type: "input.ack",
+        id: "first",
+        payload: { client_msg_id: "first" },
+      })
       const payload = {
         turn_id: "old",
         turn_status: "failed",
         cancelled_input_ids: ["first"],
       }
-      handlePicoMessage(
-        { type: "typing.start", payload: { turn_id: "next" } },
+      deliver(SESSION, {
+        type: "RUN_STARTED",
+        turn_id: "next",
+        payload: { runId: "next", threadId: SESSION, startedAt: undefined },
+      })
+      handleStreamFrame(
+        type === "input.cancelled"
+          ? { type, payload }
+          : {
+              type: "RUN_FINISHED",
+              turn_id: "old",
+              payload: {
+                threadId: SESSION,
+                runId: "old",
+                status: "failed",
+                cancelledInputIds: payload.cancelled_input_ids,
+              },
+            },
         SESSION,
       )
-      handlePicoMessage({ type, payload }, SESSION)
-      handlePicoMessage({ type: "message.ack", id: "first" }, SESSION)
-      handlePicoMessage({ type, payload }, SESSION)
-      handlePicoMessage(
+      deliver(SESSION, {
+        type: "input.ack",
+        id: "first",
+        payload: { client_msg_id: "first" },
+      })
+      handleStreamFrame(
+        type === "input.cancelled"
+          ? { type, payload }
+          : {
+              type: "RUN_FINISHED",
+              turn_id: "old",
+              payload: {
+                threadId: SESSION,
+                runId: "old",
+                status: "failed",
+                cancelledInputIds: payload.cancelled_input_ids,
+              },
+            },
+        SESSION,
+      )
+      deliver(
+        SESSION,
         {
-          type: "message.update",
+          type: "TEXT_MESSAGE_CONTENT",
+          turn_id: "old",
+          payload: { messageId: "old-answer", delta: "late", snapshot: true },
+        },
+        {
+          type: "TEXT_MESSAGE_END",
+          turn_id: "old",
           payload: {
-            turn_id: "old",
-            message_id: "old-answer",
-            content: "late",
+            messageId: "old-answer",
             final: true,
+            contextUsage: undefined,
+            usage: undefined,
           },
         },
-        SESSION,
       )
       const state = getChatState()
       expect(state.messages.slice(0, 2).map((row) => row.delivery)).toEqual([
@@ -1020,7 +1134,7 @@ describe("input cancellation receipts", () => {
     },
   )
 
-  it("settles the optimistic indicator for a withdrawal before typing.start", () => {
+  it("settles the optimistic indicator for a withdrawal before RUN_STARTED", () => {
     updateChatStore({
       messages: [
         {
@@ -1033,42 +1147,56 @@ describe("input cancellation receipts", () => {
       ],
       isTyping: true,
     })
-    handlePicoMessage(
-      {
-        type: "message.cancelled",
-        payload: { cancelled_input_ids: ["pending"] },
-      },
-      SESSION,
-    )
+    deliver(SESSION, {
+      type: "input.cancelled",
+      payload: { cancelled_input_ids: ["pending"] },
+    })
     expect(getChatState().isTyping).toBe(false)
     expect(getChatState().messages[0].delivery).toBe("cancelled")
   })
 
   it("ignores incomplete turn events and results without a batch", () => {
-    handlePicoMessage(
-      { type: "typing.start", payload: { turn_id: "valid" } },
-      SESSION,
-    )
-    handlePicoMessage(
-      { type: "typing.stop", payload: { turn_status: "stopped" } },
-      SESSION,
-    )
-    handlePicoMessage(
-      { type: "typing.stop", payload: { turn_id: "valid" } },
-      SESSION,
-    )
-    handlePicoMessage(
-      {
-        type: "message.create",
-        payload: {
-          kind: "tool_result",
-          tool_call_id: "call",
-          content: "orphan",
-        },
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      turn_id: "valid",
+      payload: { runId: "valid", threadId: SESSION, startedAt: undefined },
+    })
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      payload: {
+        runId: "",
+        threadId: SESSION,
+        status: "stopped",
+        cancelledInputIds: undefined,
       },
-      SESSION,
-    )
+    })
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      turn_id: "valid",
+      payload: {
+        runId: "valid",
+        threadId: SESSION,
+        status: undefined,
+        cancelledInputIds: undefined,
+      },
+    })
+    deliver(SESSION, {
+      type: "TOOL_CALL_RESULT",
+      payload: {
+        messageId: "",
+        batchId: undefined,
+        toolCallId: "call",
+        state: "done",
+        content: "orphan",
+      },
+    })
     expect(getChatState().messages).toEqual([])
     expect(getChatState().isTyping).toBe(true)
   })
 })
+
+// Exercise the JSON boundary, including intentionally incomplete server events.
+function deliver(session: string, ...frames: unknown[]) {
+  for (const f of frames)
+    handleStreamFrame(JSON.parse(JSON.stringify(f)), session)
+}

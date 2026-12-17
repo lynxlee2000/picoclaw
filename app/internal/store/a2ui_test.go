@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,7 +17,7 @@ import (
 )
 
 func TestStoreA2UILifecycleAndAction(t *testing.T) {
-	sentFrames := make(chan protocol.PicoFrame, 4)
+	sentFrames := make(chan protocol.StreamFrame, 4)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
@@ -44,13 +45,16 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 			return
 		}
 		defer ws.Close()
+		if !teststream.Welcome(ws) {
+			return
+		}
 		for {
-			var frame protocol.PicoFrame
+			var frame protocol.StreamFrame
 			if ws.ReadJSON(&frame) != nil {
 				return
 			}
 			sentFrames <- frame
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{"client_msg_id": frame.ID}})
+			_ = teststream.Send(ws, teststream.InputAck(frame.ID, ""))
 		}
 	})
 	srv := httptest.NewServer(mux)
@@ -73,23 +77,14 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 	}
 
 	// 1. Apply A2UI createSurface + updateComponents + updateDataModel frame.
-	s.ApplyPicoFrame(protocol.PicoFrame{
-		Type: "message.create",
-		ID:   "m1",
-		Payload: map[string]any{
-			"kind":                 "a2ui",
-			protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 1,
-			"content": "[Interactive UI: card-1]",
-			"a2ui": []map[string]any{
-				{"version": "1.0", "createSurface": map[string]any{"surfaceId": "card-1", "instanceId": "card-instance", "catalogId": a2ui.BasicCatalogID}},
-				{"version": "1.0", "updateComponents": map[string]any{"surfaceId": "card-1", "components": []map[string]any{
-					{"id": "root", "component": "Button", "child": "title", "action": map[string]any{"event": map[string]any{"name": "approve"}}},
-					{"id": "title", "component": "Text", "text": map[string]any{"@path": "/title"}},
-				}}},
-				{"version": "1.0", "updateDataModel": map[string]any{"surfaceId": "card-1", "path": "/", "value": map[string]any{"title": "Initial"}}},
-			},
-		},
-	})
+	teststream.Apply(s, teststream.A2UIDelta("", "m1", "live", 1, []map[string]any{
+		{"version": "1.0", "createSurface": map[string]any{"surfaceId": "card-1", "instanceId": "card-instance", "catalogId": a2ui.BasicCatalogID}},
+		{"version": "1.0", "updateComponents": map[string]any{"surfaceId": "card-1", "components": []map[string]any{
+			{"id": "root", "component": "Button", "child": "title", "action": map[string]any{"event": map[string]any{"name": "approve"}}},
+			{"id": "title", "component": "Text", "text": map[string]any{"@path": "/title"}},
+		}}},
+		{"version": "1.0", "updateDataModel": map[string]any{"surfaceId": "card-1", "path": "/", "value": map[string]any{"title": "Initial"}}},
+	}, "[Interactive UI: card-1]"))
 
 	snap := s.Snapshot()
 	if len(snap.Messages) != 1 || snap.Messages[0].Kind != "a2ui" || snap.Messages[0].A2UISurface == nil {
@@ -99,7 +94,7 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 		t.Fatalf("title = %q, want Initial", got)
 	}
 
-	// 2. SendA2UIAction forwards an a2ui.action frame over /pico/ws.
+	// 2. SendA2UIAction forwards an interaction.submit frame over /pico/ws.
 	act := a2ui.ClientMessage{
 		Version: a2ui.Version,
 		Action: &a2ui.ClientAction{
@@ -116,21 +111,21 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SendA2UIAction: %v", err)
 	}
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{"client_msg_id": id}})
+	teststream.Apply(s, teststream.InputAck(id, ""))
 	if duplicate, err := s.SendA2UIAction(act); err != nil || duplicate != id || !s.Snapshot().Messages[0].A2UIPending {
 		t.Fatalf("a repeated click after ack queued another action: %q %v", duplicate, err)
 	}
 	select {
 	case frame := <-sentFrames:
-		if frame.Type != "a2ui.action" || frame.Payload["stream"] != true {
-			t.Fatalf("frame type = %q, want a2ui.action", frame.Type)
+		if frame.Type != "interaction.submit" || teststream.Input(frame).Stream != nil && !*teststream.Input(frame).Stream {
+			t.Fatalf("frame type = %q, want interaction.submit", frame.Type)
 		}
-		raw, _ := json.Marshal(frame.Payload["a2ui"])
+		raw, _ := json.Marshal(teststream.Action(frame).A2UI)
 		if !strings.Contains(string(raw), `"name":"approve"`) {
 			t.Fatalf("unexpected action payload: %s", string(raw))
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for a2ui.action frame")
+		t.Fatal("timed out waiting for interaction.submit frame")
 	}
 
 	// Leaving the chat doesn't end the request or authorize a new click.
@@ -146,25 +141,15 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 	}
 
 	// A reconnect while the request is still running must not unlock the form.
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.PicoA2UISnapshot, Payload: map[string]any{
-		protocol.PayloadKeyA2UI: s.chat.cards, protocol.PicoPendingActions: []any{id},
-	}})
+	teststream.Apply(s, teststream.A2UISnapshot(s.chat.cards, id))
 	if !s.Snapshot().Messages[0].A2UIPending {
 		t.Fatal("reconnect released an active request")
 	}
 
 	// 3. In-place updateDataModel updates existing message without adding a second message.
-	s.ApplyPicoFrame(protocol.PicoFrame{
-		Type: "message.create",
-		ID:   "m2",
-		Payload: map[string]any{
-			"kind":                 "a2ui",
-			protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 2,
-			"a2ui": []map[string]any{
-				{"version": "1.0", "updateDataModel": map[string]any{"surfaceId": "card-1", "path": "/title", "value": "Updated"}},
-			},
-		},
-	})
+	teststream.Apply(s, teststream.A2UIDelta("", "m2", "live", 2, []map[string]any{
+		{"version": "1.0", "updateDataModel": map[string]any{"surfaceId": "card-1", "path": "/title", "value": "Updated"}},
+	}, ""))
 	snap = s.Snapshot()
 	if len(snap.Messages) != 1 {
 		t.Fatalf("expected in-place update to keep 1 message, got %d", len(snap.Messages))
@@ -177,17 +162,9 @@ func TestStoreA2UILifecycleAndAction(t *testing.T) {
 		t.Fatal("new card revision still busy")
 	}
 	// 4. deleteSurface removes the surface message.
-	s.ApplyPicoFrame(protocol.PicoFrame{
-		Type: "message.create",
-		ID:   "m3",
-		Payload: map[string]any{
-			"kind":                 "a2ui",
-			protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 3,
-			"a2ui": []map[string]any{
-				{"version": "1.0", "deleteSurface": map[string]any{"surfaceId": "card-1"}},
-			},
-		},
-	})
+	teststream.Apply(s, teststream.A2UIDelta("", "m3", "live", 3, []map[string]any{
+		{"version": "1.0", "deleteSurface": map[string]any{"surfaceId": "card-1"}},
+	}, ""))
 	if len(s.Snapshot().Messages) != 0 {
 		t.Fatalf("expected deleted surface to be removed, got %+v", s.Snapshot().Messages)
 	}
@@ -202,9 +179,7 @@ func TestCardProjectionIgnoresStaleFramesAndPreservesSnapshots(t *testing.T) {
 		{"version": a2ui.Version, "updateComponents": map[string]any{"surfaceId": "s", "components": []map[string]any{{"id": "root", "component": "Text", "text": "Ready"}}}},
 	}
 	send := func(seq int, ops any) {
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: "batch", Payload: map[string]any{
-			"kind": "a2ui", "a2ui": ops, "timestamp": start, protocol.PicoA2UIEpoch: "epoch", protocol.PicoA2UISequence: seq,
-		}})
+		teststream.Apply(s, teststream.At(start, teststream.A2UIDelta("", "batch", "epoch", uint64(seq), ops, ""))...)
 	}
 	send(1, create)
 	// HTTP history can arrive after the socket snapshot.
@@ -230,9 +205,7 @@ func TestCardProjectionIgnoresStaleFramesAndPreservesSnapshots(t *testing.T) {
 		t.Fatal("historical revision was mutated or an out-of-order frame rolled the card back")
 	}
 	for _, seq := range []int{1, 3} {
-		s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.PicoA2UISnapshot, Payload: map[string]any{
-			"a2ui": a2ui.Snapshot{Epoch: "epoch", Sequence: uint64(seq)},
-		}})
+		teststream.Apply(s, teststream.A2UISnapshot(a2ui.Snapshot{Epoch: "epoch", Sequence: uint64(seq)}))
 		if (len(s.Snapshot().Messages) == 2) != (seq == 3) {
 			t.Fatalf("incoming snapshot %d was applied incorrectly", seq)
 		}
@@ -247,15 +220,12 @@ func TestRetiredCardRowsAndStaleFrameIsolation(t *testing.T) {
 		return a2ui.ServerMessage{Version: a2ui.Version, CreateSurface: &a2ui.CreateSurface{SurfaceID: id, InstanceID: id, CatalogID: a2ui.BasicCatalogID}}
 	}
 	apply := func(seq int, text string, ops ...a2ui.ServerMessage) {
-		store.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeMessageCreate, Payload: map[string]any{
-			protocol.PayloadKeyKind: "a2ui", protocol.PayloadKeyContent: text, protocol.PayloadKeyA2UI: ops,
-			protocol.PicoA2UIEpoch: "room", protocol.PicoA2UISequence: seq,
-		}})
+		teststream.Apply(store, teststream.A2UIDelta("", "", "room", uint64(seq), ops, text))
 	}
 	apply(1, "original", create("gone"), create("evicted"))
 	original := store.Snapshot()
 	chat.mergeHistory([]ChatMessage{*chat.messages[0], cardRow("gone", "original", time.Now())}, nil, historyInitial)
-	store.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeTypingStart, Payload: map[string]any{"turn_id": "active"}})
+	teststream.Apply(store, teststream.RunStarted("active", time.Time{}))
 	remove := a2ui.ServerMessage{Version: a2ui.Version, DeleteSurface: &a2ui.DeleteSurface{SurfaceID: "gone"}}
 	apply(2, "", remove)
 	if chat.index("card:gone") >= 0 || len(chat.messages) != 2 || chat.hasTurnOutput() {
@@ -272,7 +242,7 @@ func TestRetiredCardRowsAndStaleFrameIsolation(t *testing.T) {
 	if !after.CardRetired("gone") || !after.CardRetired("evicted") || original.CardRetired("gone") {
 		t.Error("wrong active set or previous snapshot mutated")
 	}
-	store.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeError, Payload: map[string]any{protocol.PayloadKeyCode: protocol.ErrStaleAction}})
+	teststream.Apply(store, teststream.InputRejected("", protocol.ErrStaleAction, ""))
 	apply(2, "", remove)
 	if store.Snapshot().CardError != a2ui.ErrStaleAction {
 		t.Error("stale duplicate cleared a newer error")
@@ -282,16 +252,16 @@ func TestRetiredCardRowsAndStaleFrameIsolation(t *testing.T) {
 func TestPendingCardErrorsAndTextOnlyCompletion(t *testing.T) {
 	s := &AppStore{}
 	chat := &conversation{cardRequests: map[string]cardRequest{"first": {id: "one"}, "second": {id: "two"}}}
-	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: "error", Payload: protocol.ChatPayload{Code: "stale_action", RequestID: "one"}}, time.Now())
+	s.applyStreamFrameLocked(chat, protocol.MustStreamFrame("input.rejected", "", "", protocol.InputRejectedPayload{Code: "stale_action", RequestID: "one"}), time.Now())
 	if len(chat.cardRequests) != 1 || chat.cardRequests["second"].id != "two" {
 		t.Fatalf("wrong request released: %+v", chat.cardRequests)
 	}
-	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: "typing.stop", Payload: protocol.ChatPayload{TurnID: "previous", TurnStatus: protocol.TurnCompleted}}, time.Now())
-	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: protocol.TypeA2UIActionDone, Payload: protocol.ChatPayload{RequestID: "one"}}, time.Now())
+	s.applyStreamFrameLocked(chat, protocol.MustStreamFrame("RUN_FINISHED", "", "", protocol.RunFinishedPayload{RunID: "previous", Status: protocol.TurnCompleted}), time.Now())
+	s.applyStreamFrameLocked(chat, protocol.MustStreamFrame("interaction.done", "", "", protocol.InteractionDonePayload{RequestID: "one"}), time.Now())
 	if len(chat.cardRequests) != 1 {
 		t.Fatal("unrelated completion unlocked a queued action")
 	}
-	s.applyPicoFrameLocked(chat, protocol.PicoEvent{Type: protocol.TypeA2UIActionDone, Payload: protocol.ChatPayload{RequestID: "two"}}, time.Now())
+	s.applyStreamFrameLocked(chat, protocol.MustStreamFrame("interaction.done", "", "", protocol.InteractionDonePayload{RequestID: "two"}), time.Now())
 	if len(chat.cardRequests) != 0 {
 		t.Fatal("completed request remained pending")
 	}
@@ -299,21 +269,20 @@ func TestPendingCardErrorsAndTextOnlyCompletion(t *testing.T) {
 
 func TestCardTimelineUsesJournalPositionsAcrossClockSkewAndPagination(t *testing.T) {
 	first := time.Date(2026, 1, 2, 12, 0, 0, 0, time.UTC)
-	frame := func(seq uint64, id string) protocol.PicoFrame {
-		return protocol.PicoFrame{Type: protocol.TypeMessageCreate, ID: id, Payload: map[string]any{
-			"kind": "a2ui", "content": id, "timestamp": first.Add(-time.Hour), protocol.PicoA2UIEpoch: "e", protocol.PicoA2UISequence: float64(seq),
-			"a2ui": []any{map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": id, "instanceId": id, "catalogId": a2ui.BasicCatalogID, "components": []any{map[string]any{"id": "root", "component": "Text", "text": id}}}}},
-		}}
+	frame := func(seq uint64, id string) protocol.StreamFrame {
+		return teststream.At(first.Add(-time.Hour), teststream.A2UIDelta("", id, "e", seq, []any{
+			map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": id, "instanceId": id, "catalogId": a2ui.BasicCatalogID, "components": []any{map[string]any{"id": "root", "component": "Text", "text": id}}}},
+		}, id))[0]
 	}
 	chat := &conversation{ctx: t.Context()}
 	chat.addMessage(ChatMessage{ID: "new", Kind: "user", Text: "local", CreatedAt: first})
 	s := &AppStore{chat: chat}
-	s.ApplyPicoFrame(frame(1, "older"))
+	teststream.Apply(s, frame(1, "older"))
 	if rows := s.Snapshot().Messages; len(rows) != 2 || rows[0].Text != "local" || rows[1].Text != "older" {
 		t.Fatalf("remote clock reordered question and reply: %+v", rows)
 	}
-	s.ApplyPicoFrame(frame(2, "visible"))
-	s.ApplyPicoFrame(frame(3, "gap"))
+	teststream.Apply(s, frame(2, "visible"))
+	teststream.Apply(s, frame(3, "gap"))
 	history := protocol.SessionDetail{NextBefore: 100, CardEpoch: "e", CardSequence: 2, Messages: []protocol.Message{
 		{ID: "question", Role: "user", Content: "question"},
 		{ID: "stored", Role: "assistant", CardID: "visible", Content: "fallback"},
@@ -357,16 +326,11 @@ func TestMissingGatewayIdentityCannotCreateALocalCard(t *testing.T) {
 	}{
 		{"", 1, "abc"}, {"live", 0, "abc"}, {"live", 1, ""},
 	} {
-		frame := protocol.PicoFrame{Type: protocol.TypeMessageCreate, Payload: map[string]any{
-			protocol.PayloadKeyKind: "a2ui", protocol.PicoA2UIEpoch: tc.epoch, protocol.PicoA2UISequence: tc.seq,
-			protocol.PayloadKeyA2UI: []any{map[string]any{"version": a2ui.Version, "createSurface": map[string]any{
+		event := teststream.A2UIDelta("", "", tc.epoch, uint64(tc.seq), []any{
+			map[string]any{"version": a2ui.Version, "createSurface": map[string]any{
 				"surfaceId": "first", "instanceId": tc.instance, "catalogId": a2ui.BasicCatalogID,
-			}}},
-		}}
-		event, err := frame.Event()
-		if err != nil {
-			t.Fatal(err)
-		}
+			}},
+		}, "")
 		result := projectCardFrame(a2ui.Snapshot{}, event, time.Now())
 		if result.err == nil || len(result.next.Cards) != 0 || result.delta != nil {
 			t.Fatal("accepted unsequenced or anonymous card")

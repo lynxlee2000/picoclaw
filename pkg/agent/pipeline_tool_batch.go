@@ -914,7 +914,7 @@ func (b *toolBatch) deliverHandledMedia(result *toolshared.ToolResult) *toolshar
 		}
 	}
 	store, ok := b.ts.agent.Sessions.(session.PresentationStore)
-	if !ok || !channels.SessionCapabilitiesFor(b.al.GetConfig(), b.ts.channel).Attachments {
+	if !ok || !channels.SessionCapabilitiesFor(b.al.GetConfig(), b.ts.channel).Attachments() {
 		// Legacy transports store attachments on the assistant summary.
 		b.exec.handledAttachments = append(b.exec.handledAttachments, files...)
 		return result

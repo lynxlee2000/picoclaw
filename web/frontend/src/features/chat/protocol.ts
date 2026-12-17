@@ -2,9 +2,10 @@ import { toast } from "sonner"
 
 import type { TurnReceipt } from "@/api/sessions"
 import {
+  applyText,
   normalizeApprovalStatus,
-  parseAssistantMessageCreateState,
-  parseAssistantMessageUpdateState,
+  parseApproval,
+  parseModelFailover,
 } from "@/features/chat/assistant-message-state"
 import {
   awaitingAck,
@@ -37,31 +38,28 @@ import {
   updateSessionState,
 } from "@/store/chat"
 
-export interface PicoMessage {
-  type: string
-  id?: string
-  session_id?: string
-  timestamp?: number | string
-  payload?: Record<string, unknown>
-}
+import type {
+  Attachment,
+  StreamFrame,
+  ToolCallResultPayload,
+  ToolOutputActivityContent,
+} from "./agui-protocol"
 
 let compactionMarkerSeq = 0
 
 function parseAttachments(
-  payload: Record<string, unknown>,
+  raw: Attachment[] | undefined,
 ): ChatAttachment[] | undefined {
-  const raw = payload.attachments
   if (!Array.isArray(raw)) {
     return undefined
   }
 
   const attachments: ChatAttachment[] = []
-  for (const item of raw) {
-    if (!item || typeof item !== "object") {
+  for (const attachment of raw) {
+    if (!attachment || typeof attachment !== "object") {
       continue
     }
 
-    const attachment = item as Record<string, unknown>
     const url = typeof attachment.url === "string" ? attachment.url : ""
     if (!url) {
       continue
@@ -93,19 +91,10 @@ function parseAttachments(
   return attachments.length > 0 ? attachments : undefined
 }
 
-function parseModelName(payload: Record<string, unknown>): string | undefined {
-  if (typeof payload.model_name !== "string") {
-    return undefined
-  }
-  const modelName = payload.model_name.trim()
-  return modelName || undefined
-}
-
 function parseStartedAt(
-  payload: Record<string, unknown>,
+  raw: number | string | undefined,
   timestamp?: number | string,
 ): number | undefined {
-  const raw = payload.started_at
   const numeric = typeof raw === "number" ? raw : Number(raw)
   if (Number.isFinite(numeric) && numeric > 0) {
     return normalizeUnixTimestamp(numeric)
@@ -117,31 +106,7 @@ function parseStartedAt(
   return undefined
 }
 
-function parseToolResultPayload(
-  payload: Record<string, unknown>,
-): ToolResultPayload | undefined {
-  if (payload.kind !== "tool_result") {
-    return undefined
-  }
-  const toolCallId =
-    typeof payload.tool_call_id === "string" ? payload.tool_call_id.trim() : ""
-  const batchId =
-    typeof payload.tool_batch_id === "string" ? payload.tool_batch_id : ""
-  if (!toolCallId || !batchId) return undefined
-  return {
-    toolCallId,
-    batchId,
-    state:
-      typeof payload.state === "string"
-        ? payload.state
-        : payload.final === false
-          ? "run"
-          : "done",
-    output: typeof payload.content === "string" ? payload.content : "",
-  }
-}
-
-export function handlePicoActivityMessage(message: PicoMessage) {
+export function handlePicoActivityMessage(message: StreamFrame) {
   if (message.type !== "session.activity") {
     return
   }
@@ -154,7 +119,10 @@ export function handlePicoActivityMessage(message: PicoMessage) {
   const event =
     typeof message.payload?.event === "string" ? message.payload.event : ""
   const isFinal = message.payload?.final === true
-  const startedAt = parseStartedAt(message.payload ?? {}, message.timestamp)
+  const startedAt = parseStartedAt(
+    message.payload?.started_at,
+    message.timestamp,
+  )
 
   // The observer socket carries no turn IDs and can lag the pane socket.
   // Only the pane can end or replace its own identified execution.
@@ -165,21 +133,20 @@ export function handlePicoActivityMessage(message: PicoMessage) {
     case "session.title":
       invalidateSessionTitles()
       break
-    case "typing.start":
+    case "RUN_STARTED":
       if (!ownsClock) setSessionRunning(sessionId, true, startedAt)
       break
-    case "typing.stop":
-    case "error":
+    case "RUN_FINISHED":
+    case "RUN_ERROR":
       if (!ownsClock) setSessionRunning(sessionId, false)
       break
-    case "message.create":
-    case "message.update":
-      if (!ownsClock) setSessionRunning(sessionId, !isFinal)
+    case "TEXT_MESSAGE_END":
+      if (!ownsClock && isFinal) setSessionRunning(sessionId, false)
       if (isFinal) {
         markSessionUnread(sessionId)
       }
       break
-    case "media.create":
+    case "picoclaw.media":
       if (isFinal) {
         if (!ownsClock) setSessionRunning(sessionId, false)
         markSessionUnread(sessionId)
@@ -202,8 +169,7 @@ function deliveryFor(kind: ChatMessage["kind"]): MessageDelivery {
   }
 }
 
-function cancelledInputIds(payload: Record<string, unknown>): string[] {
-  const ids = payload.cancelled_input_ids
+function cancelledInputIds(ids: string[] | undefined): string[] {
   return Array.isArray(ids)
     ? ids.filter((id): id is string => typeof id === "string" && id !== "")
     : []
@@ -215,28 +181,81 @@ const rejectedInputCodes = new Set([
   "invalid_message",
   "invalid_media",
   "upload_failed",
+  "empty_content",
+  "read_only",
 ])
 
-export function handlePicoMessage(
-  message: PicoMessage,
+export function handleStreamFrame(
+  message: StreamFrame,
   expectedSessionId: string,
 ) {
   if (message.session_id && message.session_id !== expectedSessionId) {
     return
   }
 
-  const payload = message.payload || {}
-  const turnId = typeof payload.turn_id === "string" ? payload.turn_id : ""
+  const turnId =
+    message.turn_id ||
+    (message.type === "RUN_STARTED" ||
+    message.type === "RUN_FINISHED" ||
+    message.type === "RUN_ERROR"
+      ? message.payload?.runId
+      : "") ||
+    ""
   const active = getSessionState(expectedSessionId)?.activeTurnId
   const current = !turnId || !active || turnId === active
-  const isFinal = payload.final === true && current
+  const timestamp = message.timestamp
+    ? normalizeUnixTimestamp(Number(message.timestamp))
+    : Date.now()
   const updateSession = (patch: SessionPatch) =>
     updateSessionState(expectedSessionId, patch)
-  const withReceipt = (messages: ChatMessage[]) =>
-    payload.final === true && turnId ? confirmInput(messages, turnId) : messages
-
+  function upsert(
+    id: string | undefined,
+    patch: (row: ChatMessage) => Partial<ChatMessage>,
+    final = false,
+  ) {
+    if (!id) return
+    if (final && current) {
+      markSessionUnread(expectedSessionId)
+      setSessionRunning(expectedSessionId, false)
+    }
+    updateSession((prev) => {
+      const messages = (
+        final && turnId ? confirmInput(prev.messages, turnId) : prev.messages
+      ).slice()
+      const index = messages.findIndex((row) => row.id === id)
+      const row: ChatMessage = messages[index] ?? {
+        id,
+        timestamp,
+        role: "assistant",
+        content: "",
+        kind: "normal",
+      }
+      const next = { ...row, ...patch(row), ...(turnId ? { turnId } : {}) }
+      next.delivery = deliveryFor(next.kind)
+      if (index < 0) messages.push(next)
+      else messages[index] = next
+      return {
+        messages,
+        ...(final && current ? { isTyping: false, isCompacting: false } : {}),
+      }
+    })
+  }
+  function result(p: ToolCallResultPayload | ToolOutputActivityContent) {
+    if (!p.batchId || !p.toolCallId) return
+    const value: ToolResultPayload = {
+      batchId: p.batchId,
+      toolCallId: p.toolCallId,
+      state: p.state || "done",
+      output: p.content,
+    }
+    recordHistoryToolResult(expectedSessionId, value)
+    updateSession((prev) => ({
+      messages: mergeToolResult(prev.messages, value),
+    }))
+  }
   switch (message.type) {
     case "session.cleared": {
+      const payload = message.payload ?? {}
       cancelHistoryLoads(expectedSessionId)
       const reset = (prev: SplitSessionState) => {
         const cut = prev.messages.findIndex(
@@ -259,7 +278,181 @@ export function handlePicoMessage(
       updateSession(reset)
       break
     }
-    case "approval.resolved": {
+    case "input.cancelled": {
+      const ids = cancelledInputIds(message.payload?.cancelled_input_ids)
+      if (!ids.length) break
+      const prev = getSessionState(expectedSessionId)
+      if (!prev) break
+      const messages = reconcileDelivery(prev.messages, [], ids)
+      // A pre-start withdrawal has no RUN_FINISHED. Do not leave the
+      // optimistic indicator running or stop a different execution.
+      const idle =
+        !active &&
+        messages.some((row, i) => row !== prev.messages[i]) &&
+        !messages.some(waitingForTurn)
+      if (idle) setSessionRunning(expectedSessionId, false)
+      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
+      break
+    }
+    case "input.ack": {
+      const payload = message.payload ?? {}
+      const id = payload.client_msg_id || message.id
+      if (!id) break
+      const control =
+        payload.control === "stop" || payload.control === "approval_reply"
+          ? payload.control
+          : undefined
+      const prev = getSessionState(expectedSessionId)
+      if (!prev) break
+      const index = prev.messages.findIndex(
+        (row) => row.id === id && row.role === "user",
+      )
+      if (index < 0) break
+      const row = prev.messages[index]
+      if (!awaitingAck(row) && !(control && row.delivery === "live")) break
+      const messages = prev.messages.slice()
+      messages[index] = {
+        ...row,
+        control,
+        delivery: control ? "live" : "accepted",
+      }
+      const idle = control && !active && !messages.some(waitingForTurn)
+      if (idle) setSessionRunning(expectedSessionId, false)
+      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
+      break
+    }
+    case "TEXT_MESSAGE_START": {
+      const p = message.payload
+      upsert(p.messageId, () => ({
+        kind: "normal",
+        role: p.role === "user" ? "user" : "assistant",
+        ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
+        toolCalls: undefined,
+      }))
+      break
+    }
+    case "TEXT_MESSAGE_CONTENT":
+    case "REASONING_MESSAGE_CONTENT": {
+      const p = message.payload
+      if (typeof p.delta !== "string") break
+      if (
+        message.type === "REASONING_MESSAGE_CONTENT" &&
+        p.snapshot &&
+        !p.delta.trim()
+      ) {
+        if (!p.messageId) break
+        recordHistoryDeletion(expectedSessionId, p.messageId)
+        updateSession((prev) => ({
+          messages: prev.messages.filter((row) => row.id !== p.messageId),
+        }))
+        break
+      }
+      upsert(p.messageId, (row) => ({
+        content: applyText(row.content, p),
+        kind:
+          message.type === "REASONING_MESSAGE_CONTENT"
+            ? "thought"
+            : (row.kind ?? "normal"),
+      }))
+      break
+    }
+    case "REASONING_MESSAGE_START": {
+      const p = message.payload
+      upsert(p.messageId, () => ({
+        kind: "thought",
+        modelName: p.modelName?.trim(),
+      }))
+      break
+    }
+    case "TEXT_MESSAGE_END": {
+      const p = message.payload
+      const usage = parseTokenUsage({ usage: p.usage })
+      const contextUsage = parseContextUsage(p.contextUsage)
+      if (contextUsage) updateSession({ contextUsage })
+      upsert(
+        p.messageId,
+        () => ({
+          ...(usage ? { usage } : {}),
+          ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
+        }),
+        p.final,
+      )
+      break
+    }
+    case "TOOL_CALL_START": {
+      const p = message.payload
+      const callKey =
+        p.toolCallId || (p.position !== undefined ? `item:${p.position}` : "")
+      upsert(p.batchId || p.parentMessageId, (row) => {
+        const toolCalls = [...(row.toolCalls ?? [])]
+        const i = callKey ? toolCalls.findIndex((c) => c.id === callKey) : -1
+        const call = {
+          ...toolCalls[i],
+          id: callKey,
+          type: "function",
+          function: { name: p.toolCallName },
+          ...(p.explanation
+            ? { extraContent: { toolFeedbackExplanation: p.explanation } }
+            : {}),
+        }
+        if (i < 0) toolCalls.splice(p.position ?? toolCalls.length, 0, call)
+        else toolCalls[i] = call
+        return { kind: "tool_calls", toolCalls }
+      })
+      break
+    }
+    case "TOOL_CALL_ARGS": {
+      const p = message.payload
+      const callKey =
+        p.toolCallId || (p.position !== undefined ? `item:${p.position}` : "")
+      upsert(p.batchId, (row) => ({
+        toolCalls: row.toolCalls?.map((c, idx) =>
+          (callKey && c.id === callKey) ||
+          (!callKey && p.position !== undefined && idx === p.position)
+            ? {
+                ...c,
+                function: {
+                  ...c.function,
+                  arguments: (c.function?.arguments ?? "") + p.delta,
+                },
+              }
+            : c,
+        ),
+      }))
+      break
+    }
+    case "TOOL_CALL_RESULT":
+      result(message.payload)
+      break
+    case "ACTIVITY_SNAPSHOT":
+    case "ACTIVITY_DELTA": {
+      const a = message.payload
+      if (a.activityType === "tool_output") {
+        result(a.content)
+        break
+      }
+      if (a.activityType === "tool_feedback") {
+        upsert(a.messageId, () => ({
+          kind: "tool_feedback",
+          content: a.content.text,
+        }))
+        break
+      }
+      if (a.activityType !== "approval") break
+      const payload = a.content
+      if (message.type === "ACTIVITY_SNAPSHOT") {
+        upsert(a.messageId, () => ({
+          kind: "approval",
+          content: payload.text ?? "",
+          approval: parseApproval(payload),
+        }))
+        break
+      }
+      if (payload.notice && !payload.token)
+        upsert(a.messageId, () => ({
+          kind: "approval_notice",
+          content: payload.notice ?? "",
+        }))
       const token =
         typeof payload.token === "string" ? payload.token.trim() : ""
       const status = normalizeApprovalStatus(payload.status)
@@ -289,217 +482,123 @@ export function handlePicoMessage(
         return changed ? { messages } : {}
       }
       updateSession(applyResolution)
-      break
-    }
-    case "message.cancelled": {
-      const ids = cancelledInputIds(payload)
-      if (!ids.length) break
-      const prev = getSessionState(expectedSessionId)
-      if (!prev) break
-      const messages = reconcileDelivery(prev.messages, [], ids)
-      // A pre-start withdrawal has no typing.stop. Do not leave the
-      // optimistic indicator running or stop a different execution.
-      const idle =
-        !active &&
-        messages.some((row, i) => row !== prev.messages[i]) &&
-        !messages.some(waitingForTurn)
-      if (idle) setSessionRunning(expectedSessionId, false)
-      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
-      break
-    }
-    case "message.ack": {
-      const id = payload.client_msg_id || message.id
-      if (!id) break
-      const control =
-        payload.control === "stop" || payload.control === "approval_reply"
-          ? payload.control
-          : undefined
-      const prev = getSessionState(expectedSessionId)
-      if (!prev) break
-      const index = prev.messages.findIndex(
-        (row) => row.id === id && row.role === "user",
-      )
-      if (index < 0) break
-      const row = prev.messages[index]
-      if (!awaitingAck(row) && !(control && row.delivery === "live")) break
-      const messages = prev.messages.slice()
-      messages[index] = {
-        ...row,
-        control,
-        delivery: control ? "live" : "accepted",
-      }
-      const idle = control && !active && !messages.some(waitingForTurn)
-      if (idle) setSessionRunning(expectedSessionId, false)
-      updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
-      break
-    }
-    case "message.create":
-    case "media.create": {
-      if (isFinal) {
-        markSessionUnread(expectedSessionId)
-        setSessionRunning(expectedSessionId, false)
-      }
-      const messageId = (payload.message_id as string) || `pico-${Date.now()}`
-      const toolResult = parseToolResultPayload(payload)
-      if (payload.kind === "tool_result") {
-        if (!toolResult) break
-        recordHistoryToolResult(expectedSessionId, toolResult)
-        updateSession((prev) => ({
-          messages: mergeToolResult(prev.messages, toolResult),
-        }))
-        break
-      }
-      const { content, kind, toolCalls, approval, failover } =
-        parseAssistantMessageCreateState(payload)
-      const attachments = parseAttachments(payload)
-      const contextUsage = parseContextUsage(payload.context_usage)
-      const usage = parseTokenUsage(payload)
-      const isPlaceholder = payload.placeholder === true
-      const modelName = parseModelName(payload)
-      const timestamp =
-        message.timestamp !== undefined &&
-        Number.isFinite(Number(message.timestamp))
-          ? normalizeUnixTimestamp(Number(message.timestamp))
-          : Date.now()
 
-      updateSession((prev) => ({
-        messages: (() => {
-          const incoming: ChatMessage = {
-            id: messageId,
-            ...(turnId ? { turnId } : {}),
-            role: "assistant",
-            delivery: deliveryFor(kind),
-            content,
-            kind,
-            ...(modelName ? { modelName } : {}),
-            ...(toolCalls ? { toolCalls } : {}),
-            ...(approval ? { approval } : {}),
-            ...(failover ? { failover } : {}),
-            ...(usage ? { usage } : {}),
-            ...(attachments ? { attachments } : {}),
-            timestamp,
-          }
-          const messages = withReceipt(prev.messages)
-          const index = messages.findIndex((item) => item.id === messageId)
-          if (index < 0) return [...messages, incoming]
-          return messages.map((item, i) =>
-            i === index
-              ? { ...item, ...incoming, timestamp: item.timestamp }
-              : item,
+      break
+    }
+    case "CUSTOM": {
+      const a = message.payload
+      switch (a.name) {
+        case "picoclaw.media": {
+          const p = a.value
+          const attachments = parseAttachments(p.attachments)
+          upsert(
+            p.messageId,
+            (row) => ({
+              content: p.content ?? row.content,
+              ...(attachments ? { attachments } : {}),
+              ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
+            }),
+            p.final,
           )
-        })(),
-        // Presentation frames can render as ordinary text mid-turn.
-        // Only a final reply, media delivery or typing.stop ends typing.
-        isTyping:
-          isFinal ||
-          (current && !isPlaceholder && message.type === "media.create")
-            ? false
-            : prev.isTyping,
-        ...(isFinal ? { isCompacting: false } : {}),
-        ...(contextUsage ? { contextUsage } : {}),
-      }))
-      break
-    }
-
-    case "message.update": {
-      if (isFinal) {
-        markSessionUnread(expectedSessionId)
-        setSessionRunning(expectedSessionId, false)
-      }
-      const messageId = payload.message_id as string
-      const attachments = parseAttachments(payload)
-      const contextUsage = parseContextUsage(payload.context_usage)
-      const usage = parseTokenUsage(payload)
-      const modelName = parseModelName(payload)
-      const timestamp =
-        message.timestamp !== undefined &&
-        Number.isFinite(Number(message.timestamp))
-          ? normalizeUnixTimestamp(Number(message.timestamp))
-          : Date.now()
-      if (!messageId) {
-        break
-      }
-
-      updateSession((prev) => ({
-        messages: (() => {
-          let found = false
-          const messages = withReceipt(prev.messages).map((msg) => {
-            if (msg.id !== messageId) {
-              return msg
-            }
-            found = true
-            const { content, kind, toolCalls } =
-              parseAssistantMessageUpdateState(payload, msg)
-            return {
-              ...msg,
-              id: messageId,
-              ...(turnId ? { turnId } : {}),
-              delivery: deliveryFor(kind),
-              content,
-              kind,
-              toolCalls,
-              ...(modelName ? { modelName } : {}),
-              ...(attachments ? { attachments } : {}),
-              ...(usage ? { usage } : {}),
-            }
-          })
-          if (found) {
-            return messages
+          break
+        }
+        case "picoclaw.model_failover": {
+          const p = a.value
+          upsert(p.messageId, () => ({
+            kind: "model_failover",
+            content: p.summary,
+            failover: parseModelFailover(p.failover),
+          }))
+          break
+        }
+        case "picoclaw.message.retract": {
+          const id = a.value.messageId
+          if (!id) break
+          recordHistoryDeletion(expectedSessionId, id)
+          updateSession((prev) => ({
+            messages: prev.messages.filter((row) => row.id !== id),
+          }))
+          break
+        }
+        case "picoclaw.context_usage": {
+          const contextUsage = parseContextUsage(a.value)
+          if (contextUsage) updateSession({ contextUsage })
+          break
+        }
+        case "picoclaw.steering_injected": {
+          const p = a.value
+          const ids = p.message_ids ?? []
+          const positions = new Map(ids.map((id, index) => [id, index]))
+          updateSession((prev) => ({
+            messages: prev.messages.map((row) => {
+              const pos = positions.get(row.id)
+              if (
+                pos === undefined ||
+                row.role !== "user" ||
+                row.delivery === "cancelled"
+              )
+                return row
+              return {
+                ...row,
+                turnId: p.turn_id ?? turnId,
+                steered: pos >= (p.initial_count ?? 0),
+                delivery: awaitingAck(row)
+                  ? ("accepted" as const)
+                  : row.delivery,
+              }
+            }),
+          }))
+          break
+        }
+        case "picoclaw.session_compaction": {
+          const payload = a.value
+          const phase =
+            typeof payload.phase === "string"
+              ? payload.phase.trim().toLowerCase()
+              : ""
+          if (phase === "running") {
+            updateSession({ isCompacting: true })
+            break
           }
-
-          const { content, kind, toolCalls } =
-            parseAssistantMessageUpdateState(payload)
-
-          return [
-            ...messages,
-            {
-              id: messageId,
-              ...(turnId ? { turnId } : {}),
-              role: "assistant" as const,
-              delivery: deliveryFor(kind),
-              content,
-              kind,
-              toolCalls,
-              ...(modelName ? { modelName } : {}),
-              ...(attachments ? { attachments } : {}),
-              ...(usage ? { usage } : {}),
-              timestamp,
-            },
-          ]
-        })(),
-        ...(isFinal ? { isTyping: false, isCompacting: false } : {}),
-        ...(contextUsage ? { contextUsage } : {}),
-      }))
-      break
-    }
-
-    case "message.delete": {
-      const messageId = payload.message_id as string
-      if (!messageId) {
-        break
-      }
-
-      recordHistoryDeletion(expectedSessionId, messageId)
-      updateSession((prev) => ({
-        messages: prev.messages.filter((msg) => msg.id !== messageId),
-      }))
-      break
-    }
-
-    case "context.usage": {
-      const contextUsage = parseContextUsage(payload.context_usage)
-      if (contextUsage) {
-        updateSession({ contextUsage })
+          if (phase === "completed") {
+            const markerId =
+              payload.id ||
+              message.id ||
+              `compaction-${Date.now()}-${++compactionMarkerSeq}`
+            updateSession((prev) => {
+              if (
+                prev.compactionMarkers.some((marker) => marker.id === markerId)
+              ) {
+                return { isCompacting: false }
+              }
+              return {
+                isCompacting: false,
+                compactionMarkers: [
+                  ...prev.compactionMarkers,
+                  {
+                    id: markerId,
+                    afterMessageId: prev.messages.at(-1)?.id,
+                  },
+                ],
+              }
+            })
+            break
+          }
+          if (phase === "idle") {
+            updateSession({ isCompacting: false })
+            break
+          }
+          break
+        }
       }
       break
     }
-
-    case "typing.start":
+    case "RUN_STARTED":
       if (!turnId) break
       setSessionRunning(
         expectedSessionId,
         true,
-        parseStartedAt(payload, message.timestamp),
+        parseStartedAt(message.payload.startedAt, message.timestamp),
       )
       updateSession((prev) => ({
         activeTurnId: turnId,
@@ -512,8 +611,13 @@ export function handlePicoMessage(
       }))
       break
 
-    case "typing.stop": {
-      const status = payload.turn_status
+    case "RUN_ERROR":
+    case "RUN_FINISHED": {
+      const payload = message.payload
+      if (message.type === "RUN_ERROR" && message.payload.message)
+        toast.error(message.payload.message)
+      const status =
+        message.type === "RUN_ERROR" ? "failed" : message.payload.status
       if (
         !turnId ||
         (status !== "completed" && status !== "failed" && status !== "stopped")
@@ -523,10 +627,11 @@ export function handlePicoMessage(
         turn_id: turnId,
         turn_status: status,
         elapsed_ms:
-          typeof payload.elapsed_ms === "number"
-            ? payload.elapsed_ms
-            : undefined,
-        cancelled_input_ids: cancelledInputIds(payload),
+          typeof payload.elapsedMs === "number" ? payload.elapsedMs : undefined,
+        cancelled_input_ids:
+          message.type === "RUN_FINISHED"
+            ? message.payload.cancelledInputIds
+            : [],
       }
       if (current) setSessionRunning(expectedSessionId, false)
       updateSession((prev) => ({
@@ -538,45 +643,8 @@ export function handlePicoMessage(
       break
     }
 
-    case "session.compaction": {
-      const phase =
-        typeof payload.phase === "string"
-          ? payload.phase.trim().toLowerCase()
-          : ""
-      if (phase === "running") {
-        updateSession({ isCompacting: true })
-        break
-      }
-      if (phase === "completed") {
-        const markerId =
-          typeof message.id === "string" && message.id
-            ? message.id
-            : `compaction-${Date.now()}-${++compactionMarkerSeq}`
-        updateSession((prev) => {
-          if (prev.compactionMarkers.some((marker) => marker.id === markerId)) {
-            return { isCompacting: false }
-          }
-          return {
-            isCompacting: false,
-            compactionMarkers: [
-              ...prev.compactionMarkers,
-              {
-                id: markerId,
-                afterMessageId: prev.messages.at(-1)?.id,
-              },
-            ],
-          }
-        })
-        break
-      }
-      if (phase === "idle") {
-        updateSession({ isCompacting: false })
-        break
-      }
-      break
-    }
-
-    case "error": {
+    case "input.rejected": {
+      const payload = message.payload
       const requestId =
         typeof payload.request_id === "string" ? payload.request_id : ""
       const errorMessage =
@@ -619,10 +687,8 @@ export function handlePicoMessage(
       break
     }
 
-    case "pong":
-      break
-
+    // Lifecycle delimiters have no standalone chat row.
     default:
-      console.log("Unknown pico message type:", message.type)
+      break
   }
 }

@@ -1,9 +1,7 @@
 package pico
 
 import (
-	"encoding/json"
 	"fmt"
-	"strings"
 	"sync/atomic"
 	"time"
 
@@ -13,20 +11,19 @@ import (
 	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
-	id             string
-	conn           *wsutil.Conn
-	sessionID      string
-	writer         *wsutil.AsyncConn
-	closed         atomic.Bool
-	viewSubscribed bool
-	textCards      map[string]uint64 // Last published instance revisions, shared by text peers.
-	view           *a2ui.Snapshot    // Standalone channels retain the view only while a client is connected.
+	id        string
+	conn      *wsutil.Conn
+	sessionID string
+	writer    *wsutil.AsyncConn
+	closed    atomic.Bool
+	caps      protocol.ClientCapabilities
+	textCards map[string]uint64 // Last published instance revisions, shared by text peers.
+	view      *a2ui.Snapshot    // Standalone channels retain the view only while a client is connected.
 }
 
 func (pc *picoConn) writeJSON(v any) error {
@@ -50,7 +47,7 @@ func (c *PicoChannel) createAndAddConnection(
 	conn *websocket.Conn,
 	sessionID string,
 	maxConns int,
-	first ...[]byte,
+	caps protocol.ClientCapabilities, first ...[]byte,
 ) (*picoConn, error) {
 	c.connsMu.Lock()
 	defer c.connsMu.Unlock()
@@ -67,7 +64,7 @@ func (c *PicoChannel) createAndAddConnection(
 	}
 
 	pc := &picoConn{
-		id:        connID,
+		id: connID, caps: caps,
 		sessionID: sessionID,
 	}
 	if conn != nil {
@@ -80,7 +77,7 @@ func (c *PicoChannel) createAndAddConnection(
 			ping = time.Duration(limits.WSPingInterval) * time.Second
 		}
 		pc.conn = wsutil.New(conn)
-		pc.conn.SetReadLimit(protocol.MaxPicoFrameBytes)
+		pc.conn.SetReadLimit(protocol.MaxStreamFrameBytes)
 		// Allow large inline media writes unless the control plane sets a deadline.
 		var writeTimeout time.Duration
 		if c.controlLimits.Enabled {
@@ -154,15 +151,8 @@ func (c *PicoChannel) sessionConnectionsSnapshot(sessionID string) []*picoConn {
 	return conns
 }
 
-// currentConnCount returns a lock-protected snapshot of active connection count.
-func (c *PicoChannel) currentConnCount() int {
-	c.connsMu.RLock()
-	defer c.connsMu.RUnlock()
-	return len(c.connections)
-}
-
 // broadcast routes through broadcastFn when set (tests), else broadcastToSession.
-func (c *PicoChannel) broadcast(chatID string, msg PicoMessage) error {
+func (c *PicoChannel) broadcast(chatID string, msg protocol.StreamFrame) error {
 	if c.broadcastFn != nil {
 		return c.broadcastFn(chatID, msg)
 	}
@@ -170,88 +160,65 @@ func (c *PicoChannel) broadcast(chatID string, msg PicoMessage) error {
 }
 
 func (c *PicoChannel) NotifySessionCleared(chatID, requestID string) {
-	_ = c.broadcast(chatID, newMessage(protocol.TypeSessionCleared, map[string]any{"request_id": requestID}))
+	_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.FrameSessionCleared, "", "", protocol.SessionClearedPayload{RequestID: requestID}))
 }
 
-// NotifySessionTitle asks Web observers to reload the list without exposing chat text.
 func (c *PicoChannel) NotifySessionTitle(chatID string) {
-	c.broadcastSessionActivity(SessionID(chatID), newMessage(protocol.TypeSessionTitle, nil))
+	c.activity(SessionID(chatID), protocol.SessionActivityPayload{Event: protocol.ActivityEventSessionTitle})
 }
 
-// broadcastSessionActivity sends a lightweight activity event to all-sessions
-// observer connections. Session-specific messages are still delivered only to
-// clients connected to that session.
-func (c *PicoChannel) broadcastSessionActivity(sessionID string, msg PicoMessage) {
-	if sessionID == "" || sessionID == allSessionsSessionID {
+func (pc *picoConn) project(f protocol.StreamFrame) error {
+	for _, out := range channels.ProjectFrame(f, pc.caps) {
+		if err := pc.writeJSON(out); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *PicoChannel) activity(id string, p protocol.SessionActivityPayload) {
+	if id == "" || id == allSessionsSessionID {
 		return
 	}
-
-	// A presentation can arrive after the final reply. It never changes
-	// the turn lifecycle, even when sent as a message.create frame.
-	if msg.Type == TypeContextUsage || msg.Type == protocol.TypeMessageCancelled || isPresentationPayload(msg.Payload) {
-		return
-	}
-
-	payload := map[string]any{
-		PayloadKeyEvent: msg.Type,
-	}
-	if final, _ := msg.Payload[PayloadKeyFinal].(bool); final {
-		payload[PayloadKeyFinal] = true
-	}
-	if startedAt, ok := msg.Payload[PayloadKeyStartedAt]; ok {
-		payload[PayloadKeyStartedAt] = startedAt
-	}
-	activity := newMessage(TypeSessionActivity, payload)
-	activity.SessionID = sessionID
-
-	encoded, err := json.Marshal(activity)
-	if err != nil {
-		return
-	}
+	f := protocol.MustStreamFrame(protocol.FrameSessionActivity, id, "", p)
 	for _, pc := range c.sessionConnectionsSnapshot(allSessionsSessionID) {
-		if pc.writer == nil {
-			continue
-		}
-		if err := pc.writer.Send(encoded); err != nil {
-			logger.DebugCF("pico", "Write session activity failed", map[string]any{
-				"conn_id": pc.id,
-				"error":   err.Error(),
-			})
-		}
+		_ = pc.project(f)
 	}
 }
 
-// broadcastToSession sends a message to all connections with a matching session.
-func (c *PicoChannel) broadcastToSession(chatID string, msg PicoMessage) error {
-	// chatID format: "pico:<sessionID>"
-	sessionID := strings.TrimPrefix(chatID, "pico:")
-	msg.SessionID = sessionID
-
-	encoded, err := json.Marshal(msg)
-	if err != nil {
-		return err
-	}
-	var sent bool
-	for _, pc := range c.sessionConnectionsSnapshot(sessionID) {
-		if pc.writer == nil || pc.closed.Load() {
-			continue
+func (c *PicoChannel) notifyActivity(f protocol.StreamFrame) {
+	p := protocol.SessionActivityPayload{Event: f.Type}
+	switch f.Type {
+	case protocol.EventRunStarted:
+		v, _ := protocol.DecodePayload[protocol.RunStartedPayload](f)
+		p.StartedAt = v.StartedAt
+	case protocol.EventTextMessageEnd:
+		v, _ := protocol.DecodePayload[protocol.TextMessageEndPayload](f)
+		p.Final = v.Final
+	case protocol.EventCustom:
+		v, _ := protocol.DecodePayload[protocol.CustomEventPayload](f)
+		if v.Name != protocol.CustomMedia && v.Name != protocol.CustomSessionCompaction {
+			return
 		}
-		if err := pc.writer.Send(encoded); err != nil {
-			logger.DebugCF("pico", "Write to connection failed", map[string]any{
-				"conn_id": pc.id,
-				"error":   err.Error(),
-			})
-		} else {
+		p.Event = v.Name
+	case protocol.EventRunFinished, protocol.EventRunError, protocol.FrameSessionCleared:
+	default:
+		return
+	}
+	c.activity(f.SessionID, p)
+}
+
+func (c *PicoChannel) broadcastToSession(chatID string, f protocol.StreamFrame) error {
+	f.SessionID = SessionID(chatID)
+	sent := false
+	for _, pc := range c.sessionConnectionsSnapshot(f.SessionID) {
+		if !pc.closed.Load() && pc.project(f) == nil {
 			sent = true
 		}
 	}
-
-	// Activity is observer-only: it never carries message content and is sent
-	// even when no client is attached to this specific session.
-	c.broadcastSessionActivity(sessionID, msg)
-
+	c.notifyActivity(f)
 	if !sent {
-		return fmt.Errorf("no active connections for session %s: %w", sessionID, channels.ErrSendFailed)
+		return fmt.Errorf("no active connections for session %s: %w", f.SessionID, channels.ErrSendFailed)
 	}
 	return nil
 }

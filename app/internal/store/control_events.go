@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -103,17 +104,7 @@ func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.Co
 	case protocol.SteeringInjectedEvent:
 		var payload protocol.SteeringInjected
 		if active && json.Unmarshal(event.Payload, &payload) == nil && payload.TurnID != "" {
-			for pos, id := range payload.MessageIDs {
-				if i := s.chat.index(id); i >= 0 && s.chat.messages[i].Kind == "user" {
-					row := s.chat.edit(i)
-					row.TurnID = payload.TurnID
-					row.Queued, row.Steered = false, pos >= payload.InitialCount
-					// Segment boundaries and typing.stop must use the same clock.
-					if row.Steered && !event.Time.IsZero() {
-						row.CreatedAt = event.Time
-					}
-				}
-			}
+			s.chat.applySteering(payload, event.Time)
 		}
 	}
 	if strings.HasPrefix(event.Kind, "control.session.") || event.Kind == "agent.turn.end" {
@@ -212,5 +203,19 @@ func (s *AppStore) resolveApprovalLocked(node *gatewayState, token, status strin
 	}
 	for _, chat := range node.sending {
 		chat.resolveApproval(token, status)
+	}
+}
+
+func (chat *conversation) applySteering(payload protocol.SteeringInjected, at time.Time) {
+	for pos, id := range payload.MessageIDs {
+		if i := chat.index(id); i >= 0 && chat.messages[i].Kind == "user" {
+			row := chat.edit(i)
+			row.TurnID = payload.TurnID
+			row.Queued, row.Steered = false, pos >= payload.InitialCount
+			// Segment boundaries and run completion must use the same clock.
+			if row.Steered && !at.IsZero() {
+				row.CreatedAt = at
+			}
+		}
 	}
 }

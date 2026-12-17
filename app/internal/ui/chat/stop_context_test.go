@@ -494,7 +494,10 @@ func TestSteeringUsesOriginatingJournalID(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer ws.Close()
-			if err := ws.WriteJSON(protocol.PicoFrame{Type: "message.send", ID: wireID, Payload: map[string]any{"content": "帮我查文档"}}); err != nil {
+			if err := ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion, Capabilities: protocol.WebClientCapabilities()})); err != nil {
+				t.Fatal(err)
+			}
+			if err := ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{ClientMessageID: wireID, Content: "帮我查文档"})); err != nil {
 				t.Fatal(err)
 			}
 			select {

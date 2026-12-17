@@ -1,6 +1,6 @@
 import type { ChatMessage, ContextUsage, TokenUsage } from "@/store/chat"
 
-export interface ModelPricing {
+interface ModelPricing {
   inputPerMillionUsd: number
   outputPerMillionUsd: number
 }

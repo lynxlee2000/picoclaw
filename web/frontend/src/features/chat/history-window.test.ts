@@ -4,7 +4,7 @@ import { type SessionDetail, getSessionHistory } from "@/api/sessions"
 import { emptyHistory, getChatState, updateChatStore } from "@/store/chat"
 
 import { loadSessionMessages, mergeHistoryPage } from "./history"
-import { handlePicoMessage } from "./protocol"
+import { handleStreamFrame } from "./protocol"
 
 vi.mock("@/api/sessions", () => ({ getSessionHistory: vi.fn() }))
 function page(start: number, before: number, ids: string[]): SessionDetail {
@@ -70,10 +70,13 @@ describe("record history windows", () => {
     api.mockResolvedValue(page(0, 0, ["card:old", "reply"]))
     const request = loadSessionMessages("thread", { before: 91 })
     const second = loadSessionMessages("other", { before: 91 })
-    handlePicoMessage(
-      { type: "message.delete", payload: { message_id: "card:old" } },
-      "thread",
-    )
+    deliver("thread", {
+      type: "CUSTOM",
+      payload: {
+        name: "picoclaw.message.retract",
+        value: { messageId: "card:old" },
+      },
+    })
     expect((await request).messages.map((row) => row.id)).toEqual(["reply"])
     expect((await second).messages).toHaveLength(2)
     expect(
@@ -94,19 +97,30 @@ describe("record history windows", () => {
       ["b", "result"],
       ["a", "final"],
     ]) {
-      handlePicoMessage(
-        {
-          type: "message.create",
-          payload: {
-            kind: "tool_result",
-            tool_batch_id: "batch:tools",
-            tool_call_id: id,
-            content: output,
-          },
+      deliver("thread", {
+        type: "TOOL_CALL_RESULT",
+        payload: {
+          messageId: "",
+          batchId: "batch:tools",
+          toolCallId: id,
+          state: "done",
+          content: output,
         },
-        "thread",
-      )
+      })
     }
+    deliver("thread", {
+      type: "ACTIVITY_DELTA",
+      payload: {
+        activityType: "tool_output",
+        messageId: "late",
+        content: {
+          batchId: "batch:tools",
+          toolCallId: "a",
+          state: "run",
+          content: "stale",
+        },
+      },
+    })
     expect(
       (await pending).messages[0].toolCalls?.map((call) => call.output),
     ).toEqual(["final", "result"])
@@ -178,13 +192,23 @@ describe("live message delivery and the journal", () => {
     })
     const ids = Array.from({ length: 60 }, (_, i) => "reply:msg-" + i)
     for (const message_id of ids) {
-      handlePicoMessage(
-        {
-          type: "message.create",
-          session_id: id,
-          payload: { message_id, content: message_id, final: true },
-        },
+      deliver(
         id,
+        {
+          type: "TEXT_MESSAGE_CONTENT",
+          session_id: id,
+          payload: { messageId: message_id, delta: message_id, snapshot: true },
+        },
+        {
+          type: "TEXT_MESSAGE_END",
+          session_id: id,
+          payload: {
+            messageId: message_id,
+            final: true,
+            contextUsage: undefined,
+            usage: undefined,
+          },
+        },
       )
     }
     const prior = getChatState()
@@ -236,18 +260,21 @@ describe("live message delivery and the journal", () => {
       return mergeHistoryPage(empty, state, state.messages).messages
     }
     expect(refresh()[0].delivery).toBe("pending")
-    handlePicoMessage(
-      { type: "message.ack", payload: { client_msg_id: "msg-a" } },
-      sessionId,
-    )
+    deliver(sessionId, {
+      type: "input.ack",
+      payload: { client_msg_id: "msg-a" },
+    })
     expect(refresh()[0].delivery).toBe("accepted")
-    handlePicoMessage(
-      {
-        type: "typing.stop",
-        payload: { turn_id: "msg-a", turn_status: "completed" },
+    deliver(sessionId, {
+      type: "RUN_FINISHED",
+      turn_id: "msg-a",
+      payload: {
+        runId: "msg-a",
+        threadId: sessionId,
+        status: "completed",
+        cancelledInputIds: undefined,
       },
-      sessionId,
-    )
+    })
     expect(refresh()).toHaveLength(0)
   })
 })
@@ -369,3 +396,9 @@ it("retains in-flight text on reconnect, then reconciles a terminal record witho
     mergeHistoryPage(empty, restored, restored.messages).messages,
   ).toMatchObject([{ id: "queued", delivery: "cancelled" }])
 })
+
+// Exercise the JSON boundary, including intentionally incomplete server events.
+function deliver(session: string, ...frames: unknown[]) {
+  for (const f of frames)
+    handleStreamFrame(JSON.parse(JSON.stringify(f)), session)
+}

@@ -80,7 +80,7 @@ func AttachmentKind(filename, contentType string) string {
 	}
 }
 
-// PicoAttachmentType returns the message.send attachment type for an accepted MIME type.
+// PicoAttachmentType returns the input.send attachment type for an accepted MIME type.
 func PicoAttachmentType(mimeType string) string {
 	switch mimeType {
 	case "image/jpeg", "image/png", "image/gif", "image/webp", "image/bmp":

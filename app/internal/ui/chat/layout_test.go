@@ -2,6 +2,7 @@ package chat
 
 import (
 	"fmt"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"testing"
 	"time"
 
@@ -45,13 +46,13 @@ func TestTranscriptSpacing(t *testing.T) {
 					t.Errorf("%s = %.2f, want %.2f", name, got, want)
 				}
 			}
-			f.receive("message.create", "q", map[string]any{"role": "user", "content": "核对文档"})
+			f.receive(teststream.UserText("", "q", "核对文档")...)
 			f.beginTurn("q")
-			f.receive("message.create", "t", map[string]any{"kind": "thought", "content": "核对接口。"})
-			f.receive("message.create", "r", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("call", "read_file", "")}})
-			f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "r", "tool_call_id": "call", "content": "文件内容"})
+			f.receive(teststream.Thought("", "t", "核对接口。", false)...)
+			f.receive(teststream.ToolCall("", "r", 0, "call", "read_file", "", "")...)
+			f.receive(teststream.ToolResult("", "result", "r", "call", "文件内容", "", ""))
 			const answer = "结论。\n\n说明。\n\n- 第一项\n- 第二项"
-			f.receive("message.create", "a", map[string]any{"content": answer})
+			f.receive(teststream.AssistantText("", "a", answer, false)...)
 			streamGap := text("说明。").Y - text("结论。").Y
 			f.completeTurn("q")
 			heading := f.openWork(t)
@@ -103,13 +104,10 @@ func TestTimelineScrollbarAtRightEdge(t *testing.T) {
 				f.SetInsets(44, 0, 330, 0)
 			}
 			for i := range 40 {
-				f.pane.store.ApplyPicoFrame(protocol.PicoFrame{
-					Type: "message.create", ID: fmt.Sprint(i),
-					Payload: map[string]any{"content": fmt.Sprintf("第 %d 条消息", i), "final": true},
-				})
+				teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprintf("第 %d 条消息", i), true)...)
 			}
-			f.receive("message.create", "question", map[string]any{"role": "user", "content": "下一步呢？"})
-			f.receive("message.create", "answer", map[string]any{"content": "请看这里。", "final": true})
+			f.receive(teststream.UserText("", "question", "下一步呢？")...)
+			f.receive(teststream.AssistantText("", "answer", "请看这里。", true)...)
 			if size.hideRight {
 				f.click(t, "收起右侧栏")
 			}
@@ -176,13 +174,10 @@ func TestScrollToBottom(t *testing.T) {
 				f.SetInsets(44, 0, 330, 0)
 			}
 			for i := range 40 {
-				f.pane.store.ApplyPicoFrame(protocol.PicoFrame{
-					Type: "message.create", ID: fmt.Sprint(i),
-					Payload: map[string]any{"content": fmt.Sprint(i), "final": true},
-				})
+				teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprint(i), true)...)
 			}
 			add := func(id string) {
-				f.receive("message.create", id, map[string]any{"content": id, "final": true})
+				f.receive(teststream.AssistantText("", id, id, true)...)
 			}
 			checkEnd := func() {
 				t.Helper()
@@ -317,15 +312,14 @@ func TestToolControlsFollowSummary(t *testing.T) {
 				f.SetInsets(44, 0, 34, 0)
 			}
 			f.SetDark(width == 1440)
-			f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-				testToolCall("one", "exec", `{"command":"go version"}`),
-				testToolCall("two", "web_search", ""),
-				testToolCall("three", "read_file", `{"path":"internal/very-long-directory-name/another-folder/chat/README.md"}`),
-			}})
-			f.receive("message.create", "second", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "two", "content": "finished"})
+			f.receive(append(append(
+				teststream.ToolCall("", "batch", 0, "one", "exec", `{"command":"go version"}`, ""),
+				teststream.ToolCall("", "batch", 1, "two", "web_search", "", "")...),
+				teststream.ToolCall("", "batch", 2, "three", "read_file", `{"path":"internal/very-long-directory-name/another-folder/chat/README.md"}`, "")...)...)
+			f.receive(teststream.ToolResult("", "second", "batch", "two", "finished", "", ""))
 			f.Advance(1050 * time.Millisecond)
 			f.snapshot(t, fmt.Sprintf("tool-running-path-%d", width))
-			f.receive("message.create", "third", map[string]any{"kind": "tool_result", "tool_batch_id": "batch", "tool_call_id": "three", "content": "permission denied", "state": "failed"})
+			f.receive(teststream.ToolResult("", "third", "batch", "three", "permission denied", "failed", ""))
 			f.snapshot(t, fmt.Sprintf("tool-inline-%d", width))
 			running := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
 			done := f.bounds(t, ui.RoleDisclosure, "web_search · 已完成")
@@ -360,7 +354,7 @@ func TestToolControlsFollowSummary(t *testing.T) {
 func TestToolSweepMovesWithoutChangingLayout(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
-	f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("one", "exec", `{"command":"go version"}`)}})
+	f.receive(teststream.ToolCall("", "batch", 0, "one", "exec", `{"command":"go version"}`, "")...)
 	f.Advance(400 * time.Millisecond)
 	bounds := f.bounds(t, ui.RoleDisclosure, "exec · 执行中")
 	before := f.Image()

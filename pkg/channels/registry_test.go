@@ -129,20 +129,26 @@ func TestRegisterSafeFactoryFull_ConfigNotFound(t *testing.T) {
 func TestSessionCapabilitiesFollowChannelType(t *testing.T) {
 	const transport = "test-session-transport"
 	RegisterSessionCapabilities(transport, SessionCapabilities{
-		StructuredActivity: true,
-		PublicChatID:       func(id string) string { return "external-" + id },
+		Capabilities: bus.ClientCapabilities{
+			Reasoning: true,
+			ToolActivity: bus.ToolActivityCap{
+				Calls:   true,
+				Results: true,
+			},
+		},
+		PublicChatID: func(id string) string { return "external-" + id },
 	})
 	t.Cleanup(func() { factoriesMu.Lock(); delete(sessionCapabilities, transport); factoriesMu.Unlock() })
 	cfg := &config.Config{Channels: config.ChannelsConfig{"work": {Type: transport}}}
 	for _, name := range []string{"work", transport} {
 		caps := SessionCapabilitiesFor(cfg, name)
-		if !caps.StructuredActivity || caps.Attachments || caps.PublicChatID == nil ||
+		if !caps.StructuredActivity() || caps.Attachments() || caps.PublicChatID == nil ||
 			caps.PublicChatID("1") != "external-1" {
 			t.Fatalf("invalid declared capabilities for %q", name)
 		}
 	}
-	if SessionCapabilitiesFor(nil, "work").StructuredActivity ||
-		SessionCapabilitiesFor(cfg, "unknown").StructuredActivity {
+	if SessionCapabilitiesFor(nil, "work").StructuredActivity() ||
+		SessionCapabilitiesFor(cfg, "unknown").StructuredActivity() {
 		t.Fatal("undisclosed activity must stay private")
 	}
 }

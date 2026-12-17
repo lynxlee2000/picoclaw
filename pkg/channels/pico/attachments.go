@@ -29,103 +29,29 @@ type picoInlineAudioAttachment struct {
 	ContentType string
 }
 
-func picoAttachmentsToStore(raw any, mediaURLs []string) ([]any, error) {
-	attachments := make([]any, 0, len(mediaURLs))
-	seenURLs := make(map[string]struct{}, len(mediaURLs))
-	if values, ok := raw.([]any); ok {
-		for _, value := range values {
-			attachment, ok := value.(map[string]any)
-			if !ok {
-				continue
-			}
-			kind, _ := attachment["type"].(string)
-			kind = strings.ToLower(strings.TrimSpace(kind))
-			if kind != "image" && kind != "file" {
-				continue
-			}
-			dataURL, err := inlineImageValue(attachment)
-			if err != nil {
-				return nil, err
-			}
-			seenURLs[dataURL] = struct{}{}
-			attachments = append(attachments, attachment)
-		}
-	}
-
-	for i, dataURL := range mediaURLs {
-		if _, exists := seenURLs[dataURL]; exists {
-			continue
-		}
-		header, _, _ := strings.Cut(dataURL, ",")
-		mediaType, _, _ := strings.Cut(strings.TrimPrefix(header, "data:"), ";")
-		kind := "file"
-		if protocol.PicoAttachmentType(mediaType) == "image" {
-			kind = "image"
-		}
-		filename := fmt.Sprintf("attachment-%d", i+1)
-		if extensions, _ := mime.ExtensionsByType(mediaType); len(extensions) > 0 {
-			filename += extensions[0]
-		}
-		attachments = append(attachments, map[string]any{
-			"type":     kind,
-			"filename": filename,
-			"url":      dataURL,
-		})
-	}
-	return attachments, nil
-}
-
-// parseInlineAudioAttachments extracts voice-note attachments carried as
-// base64 data URLs. Audio is registered with the media store instead of the
-// workspace so the agent can transcribe it before running the turn.
-func parseInlineAudioAttachments(raw any) ([]picoInlineAudioAttachment, error) {
-	if raw == nil {
-		return nil, nil
-	}
-
-	values, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("attachments must be an array")
-	}
+func parseAttachments(values []protocol.Attachment) (media []string, audio []picoInlineAudioAttachment, files []protocol.Attachment, err error) {
 	if len(values) > maxInlineAttachments {
-		return nil, fmt.Errorf("too many attachments: maximum %d allowed", maxInlineAttachments)
+		return nil, nil, nil, fmt.Errorf("too many attachments: maximum %d allowed", maxInlineAttachments)
 	}
-
-	attachments := make([]picoInlineAudioAttachment, 0, len(values))
-	for i, item := range values {
-		attachment, ok := item.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("attachments[%d]: attachment must be an object", i)
+	for i, a := range values {
+		a.Type = strings.ToLower(strings.TrimSpace(a.Type))
+		a.URL = strings.TrimSpace(a.URL)
+		mimeType, data, e := decodeInlineAttachmentDataURL(a.URL)
+		if e != nil {
+			return nil, nil, nil, fmt.Errorf("attachments[%d]: %w", i, e)
 		}
-
-		attachmentType, _ := attachment["type"].(string)
-		attachmentType = strings.ToLower(strings.TrimSpace(attachmentType))
-		if attachmentType != "audio" {
-			continue
+		kind := protocol.PicoAttachmentType(mimeType)
+		switch {
+		case a.Type == "audio" && kind == "audio":
+			audio = append(audio, picoInlineAudioAttachment{DataURL: a.URL, Data: data, Filename: picoAudioFilename(a.Filename, mimeType), ContentType: mimeType})
+		case a.Type == "image" && kind == "image" || a.Type == "file" && kind != "audio":
+			media = append(media, a.URL)
+			files = append(files, a)
+		default:
+			return nil, nil, nil, fmt.Errorf("attachments[%d]: unsupported %s format: %s", i, a.Type, mimeType)
 		}
-
-		dataURL, err := inlineImageValue(attachment)
-		if err != nil {
-			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
-		}
-		contentType, decoded, err := decodeInlineAttachmentDataURL(dataURL)
-		if err != nil {
-			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
-		}
-		if protocol.PicoAttachmentType(contentType) != "audio" {
-			return nil, fmt.Errorf("attachments[%d]: unsupported audio format: %s", i, contentType)
-		}
-
-		filename, _ := attachment["filename"].(string)
-		attachments = append(attachments, picoInlineAudioAttachment{
-			DataURL:     dataURL,
-			Data:        decoded,
-			Filename:    picoAudioFilename(filename, contentType),
-			ContentType: contentType,
-		})
 	}
-
-	return attachments, nil
+	return
 }
 
 func appendAudioAnnotations(content string, attachments []picoInlineAudioAttachment) string {
@@ -245,14 +171,7 @@ func (c *PicoChannel) storeInlineAudioAttachments(
 	return refs, nil
 }
 
-func (c *PicoChannel) storeInlineAttachments(raw any) (files []protocoltypes.Attachment, err error) {
-	if raw == nil {
-		return nil, nil
-	}
-	values, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("attachments must be an array")
-	}
+func (c *PicoChannel) storeInlineAttachments(values []protocol.Attachment) (files []protocoltypes.Attachment, err error) {
 	if len(values) == 0 {
 		return nil, nil
 	}
@@ -301,26 +220,14 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []protocoltypes.Att
 		return nil, fmt.Errorf("upload directory is outside the workspace")
 	}
 
-	for i, value := range values {
-		attachment, ok := value.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("attachments[%d]: attachment must be an object", i)
-		}
-		kind, _ := attachment["type"].(string)
-		kind = strings.ToLower(strings.TrimSpace(kind))
-		if kind != "image" && kind != "file" {
-			continue
-		}
-		dataURL, valueErr := inlineImageValue(attachment)
-		if valueErr != nil {
-			return nil, fmt.Errorf("attachments[%d]: %w", i, valueErr)
-		}
+	for i, attachment := range values {
+		kind, dataURL := attachment.Type, attachment.URL
 		_, data, decodeErr := decodeInlineAttachmentDataURL(dataURL)
 		if decodeErr != nil {
 			return nil, fmt.Errorf("attachments[%d]: %w", i, decodeErr)
 		}
 
-		filename, _ := attachment["filename"].(string)
+		filename := attachment.Filename
 		filename = filepath.Base(strings.ReplaceAll(strings.TrimSpace(filename), `\`, "/"))
 		if filename == "" || filename == "." || filename == ".." || filename == string(filepath.Separator) {
 			filename = fmt.Sprintf("attachment-%d", i+1)
@@ -345,140 +252,6 @@ func (c *PicoChannel) storeInlineAttachments(raw any) (files []protocoltypes.Att
 		})
 	}
 	return files, nil
-}
-
-func parseInlineImageMedia(payload map[string]any) ([]string, error) {
-	if len(payload) == 0 {
-		return nil, nil
-	}
-
-	media, err := parseInlineImageValues(payload["media"])
-	if err != nil {
-		return nil, err
-	}
-
-	attachments, err := parseInlineImageAttachments(payload["attachments"])
-	if err != nil {
-		return nil, err
-	}
-	media = append(media, attachments...)
-
-	return media, nil
-}
-
-func parseInlineImageValues(raw any) ([]string, error) {
-	if raw == nil {
-		return nil, nil
-	}
-	switch values := raw.(type) {
-	case []any:
-		media := make([]string, 0, len(values))
-		for i, item := range values {
-			value, err := inlineImageValue(item)
-			if err != nil {
-				return nil, fmt.Errorf("media[%d]: %w", i, err)
-			}
-			if err := validateInlineImageDataURL(value); err != nil {
-				return nil, fmt.Errorf("media[%d]: %w", i, err)
-			}
-			media = append(media, value)
-		}
-		return media, nil
-	case []string:
-		media := make([]string, 0, len(values))
-		for i, value := range values {
-			value = strings.TrimSpace(value)
-			if err := validateInlineImageDataURL(value); err != nil {
-				return nil, fmt.Errorf("media[%d]: %w", i, err)
-			}
-			media = append(media, value)
-		}
-		return media, nil
-	case string:
-		value := strings.TrimSpace(values)
-		if err := validateInlineImageDataURL(value); err != nil {
-			return nil, err
-		}
-		return []string{value}, nil
-	default:
-		return nil, fmt.Errorf("media must be a string or array of strings")
-	}
-}
-
-func parseInlineImageAttachments(raw any) ([]string, error) {
-	if raw == nil {
-		return nil, nil
-	}
-
-	values, ok := raw.([]any)
-	if !ok {
-		return nil, fmt.Errorf("attachments must be an array")
-	}
-	if len(values) > maxInlineAttachments {
-		return nil, fmt.Errorf("too many attachments: maximum %d allowed", maxInlineAttachments)
-	}
-
-	media := make([]string, 0, len(values))
-	for i, item := range values {
-		attachment, ok := item.(map[string]any)
-		if !ok {
-			return nil, fmt.Errorf("attachments[%d]: attachment must be an object", i)
-		}
-
-		attachmentType, _ := attachment["type"].(string)
-		attachmentType = strings.ToLower(strings.TrimSpace(attachmentType))
-		if attachmentType != "" && attachmentType != "image" && attachmentType != "file" {
-			continue
-		}
-
-		value, err := inlineImageValue(attachment)
-		if err != nil {
-			if attachmentType == "image" || attachmentType == "file" {
-				return nil, fmt.Errorf("attachments[%d]: %w", i, err)
-			}
-			continue
-		}
-		if !strings.HasPrefix(value, "data:") {
-			continue
-		}
-		mimeType, _, err := decodeInlineAttachmentDataURL(value)
-		if err != nil {
-			return nil, fmt.Errorf("attachments[%d]: %w", i, err)
-		}
-		if attachmentType == "image" && protocol.PicoAttachmentType(mimeType) != "image" {
-			return nil, fmt.Errorf("attachments[%d]: unsupported image format: %s", i, mimeType)
-		}
-		if attachmentType == "file" && protocol.PicoAttachmentType(mimeType) == "audio" {
-			return nil, fmt.Errorf("attachments[%d]: unsupported file format: %s", i, mimeType)
-		}
-		media = append(media, value)
-	}
-	return media, nil
-}
-
-func inlineImageValue(item any) (string, error) {
-	switch value := item.(type) {
-	case string:
-		value = strings.TrimSpace(value)
-		if value == "" {
-			return "", fmt.Errorf("image payload is empty")
-		}
-		return value, nil
-	case map[string]any:
-		for _, key := range []string{"url", "data_url"} {
-			if raw, ok := value[key].(string); ok && strings.TrimSpace(raw) != "" {
-				return strings.TrimSpace(raw), nil
-			}
-		}
-		return "", fmt.Errorf("image payload must include url or data_url")
-	default:
-		return "", fmt.Errorf("image payload must be a string or object")
-	}
-}
-
-func validateInlineImageDataURL(mediaURL string) error {
-	_, _, err := decodeInlineAttachmentDataURL(mediaURL)
-	return err
 }
 
 func decodeInlineAttachmentDataURL(mediaURL string) (string, []byte, error) {

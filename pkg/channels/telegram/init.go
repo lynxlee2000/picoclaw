@@ -8,6 +8,9 @@ import (
 )
 
 func init() {
+	channels.RegisterSessionCapabilities(config.ChannelTelegram, channels.SessionCapabilities{Capabilities: bus.ClientCapabilities{
+		Approvals: bus.ApprovalText, Multimodal: bus.MultimodalClientCap{Image: true, Audio: true, File: true},
+	}})
 	channels.RegisterSafeFactoryFull(
 		config.ChannelTelegram,
 		func(cfg *config.Config, bc *config.Channel, c *config.TelegramSettings, b *bus.MessageBus) (*TelegramChannel, error) {

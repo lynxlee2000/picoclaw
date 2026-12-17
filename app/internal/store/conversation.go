@@ -179,8 +179,8 @@ func (s *AppStore) attachChatLocked(chat *conversation) {
 	}
 	node := chat.gateway
 	chat.connected = false
-	chat.stream = node.client.Chat(chat.ctx, chat.session.ChatID, func(frame protocol.PicoEvent) {
-		s.receivePicoFrame(chat, node, frame)
+	chat.stream = node.client.Chat(chat.ctx, chat.session.ChatID, func(frame protocol.StreamFrame) {
+		s.receiveStreamFrame(chat, node, frame)
 	}, func(err error) {
 		s.mu.Lock()
 		active := s.chat == chat && chat.gateway == node && chat.ctx.Err() == nil

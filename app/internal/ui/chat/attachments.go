@@ -110,7 +110,7 @@ func (p *Pane) queueAttachments(input *draft, load attachmentLoad) {
 // Process pastes in order and keep picker results with the draft that requested them.
 func (p *Pane) loadAttachments(input *draft) {
 	load := input.attachmentLoads[0]
-	budget := protocol.MaxPicoFrameBytes
+	budget := protocol.MaxStreamFrameBytes
 	for _, file := range input.attachments {
 		budget -= len(file.URL) + len(file.Filename)
 	}

@@ -29,11 +29,11 @@ type PromptMetadata struct {
 }
 
 // ClientTool is available only to a top-level turn whose client declares
-// the required capability. Its guidance is scoped to that same request.
+// the required capabilities. Its guidance is scoped to that same request.
 type ClientTool interface {
 	Tool
-	Capability() bus.ClientCapability
-	ClientGuidance(interaction bool) string
+	RequiredCapabilities(caps bus.ClientCapabilities) bool
+	ClientGuidance(caps bus.ClientCapabilities, interaction bool) string
 }
 
 func WithInteraction(ctx context.Context, event bus.Interaction) context.Context {

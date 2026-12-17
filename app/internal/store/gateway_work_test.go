@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -125,12 +126,8 @@ func TestBackgroundApprovalStaysWithSourceChat(t *testing.T) {
 	source.cardRequests = map[string]cardRequest{"card": {id: "click", acked: true}}
 	node.sending = map[string]*conversation{"source": source}
 	s.chat = newChat("current")
-	s.receivePicoFrame(source, node, protocol.PicoEvent{
-		Type: protocol.TypeMessageCreate, SessionID: "source",
-		Payload: protocol.ChatPayload{
-			Kind: "approval", MessageID: "a", Approval: protocol.ChatApproval{Token: "task", Command: "test"},
-		},
-	})
+	approvalFrame, _ := protocol.NewActivityFrame(protocol.EventActivitySnapshot, "source", "", "a", protocol.ActivityApproval, protocol.ApprovalActivityContent{Token: "task", Command: "test"})
+	s.receiveStreamFrame(source, node, approvalFrame)
 	// A replay with the same display address must respect an explicit storage key.
 	s.ApplyControlEvent(node.ID, protocol.ControlEvent{
 		Kind:    "agent.approval.requested",
@@ -241,8 +238,8 @@ func TestSteeringUsesGatewayTimeInEitherReceiptOrder(t *testing.T) {
 		server := time.Unix(1700000000, 0)
 		chat.addMessage(ChatMessage{ID: "steer", Kind: "user", TurnID: "steer", Queued: true, delivery: deliveryPending, CreatedAt: server.Add(5 * time.Minute)})
 		ack := func() {
-			frame := protocol.PicoEvent{Type: protocol.TypeMessageAck, ID: "steer", Timestamp: server.Add(4 * time.Second).UnixMilli()}
-			s.applyPicoFrameLocked(chat, frame, time.UnixMilli(frame.Timestamp))
+			frame := protocol.StreamFrame{Type: "input.ack", ID: "steer", Timestamp: server.Add(4 * time.Second).UnixMilli()}
+			s.applyStreamFrameLocked(chat, frame, time.UnixMilli(frame.Timestamp))
 		}
 		if ackFirst {
 			ack()
@@ -262,7 +259,7 @@ func TestSteeringUsesGatewayTimeInEitherReceiptOrder(t *testing.T) {
 
 func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) {
 	started := make(chan struct{})
-	sent := make(chan protocol.PicoFrame, 2)
+	sent := make(chan protocol.StreamFrame, 2)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/pico/ws", func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -271,8 +268,11 @@ func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) 
 			return
 		}
 		defer conn.Close()
+		if !teststream.Welcome(conn) {
+			return
+		}
 		for {
-			var frame protocol.PicoFrame
+			var frame protocol.StreamFrame
 			if err := conn.ReadJSON(&frame); err != nil {
 				return
 			}
@@ -296,7 +296,7 @@ func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) 
 	}
 	chat := s.activeConversation()
 	_, session := s.ActiveSession()
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeTypingStart, Payload: map[string]any{"turn_id": "active"}})
+	teststream.Apply(s, teststream.RunStarted("active", time.Time{}))
 	stop := s.StopTurn("active")
 	select {
 	case <-started:
@@ -343,7 +343,7 @@ func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) 
 	}
 	select {
 	case frame := <-sent:
-		if frame.ID != newID || frame.Payload["content"] != text || frame.Payload["stream"] != false || frame.Payload["attachments"] == nil {
+		if frame.ID != newID || teststream.Input(frame).Content != text || *teststream.Input(frame).Stream != false || teststream.Input(frame).Attachments == nil {
 			t.Fatalf("retry changed the requested payload: %+v", frame)
 		}
 	case <-time.After(4 * time.Second):

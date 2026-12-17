@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -270,8 +271,8 @@ func enqueueChat(chat *ChatStream, req ChatRequest) (string, error) {
 }
 
 func TestChatStreamRetryDedup(t *testing.T) {
-	received := make(chan protocol.PicoFrame, 8)
-	acks := make(chan protocol.PicoEvent, 8)
+	received := make(chan protocol.StreamFrame, 8)
+	acks := make(chan protocol.StreamFrame, 8)
 	connections := make(chan int, 8)
 	var visits atomic.Int32
 	upgrader := websocket.Upgrader{}
@@ -284,28 +285,27 @@ func TestChatStreamRetryDedup(t *testing.T) {
 			return
 		}
 		defer ws.Close()
+		if !teststream.Welcome(ws) {
+			return
+		}
 		n := int(visits.Add(1))
 		connections <- n
-		var frame protocol.PicoFrame
+		var frame protocol.StreamFrame
 		for ws.ReadJSON(&frame) == nil {
 			received <- frame
 			if n == 1 {
 				return // server accepted the message but lost the acknowledgment
 			}
-			if frame.Payload["content"] == "/stop" {
-				_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeMessageCreate, Payload: map[string]any{
-					"turn_id": frame.ID, "message_id": "reply:" + frame.ID, "content": "Stopped.", "final": true,
-				}})
-				return // the command completed before its ACK reached the socket
+			if teststream.Input(frame).Content == "/stop" {
+				_ = ws.WriteJSON(protocol.MustStreamFrame(protocol.EventTextMessageEnd, "", frame.ID, protocol.TextMessageEndPayload{MessageID: "reply:" + frame.ID, Final: true}))
+				return
 			}
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{
-				"client_msg_id": frame.Payload["client_msg_id"], "deduplicated": n == 2,
-			}})
-			frame = protocol.PicoFrame{}
+			_ = ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputAck, "", "", protocol.InputAckPayload{ClientMessageID: frame.ID, Deduplicated: n == 2}))
+			frame = protocol.StreamFrame{}
 		}
 	}))
 	defer srv.Close()
-	chat := newClient(t, srv.URL).Chat(t.Context(), "session one", func(f protocol.PicoEvent) { acks <- f }, nil)
+	chat := newClient(t, srv.URL).Chat(t.Context(), "session one", func(f protocol.StreamFrame) { acks <- f }, nil)
 	defer chat.Close()
 	waitFor(t, connections)
 	stream := false
@@ -321,13 +321,13 @@ func TestChatStreamRetryDedup(t *testing.T) {
 	chat.Reconnect()
 	waitFor(t, connections)
 	retry := waitFor(t, received)
-	if first.ID != id || retry.ID != id || retry.Payload["client_msg_id"] != id || retry.Payload["content"] != "first" {
+	if first.ID != id || retry.ID != id || teststream.Input(retry).ClientMessageID != id || teststream.Input(retry).Content != "first" {
 		t.Fatalf("retry did not preserve client ID: %+v, %+v", first, retry)
 	}
-	if first.Payload["stream"] != false || retry.Payload["stream"] != false || retry.Payload["attachments"] == nil {
+	if *teststream.Input(first).Stream != false || *teststream.Input(retry).Stream != false || teststream.Input(retry).Attachments == nil {
 		t.Fatalf("retry lost non-streaming mode or attachments: %+v, %+v", first, retry)
 	}
-	if frame := waitFor(t, acks); !frame.Payload.Deduplicated {
+	if frame := waitFor(t, acks); !teststream.Ack(frame).Deduplicated {
 		t.Fatalf("missing duplicate acknowledgment: %+v", frame)
 	}
 
@@ -337,7 +337,7 @@ func TestChatStreamRetryDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next := waitFor(t, received); next.ID != newID || newID == id || next.Payload["stream"] != true {
+	if next := waitFor(t, received); next.ID != newID || newID == id || teststream.Input(next).Stream != nil {
 		t.Fatalf("wanted a fresh streaming message after reconnect: %+v", next)
 	}
 	waitFor(t, acks)
@@ -345,7 +345,7 @@ func TestChatStreamRetryDedup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if sent, reply := waitFor(t, received), waitFor(t, acks); sent.ID != stopID || reply.Payload.TurnID != stopID {
+	if sent, reply := waitFor(t, received), waitFor(t, acks); sent.ID != stopID || reply.TurnID != stopID {
 		t.Fatal("expected final command reply before ACK")
 	}
 	chat.Reconnect()
@@ -378,7 +378,7 @@ func TestChatQueueIsBoundedAndCloseIsFinal(t *testing.T) {
 }
 
 func TestChatStreamHoldSurvivesReplacement(t *testing.T) {
-	received := make(chan protocol.PicoFrame, 6)
+	received := make(chan protocol.StreamFrame, 6)
 	upgrader := websocket.Upgrader{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		ws, err := upgrader.Upgrade(w, r, nil)
@@ -386,8 +386,11 @@ func TestChatStreamHoldSurvivesReplacement(t *testing.T) {
 			return
 		}
 		defer ws.Close()
+		if !teststream.Welcome(ws) {
+			return
+		}
 		for {
-			var frame protocol.PicoFrame
+			var frame protocol.StreamFrame
 			if ws.ReadJSON(&frame) != nil {
 				return
 			}
@@ -423,7 +426,7 @@ func TestChatStreamHoldSurvivesReplacement(t *testing.T) {
 	}
 	for _, id := range ids {
 		frame := waitFor(t, received)
-		if frame.ID != id || frame.Payload["attachments"] == nil {
+		if frame.ID != id || teststream.Input(frame).Attachments == nil {
 			t.Fatalf("wrong queued frame: %+v", frame)
 		}
 	}
@@ -461,5 +464,56 @@ func TestMultiGatewayPool(t *testing.T) {
 	pool.Upsert("late", late)
 	if late.Events.loop.ctx.Err() == nil || pool.Get("late") != nil {
 		t.Fatal("closed pool accepted a stream")
+	}
+}
+
+func TestChatStreamHandshakeTimeoutRecovers(t *testing.T) {
+	prev := chatHandshakeTimeout
+	chatHandshakeTimeout = 120 * time.Millisecond
+	t.Cleanup(func() { chatHandshakeTimeout = prev })
+
+	var attempts atomic.Int32
+	received := make(chan protocol.StreamFrame, 2)
+	upgrader := websocket.Upgrader{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		ws, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer ws.Close()
+		if attempts.Add(1) == 1 {
+			// Read client.hello, keep sending WebSocket pings, never send server.hello.
+			var hello protocol.StreamFrame
+			if ws.ReadJSON(&hello) != nil {
+				return
+			}
+			ticker := time.NewTicker(25 * time.Millisecond)
+			defer ticker.Stop()
+			for range ticker.C {
+				if err := ws.WriteControl(websocket.PingMessage, []byte("keepalive"), time.Now().Add(time.Second)); err != nil {
+					return
+				}
+			}
+		}
+		if !teststream.Welcome(ws) {
+			return
+		}
+		var frame protocol.StreamFrame
+		if ws.ReadJSON(&frame) == nil {
+			received <- frame
+			_ = ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputAck, "", "", protocol.InputAckPayload{ClientMessageID: frame.ID}))
+		}
+	}))
+	defer srv.Close()
+
+	chat := newClient(t, srv.URL).Chat(t.Context(), "timeout-room", nil, nil)
+	defer chat.Close()
+	id, err := enqueueChat(chat, ChatRequest{Content: "after-timeout"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := waitFor(t, received)
+	if got.ID != id || teststream.Input(got).Content != "after-timeout" || attempts.Load() < 2 {
+		t.Fatalf("expected recovery after handshake timeout: got=%+v attempts=%d", got, attempts.Load())
 	}
 }

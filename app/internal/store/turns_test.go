@@ -1,6 +1,7 @@
 package store
 
 import (
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -31,8 +32,8 @@ func TestTurnHTTPStopBeforeSocketReceipt(t *testing.T) {
 		session: protocol.SessionSummary{Key: "key", ChatID: "main"},
 	}
 	start := time.Now().UnixMilli()
-	p := map[string]any{"turn_id": "a", "started_at": start}
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: "typing.start", Timestamp: start, Payload: p})
+	started := teststream.RunStarted("a", time.UnixMilli(start))
+	teststream.Apply(s, teststream.AtMS(start, started)...)
 	if !s.chat.running() {
 		t.Fatal("no start")
 	}
@@ -42,11 +43,11 @@ func TestTurnHTTPStopBeforeSocketReceipt(t *testing.T) {
 	if s.chat.running() || s.chat.turns["a"].Status != protocol.TurnStopped {
 		t.Fatal("no HTTP stop")
 	}
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: "typing.stop", Timestamp: start + 2222, Payload: map[string]any{"turn_id": "a", "started_at": start, "turn_status": "stopped", "elapsed_ms": 2211}})
+	teststream.Apply(s, teststream.AtMS(start+2222, teststream.RunFinished("a", protocol.TurnStopped, 2211))...)
 	if got := s.chat.turns["a"]; got.ElapsedMS != 2211 || got.CompletedAt.UnixMilli() != start+2222 {
 		t.Errorf("authoritative timing after HTTP 204 ignored: %+v", got)
 	}
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: "typing.start", Timestamp: start + 2322, Payload: p})
+	teststream.Apply(s, teststream.AtMS(start+2322, started)...)
 	if s.chat.running() {
 		t.Error("replaying a stale start after stop can restart the indicator")
 	}
@@ -58,7 +59,7 @@ func TestStopReceiptAfterDisconnectSettlesOnlyItsOwnTurn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		s.mu.Lock()
 		s.chat.pauseTurn()
-		s.chat.beginTurn(protocol.ChatPayload{TurnID: "next"}, time.Now())
+		s.chat.beginTurn(protocol.RunStartedPayload{RunID: "next"}, time.Now())
 		s.mu.Unlock()
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -71,7 +72,7 @@ func TestStopReceiptAfterDisconnectSettlesOnlyItsOwnTurn(t *testing.T) {
 		ctx: s.ctx, cancel: func() {}, gateway: &gatewayState{client: c, ctx: s.ctx},
 		session: protocol.SessionSummary{Key: "key", ChatID: "room"},
 	}
-	s.chat.beginTurn(protocol.ChatPayload{TurnID: "first"}, time.Now())
+	s.chat.beginTurn(protocol.RunStartedPayload{RunID: "first"}, time.Now())
 	if r := <-s.StopTurn("first"); r.Err != nil {
 		t.Fatal(r.Err)
 	}
@@ -84,7 +85,7 @@ func TestStopReceiptAfterDisconnectSettlesOnlyItsOwnTurn(t *testing.T) {
 func TestTurnRejectsReplayAtSameMillisecond(t *testing.T) {
 	chat := &conversation{}
 	at := time.Now().Truncate(time.Millisecond)
-	a, b := protocol.ChatPayload{TurnID: "a"}, protocol.ChatPayload{TurnID: "b"}
+	a, b := protocol.RunStartedPayload{RunID: "a"}, protocol.RunStartedPayload{RunID: "b"}
 	a.StartedAt.Time = at
 	b.StartedAt.Time = at
 	chat.beginTurn(a, at)
@@ -96,7 +97,7 @@ func TestTurnRejectsReplayAtSameMillisecond(t *testing.T) {
 	if chat.turnID != "b" {
 		t.Errorf("replayed start replaced b before the receipt, id=%s", chat.turnID)
 	}
-	chat.endTurn(protocol.ChatPayload{TurnID: "a", TurnStatus: protocol.TurnCompleted}, at)
+	chat.endTurn(protocol.RunFinishedPayload{RunID: "a", Status: protocol.TurnCompleted}, at)
 	chat.beginTurn(a, at)
 	if chat.turnID != "b" || !chat.running() || !chat.settled("a") {
 		t.Errorf("replayed start replaced b after the receipt, id=%s", chat.turnID)
@@ -108,10 +109,10 @@ func TestDelayedStopClickCannotTargetTheNextTurn(t *testing.T) {
 	defer s.Close()
 	s.chat = &conversation{ctx: s.ctx, cancel: func() {}, gateway: &gatewayState{ctx: s.ctx}}
 	now := time.Now()
-	s.chat.beginTurn(protocol.ChatPayload{TurnID: "first"}, now)
+	s.chat.beginTurn(protocol.RunStartedPayload{RunID: "first"}, now)
 	shown := s.Snapshot().CurrentTurnID
-	s.chat.endTurn(protocol.ChatPayload{TurnID: shown, TurnStatus: protocol.TurnCompleted}, now)
-	s.chat.beginTurn(protocol.ChatPayload{TurnID: "next"}, now)
+	s.chat.endTurn(protocol.RunFinishedPayload{RunID: shown, Status: protocol.TurnCompleted}, now)
+	s.chat.beginTurn(protocol.RunStartedPayload{RunID: "next"}, now)
 	if r := <-s.StopTurn(shown); r.Err != nil {
 		t.Fatal(r.Err)
 	}
@@ -128,12 +129,12 @@ func TestTurnFeedbackSettlesRegardlessOfReceiptOrder(t *testing.T) {
 			t.Run(string(status)+"/"+order, func(t *testing.T) {
 				chat := &conversation{}
 				now := time.Now()
-				chat.beginTurn(protocol.ChatPayload{TurnID: "a"}, now)
-				end := protocol.ChatPayload{TurnID: "a", TurnStatus: status}
+				chat.beginTurn(protocol.RunStartedPayload{RunID: "a"}, now)
+				end := protocol.RunFinishedPayload{RunID: "a", Status: status}
 				if order == "late" {
 					chat.endTurn(end, now)
 				}
-				chat.applyToolFrame("tool_feedback", "feedback", protocol.ChatPayload{TurnID: "a"}, now)
+				chat.applyToolCard(toolUpdate{kind: "tool_feedback", rowID: "feedback", turnID: "a", state: "run"}, now)
 				if order != "late" && chat.messages[0].delivery != deliveryTemporary {
 					t.Fatal("progress was not retained during execution")
 				}
@@ -163,10 +164,10 @@ func TestCancelledInputsIgnoreLateAcknowledgementsAndStaleReceipts(t *testing.T)
 	ch.addMessage(ChatMessage{Kind: "user", ID: "consumed", TurnID: "a", Steered: true, delivery: deliveryAccepted})
 	ch.addMessage(ChatMessage{Kind: "user", ID: "accepted", TurnID: "accepted", Done: true, delivery: deliveryAccepted})
 	ch.addMessage(ChatMessage{Kind: "user", ID: "new", TurnID: "new", Queued: true, delivery: deliveryPending})
-	ch.beginTurn(protocol.ChatPayload{TurnID: "b"}, time.Now())
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeMessageCancelled, Payload: map[string]any{"cancelled_input_ids": []string{"unsent"}}})
-	ch.endTurn(protocol.ChatPayload{TurnID: "a", TurnStatus: protocol.TurnStopped, CancelledInputIDs: []string{"consumed", "accepted"}}, time.Now())
-	s.ApplyPicoFrame(protocol.PicoFrame{Type: protocol.TypeMessageAck, ID: "unsent"})
+	ch.beginTurn(protocol.RunStartedPayload{RunID: "b"}, time.Now())
+	teststream.Apply(s, teststream.InputCancelled("unsent"))
+	ch.endTurn(protocol.RunFinishedPayload{RunID: "a", Status: protocol.TurnStopped, CancelledInputIDs: []string{"consumed", "accepted"}}, time.Now())
+	teststream.Apply(s, teststream.InputAck("unsent", ""))
 	if !ch.running() || ch.turnID != "b" || !ch.messages[0].Cancelled() || !ch.messages[2].Cancelled() || ch.messages[1].Cancelled() || ch.messages[3].Cancelled() {
 		t.Fatalf("late stop changed another request: %+v", ch.messages)
 	}

@@ -2,7 +2,6 @@ package pico
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -22,37 +21,36 @@ type typingTurn struct {
 	startedAt int64
 	// Only the current answer and thought, in first publication order.
 	// Protected by typingMu and discarded with the turn.
-	parts []PicoMessage
+	parts []streamSnapshot
 }
 
-func (turn *typingTurn) payload() map[string]any {
-	return map[string]any{PayloadKeyStartedAt: turn.startedAt, "turn_id": turn.id}
+type streamSnapshot struct {
+	id, model, text   string
+	thought, finished bool
+	end               protocol.TextMessageEndPayload
 }
 
-func (turn *typingTurn) remember(frame PicoMessage) {
-	for i, part := range turn.parts {
-		if part.Payload[PayloadKeyKind] == frame.Payload[PayloadKeyKind] {
-			turn.parts[i] = frame
-			return
-		}
+// Encode the accumulated text only for replay or a non-streaming recipient.
+func (p streamSnapshot) frames(sid, turn string) []protocol.StreamFrame {
+	frames := messageFrames(turn, p.id, p.model, p.text, p.thought, true, true, p.finished, p.end)
+	for i := range frames {
+		frames[i].SessionID = sid
 	}
-	turn.parts = append(turn.parts, frame)
+	return frames
 }
 
-func setTurnID(payload map[string]any, id string) {
-	if id != "" {
-		payload["turn_id"] = id
-	}
+func (t *typingTurn) start(id string, resumed bool) protocol.StreamFrame {
+	return protocol.MustStreamFrame(protocol.EventRunStarted, id, t.id, protocol.RunStartedPayload{ThreadID: id, RunID: t.id, StartedAt: protocol.EventTime{Time: time.UnixMilli(t.startedAt)}, Resumed: resumed})
 }
 
-func cancelledFrame(sessionID string, ids []string) PicoMessage {
-	frame := newMessage(protocol.TypeMessageCancelled, map[string]any{"cancelled_input_ids": ids})
-	frame.SessionID = sessionID
-	return frame
+func cancelledFrame(id string, ids []string) protocol.StreamFrame {
+	return protocol.MustStreamFrame(protocol.FrameInputCancelled, id, "", protocol.InputCancelledPayload{CancelledInputIDs: ids})
 }
 
 func (c *PicoChannel) InputsCancelled(chatID string, ids []string) {
 	id := SessionID(chatID)
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
 	c.messageIDs.markCancelled(id, ids)
 	_ = c.broadcastToSession(chatID, cancelledFrame(id, ids))
 }
@@ -69,7 +67,7 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 		c.activeTurns = make(map[string]*typingTurn)
 	}
 	c.activeTurns[sessionID] = turn
-	_ = c.broadcastToSession(chatID, newMessage(TypeTypingStart, turn.payload()))
+	_ = c.broadcastToSession(chatID, turn.start(sessionID, false))
 	c.typingMu.Unlock()
 
 	return func(result channels.TurnResult) {
@@ -79,85 +77,73 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 			return
 		}
 		delete(c.activeTurns, sessionID)
-		payload := turn.payload()
-		payload["turn_status"] = result.Status
-		if result.ElapsedMS > 0 {
-			payload["elapsed_ms"] = result.ElapsedMS
-		}
 		if len(result.CancelledInputIDs) > 0 {
-			// Includes inputs already dequeued for injection when stop arrived.
 			c.messageIDs.markCancelled(sessionID, result.CancelledInputIDs)
-			payload["cancelled_input_ids"] = result.CancelledInputIDs
 		}
-		_ = c.broadcastToSession(chatID, newMessage(TypeTypingStop, payload))
+		if result.Status == protocol.TurnFailed {
+			if len(result.CancelledInputIDs) > 0 {
+				_ = c.broadcast(chatID, cancelledFrame(sessionID, result.CancelledInputIDs))
+			}
+			_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventRunError, sessionID, id, protocol.RunErrorPayload{
+				ThreadID:  sessionID,
+				RunID:     id,
+				Message:   "Turn failed",
+				Usage:     tokenUsage(result.Usage),
+				ElapsedMS: result.ElapsedMS,
+			}))
+			return
+		}
+		_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventRunFinished, sessionID, id, protocol.RunFinishedPayload{
+			ThreadID:          sessionID,
+			RunID:             id,
+			Status:            result.Status,
+			Usage:             tokenUsage(result.Usage),
+			ElapsedMS:         result.ElapsedMS,
+			CancelledInputIDs: result.CancelledInputIDs,
+		}))
 	}
 }
 
-// SessionID extracts the Pico session ID from a channel chat ID.
 func SessionID(chatID string) string {
 	return strings.TrimPrefix(chatID, "pico:")
 }
 
 // Queue the snapshot under the same lock as start/stop so a stale replay
 // cannot revive a turn that ended while the client was subscribing.
-func (c *PicoChannel) sendTypingSnapshot(pc *picoConn) {
-	if pc == nil || pc.sessionID == "" {
-		return
-	}
-	c.typingMu.Lock()
-	defer c.typingMu.Unlock()
-	if pc.sessionID == allSessionsSessionID {
-		for sessionID, turn := range c.activeTurns {
-			activity := newMessage(TypeSessionActivity, map[string]any{
-				PayloadKeyEvent:     TypeTypingStart,
-				PayloadKeyStartedAt: turn.startedAt,
-			})
-			activity.SessionID = sessionID
-			_ = pc.writeJSON(activity)
+// Caller holds typingMu through registration so a live delta cannot overtake replay.
+func (c *PicoChannel) replay(id string, streaming bool) (out []protocol.StreamFrame) {
+	if id == allSessionsSessionID {
+		for sid, t := range c.activeTurns {
+			out = append(out, protocol.MustStreamFrame(protocol.FrameSessionActivity, sid, "", protocol.SessionActivityPayload{Event: protocol.EventRunStarted, StartedAt: protocol.EventTime{Time: time.UnixMilli(t.startedAt)}}))
 		}
 		return
 	}
-	if ids := c.messageIDs.cancelledInputs(pc.sessionID); len(ids) > 0 {
-		_ = pc.writeJSON(cancelledFrame(pc.sessionID, ids))
+	if ids := c.messageIDs.cancelledInputs(id); len(ids) > 0 {
+		out = append(out, cancelledFrame(id, ids))
 	}
-	if turn := c.activeTurns[pc.sessionID]; turn != nil {
-		snapshot := newMessage(TypeTypingStart, turn.payload())
-		snapshot.SessionID = pc.sessionID
-		_ = pc.writeJSON(snapshot)
-		for _, part := range turn.parts {
-			part.Type, part.SessionID = TypeMessageCreate, pc.sessionID
-			_ = pc.writeJSON(part)
+	if t := c.activeTurns[id]; t != nil {
+		out = append(out, t.start(id, true))
+		for _, part := range t.parts {
+			if !streaming && !part.finished {
+				continue
+			}
+			out = append(out, part.frames(id, t.id)...)
 		}
 	}
+	return
 }
 
-// SetCompactionState implements channels.CompactionStateCapable. It broadcasts
-// an ephemeral session-scoped state update so the Web UI can render a
-// "Compacting..." divider while context summarization is running and a
-// "Context compacted" marker once it finishes.
 func (c *PicoChannel) SetCompactionState(ctx context.Context, chatID string, state channels.CompactionState) error {
-	msg := newMessage(TypeSessionCompaction, map[string]any{
-		PayloadKeyCompactionPhase: string(state),
-	})
-	msg.ID = uuid.New().String()
-	return c.broadcast(chatID, msg)
+	return c.broadcast(chatID, custom("", protocol.CustomSessionCompaction, protocol.SessionCompactionEventValue{ID: uuid.NewString(), Phase: string(state)}))
 }
 
-// SetContextUsage implements channels.ContextUsageCapable. It broadcasts an
-// ephemeral session-scoped snapshot so the Web UI context ring can grow with
-// the turn instead of waiting for the final message.
 func (c *PicoChannel) SetContextUsage(_ context.Context, chatID string, usage *bus.ContextUsage) error {
 	if usage == nil {
 		return nil
 	}
-	payload := make(map[string]any, 1)
-	setContextUsagePayload(payload, usage)
-	return c.broadcast(chatID, newMessage(TypeContextUsage, payload))
+	return c.broadcast(chatID, custom("", protocol.CustomContextUsage, contextUsage(usage)))
 }
 
-// SendPlaceholder implements channels.PlaceholderCapable.
-// It sends a placeholder message via the Pico Protocol that will later be
-// edited to the actual response via EditMessage (channels.MessageEditor).
 func (c *PicoChannel) SendPlaceholder(ctx context.Context, chatID string) (string, error) {
 	if !c.bc.Placeholder.Enabled {
 		return "", nil
@@ -166,16 +152,11 @@ func (c *PicoChannel) SendPlaceholder(ctx context.Context, chatID string) (strin
 	text := c.bc.Placeholder.GetRandomText()
 
 	msgID := uuid.New().String()
-	outMsg := newMessage(TypeMessageCreate, map[string]any{
-		PayloadKeyContent:     text,
-		PayloadKeyPlaceholder: true,
-		"message_id":          msgID,
-	})
-
-	if err := c.broadcastToSession(chatID, outMsg); err != nil {
+	frames := messageFrames("", msgID, "", text, false, true, true, true, protocol.TextMessageEndPayload{})
+	frames[0] = protocol.MustStreamFrame(protocol.EventTextMessageStart, "", "", protocol.TextMessageStartPayload{MessageID: msgID, Role: "assistant", Placeholder: true})
+	if err := c.sendFrames(chatID, frames); err != nil {
 		return "", err
 	}
-
 	return msgID, nil
 }
 
@@ -301,12 +282,12 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 	}
 
 	now := time.Now()
-	event, id := TypeMessageUpdate, part.id
+	id := part.id
 	if id == "" {
 		if strings.TrimSpace(content) == "" {
 			return nil
 		}
-		event, id = TypeMessageCreate, s.recordID
+		id = s.recordID
 		if kind == MessageKindThought {
 			id = transcript.PartID(id, kind)
 		}
@@ -314,52 +295,142 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 		if !flush && now.Sub(part.sentAt) < s.throttleInterval {
 			return nil
 		}
-		if content == part.content && (kind == MessageKindThought || !flush && s.turnUsage == nil) {
+		if content == part.content && !flush {
 			return nil
 		}
 	}
 	length := utf8.RuneCountInString(content)
-	if event == TypeMessageUpdate && !flush && length-part.length < s.minGrowth {
+	if part.id != "" && !flush && strings.HasPrefix(content, part.content) && length-part.length < s.minGrowth {
 		return nil
 	}
 
-	payload := map[string]any{PayloadKeyContent: content, "message_id": id}
+	c := s.channel
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	turnID := ""
+	sid := SessionID(s.chatID)
 	if s.turn != nil {
-		setTurnID(payload, s.turn.id)
-	}
-	if s.modelName != "" {
-		payload[PayloadKeyModelName] = s.modelName
-	}
-	if kind == MessageKindThought {
-		payload[PayloadKeyKind] = kind
-	} else {
-		if flush {
-			payload[PayloadKeyFinal] = true
+		if c.activeTurns[sid] != s.turn {
+			return nil
 		}
-		setContextUsagePayload(payload, usage)
-		setTokenUsagePayload(payload, s.turnUsage)
+		turnID = s.turn.id
 	}
-	if err := s.publishPart(newMessage(event, payload)); err != nil {
-		return err
+	thought := kind == MessageKindThought
+	end := protocol.TextMessageEndPayload{Final: flush, Usage: tokenUsage(s.turnUsage), ContextUsage: contextUsage(usage)}
+	delta, prefix := strings.CutPrefix(content, part.content)
+	live := messageFrames(turnID, id, s.modelName, delta, thought, part.id == "", !prefix, flush, end)
+	snap := streamSnapshot{id: id, model: s.modelName, text: content, thought: thought, finished: flush, end: end}
+	if s.turn != nil {
+		replaced := false
+		for i, p := range s.turn.parts {
+			if p.thought == thought {
+				s.turn.parts[i] = snap
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			s.turn.parts = append(s.turn.parts, snap)
+		}
+	}
+	if c.broadcastFn != nil {
+		if err := c.sendFrames(s.chatID, live); err != nil {
+			return err
+		}
+	} else {
+		sent := false
+		var full []protocol.StreamFrame
+		for _, pc := range c.sessionConnectionsSnapshot(sid) {
+			if pc.closed.Load() {
+				continue
+			}
+			frames := live
+			if !pc.caps.Streaming {
+				if !flush {
+					sent = true
+					continue
+				}
+				if full == nil {
+					full = snap.frames(sid, turnID)
+				}
+				frames = full
+			}
+			ok := true
+			for _, f := range frames {
+				f.SessionID = sid
+				if pc.project(f) != nil {
+					ok = false
+					break
+				}
+			}
+			sent = sent || ok
+		}
+		for _, f := range live {
+			f.SessionID = sid
+			c.notifyActivity(f)
+		}
+		if !sent && s.turn == nil {
+			return channels.ErrSendFailed
+		}
 	}
 	*part = streamPart{id: id, content: content, length: length, sentAt: now}
 	return nil
 }
 
-// The live turn owns the accumulated text even with no WebSocket attached.
-// Changing subscribers must never turn a successful model call into a retry.
-// Standalone streams have no snapshot or journal to recover from.
-func (s *picoStreamer) publishPart(frame PicoMessage) error {
-	c := s.channel
-	if s.turn == nil {
-		return c.broadcast(s.chatID, frame)
+func (c *PicoChannel) sendFrames(chatID string, frames []protocol.StreamFrame) error {
+	for _, f := range frames {
+		if err := c.broadcast(chatID, f); err != nil {
+			return err
+		}
 	}
-	c.typingMu.Lock()
-	s.turn.remember(frame)
-	c.typingMu.Unlock()
-	err := c.broadcast(s.chatID, frame)
-	if errors.Is(err, channels.ErrSendFailed) {
-		return nil
+	return nil
+}
+
+func messageFrames(turn, id, model, delta string, thought, start, snapshot, finish bool, end protocol.TextMessageEndPayload) (frames []protocol.StreamFrame) {
+	add := func(kind string, p any) { frames = append(frames, protocol.MustStreamFrame(kind, "", turn, p)) }
+	if thought {
+		life := protocol.ReasoningLifecyclePayload{MessageID: id}
+		if start {
+			add(protocol.EventReasoningStart, life)
+			add(protocol.EventReasoningMessageStart, protocol.ReasoningMessageStartPayload{MessageID: id, Role: "reasoning", ModelName: model})
+		}
+		if delta != "" || snapshot {
+			add(protocol.EventReasoningMessageContent, protocol.ReasoningMessageContentPayload{MessageID: id, Delta: delta, Snapshot: snapshot})
+		}
+		if finish {
+			add(protocol.EventReasoningMessageEnd, protocol.ReasoningMessageEndPayload{MessageID: id, State: "done"})
+			add(protocol.EventReasoningEnd, life)
+		}
+		return
 	}
-	return err
+	if start {
+		add(protocol.EventTextMessageStart, protocol.TextMessageStartPayload{MessageID: id, Role: "assistant", ModelName: model})
+	}
+	if delta != "" || snapshot {
+		add(protocol.EventTextMessageContent, protocol.TextMessageContentPayload{MessageID: id, Delta: delta, Snapshot: snapshot})
+	}
+	if finish {
+		end.MessageID = id
+		end.ModelName = model
+		add(protocol.EventTextMessageEnd, end)
+	}
+	return
+}
+
+func (c *PicoChannel) ModelStep(chatID, turnID string, iteration int, started bool) {
+	event := protocol.EventStepStarted
+	if !started {
+		event = protocol.EventStepFinished
+	}
+	_ = c.broadcast(chatID, protocol.MustStreamFrame(event, SessionID(chatID), turnID, protocol.StepPayload{StepName: "model", Iteration: iteration}))
+}
+
+func (c *PicoChannel) SteeringInjected(chatID, turnID string, initial, count, length int, ids []string) {
+	_ = c.broadcast(chatID, custom(turnID, protocol.CustomSteeringInjected, protocol.SteeringInjected{
+		TurnID:          turnID,
+		InitialCount:    initial,
+		Count:           count,
+		TotalContentLen: length,
+		MessageIDs:      ids,
+	}))
 }

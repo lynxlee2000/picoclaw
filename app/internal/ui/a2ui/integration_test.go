@@ -3,6 +3,7 @@ package a2ui
 import (
 	"context"
 	"encoding/json"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -17,7 +18,7 @@ import (
 )
 
 func TestEndToEndStoreToMyGoRendererRoundTrip(t *testing.T) {
-	sentFrames := make(chan protocol.PicoFrame, 4)
+	sentFrames := make(chan protocol.StreamFrame, 4)
 	up := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/info", func(w http.ResponseWriter, r *http.Request) {
@@ -45,13 +46,16 @@ func TestEndToEndStoreToMyGoRendererRoundTrip(t *testing.T) {
 			return
 		}
 		defer ws.Close()
+		if !teststream.Welcome(ws) {
+			return
+		}
 		for {
-			var frame protocol.PicoFrame
+			var frame protocol.StreamFrame
 			if ws.ReadJSON(&frame) != nil {
 				return
 			}
 			sentFrames <- frame
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: "message.ack", Payload: map[string]any{"client_msg_id": frame.ID}})
+			_ = teststream.Send(ws, teststream.InputAck(frame.ID, ""))
 		}
 	})
 	srv := httptest.NewServer(mux)
@@ -92,42 +96,33 @@ func TestEndToEndStoreToMyGoRendererRoundTrip(t *testing.T) {
 	}, 600, 500)
 
 	// Stream an A2UI 1.0 card into AppStore.
-	appStore.ApplyPicoFrame(protocol.PicoFrame{
-		Type: "message.create",
-		ID:   "ui-1",
-		Payload: map[string]any{
-			"kind":                 "a2ui",
-			protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 1,
-			"content": "[Interactive UI: deploy-card]",
-			"a2ui": []map[string]any{
-				{"version": "1.0", "createSurface": map[string]any{"surfaceId": "deploy-card", "instanceId": "deploy-1", "catalogId": proto.BasicCatalogID}},
-				{"version": "1.0", "updateComponents": map[string]any{
-					"surfaceId": "deploy-card",
-					"components": []map[string]any{
-						{"id": "root", "component": "Card", "child": "col"},
-						{"id": "col", "component": "Column", "children": []string{"title", "env", "btn"}},
-						{"id": "title", "component": "Text", "text": map[string]any{"@path": "/heading"}, "variant": "h3"},
-						{"id": "env", "component": "TextField", "label": "Target Environment", "value": map[string]any{"@path": "/env"}},
-						{
-							"id": "btn", "component": "Button", "child": "btn_lbl", "variant": "primary",
-							"action": map[string]any{
-								"event": map[string]any{
-									"name":    "confirm_deploy",
-									"context": map[string]any{"env": map[string]any{"@path": "/env"}},
-								},
-							},
+	teststream.Apply(appStore, teststream.A2UIDelta("", "ui-1", "live", 1, []map[string]any{
+		{"version": "1.0", "createSurface": map[string]any{"surfaceId": "deploy-card", "instanceId": "deploy-1", "catalogId": proto.BasicCatalogID}},
+		{"version": "1.0", "updateComponents": map[string]any{
+			"surfaceId": "deploy-card",
+			"components": []map[string]any{
+				{"id": "root", "component": "Card", "child": "col"},
+				{"id": "col", "component": "Column", "children": []string{"title", "env", "btn"}},
+				{"id": "title", "component": "Text", "text": map[string]any{"@path": "/heading"}, "variant": "h3"},
+				{"id": "env", "component": "TextField", "label": "Target Environment", "value": map[string]any{"@path": "/env"}},
+				{
+					"id": "btn", "component": "Button", "child": "btn_lbl", "variant": "primary",
+					"action": map[string]any{
+						"event": map[string]any{
+							"name":    "confirm_deploy",
+							"context": map[string]any{"env": map[string]any{"@path": "/env"}},
 						},
-						{"id": "btn_lbl", "component": "Text", "text": "Deploy Now"},
 					},
-				}},
-				{"version": "1.0", "updateDataModel": map[string]any{
-					"surfaceId": "deploy-card",
-					"path":      "/",
-					"value":     map[string]any{"heading": "Release Approval", "env": ""},
-				}},
+				},
+				{"id": "btn_lbl", "component": "Text", "text": "Deploy Now"},
 			},
-		},
-	})
+		}},
+		{"version": "1.0", "updateDataModel": map[string]any{
+			"surfaceId": "deploy-card",
+			"path":      "/",
+			"value":     map[string]any{"heading": "Release Approval", "env": ""},
+		}},
+	}, "[Interactive UI: deploy-card]"))
 	st.Update(appStore.Snapshot().Messages[0].A2UISurface)
 	tt.Frame()
 
@@ -148,33 +143,25 @@ func TestEndToEndStoreToMyGoRendererRoundTrip(t *testing.T) {
 
 	select {
 	case frame := <-sentFrames:
-		if frame.Type != "a2ui.action" {
-			t.Fatalf("sent type = %q, want a2ui.action", frame.Type)
+		if frame.Type != "interaction.submit" {
+			t.Fatalf("sent type = %q, want interaction.submit", frame.Type)
 		}
-		raw, _ := json.Marshal(frame.Payload["a2ui"])
+		raw, _ := json.Marshal(teststream.Action(frame).A2UI)
 		if !strings.Contains(string(raw), `"name":"confirm_deploy"`) || !strings.Contains(string(raw), `"env":"staging"`) {
 			t.Fatalf("unexpected a2ui action payload: %s", string(raw))
 		}
 	case <-time.After(2 * time.Second):
-		t.Fatal("timed out waiting for a2ui.action WebSocket frame")
+		t.Fatal("timed out waiting for interaction.submit WebSocket frame")
 	}
 
 	// Server pushes updateDataModel -> card updates in place.
-	appStore.ApplyPicoFrame(protocol.PicoFrame{
-		Type: "message.create",
-		ID:   "ui-2",
-		Payload: map[string]any{
-			"kind":                 "a2ui",
-			protocol.PicoA2UIEpoch: "live", protocol.PicoA2UISequence: 2,
-			"a2ui": []map[string]any{
-				{"version": "1.0", "updateDataModel": map[string]any{
-					"surfaceId": "deploy-card",
-					"path":      "/heading",
-					"value":     "Deployed to staging",
-				}},
-			},
-		},
-	})
+	teststream.Apply(appStore, teststream.A2UIDelta("", "ui-2", "live", 2, []map[string]any{
+		{"version": "1.0", "updateDataModel": map[string]any{
+			"surfaceId": "deploy-card",
+			"path":      "/heading",
+			"value":     "Deployed to staging",
+		}},
+	}, ""))
 	st.Update(appStore.Snapshot().Messages[0].A2UISurface)
 	tt.Frame()
 	if !tt.HasText("Deployed to staging") || tt.HasText("Release Approval") {

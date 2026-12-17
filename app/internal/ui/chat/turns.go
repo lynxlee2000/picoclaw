@@ -104,7 +104,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		rows = append(rows, timelineRow{header: &header})
 	}
 	if len(turn) == 0 {
-		// typing.stop can precede a non-streamed reply. Keep its measured
+		// RUN_FINISHED can precede a non-streamed reply. Keep its measured
 		// duration in place, but leave an empty interrupted turn alone.
 		if state.Status == protocol.TurnFailed || state.Status == protocol.TurnCompleted && state.ElapsedMS > 0 {
 			rows = append(rows, timelineRow{header: &header})

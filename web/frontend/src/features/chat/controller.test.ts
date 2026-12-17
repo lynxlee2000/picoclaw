@@ -60,6 +60,20 @@ class MockSocket {
   open() {
     this.readyState = MockSocket.OPEN
     this.onopen?.()
+    const hello = JSON.parse(this.send.mock.calls[0][0])
+    expect(hello.type).toBe("client.hello")
+    if (this.url.includes("all_sessions=1"))
+      expect(hello.payload.capabilities.ephemeral_ui).toEqual([
+        "session_activity",
+      ])
+    else expect(hello.payload.capabilities.a2ui.supported).toBe(false)
+    this.send.mockClear()
+    this.onmessage?.({
+      data: JSON.stringify({
+        type: "server.hello",
+        payload: { protocol_version: "2.0" },
+      }),
+    })
   }
 
   triggerClose() {
@@ -314,16 +328,19 @@ describe("split-pane transport ownership and lifecycle", () => {
     socketB.open()
     socketB.onmessage?.({
       data: JSON.stringify({
-        type: "typing.start",
+        type: "RUN_STARTED",
         session_id: "session-b",
-        payload: { turn_id: "msg-live" },
+        payload: { runId: "msg-live" },
       }),
     })
     socketB.onmessage?.({
       data: JSON.stringify({
-        type: "session.compaction",
+        type: "CUSTOM",
         session_id: "session-b",
-        payload: { phase: "running" },
+        payload: {
+          name: "picoclaw.session_compaction",
+          value: { phase: "running" },
+        },
       }),
     })
     expect(getSplitSessionStates()["session-b"]?.isTyping).toBe(true)
@@ -624,9 +641,9 @@ describe("session ownership", () => {
       socket.open()
       socket.onmessage?.({
         data: JSON.stringify({
-          type: "typing.start",
+          type: "RUN_STARTED",
           session_id: id,
-          payload: { turn_id: "msg-live", started_at: 1700000000000 },
+          payload: { runId: "msg-live", startedAt: 1700000000000 },
         }),
       })
     }
@@ -634,7 +651,7 @@ describe("session ownership", () => {
       data: JSON.stringify({
         type: "session.activity",
         session_id: "invisible",
-        payload: { event: "typing.start" },
+        payload: { event: "RUN_STARTED" },
       }),
     })
     activity.triggerClose()
@@ -729,9 +746,9 @@ describe("session ownership", () => {
     const switching = switchChatSession("session-b")
     socket.onmessage?.({
       data: JSON.stringify({
-        type: "message.create",
+        type: "TEXT_MESSAGE_CONTENT",
         session_id: "session-b",
-        payload: { message_id: "live", content: "new answer", final: true },
+        payload: { messageId: "live", delta: "new answer", snapshot: true },
       }),
     })
     retry.resolve(detail("session-b", ["previous"]))
@@ -751,9 +768,9 @@ describe("session ownership", () => {
     socket.open()
     socket.onmessage?.({
       data: JSON.stringify({
-        type: "typing.start",
+        type: "RUN_STARTED",
         session_id: "session-a",
-        payload: { turn_id: "msg-live" },
+        payload: { runId: "msg-live" },
       }),
     })
     socket.send.mockImplementation(() => {
@@ -775,9 +792,9 @@ describe("session ownership", () => {
     await switchChatSession("session-a")
     onMessage?.({
       data: JSON.stringify({
-        type: "message.create",
+        type: "TEXT_MESSAGE_CONTENT",
         session_id: "session-a",
-        payload: { message_id: "stale", content: "late" },
+        payload: { messageId: "stale", delta: "late", snapshot: true },
       }),
     })
     expect(getChatState().messages.map((m) => m.id)).toEqual(["session-a"])
@@ -808,11 +825,15 @@ it("keeps a withdrawn draft across session switches and retries the original att
   ).toBe(true)
   const original = JSON.parse(a.send.mock.calls[0][0])
   a.onmessage?.({
-    data: JSON.stringify({ type: "message.ack", id: original.id }),
+    data: JSON.stringify({
+      type: "input.ack",
+      id: original.id,
+      payload: { client_msg_id: original.id },
+    }),
   })
   a.onmessage?.({
     data: JSON.stringify({
-      type: "message.cancelled",
+      type: "input.cancelled",
       payload: { cancelled_input_ids: [original.id] },
     }),
   })
@@ -863,7 +884,13 @@ describe("input receipts across sockets and panes", () => {
   }
 
   function frame(socket: MockSocket, type: string, payload: object) {
-    socket.onmessage?.({ data: JSON.stringify({ type, payload }) })
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type,
+        turn_id: "turn_id" in payload ? payload.turn_id : undefined,
+        payload,
+      }),
+    })
   }
 
   function withdraw(socket: MockSocket) {
@@ -875,8 +902,8 @@ describe("input receipts across sockets and panes", () => {
       }),
     ).toBe(true)
     const { id } = JSON.parse(socket.send.mock.calls[0][0])
-    frame(socket, "message.ack", { client_msg_id: id })
-    frame(socket, "message.cancelled", { cancelled_input_ids: [id] })
+    frame(socket, "input.ack", { client_msg_id: id })
+    frame(socket, "input.cancelled", { cancelled_input_ids: [id] })
     return id
   }
 
@@ -887,8 +914,8 @@ describe("input receipts across sockets and panes", () => {
       expect(sendChatMessage({ content })).toBe(true)
       const { id } = JSON.parse(socket.send.mock.calls[0][0])
       expect(getChatState().messages.at(-1)?.control).toBeUndefined()
-      frame(socket, "message.ack", { client_msg_id: id })
-      frame(socket, "message.cancelled", { cancelled_input_ids: [id] })
+      frame(socket, "input.ack", { client_msg_id: id })
+      frame(socket, "input.cancelled", { cancelled_input_ids: [id] })
       expect(getChatState().messages.at(-1)?.delivery).toBe("cancelled")
       expect(getChatState().isTyping).toBe(false)
       expect(store.get(sessionRunningAtom)["session-a"]).not.toBe(true)
@@ -901,12 +928,12 @@ describe("input receipts across sockets and panes", () => {
     const old = withdraw(socket)
     expect(resendCancelledMessage("session-a", old)).toBe(true)
     const retry = JSON.parse(socket.send.mock.calls[1][0])
-    frame(socket, "error", {
+    frame(socket, "input.rejected", {
       request_id: retry.id,
       code: "delivery_failed",
       message: "rejected",
     })
-    frame(socket, "message.ack", { client_msg_id: retry.id })
+    frame(socket, "input.ack", { client_msg_id: retry.id })
     const draft = {
       id: retry.id,
       content: "my draft",
@@ -972,7 +999,7 @@ describe("input receipts across sockets and panes", () => {
           },
         ]
       } else if (outcome === "running") {
-        frame(current, "typing.start", { turn_id: retry.id })
+        frame(current, "RUN_STARTED", { turn_id: retry.id })
       }
       expect(sendChatMessage({ content: "sent on new socket" })).toBe(true)
       read.resolve(result)
@@ -980,7 +1007,7 @@ describe("input receipts across sockets and panes", () => {
       expect(current.send).toHaveBeenCalledTimes(outcome === "missing" ? 2 : 1)
       if (outcome === "missing") {
         expect(JSON.parse(current.send.mock.calls[1][0])).toEqual(retry)
-        frame(current, "message.ack", {
+        frame(current, "input.ack", {
           client_msg_id: retry.id,
           deduplicated: true,
         })
@@ -1001,18 +1028,18 @@ describe("input receipts across sockets and panes", () => {
     "retires an immediate command on its %s without changing another turn",
     async (order) => {
       const socket = await openSession()
-      frame(socket, "typing.start", { turn_id: "other" })
+      frame(socket, "RUN_STARTED", { turn_id: "other" })
       expect(sendChatMessage({ content: "/stop" })).toBe(true)
       const { id } = JSON.parse(socket.send.mock.calls[0][0])
       const ack = () =>
-        frame(socket, "message.ack", {
+        frame(socket, "input.ack", {
           client_msg_id: id,
           ...(order === "ack" ? { control: "stop" } : {}),
         })
       if (order !== "reply-before-ack") ack()
       if (order !== "ack")
-        frame(socket, "message.create", {
-          message_id: "reply:" + id,
+        frame(socket, "TEXT_MESSAGE_END", {
+          messageId: "reply:" + id,
           turn_id: id,
           content: "Stopped.",
           final: true,
@@ -1031,7 +1058,7 @@ describe("input receipts across sockets and panes", () => {
     const socket = await openSession()
     expect(sendChatMessage({ content: "approve" })).toBe(true)
     const controlId = JSON.parse(socket.send.mock.calls[0][0]).id
-    frame(socket, "message.ack", {
+    frame(socket, "input.ack", {
       client_msg_id: controlId,
       control: "approval_reply",
     })
@@ -1042,8 +1069,8 @@ describe("input receipts across sockets and panes", () => {
     })
     expect(sendChatMessage({ content: "keep working" })).toBe(true)
     const id = JSON.parse(socket.send.mock.calls[1][0]).id
-    frame(socket, "typing.start", { turn_id: id })
-    frame(socket, "error", { request_id: id, code: "delivery_failed" })
+    frame(socket, "RUN_STARTED", { turn_id: id })
+    frame(socket, "input.rejected", { request_id: id, code: "delivery_failed" })
     expect(getChatState().activeTurnId).toBe(id)
     expect(getChatState().isTyping).toBe(true)
     expect(getChatState().messages.at(-1)?.delivery).toBe("accepted")

@@ -22,10 +22,29 @@ func (c *PicoChannel) SetRequestLookup(lookup channels.RequestLookup) { c.reques
 // Chat, media and card actions share one delivery contract. A retry is
 // acknowledged before interpreting its payload: the first delivery may already
 // have replaced the card or saved the files.
-func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
+func (c *PicoChannel) handleMessageSend(pc *picoConn, msg protocol.StreamFrame) {
 	reject := func(code, detail string) {
-		pc.writeJSON(newErrorWithPayload(code, detail, map[string]any{"request_id": msg.ID}))
+		pc.writeJSON(rejected(msg.ID, code, detail))
 	}
+	// Read only the receipt identity before deduplication. A retry need not
+	// resubmit a still-valid attachment or action.
+	identity, err := protocol.DecodePayload[struct {
+		ClientMessageID string `json:"client_msg_id"`
+	}](msg)
+	if err != nil {
+		reject("invalid_message", "invalid input payload")
+		return
+	}
+	clientID := identity.ClientMessageID
+	explicitID := clientID != ""
+	if !explicitID {
+		clientID = msg.ID
+	}
+	if msg.Type == protocol.FrameInteractionSubmit && clientID == "" {
+		reject(protocol.ErrInvalidCard, "Card actions require a request ID")
+		return
+	}
+	msg.ID = clientID
 	if pc.sessionID == allSessionsSessionID {
 		reject("read_only", "all-sessions connections are read-only")
 		return
@@ -34,35 +53,25 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 	if sessionID == "" {
 		sessionID = pc.sessionID
 	}
-	clientID, _ := msg.Payload[PayloadKeyClientMsgID].(string)
-	explicitID := clientID != ""
-	if !explicitID {
-		clientID = msg.ID
-	}
-	if msg.Type == TypeA2UIAction && clientID == "" {
-		reject(protocol.ErrInvalidCard, "Card actions require a request ID")
-		return
-	}
-	msg.ID = clientID
 	if sessionID == allSessionsSessionID || len(sessionID) > 256 || len(clientID) > 256 ||
-		(msg.Type == TypeA2UIAction && sessionID != pc.sessionID) {
+		(msg.Type == protocol.FrameInteractionSubmit && sessionID != pc.sessionID) {
 		reject("invalid_message", "invalid session or message ID")
 		return
 	}
 	ack := func(entry *messageReceipt, duplicate bool) {
 		inputID, _ := recordIDs(clientID)
-		frame := newMessage(TypeMessageAck, map[string]any{
-			PayloadKeyClientMsgID: clientID, "user_record_id": inputID, "deduplicated": duplicate,
+		frame := protocol.MustStreamFrame(protocol.FrameInputAck, sessionID, "", protocol.InputAckPayload{
+			ClientMessageID: clientID,
+			UserRecordID:    inputID,
+			Deduplicated:    duplicate,
+			Control:         entry.admission.Control,
 		})
-		if entry.admission.Control != "" {
-			frame.Payload["control"] = entry.admission.Control
-		}
 		frame.ID, frame.SessionID = msg.ID, sessionID
 		pc.writeJSON(frame)
 	}
 	var receipt *messageReceipt
 	if clientID != "" {
-		entry, duplicate := c.messageIDs.reserve(sessionID, clientID, msg.Type == TypeA2UIAction)
+		entry, duplicate := c.messageIDs.reserve(sessionID, clientID, msg.Type == protocol.FrameInteractionSubmit)
 		if entry == nil {
 			reject("busy", "too many outstanding messages")
 			return
@@ -72,7 +81,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 			case <-entry.done:
 				if entry.accepted {
 					ack(entry, true)
-					if msg.Type == TypeA2UIAction &&
+					if msg.Type == protocol.FrameInteractionSubmit &&
 						!slices.Contains(c.messageIDs.pendingActions(sessionID), clientID) {
 						pc.writeJSON(actionDoneFrame(sessionID, clientID))
 					}
@@ -94,7 +103,7 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 			if seen {
 				entry.accepted = true
 				ack(entry, true)
-				if msg.Type == TypeA2UIAction {
+				if msg.Type == protocol.FrameInteractionSubmit {
 					c.finishAction(sessionID, clientID, entry)
 				}
 				return
@@ -102,7 +111,19 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg PicoMessage) {
 		}
 	}
 
-	if code, detail := c.publishRequest(pc, msg, sessionID, receipt); code != "" {
+	var input protocol.InputSendPayload
+	var action protocol.InteractionSubmitPayload
+	if msg.Type == protocol.FrameInteractionSubmit {
+		action, err = protocol.DecodePayload[protocol.InteractionSubmitPayload](msg)
+		input.Stream = action.Stream
+	} else {
+		input, err = protocol.DecodePayload[protocol.InputSendPayload](msg)
+	}
+	if err != nil {
+		reject("invalid_message", "invalid input payload")
+		return
+	}
+	if code, detail := c.publishRequest(pc, msg, sessionID, receipt, input, action); code != "" {
 		reject(code, detail)
 		return
 	}
@@ -160,7 +181,7 @@ func recordIDs(id string) (string, string) {
 	return "input:" + id, "reply:" + id
 }
 
-func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID string, receipt *messageReceipt) (code, detail string) {
+func (c *PicoChannel) publishRequest(pc *picoConn, msg protocol.StreamFrame, sessionID string, receipt *messageReceipt, input protocol.InputSendPayload, action protocol.InteractionSubmitPayload) (code, detail string) {
 	// Anonymous sends still need one identity for the journal and live turn.
 	if msg.ID == "" {
 		msg.ID = rand.Text()
@@ -172,19 +193,15 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID st
 	inbound.Context.Raw = map[string]string{"platform": "pico", "session_id": sessionID, "conn_id": pc.id}
 	// An explicit empty list distinguishes new plain text from pre-attachment history.
 	inbound.Attachments = []protocoltypes.Attachment{}
-	if pc.viewSubscribed && pc.sessionID == sessionID {
-		inbound.Context.Capabilities = bus.NativeCards
+	inbound.Context.Capabilities = pc.caps.Clone()
+	if sessionID != pc.sessionID {
+		inbound.Context.Capabilities = inbound.Context.Capabilities.WithoutA2UI()
 	}
 	if !c.IsAllowedSender(inbound.Sender) {
 		return "delivery_failed", "message was not accepted"
 	}
-	if raw, present := msg.Payload[PayloadKeyStream]; present {
-		stream, ok := raw.(bool)
-		if !ok {
-			return "invalid_message", "stream must be a boolean"
-		}
-		inbound.Context.Stream = &stream
-	}
+	stream := pc.caps.Streaming && (input.Stream == nil || *input.Stream)
+	inbound.Context.Stream = &stream
 	accepted := false
 	defer func() {
 		if accepted {
@@ -199,13 +216,13 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID st
 			_ = os.Remove(filepath.Dir(file.Ref))
 		}
 	}()
-	if msg.Type == TypeA2UIAction {
-		if !pc.viewSubscribed {
+	if msg.Type == protocol.FrameInteractionSubmit {
+		if !pc.caps.HasA2UI() || action.Kind != "a2ui" {
 			return protocol.ErrInvalidCard, "Card actions require a subscribed connection"
 		}
-		code, detail = c.prepareAction(msg.Payload, &inbound)
+		code, detail = c.prepareAction(action.A2UI, &inbound)
 	} else {
-		code, detail = c.prepareChat(msg.Payload, &inbound)
+		code, detail = c.prepareChat(input, &inbound)
 	}
 	if code != "" {
 		return code, detail
@@ -217,17 +234,9 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg PicoMessage, sessionID st
 	return "", ""
 }
 
-func (c *PicoChannel) prepareChat(payload map[string]any, inbound *bus.InboundMessage) (code, detail string) {
-	content, _ := payload[PayloadKeyContent].(string)
-	media, err := parseInlineImageMedia(payload)
-	if err != nil {
-		return "invalid_media", err.Error()
-	}
-	audio, err := parseInlineAudioAttachments(payload["attachments"])
-	if err != nil {
-		return "invalid_media", err.Error()
-	}
-	uploads, err := picoAttachmentsToStore(payload["attachments"], media)
+func (c *PicoChannel) prepareChat(input protocol.InputSendPayload, inbound *bus.InboundMessage) (code, detail string) {
+	content := input.Content
+	media, audio, uploads, err := parseAttachments(input.Attachments)
 	if err != nil {
 		return "invalid_media", err.Error()
 	}

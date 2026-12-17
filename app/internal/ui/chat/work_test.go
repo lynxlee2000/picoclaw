@@ -3,6 +3,7 @@ package chat
 import (
 	"encoding/json"
 	"fmt"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"strings"
 	"testing"
 	"time"
@@ -94,19 +95,26 @@ func TestTurnFoldDeliveryOrder(t *testing.T) {
 			f := newHarness(t, 760, 530, true)
 			f.ready(t)
 			f.SetLocale("en")
-			f.receive("message.create", "prompt", map[string]any{"role": "user", "content": "Look up the docs"})
+			f.receive(teststream.UserText("", "prompt", "Look up the docs")...)
 			f.beginTurn("prompt")
-			f.receive("message.create", "reason", map[string]any{"kind": "thought", "content": "Looking up the reference."})
-			f.receive("message.create", "tool", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("call", "web_search", "")}})
-			f.receive("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "tool", "tool_call_id": "call", "content": "result"})
+			f.receive(teststream.Thought("", "reason", "Looking up the reference.", false)...)
+			f.receive(teststream.ToolCall("", "tool", 0, "call", "web_search", "", "")...)
+			f.receive(teststream.ToolResult("", "result", "tool", "call", "result", "", ""))
 			if !f.HasText("Working for ") || !f.HasText("web_search") || f.HasText("Worked for ") {
 				t.Fatalf("expected live activity: %q", f.Texts())
 			}
 			if stopFirst {
 				f.completeTurn("prompt")
 			}
-			f.receive("message.create", "reply", map[string]any{"turn_id": "prompt", "content": "See the manual.", "final": true,
-				"usage": map[string]any{"elapsed_ms": 83000, "duration_ms": 1000}})
+			f.receive(
+				teststream.TextStart("prompt", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
+				teststream.TextContent("prompt", "reply", "See the manual.", true),
+				teststream.TextEnd("prompt", protocol.TextMessageEndPayload{
+					MessageID: "reply",
+					Final:     true,
+					Usage:     &protocol.UsageMeta{ElapsedMS: 83000, DurationMS: 1000},
+				}),
+			)
 			if !stopFirst {
 				if !f.HasText("web_search") || !f.HasText("Working for ") || f.HasText("Worked for ") {
 					t.Fatalf("folded before the end of the turn: %q", f.Texts())
@@ -118,9 +126,9 @@ func TestTurnFoldDeliveryOrder(t *testing.T) {
 				f.HasText("Working for ") || f.HasText("web_search") || f.HasText("Reasoning") {
 				t.Fatalf("wrong settled turn: %q", f.Texts())
 			}
-			f.receive("message.create", "next", map[string]any{"role": "user", "content": "Thanks"})
+			f.receive(teststream.UserText("", "next", "Thanks")...)
 			f.beginTurn("next")
-			f.receive("message.create", "answer", map[string]any{"content": "You're welcome", "final": true})
+			f.receive(teststream.AssistantText("", "answer", "You're welcome", true)...)
 			f.completeTurn("next")
 			var folds int
 			for _, row := range f.pane.ui.rows {
@@ -151,10 +159,9 @@ func TestTurnFoldKeepsHeadingInPlace(t *testing.T) {
 			}
 			// Exercise FollowEnd with an already scrollable transcript.
 			for i := range 32 {
-				f.pane.store.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: fmt.Sprintf("old-%d", i),
-					Payload: map[string]any{"role": "user", "content": fmt.Sprintf("old prompt %d", i)}})
+				teststream.Apply(f.pane.store, teststream.UserText("", fmt.Sprintf("old-%d", i), fmt.Sprintf("old prompt %d", i))...)
 			}
-			f.receive("message.create", "q", map[string]any{"role": "user", "content": "核对文档"})
+			f.receive(teststream.UserText("", "q", "核对文档")...)
 			f.beginTurn("q")
 			checkToolSpacing := func(first, second string) {
 				t.Helper()
@@ -166,14 +173,21 @@ func TestTurnFoldKeepsHeadingInPlace(t *testing.T) {
 			}
 			for i := range 40 {
 				id := fmt.Sprintf("search_%02d", i)
-				f.pane.store.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: id, Payload: map[string]any{"kind": "tool_calls", "turn_id": "q", "tool_calls": []any{testToolCall(id, id, "")}}})
-				f.pane.store.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", ID: id + "-result", Payload: map[string]any{"kind": "tool_result", "turn_id": "q", "tool_batch_id": id, "tool_call_id": id, "content": "done", "state": "done"}})
+				teststream.Apply(f.pane.store, teststream.ToolCall("q", id, 0, id, id, "", "")...)
+				teststream.Apply(f.pane.store, teststream.ToolResult("q", id+"-result", id, id, "done", "done", ""))
 			}
 			f.Frame()
 			f.Advance(time.Second)
 			checkToolSpacing("search_38", "search_39")
-			f.receive("message.create", "reply", map[string]any{"content": "文档已核对。", "final": true,
-				"usage": map[string]any{"elapsed_ms": 83000}})
+			f.receive(
+				teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
+				teststream.TextContent("", "reply", "文档已核对。", true),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{
+					MessageID: "reply",
+					Final:     true,
+					Usage:     &protocol.UsageMeta{ElapsedMS: 83000},
+				}),
+			)
 			f.completeTurn("q")
 			const label = "工作了 1 分 23 秒"
 			before := f.bounds(t, ui.RoleDisclosure, label)
@@ -248,11 +262,14 @@ func TestTurnFoldSteerAndInterruption(t *testing.T) {
 func TestQueuedPromptDoesNotSplitRunningTurn(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("message.create", "first", map[string]any{"role": "user", "content": "first"})
+	f.receive(teststream.UserText("", "first", "first")...)
 	f.beginTurn("first")
-	f.receive("message.create", "step", map[string]any{"kind": "thought", "turn_id": "first", "content": "thinking", "final": true})
-	f.receive("message.create", "partial", map[string]any{"turn_id": "first", "content": "interim", "final": true})
-	f.receive("message.create", "next", map[string]any{"role": "user", "content": "next", "queued": true})
+	f.receive(teststream.Thought("first", "step", "thinking", true)...)
+	f.receive(teststream.AssistantText("first", "partial", "interim", true)...)
+	f.receive(
+		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "next", Role: "user", Queued: true}),
+		teststream.TextContent("", "next", "next", true),
+	)
 	if f.HasText("工作了 ") || !f.HasText("思考过程") || !f.HasText("已工作 ") {
 		t.Fatalf("queue ended live work: %q", f.Texts())
 	}
@@ -261,12 +278,20 @@ func TestQueuedPromptDoesNotSplitRunningTurn(t *testing.T) {
 		live[2].message.ID != "step" || live[4].message.ID != "next" {
 		t.Fatalf("timer moved below the active turn or queued input: %+v", live)
 	}
-	f.receive("message.ack", "next", nil)
-	f.receive("message.create", "tool", map[string]any{"turn_id": "first", "kind": "tool_calls", "tool_calls": []any{testToolCall("call", "read_file", "")}})
-	f.receive("message.create", "result", map[string]any{"turn_id": "first", "kind": "tool_result", "tool_batch_id": "tool", "tool_call_id": "call", "content": "done"})
-	f.receive("message.create", "switch", map[string]any{"kind": "model_failover", "turn_id": "first", "content": "retrying"})
+	f.receive(teststream.InputAck("next", ""))
+	f.receive(teststream.ToolCall("first", "tool", 0, "call", "read_file", "", "")...)
+	f.receive(teststream.ToolResult("first", "result", "tool", "call", "done", "", ""))
+	f.receive(teststream.Failover("first", protocol.ModelFailoverEventValue{MessageID: "switch", Summary: "retrying"}))
 	f.completeTurn("first")
-	f.receive("message.create", "reply", map[string]any{"turn_id": "first", "content": "first reply", "final": true, "usage": map[string]any{"elapsed_ms": 2375}})
+	f.receive(
+		teststream.TextStart("first", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
+		teststream.TextContent("first", "reply", "first reply", true),
+		teststream.TextEnd("first", protocol.TextMessageEndPayload{
+			MessageID: "reply",
+			Final:     true,
+			Usage:     &protocol.UsageMeta{ElapsedMS: 2375},
+		}),
+	)
 	rows := f.pane.ui.rows
 	if len(rows) != 6 || rows[1].header == nil || !rows[1].header.expandable || rows[1].header.key != live[1].header.key ||
 		rows[1].header.elapsedMS != 2375 || rows[3].message.ID != "switch" ||
@@ -297,9 +322,9 @@ func TestTurnOutcomesAndUnknownDuration(t *testing.T) {
 		f := newHarness(t, 760, 530, true)
 		f.ready(t)
 		f.beginTurn("q")
-		f.receive("message.create", "work", map[string]any{"kind": "thought", "content": "checking"})
-		f.receive("error", "err", map[string]any{"turn_id": "q", "message": "gateway unavailable"})
-		f.receive("message.create", "next", map[string]any{"role": "user", "content": "retry"})
+		f.receive(teststream.Thought("", "work", "checking", false)...)
+		f.receive(teststream.InTurn("q", teststream.InputRejected("err", "", "gateway unavailable"))...)
+		f.receive(teststream.UserText("", "next", "retry")...)
 		if !f.HasText("执行失败") || f.HasText("你在 ") || f.HasText("你停止了") || f.HasText("已工作 ") {
 			t.Fatalf("error described as user stop: %q", f.Texts())
 		}
@@ -308,13 +333,13 @@ func TestTurnOutcomesAndUnknownDuration(t *testing.T) {
 		f := newHarness(t, 760, 530, true)
 		f.ready(t)
 		f.beginTurn("q")
-		f.receive("message.create", "batch", map[string]any{"kind": "tool_calls", "tool_calls": []any{testToolCall("read", "read_file", "")}})
+		f.receive(teststream.ToolCall("", "batch", 0, "read", "read_file", "", "")...)
 		f.completeTurn("q")
-		f.receive("message.create", "reply", map[string]any{"turn_id": "q", "content": "answer", "final": true})
+		f.receive(teststream.AssistantText("q", "reply", "answer", true)...)
 		if !f.HasText("read_file") || f.HasText("read_file · 已完成") || f.HasText("工作了 ") {
 			t.Fatalf("unconfirmed call counted as success: %q", f.Texts())
 		}
-		f.receive("message.create", "result", map[string]any{"kind": "tool_result", "turn_id": "q", "tool_batch_id": "batch", "tool_call_id": "read", "content": "ok"})
+		f.receive(teststream.ToolResult("q", "result", "batch", "read", "ok", "", ""))
 		if f.HasText("read_file") {
 			t.Fatalf("confirmed tool not folded: %q", f.Texts())
 		}
@@ -344,9 +369,9 @@ func TestWorkHeaderFollowsPromptBeforeStreamingBody(t *testing.T) {
 				f.start(t, 760, 530, true, nil)
 			}
 			f.ready(t)
-			f.receive("message.create", "q", map[string]any{"role": "user", "content": "普通问题"})
+			f.receive(teststream.UserText("", "q", "普通问题")...)
 			f.beginTurn("q")
-			f.receive("message.create", "a", map[string]any{"turn_id": "q", "content": "普通回答"})
+			f.receive(teststream.AssistantText("q", "a", "普通回答", false)...)
 			check := func(label string) {
 				t.Helper()
 				all := strings.Join(f.Texts(), "\n")
@@ -361,8 +386,11 @@ func TestWorkHeaderFollowsPromptBeforeStreamingBody(t *testing.T) {
 				}
 			}
 			check("已工作 ")
-			f.receive("message.update", "a", map[string]any{"turn_id": "q", "content": "普通回答", "final": true})
-			f.receive("typing.stop", "", map[string]any{"turn_id": "q", "turn_status": "completed", "elapsed_ms": 3250})
+			f.receive(
+				teststream.TextContent("q", "a", "普通回答", true),
+				teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "a", Final: true}),
+				teststream.RunFinished("q", protocol.TurnCompleted, 3250),
+			)
 			check("工作了 3.3 秒")
 			f.Advance(time.Minute)
 			if f.HasText("已工作 ") {
@@ -376,10 +404,10 @@ func TestWorkHeaderFollowsPromptBeforeStreamingBody(t *testing.T) {
 func TestStopBeforeReplyRendersOnlyThePrompt(t *testing.T) {
 	f := newHarness(t, 760, 530, true)
 	f.ready(t)
-	f.receive("message.create", "first", map[string]any{"role": "user", "content": "hi"})
+	f.receive(teststream.UserText("", "first", "hi")...)
 	f.beginTurn("first")
-	f.receive("typing.stop", "", map[string]any{"turn_id": "first", "turn_status": "stopped", "elapsed_ms": 1300})
-	f.receive("message.create", "second", map[string]any{"role": "user", "content": "刚才发送了什么"})
+	f.receive(teststream.RunFinished("first", protocol.TurnStopped, 1300))
+	f.receive(teststream.UserText("", "second", "刚才发送了什么")...)
 	if f.HasText("你停止了") || f.HasText("你在 ") || f.HasText("工作了 ") || !f.HasText("hi") || len(f.pane.ui.rows) != 2 {
 		t.Fatalf("empty stopped reply added a row or notice: %q", f.Texts())
 	}
@@ -420,18 +448,18 @@ func TestSteeringClockUsesServerInjectionTime(t *testing.T) {
 			s := f.pane.store
 			gw, chat := s.ActiveSession()
 			start := time.UnixMilli(1800000000000)
-			emit := func(typ, id string, offset time.Duration, payload map[string]any) {
-				s.ApplyPicoFrame(protocol.PicoFrame{Type: typ, ID: id, Timestamp: start.Add(offset).UnixMilli(), Payload: payload})
+			emit := func(offset time.Duration, frames ...protocol.StreamFrame) {
+				teststream.Apply(s, teststream.At(start.Add(offset), frames...)...)
 			}
-			emit("message.create", "q", 0, map[string]any{"role": "user", "content": "q"})
-			emit("typing.start", "", 0, map[string]any{"turn_id": "q", "started_at": start.UnixMilli()})
-			emit("message.create", "a", time.Second, map[string]any{"kind": "thought", "content": "first", "turn_id": "q"})
-			emit("message.create", "follow", 5*time.Second+skew, map[string]any{"role": "user", "content": "follow"})
+			emit(0, teststream.UserText("", "q", "q")...)
+			emit(0, teststream.RunStarted("q", start))
+			emit(time.Second, teststream.Thought("q", "a", "first", false)...)
+			emit(5*time.Second+skew, teststream.UserText("", "follow", "follow")...)
 			scope, _ := json.Marshal(map[string]string{"chat_id": chat.ChatID, "message_id": "q"})
 			s.ApplyControlEvent(gw, protocol.ControlEvent{Kind: protocol.SteeringInjectedEvent, Time: start.Add(5 * time.Second),
 				Scope: scope, Payload: json.RawMessage(`{"turn_id":"q","message_ids":["follow"]}`)})
-			emit("message.create", "b", 6*time.Second, map[string]any{"kind": "thought", "content": "second", "turn_id": "q"})
-			emit("typing.stop", "", 8*time.Second, map[string]any{"turn_id": "q", "turn_status": "completed", "elapsed_ms": 8000})
+			emit(6*time.Second, teststream.Thought("q", "b", "second", false)...)
+			emit(8*time.Second, teststream.RunFinished("q", protocol.TurnCompleted, 8000))
 			f.Frame()
 			if !f.HasText("工作了 8 秒") || !f.HasText("继续工作了 3 秒") {
 				t.Fatalf("clock offset changed the duration: %q", f.Texts())

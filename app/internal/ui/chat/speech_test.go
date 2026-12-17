@@ -14,6 +14,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/audio/wav"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -125,9 +126,7 @@ func TestSpeechFirstUse(t *testing.T) {
 			tap("消息")
 			f.Type("保留")
 			f.Key(0, ui.KeyLeft)
-			f.receive("context.usage", "", map[string]any{
-				"context_usage": map[string]any{"used_tokens": 8800, "total_tokens": 10000, "used_percent": 88},
-			})
+			f.receive(teststream.ContextUsage(protocol.ChatContextUsage{UsedTokens: 8800, TotalTokens: 10000, Percent: 88}))
 			mic, ok := f.Find("录制语音")
 			send, found := f.Find("发送")
 			if !ok || !found || mic.X >= send.X || send.X-mic.X-mic.W > mic.W {
@@ -245,7 +244,9 @@ func TestSpeechSilentIntermediateStatesAndFailedDownloadToasts(t *testing.T) {
 		t.Fatalf("preflight check must stay silent: %q", f.Texts())
 	}
 	close(releaseCheck)
-	f.wait(t, func() bool { return f.pane.speech == nil && f.HasText("模型下载中断，请重新点击麦克风继续。") })
+	f.wait(t, func() bool {
+		return f.pane.speech == nil && f.HasText("模型下载中断，请重新点击麦克风继续。")
+	})
 	if downloads.Load() != 1 || starts.Load() != 0 || slices.Contains(f.Texts(), "重试") {
 		t.Fatalf("failed download should toast and wait for next mic tap: downloads=%d starts=%d texts=%q", downloads.Load(), starts.Load(), f.Texts())
 	}

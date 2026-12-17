@@ -26,6 +26,7 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	msgBus := bus.NewMessageBus()
 	bc := &config.Channel{Type: config.ChannelPico, Enabled: true}
 	cfg := &config.PicoSettings{}
+	cfg.Streaming.Enabled = true
 	cfg.SetToken("test-token")
 	ch, err := NewPicoChannel(bc, cfg, msgBus)
 	if err != nil {
@@ -39,7 +40,7 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	server := httptest.NewServer(ch)
 	defer server.Close()
 
-	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws?a2ui=1&session_id=sess-1"
+	wsURL := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws?session_id=sess-1"
 	conn, resp, err := websocket.DefaultDialer.Dial(wsURL, http.Header{
 		"Authorization": {"Bearer test-token"},
 	})
@@ -49,9 +50,10 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	defer resp.Body.Close()
 	defer conn.Close()
 
-	var firstFrame PicoMessage
+	handshake(t, conn, protocol.NativeClientCapabilities())
+	var firstFrame protocol.StreamFrame
 	conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-	if err = conn.ReadJSON(&firstFrame); err != nil || firstFrame.Type != protocol.PicoA2UISnapshot {
+	if err = conn.ReadJSON(&firstFrame); err != nil || firstFrame.Type != protocol.EventActivitySnapshot {
 		t.Fatal(firstFrame, err)
 	}
 	// 1. Outbound A2UI message from agent -> client WebSocket.
@@ -76,50 +78,44 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	}
 
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-	var gotMsg PicoMessage
+	var gotMsg protocol.StreamFrame
 	if readErr := conn.ReadJSON(&gotMsg); readErr != nil {
 		t.Fatalf("ReadJSON outbound: %v", readErr)
 	}
-	if gotMsg.Type != TypeMessageCreate || gotMsg.Payload[PayloadKeyKind] != MessageKindA2UI {
+	if gotMsg.Type != protocol.EventActivityDelta || decode[protocol.ActivityDeltaPayload](t, gotMsg).ActivityType != protocol.ActivityA2UISurface {
 		t.Fatalf("unexpected outbound frame: %+v", gotMsg)
 	}
-	rawPayload, _ := json.Marshal(gotMsg.Payload[PayloadKeyA2UI])
+	rawPayload := surface[protocol.A2UISurfaceDeltaContent](t, gotMsg).Operations
 	parsed, err := a2ui.ParseMessages(rawPayload)
 	if err != nil || len(parsed) != 2 || parsed[0].SurfaceID() != "card-1" || parsed[0].CreateSurface.InstanceID == "" {
 		t.Fatalf("unexpected a2ui payload: %s err=%v", string(rawPayload), err)
 	}
 
-	// 2. Inbound a2ui.action from client WebSocket -> message bus + message.ack.
-	actionFrame := PicoMessage{
-		Type:      TypeA2UIAction,
-		ID:        "act-1",
-		SessionID: "sess-1",
-		Payload: map[string]any{
-			PayloadKeyClientMsgID: "act-1",
-			PayloadKeyStream:      true,
-			PayloadKeyA2UI: a2ui.ClientMessage{
-				Version: a2ui.Version,
-				Action: &a2ui.ClientAction{
-					Name:              "submit_booking",
-					InstanceID:        parsed[0].CreateSurface.InstanceID,
-					Revision:          1,
-					SurfaceID:         "card-1",
-					SourceComponentID: "root",
-					Timestamp:         "2026-12-13T05:30:00Z",
-					Context:           map[string]any{"guest": "Alice"},
-				},
-			},
-		},
+	// 2. Inbound interaction.submit from client WebSocket -> message bus + input.ack.
+	action := a2ui.ClientMessage{
+		Version: a2ui.Version,
+		Action: &a2ui.ClientAction{
+			Name:              "submit_booking",
+			InstanceID:        parsed[0].CreateSurface.InstanceID,
+			Revision:          1,
+			SurfaceID:         "card-1",
+			SourceComponentID: "root",
+			Timestamp:         "2026-12-13T05:30:00Z",
+			Context:           map[string]any{"guest": "Alice"},
+		}}
+	makeAction := func(id string) protocol.StreamFrame {
+		return testInput(protocol.FrameInteractionSubmit, id, "sess-1", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "a2ui", A2UI: rawJSON(action)})
 	}
+	actionFrame := makeAction("act-1")
 	if err := conn.WriteJSON(actionFrame); err != nil {
-		t.Fatalf("WriteJSON a2ui.action: %v", err)
+		t.Fatalf("WriteJSON interaction.submit: %v", err)
 	}
 
-	var ack PicoMessage
+	var ack protocol.StreamFrame
 	if err := conn.ReadJSON(&ack); err != nil {
 		t.Fatalf("ReadJSON ack: %v", err)
 	}
-	if ack.Type != TypeMessageAck || ack.Payload[PayloadKeyClientMsgID] != "act-1" {
+	if ack.Type != protocol.FrameInputAck || decode[protocol.InputAckPayload](t, ack).ClientMessageID != "act-1" {
 		t.Fatalf("unexpected ack: %+v", ack)
 	}
 
@@ -148,7 +144,7 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 			t.Fatalf("fresh action was rejected: %v", checkErr)
 		}
 	case <-time.After(time.Second):
-		t.Fatal("expected inbound message from a2ui.action")
+		t.Fatal("expected inbound message from interaction.submit")
 	}
 
 	// A subscriber joining after the ACK must see the running request,
@@ -163,20 +159,21 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	response.Body.Close()
 	defer second.Close()
 	second.SetReadDeadline(time.Now().Add(3 * time.Second))
-	var joined PicoMessage
-	if readErr := second.ReadJSON(&joined); readErr != nil || joined.Type != protocol.PicoA2UISnapshot {
+	handshake(t, second, protocol.NativeClientCapabilities())
+	var joined protocol.StreamFrame
+	if readErr := second.ReadJSON(&joined); readErr != nil || joined.Type != protocol.EventActivitySnapshot {
 		t.Fatalf("second subscriber: %v %v", joined, readErr)
 	}
-	if pending, _ := joined.Payload[protocol.PicoPendingActions].([]any); len(pending) != 1 || pending[0] != "act-1" {
+	if pending := surface[protocol.A2UISurfaceSnapshotContent](t, joined).PendingActions; len(pending) != 1 || pending[0] != "act-1" {
 		t.Fatalf("missing outstanding request in snapshot: %v", joined.Payload)
 	}
 	ch.FinishInteraction("pico:sess-1", "act-1")
 	for _, client := range []*websocket.Conn{conn, second} {
-		var done PicoMessage
+		var done protocol.StreamFrame
 		if readErr := client.ReadJSON(
 			&done,
-		); readErr != nil || done.Type != protocol.TypeA2UIActionDone ||
-			done.Payload[protocol.PayloadKeyRequestID] != "act-1" {
+		); readErr != nil || done.Type != protocol.FrameInteractionDone ||
+			decode[protocol.InteractionDonePayload](t, done).RequestID != "act-1" {
 			t.Fatalf("completion: %v %v", done, readErr)
 		}
 	}
@@ -205,30 +202,30 @@ func TestPicoChannel_A2UIWebSocketRoundTrip(t *testing.T) {
 	if err := conn.WriteJSON(actionFrame); err != nil {
 		t.Fatal(err)
 	}
-	var duplicate PicoMessage
+	var duplicate protocol.StreamFrame
 	if err := conn.ReadJSON(
 		&duplicate,
-	); err != nil || duplicate.Type != TypeMessageAck ||
-		duplicate.Payload["deduplicated"] != true {
+	); err != nil || duplicate.Type != protocol.FrameInputAck ||
+		decode[protocol.InputAckPayload](t, duplicate).Deduplicated != true {
 		t.Fatalf("retry after replacement: %+v %v", duplicate, err)
 	}
-	var doneAgain PicoMessage
+	var doneAgain protocol.StreamFrame
 	if readErr := conn.ReadJSON(
 		&doneAgain,
-	); readErr != nil || doneAgain.Type != protocol.TypeA2UIActionDone ||
-		doneAgain.Payload[protocol.PayloadKeyRequestID] != "act-1" {
+	); readErr != nil || doneAgain.Type != protocol.FrameInteractionDone ||
+		decode[protocol.InteractionDonePayload](t, doneAgain).RequestID != "act-1" {
 		t.Fatalf("retry missing completion: %v %v", doneAgain, readErr)
 	}
 	actionFrame.ID = "act-2"
-	actionFrame.Payload[PayloadKeyClientMsgID] = actionFrame.ID
+	actionFrame = makeAction(actionFrame.ID)
 	if err := conn.WriteJSON(actionFrame); err != nil {
 		t.Fatal(err)
 	}
-	var stale PicoMessage
+	var stale protocol.StreamFrame
 	if err := conn.ReadJSON(
 		&stale,
-	); err != nil || stale.Type != TypeError || stale.Payload["code"] != "stale_action" ||
-		stale.Payload["request_id"] != "act-2" {
+	); err != nil || stale.Type != protocol.FrameInputRejected || decode[protocol.InputRejectedPayload](t, stale).Code != "stale_action" ||
+		decode[protocol.InputRejectedPayload](t, stale).RequestID != "act-2" {
 		t.Fatalf("expected stale action rejection, got %+v %v", stale, err)
 	}
 	select {
@@ -293,20 +290,21 @@ func TestPicoCardOfflineUpdatesAndRestart(t *testing.T) {
 	defer server.Close()
 	connect := func(id string) (*websocket.Conn, a2ui.Snapshot) {
 		t.Helper()
-		url := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws?a2ui=1&session_id=" + id
+		url := "ws" + strings.TrimPrefix(server.URL, "http") + "/pico/ws?session_id=" + id
 		conn, resp, err := websocket.DefaultDialer.Dial(url, http.Header{"Authorization": {"Bearer test-token"}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
 		t.Cleanup(func() { conn.Close() })
+		handshake(t, conn, protocol.NativeClientCapabilities())
 		conn.SetReadDeadline(time.Now().Add(5 * time.Second))
-		var frame PicoMessage
-		if err = conn.ReadJSON(&frame); err != nil || frame.Type != protocol.PicoA2UISnapshot ||
+		var frame protocol.StreamFrame
+		if err = conn.ReadJSON(&frame); err != nil || frame.Type != protocol.EventActivitySnapshot ||
 			frame.SessionID != id {
 			t.Fatalf("initial snapshot: %+v %v", frame, err)
 		}
-		raw, err := json.Marshal(frame.Payload[PayloadKeyA2UI])
+		raw, err := json.Marshal(surface[protocol.A2UISurfaceSnapshotContent](t, frame).Snapshot)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,11 +342,11 @@ func TestPicoCardOfflineUpdatesAndRestart(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		var frame PicoMessage
+		var frame protocol.StreamFrame
 		if err := conn.ReadJSON(
 			&frame,
-		); err != nil || frame.Payload[protocol.PicoA2UISequence] != float64(i+3) ||
-			frame.Payload[protocol.PicoA2UIEpoch] != snapshot.Epoch {
+		); err != nil || surface[protocol.A2UISurfaceDeltaContent](t, frame).Sequence != uint64(i+3) ||
+			surface[protocol.A2UISurfaceDeltaContent](t, frame).Epoch != snapshot.Epoch {
 			t.Fatalf("update %d was reordered: %+v, %v", i, frame, err)
 		}
 	}
@@ -364,8 +362,8 @@ func TestPicoCardOfflineUpdatesAndRestart(t *testing.T) {
 		t.Fatal(err)
 	}
 	ch.RefreshSessionView(ctx, "pico:room")
-	var resetFrame PicoMessage
-	if err := again.ReadJSON(&resetFrame); err != nil || resetFrame.Type != protocol.PicoA2UISnapshot {
+	var resetFrame protocol.StreamFrame
+	if err := again.ReadJSON(&resetFrame); err != nil || resetFrame.Type != protocol.EventActivitySnapshot {
 		t.Fatalf("connected client missed clear: %+v %v", resetFrame, err)
 	}
 	again.Close()
@@ -381,7 +379,7 @@ func TestPicoPresentationCapabilityFollowsSendingConnection(t *testing.T) {
 	defer mb.Close()
 	ch := newPicoChannel(&config.Channel{Enabled: true, Type: config.ChannelPico}, &config.PicoSettings{}, mb)
 	ch.ctx = t.Context()
-	native := &picoConn{id: "native", sessionID: "room", viewSubscribed: true}
+	native := &picoConn{id: "native", sessionID: "room", caps: protocol.NativeClientCapabilities()}
 	plain := &picoConn{id: "plain", sessionID: "room"}
 	for _, tc := range []struct {
 		from   *picoConn
@@ -390,17 +388,17 @@ func TestPicoPresentationCapabilityFollowsSendingConnection(t *testing.T) {
 	}{
 		{native, "room", true}, {plain, "room", false}, {native, "other", false}, {native, "room", true},
 	} {
-		msg := newMessage(TypeMessageSend, map[string]any{PayloadKeyContent: "hello", "a2ui": true})
+		msg := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{Content: "hello"})
 		msg.SessionID = tc.target
 		ch.handleMessageSend(tc.from, msg)
 		select {
 		case inbound := <-mb.InboundChan():
-			if (inbound.Context.Capabilities&bus.NativeCards != 0) != tc.want {
+			if inbound.Context.Capabilities.HasA2UI() != tc.want {
 				t.Fatalf(
 					"client=%s chat=%s supports UI=%t, want %t",
 					tc.from.id,
 					tc.target,
-					(inbound.Context.Capabilities&bus.NativeCards != 0),
+					inbound.Context.Capabilities.HasA2UI(),
 					tc.want,
 				)
 			}
@@ -444,7 +442,7 @@ func TestA2UILayoutActionScope(t *testing.T) {
 			"/",
 		)
 		inbound := bus.InboundMessage{Context: bus.InboundContext{Raw: map[string]string{"session_id": "room"}}}
-		if code, _ := ch.prepareAction(map[string]any{PayloadKeyA2UI: action}, &inbound); code != "" {
+		if code, _ := ch.prepareAction(rawJSON(action), &inbound); code != "" {
 			t.Fatal(code)
 		}
 		if inbound.Context.Interaction == nil || inbound.Context.Interaction.Name != event ||
@@ -453,7 +451,7 @@ func TestA2UILayoutActionScope(t *testing.T) {
 			t.Fatalf("wrong event scope %+v", inbound)
 		}
 		action.Action.InstanceID = "retired"
-		if code, _ := ch.prepareAction(map[string]any{PayloadKeyA2UI: action}, &inbound); code != "stale_action" {
+		if code, _ := ch.prepareAction(rawJSON(action), &inbound); code != "stale_action" {
 			t.Errorf("stale action: %s", code)
 		}
 	}
@@ -468,7 +466,7 @@ func TestPicoCardLimitNeverPublishesFailedAttempt(t *testing.T) {
 	server := httptest.NewServer(ch)
 	defer server.Close()
 	conn, resp, err := websocket.DefaultDialer.Dial(
-		"ws"+strings.TrimPrefix(server.URL, "http")+"/pico/ws?a2ui=1&session_id=room",
+		"ws"+strings.TrimPrefix(server.URL, "http")+"/pico/ws?session_id=room",
 		http.Header{"Authorization": {"Bearer test-token"}},
 	)
 	if err != nil {
@@ -476,16 +474,17 @@ func TestPicoCardLimitNeverPublishesFailedAttempt(t *testing.T) {
 	}
 	defer conn.Close()
 	resp.Body.Close()
-	read := func() PicoMessage {
+	handshake(t, conn, protocol.NativeClientCapabilities())
+	read := func() protocol.StreamFrame {
 		t.Helper()
 		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		var frame PicoMessage
+		var frame protocol.StreamFrame
 		if err := conn.ReadJSON(&frame); err != nil {
 			t.Fatal(err)
 		}
 		return frame
 	}
-	if read().Type != protocol.PicoA2UISnapshot {
+	if read().Type != protocol.EventActivitySnapshot {
 		t.Fatal("missing snapshot")
 	}
 	send := func(text, raw string) error {
@@ -511,8 +510,10 @@ func TestPicoCardLimitNeverPublishesFailedAttempt(t *testing.T) {
 	if err := send("explicit fallback", ""); err != nil {
 		t.Fatal(err)
 	}
-	if frame := read(); frame.Payload[PayloadKeyContent] != "explicit fallback" ||
-		frame.Payload[PayloadKeyA2UI] != nil {
+	if read().Type != protocol.EventTextMessageStart {
+		t.Fatal("missing start")
+	}
+	if frame := read(); decode[protocol.TextMessageContentPayload](t, frame).Delta != "explicit fallback" || read().Type != protocol.EventTextMessageEnd {
 		t.Fatalf("unexpected delivery %v", frame)
 	}
 	if err := send(
@@ -524,7 +525,7 @@ func TestPicoCardLimitNeverPublishesFailedAttempt(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	if frame := read(); frame.Payload[protocol.PicoA2UISequence] != float64(1) {
+	if frame := read(); surface[protocol.A2UISurfaceDeltaContent](t, frame).Sequence != uint64(1) {
 		t.Fatalf("failed attempt changed sequence: %v", frame)
 	}
 }
@@ -561,10 +562,10 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 	defer ch.Stop(t.Context())
 	server := httptest.NewServer(ch)
 	defer server.Close()
-	dial := func(query string) *websocket.Conn {
+	dial := func(native bool) *websocket.Conn {
 		t.Helper()
 		conn, resp, err := websocket.DefaultDialer.Dial(
-			"ws"+strings.TrimPrefix(server.URL, "http")+"/pico/ws?session_id=shared"+query,
+			"ws"+strings.TrimPrefix(server.URL, "http")+"/pico/ws?session_id=shared",
 			http.Header{"Authorization": {"Bearer test-token"}},
 		)
 		if err != nil {
@@ -572,28 +573,39 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 		}
 		resp.Body.Close()
 		t.Cleanup(func() { conn.Close() })
+		caps := protocol.WebClientCapabilities()
+		if native {
+			caps = protocol.NativeClientCapabilities()
+		}
+		handshake(t, conn, caps)
 		return conn
 	}
-	read := func(conn *websocket.Conn) PicoMessage {
+	read := func(conn *websocket.Conn) protocol.StreamFrame {
 		t.Helper()
 		conn.SetReadDeadline(time.Now().Add(3 * time.Second))
-		var f PicoMessage
+		var f protocol.StreamFrame
 		if err := conn.ReadJSON(&f); err != nil {
 			t.Fatal(err)
 		}
+		if f.Type == protocol.EventTextMessageStart {
+			var end protocol.StreamFrame
+			if conn.ReadJSON(&f) != nil || f.Type != protocol.EventTextMessageContent || conn.ReadJSON(&end) != nil || end.Type != protocol.EventTextMessageEnd {
+				t.Fatal("incomplete fallback")
+			}
+		}
 		return f
 	}
-	native, web := dial("&a2ui=1"), dial("")
-	if read(native).Type != protocol.PicoA2UISnapshot {
+	native, web := dial(true), dial(false)
+	if read(native).Type != protocol.EventActivitySnapshot {
 		t.Fatal("no initial presentation")
 	}
-	if err := web.WriteJSON(PicoMessage{Type: TypePing}); err != nil {
+	if err := web.WriteJSON(protocol.StreamFrame{Type: protocol.FramePing}); err != nil {
 		t.Fatal(err)
 	}
-	if f := read(web); f.Type != TypePong {
+	if f := read(web); f.Type != protocol.FramePong {
 		t.Fatalf("web handshake: %v", f)
 	}
-	send := func(text, ops string) (PicoMessage, PicoMessage) {
+	send := func(text, ops string) (protocol.StreamFrame, protocol.StreamFrame) {
 		t.Helper()
 		if _, err := ch.Send(
 			t.Context(),
@@ -607,7 +619,7 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 			t.Fatal(err)
 		}
 		card, plain := read(native), read(web)
-		if plain.Payload[PayloadKeyA2UI] != nil {
+		if plain.Type == protocol.EventActivityDelta {
 			t.Fatal("client received a tree it did not request")
 		}
 		return card, plain
@@ -627,8 +639,8 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 			a2ui.BasicCatalogID,
 		),
 	)
-	id := plain.Payload[protocol.PayloadKeyMessageID]
-	if id == nil || plain.Type != TypeMessageCreate || card.Payload[PayloadKeyA2UI] == nil {
+	id := textID(t, plain)
+	if id == "" || plain.Type != protocol.EventTextMessageContent || card.Type != protocol.EventActivityDelta {
 		t.Fatalf("creation: %v %v", card, plain)
 	}
 	history, readErr := store.GetHistory(ctx, "shared")
@@ -646,7 +658,7 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 		"latest",
 		`{"version":"1.0","updateComponents":{"surfaceId":"trip","components":[{"id":"root","component":"Text","text":"next"}]}}`,
 	)
-	if plain.Type != TypeMessageUpdate || plain.Payload[protocol.PayloadKeyMessageID] != id {
+	if plain.Type != protocol.EventTextMessageContent || textID(t, plain) != id {
 		t.Fatal("plain client appended update")
 	}
 	rows, ok, err := memory.ReadTranscript(dir, "shared", 0)
@@ -658,18 +670,18 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 	}
 	ch.RefreshSessionView(ctx, "pico:shared")
 	restored, caption := read(native), read(web)
-	if restored.Type != protocol.PicoA2UISnapshot || caption.Type != TypeMessageUpdate ||
-		caption.Payload[protocol.PayloadKeyMessageID] != id || caption.Payload[PayloadKeyContent] != "first" {
+	if restored.Type != protocol.EventActivitySnapshot || caption.Type != protocol.EventTextMessageContent ||
+		textID(t, caption) != id || decode[protocol.TextMessageContentPayload](t, caption).Delta != "first" {
 		t.Fatalf("rollback out of sync: %v %v", restored, caption)
 	}
 	_, plain = send("removed", `{"version":"1.0","deleteSurface":{"surfaceId":"trip"}}`)
-	if plain.Type != TypeMessageDelete || plain.Payload[protocol.PayloadKeyMessageID] != id {
+	if plain.Type != protocol.EventCustom || textID(t, plain) != id {
 		t.Fatal("delete lost anchor")
 	}
 	_, plain = send("text only", "")
 	rows, _, err = memory.ReadTranscript(dir, "shared", 0)
 	if err != nil || len(rows) != 1 || rows[0].Content != "text only" ||
-		rows[0].ID != plain.Payload[protocol.PayloadKeyMessageID] {
+		rows[0].ID != textID(t, plain) {
 		t.Fatalf("text-only delivery or delete missing after reopen: %v %v", rows, err)
 	}
 }
@@ -732,4 +744,46 @@ func TestActionReceiptResetDuringDelivery(t *testing.T) {
 	if timer == nil || timer.Stop() {
 		t.Fatal("channel reset retained its action timer")
 	}
+}
+
+func rawJSON(v any) json.RawMessage {
+	data, e := json.Marshal(v)
+	if e != nil {
+		panic(e)
+	}
+	return data
+}
+
+func handshake(t *testing.T, conn *websocket.Conn, caps protocol.ClientCapabilities) {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+	if err := conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{
+		ProtocolVersion: protocol.StreamProtocolVersion,
+		Capabilities:    caps,
+	})); err != nil {
+		t.Fatal(err)
+	}
+	var f protocol.StreamFrame
+	if err := conn.ReadJSON(&f); err != nil || f.Type != protocol.FrameServerHello {
+		t.Fatalf("handshake %v %v", f, err)
+	}
+	if decode[protocol.ServerHelloPayload](t, f).ProtocolVersion != protocol.StreamProtocolVersion {
+		t.Fatal("bad version")
+	}
+}
+
+func surface[T any](t *testing.T, f protocol.StreamFrame) T {
+	a := decode[protocol.ActivitySnapshotPayload](t, f)
+	return decode[T](t, protocol.StreamFrame{Payload: a.Content})
+}
+
+func textID(t *testing.T, f protocol.StreamFrame) string {
+	if f.Type == protocol.EventCustom {
+		c := decode[protocol.CustomEventPayload](t, f)
+		if c.Name != protocol.CustomMessageRetract {
+			t.Fatal(c.Name)
+		}
+		return decode[protocol.MessageRetractEventValue](t, protocol.StreamFrame{Payload: c.Value}).MessageID
+	}
+	return decode[protocol.TextMessageContentPayload](t, f).MessageID
 }

@@ -227,14 +227,23 @@ func sameOrigin(r *http.Request) bool {
 
 func (s *server) info() protocol.GatewayInfo {
 	cfg := s.options.Agent.GetConfig()
+	agentCaps := protocol.DefaultAgentCapabilities(config.GetVersion(), false)
+	agentCaps.Transport.WebSocket = false
 	caps := []string{"events", "feed", "pairing", "approvals", "sessions", "config", "workspace", "audio"}
 	if pico := cfg.Channels.GetByType(config.ChannelPico); pico != nil && pico.Enabled {
 		caps = append(caps, "chat")
+		agentCaps.Transport.WebSocket = true
+		settingsCopy := *pico
+		if decoded, err := settingsCopy.GetDecoded(); err == nil {
+			if settings, ok := decoded.(*config.PicoSettings); ok {
+				agentCaps.Reasoning.Streaming = settings.Streaming.Enabled
+			}
+		}
 	}
 	return protocol.GatewayInfo{
 		GatewayID: s.id, Version: config.GetVersion(), OwnerName: "Owner",
 		ChatChannel:   cfg.Channels.InstanceName(config.ChannelPico),
-		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps,
+		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps, AgentCapabilities: &agentCaps,
 	}
 }
 

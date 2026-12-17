@@ -70,7 +70,7 @@ func EncodeAttachment(name string, data []byte) (protocol.Attachment, error) {
 func InlineAttachment(_ context.Context, address string) ([]byte, error) {
 	inline, ok := strings.CutPrefix(address, "data:")
 	header, encoded, found := strings.Cut(inline, ",")
-	if !ok || !found || !strings.HasSuffix(header, ";base64") || base64.StdEncoding.DecodedLen(len(encoded)) > protocol.MaxPicoFrameBytes {
+	if !ok || !found || !strings.HasSuffix(header, ";base64") || base64.StdEncoding.DecodedLen(len(encoded)) > protocol.MaxStreamFrameBytes {
 		return nil, errors.New("invalid inline attachment")
 	}
 	return base64.StdEncoding.DecodeString(encoded)

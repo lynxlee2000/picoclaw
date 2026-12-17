@@ -3,6 +3,7 @@ package store
 import (
 	"encoding/json"
 	"errors"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -182,9 +183,12 @@ func TestOfflineMessageSurvivesSwitch(t *testing.T) {
 			return
 		}
 		defer ws.Close()
-		var frame protocol.PicoFrame
+		if !teststream.Welcome(ws) {
+			return
+		}
+		var frame protocol.StreamFrame
 		if ws.ReadJSON(&frame) == nil {
-			_ = ws.WriteJSON(protocol.PicoFrame{Type: protocol.TypeMessageAck, ID: frame.ID})
+			_ = teststream.Send(ws, teststream.InputAck(frame.ID, ""))
 			_, _, _ = ws.ReadMessage()
 			sent <- frame.ID
 		}
@@ -214,6 +218,9 @@ func TestManualChatCancelsPendingMainLookup(t *testing.T) {
 				return
 			}
 			defer ws.Close()
+			if !teststream.Welcome(ws) {
+				return
+			}
 			socketIDs <- r.URL.Query().Get("session_id")
 			_, _, _ = ws.ReadMessage()
 		case "/v1/sessions":
@@ -296,6 +303,9 @@ func TestIncrementalControlEvents(t *testing.T) {
 				return
 			}
 			defer ws.Close()
+			if !teststream.Welcome(ws) {
+				return
+			}
 			for {
 				if _, _, err := ws.ReadMessage(); err != nil {
 					return
@@ -348,10 +358,12 @@ func TestIncrementalControlEvents(t *testing.T) {
 		len(snapshot.FeedGroups[0].Entries) != 1 || snapshot.ActiveSession.Key != "agent:pico:active" {
 		t.Fatalf("approval request did not merge: %+v", snapshot)
 	}
-	app.ApplyPicoFrame(protocol.PicoFrame{Type: "message.create", SessionID: chatID, Payload: map[string]any{
-		"message_id": "approval-pico", "kind": "approval", "content": "Review this request",
-		"approval": map[string]any{"token": "approval-token", "command": "ls -la", "expires_at": time.Now().Add(time.Minute).UnixMilli()},
-	}})
+	teststream.Apply(app, teststream.InSession(chatID, teststream.Approval("", "approval-pico", protocol.ApprovalActivityContent{
+		Token:     "approval-token",
+		Command:   "ls -la",
+		Text:      "Review this request",
+		ExpiresAt: protocol.EventTime{Time: time.Now().Add(time.Minute)},
+	}))...)
 	snapshot = app.Snapshot()
 	if len(snapshot.Approvals) != 1 || snapshot.Approvals[0].ToolCallID != "exec-1" || snapshot.Messages[0].ApprovalCard.ToolCallID != "exec-1" {
 		t.Fatal("a legacy frame without tool_call_id erased the control event's call identity")
@@ -381,50 +393,69 @@ func TestIncrementalControlEvents(t *testing.T) {
 	}
 }
 
-func TestApplyPicoFrame(t *testing.T) {
+func TestApplyStreamFrame(t *testing.T) {
 	app := NewAppStore(t.Context(), nil, nil)
 	defer app.Close()
 	node := &gatewayState{ctx: app.ctx}
 	app.chat = &conversation{gateway: node, ctx: app.ctx, cancel: func() {}, session: protocol.SessionSummary{ChatID: "room"}}
-	apply := func(frameType, id string, p map[string]any) {
-		app.ApplyPicoFrame(protocol.PicoFrame{Type: frameType, ID: id, SessionID: "room", Payload: p})
+	apply := func(frames ...protocol.StreamFrame) {
+		teststream.Apply(app, teststream.InSession("room", frames...)...)
 	}
-	apply("typing.start", "", map[string]any{"turn_id": "q"})
-	apply("message.create", "answer", map[string]any{"content": "hel"})
-	apply("message.update", "answer", map[string]any{
-		"content": "hello", "final": true, "model_name": "primary",
-		"usage": map[string]any{"input_tokens": 100, "output_tokens": 32, "cache_read_tokens": 50, "cost_usd": 0.25},
-	})
-	apply("media.create", "answer", map[string]any{"attachments": []protocol.Attachment{{Type: "image", URL: "/pico/media/one"}}})
-	apply("message.create", "calls", map[string]any{
-		"kind": "tool_calls", "tool_calls": []any{
-			map[string]any{"id": "call-1", "function": map[string]any{"name": "read_file", "arguments": `{"path":"README.md"}`}},
-			map[string]any{"id": "call-2", "function": map[string]any{"name": "list_files"}},
-		},
-	})
-	apply("message.create", "result", map[string]any{"kind": "tool_result", "tool_batch_id": "calls", "tool_call_id": "call-1", "content": "working", "final": false})
-	apply("message.create", "result-final", map[string]any{"kind": "tool_result", "tool_batch_id": "calls", "tool_call_id": "call-1", "content": "complete", "state": "done"})
-	apply("message.create", "feedback", map[string]any{"kind": "tool_feedback", "content": "Checking files"})
-	apply("message.update", "feedback", map[string]any{"content": "Checked files"})
-	apply("message.create", "thought", map[string]any{"kind": "thought", "content": "reasoning"})
-	apply("message.create", "fallback", map[string]any{
-		"kind": "model_failover", "model_failover": map[string]any{
-			"fallback_model": "second", "failures": []any{map[string]any{"model": "first", "reason": "rate_limit"}},
-		},
-	})
-	apply("message.create", "approval", map[string]any{
-		"kind": "approval", "approval": map[string]any{"token": "token", "command": "ls -la", "expires_at": int64(1000)},
-	})
-	apply("approval.resolved", "", map[string]any{"token": "token", "status": "expired"})
-	apply("context.usage", "", map[string]any{
-		"context_usage": map[string]any{"used_tokens": 1200.0, "total_tokens": 8000.0, "used_percent": 15.0},
-	})
-	apply("session.compaction", "compact", map[string]any{"phase": "running"})
+	apply(teststream.RunStarted("q", time.Time{}))
+	apply(teststream.AssistantText("", "answer", "hel", false)...)
+	apply(
+		teststream.TextContent("", "answer", "hello", true),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{
+			MessageID: "answer",
+			Final:     true,
+			ModelName: "primary",
+			Usage: &protocol.UsageMeta{
+				UsageTotals: protocol.UsageTotals{
+					InputTokens:     100,
+					OutputTokens:    32,
+					CacheReadTokens: 50,
+					CostUSD:         0.25,
+				},
+			},
+		}),
+		teststream.Media("", protocol.MediaEventValue{
+			MessageID:   "answer",
+			Attachments: []protocol.Attachment{{Type: "image", URL: "/pico/media/one"}},
+		}),
+	)
+	apply(teststream.ToolCall("", "calls", 0, "call-1", "read_file", `{"path":"README.md"}`, "")...)
+	apply(teststream.ToolCall("", "calls", 1, "call-2", "list_files", "", "")...)
+	apply(
+		teststream.ToolOutput("", "result", "calls", "call-1", "working"),
+		teststream.ToolResult("", "result-final", "calls", "call-1", "complete", "done", ""),
+		teststream.ToolFeedback("", "feedback", "Checking files", "run"),
+		teststream.ToolFeedback("", "feedback", "Checked files", "run"),
+	)
+	apply(teststream.Thought("", "thought", "reasoning", false)...)
+	apply(
+		teststream.Failover("", protocol.ModelFailoverEventValue{
+			MessageID: "fallback",
+			Failover: &protocol.FailoverInfo{
+				FallbackModel: "second",
+				Failures:      []protocol.FailoverFailure{{Model: "first", Reason: "rate_limit"}},
+			},
+		}),
+		teststream.Approval("", "approval", protocol.ApprovalActivityContent{
+			Token:     "token",
+			Command:   "ls -la",
+			ExpiresAt: protocol.EventTime{Time: time.UnixMilli(1000)},
+		}),
+		teststream.ApprovalDelta("", "", protocol.ApprovalActivityContent{Token: "token", Status: "expired"}),
+		teststream.ContextUsage(protocol.ChatContextUsage{UsedTokens: 1200, TotalTokens: 8000, Percent: 15}),
+		teststream.Compaction("compact", "running"),
+	)
 	if !app.Snapshot().Usage.Compacting {
 		t.Fatal("compaction did not start")
 	}
-	apply("session.compaction", "done", map[string]any{"phase": "completed"})
-	apply("typing.stop", "", map[string]any{"turn_id": "q", "turn_status": "completed"})
+	apply(
+		teststream.Compaction("done", "completed"),
+		teststream.RunFinished("q", protocol.TurnCompleted, 0),
+	)
 
 	snapshot := app.Snapshot()
 	wantKinds := []string{"assistant", "tool", "tool", "tool", "thought", "failover", "approval"}
@@ -488,45 +519,45 @@ func TestThoughtFrameLifecycle(t *testing.T) {
 	app := NewAppStore(t.Context(), nil, nil)
 	defer app.Close()
 	app.chat = &conversation{ctx: app.ctx, cancel: func() {}}
-	apply := func(kind string, payload map[string]any) Snapshot {
-		app.ApplyPicoFrame(protocol.PicoFrame{Type: kind, ID: "step", Payload: payload})
+	apply := func(frames ...protocol.StreamFrame) Snapshot {
+		teststream.Apply(app, frames...)
 		return app.Snapshot()
 	}
 
-	start := map[string]any{"turn_id": "first", "started_at": float64(1234)}
-	apply("typing.start", start)
-	s := apply("message.create", map[string]any{"kind": "thought", "content": "  "})
+	start := teststream.RunStarted("first", time.UnixMilli(1234))
+	apply(start)
+	s := apply(teststream.Thought("", "step", "  ", false)...)
 	if !s.WaitingForReply || len(s.Messages) != 0 {
 		t.Fatalf("empty thought replaced waiting state: %+v", s.Messages)
 	}
-	apply("message.update", map[string]any{"kind": "thought", "content": "partial"})
+	apply(teststream.Thought("", "step", "partial", false)...)
 	app.chat.pauseTurn() // socket disconnected mid-thought
-	if replay := apply("typing.start", start); !replay.Typing || replay.WaitingForReply || len(replay.Turns) != 1 {
-		t.Fatal("replayed typing.start created another turn")
+	if replay := apply(start); !replay.Typing || replay.WaitingForReply || len(replay.Turns) != 1 {
+		t.Fatal("replayed RUN_STARTED created another turn")
 	}
-	apply("message.update", map[string]any{"kind": "thought", "content": "complete"})
-	s = apply("message.update", map[string]any{"final": true})
+	apply(teststream.Thought("", "step", "complete", false)...)
+	s = apply(teststream.ThoughtEnd("", "step", "done"))
 	if s.WaitingForReply || len(s.Messages) != 1 || !s.Messages[0].Done || s.Messages[0].Text != "complete" ||
 		len(s.Activity) != 1 || s.Activity[0].Output != "complete" || s.Activity[0].State != "done" {
 		t.Fatalf("metadata-only update lost the thought: %+v, %+v", s.Messages, s.Activity)
 	}
-	apply("message.delete", nil)
-	apply("message.create", map[string]any{"kind": "thought", "content": "in progress"})
-	s = apply("typing.stop", map[string]any{"turn_id": "first", "turn_status": "stopped"})
+	apply(teststream.Retract("step"))
+	apply(teststream.Thought("", "step", "in progress", false)...)
+	s = apply(teststream.RunFinished("first", protocol.TurnStopped, 0))
 	if len(s.Messages) != 1 || !s.Messages[0].Stopped || !s.Messages[0].Done ||
 		s.Messages[0].Text != "in progress" || s.Activity[0].State != "stopped" {
 		t.Fatalf("interrupted thought was not retained: %+v, %+v", s.Messages, s.Activity)
 	}
-	s = apply("message.delete", nil)
+	s = apply(teststream.Retract("step"))
 	if s.WaitingForReply || len(s.Messages) != 0 {
 		t.Fatalf("cancelled thought is still visible: %+v", s.Messages)
 	}
-	apply("message.create", map[string]any{"role": "user", "content": "another request"})
-	apply("typing.start", map[string]any{"turn_id": "step"})
-	if !apply("error", map[string]any{"request_id": "different"}).WaitingForReply {
+	apply(teststream.UserText("", "step", "another request")...)
+	apply(teststream.RunStarted("step", time.Time{}))
+	if !apply(teststream.InputRejected("different", "", "")).WaitingForReply {
 		t.Fatal("unrelated request error interrupted the current turn")
 	}
-	if apply("error", map[string]any{"request_id": "step"}).WaitingForReply {
+	if apply(teststream.InputRejected("step", "", "")).WaitingForReply {
 		t.Fatal("failed request left a waiting indicator")
 	}
 }

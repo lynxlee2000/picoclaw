@@ -1,6 +1,6 @@
 // pico-echo-server is a minimal Pico Protocol WebSocket server for testing
 // the pico_client channel. It accepts connections, prints received messages
-// to stdout, and forwards stdin lines as message.create to all connected clients.
+// to stdout, and forwards stdin lines as text events to all connected clients.
 //
 // Usage:
 //
@@ -11,9 +11,11 @@ package main
 
 import (
 	"bufio"
+	"crypto/rand"
 	"encoding/json"
 	"flag"
 	"fmt"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"log"
 	"net/http"
 	"os"
@@ -23,14 +25,6 @@ import (
 
 	"github.com/gorilla/websocket"
 )
-
-type picoMessage struct {
-	Type      string         `json:"type"`
-	ID        string         `json:"id,omitempty"`
-	SessionID string         `json:"session_id,omitempty"`
-	Timestamp int64          `json:"timestamp,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
-}
 
 var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
@@ -60,6 +54,26 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 		sessionID = fmt.Sprintf("sess-%d", time.Now().UnixMilli())
 	}
 
+	var hello protocol.StreamFrame
+	conn.SetReadLimit(protocol.MaxStreamFrameBytes)
+	if conn.ReadJSON(&hello) != nil || hello.Type != protocol.FrameClientHello {
+		conn.Close()
+		return
+	}
+	h, err := protocol.DecodePayload[protocol.ClientHelloPayload](hello)
+	if err != nil || h.ProtocolVersion != protocol.StreamProtocolVersion {
+		conn.Close()
+		return
+	}
+	caps := protocol.AgentCapabilities{
+		ProtocolVersion: protocol.StreamProtocolVersion,
+		Identity:        &protocol.AgentIdentityCap{Name: "pico-echo-server", Version: "example"},
+		Transport:       &protocol.AgentTransportCap{WebSocket: true},
+	}
+	if conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameServerHello, sessionID, "", protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion, AgentCapabilities: caps, NegotiatedCapabilities: protocol.NegotiateCapabilities(h.Capabilities, caps)})) != nil {
+		conn.Close()
+		return
+	}
 	s.mu.Lock()
 	s.conns[conn] = sessionID
 	s.mu.Unlock()
@@ -83,27 +97,26 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		var msg picoMessage
+		var msg protocol.StreamFrame
 		if err := json.Unmarshal(raw, &msg); err != nil {
 			log.Printf("bad json: %v", err)
 			continue
 		}
 
 		switch msg.Type {
-		case "ping":
-			pong := picoMessage{Type: "pong", ID: msg.ID, Timestamp: time.Now().UnixMilli()}
-			conn.WriteJSON(pong)
-
-		case "message.send":
-			content, _ := msg.Payload["content"].(string)
-			fmt.Printf("[%s] %s\n", sessionID, content)
-
-		case "typing.start":
-			log.Printf("[%s] typing...", sessionID)
-
-		case "typing.stop":
-			log.Printf("[%s] stopped typing", sessionID)
-
+		case protocol.FramePing:
+			s.mu.Lock()
+			_ = conn.WriteJSON(protocol.StreamFrame{Type: protocol.FramePong, ID: msg.ID})
+			s.mu.Unlock()
+		case protocol.FrameInputSend:
+			input, err := protocol.DecodePayload[protocol.InputSendPayload](msg)
+			if err != nil {
+				continue
+			}
+			fmt.Printf("[%s] %s\n", sessionID, input.Content)
+			s.mu.Lock()
+			_ = conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputAck, sessionID, "", protocol.InputAckPayload{ClientMessageID: input.ClientMessageID}))
+			s.mu.Unlock()
 		default:
 			log.Printf("[%s] unknown type: %s", sessionID, msg.Type)
 		}
@@ -111,23 +124,22 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) broadcast(content string) {
-	msg := picoMessage{
-		Type:      "message.create",
-		Timestamp: time.Now().UnixMilli(),
-		Payload:   map[string]any{"content": content},
-	}
-
+	id := rand.Text()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-
 	for conn, sid := range s.conns {
-		msg.SessionID = sid
-		if err := conn.WriteJSON(msg); err != nil {
-			log.Printf("write to %s failed: %v", sid, err)
+		for _, f := range []protocol.StreamFrame{
+			protocol.MustStreamFrame(protocol.EventTextMessageStart, sid, "", protocol.TextMessageStartPayload{MessageID: id, Role: "assistant"}),
+			protocol.MustStreamFrame(protocol.EventTextMessageContent, sid, "", protocol.TextMessageContentPayload{MessageID: id, Delta: content, Snapshot: true}),
+			protocol.MustStreamFrame(protocol.EventTextMessageEnd, sid, "", protocol.TextMessageEndPayload{MessageID: id, Final: true}),
+		} {
+			if err := conn.WriteJSON(f); err != nil {
+				log.Printf("write to %s failed: %v", sid, err)
+				break
+			}
 		}
 	}
 }
-
 func main() {
 	addr := flag.String("addr", ":9090", "listen address")
 	token := flag.String("token", "", "auth token (empty = no auth)")

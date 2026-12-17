@@ -179,25 +179,27 @@ func TestPairingEventsConfigAndRevocation(t *testing.T) {
 		t.Fatal("changed runtime must resync")
 	}
 	picoConn := ws("/pico/ws?session_id=test")
-	if err := picoConn.WriteJSON(protocol.PicoFrame{Type: "ping", ID: "check"}); err != nil {
+	var hello protocol.StreamFrame
+	if err := picoConn.WriteJSON(protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion})); err != nil || picoConn.ReadJSON(&hello) != nil || hello.Type != protocol.FrameServerHello {
+		t.Fatal("handshake failed", err)
+	}
+	if err := picoConn.WriteJSON(protocol.StreamFrame{Type: "ping", ID: "check"}); err != nil {
 		t.Fatal(err)
 	}
-	var pong protocol.PicoFrame
+	var pong protocol.StreamFrame
 	if err := picoConn.ReadJSON(&pong); err != nil || pong.Type != "pong" {
 		t.Fatalf("Pico rejected the device: %+v, %v", pong, err)
 	}
-	message := protocol.PicoFrame{Type: "message.send", ID: "message-1", Payload: map[string]any{
-		"content": "one message", "client_msg_id": "retry-id",
-	}}
+	message := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{Content: "one message", ClientMessageID: "retry-id"})
 	for _, duplicate := range []bool{false, true} {
 		if err := picoConn.WriteJSON(message); err != nil {
 			t.Fatal(err)
 		}
-		var ack protocol.PicoFrame
-		if err := picoConn.ReadJSON(
-			&ack,
-		); err != nil || ack.Type != "message.ack" ||
-			ack.Payload["deduplicated"] != duplicate {
+		var ack protocol.StreamFrame
+		if err := picoConn.ReadJSON(&ack); err != nil {
+			t.Fatal(err)
+		}
+		if receipt, err := protocol.DecodePayload[protocol.InputAckPayload](ack); err != nil || ack.Type != protocol.FrameInputAck || receipt.Deduplicated != duplicate {
 			t.Fatalf("unexpected receipt: %+v, %v", ack, err)
 		}
 	}

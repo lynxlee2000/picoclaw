@@ -9,12 +9,13 @@ import (
 )
 
 type GatewayInfo struct {
-	ChatChannel   string   `json:"chat_channel,omitempty"`
-	GatewayID     string   `json:"gateway_id"`
-	Version       string   `json:"version"`
-	OwnerName     string   `json:"owner_name"`
-	UptimeSeconds int64    `json:"uptime_seconds"`
-	Capabilities  []string `json:"capabilities"`
+	ChatChannel       string             `json:"chat_channel,omitempty"`
+	GatewayID         string             `json:"gateway_id"`
+	Version           string             `json:"version"`
+	OwnerName         string             `json:"owner_name"`
+	UptimeSeconds     int64              `json:"uptime_seconds"`
+	Capabilities      []string           `json:"capabilities"`
+	AgentCapabilities *AgentCapabilities `json:"agent_capabilities,omitempty"`
 }
 
 type Device struct {
@@ -67,21 +68,6 @@ type EventFrame struct {
 	Seq        uint64        `json:"seq,omitempty"`
 	Event      *ControlEvent `json:"event,omitempty"`
 	Kinds      []string      `json:"kinds,omitempty"`
-}
-
-const (
-	MaxPicoFrameBytes = 24 << 20
-	PicoA2UISnapshot  = "a2ui.snapshot"
-	PicoA2UISequence  = "a2ui_seq"
-	PicoA2UIEpoch     = "a2ui_epoch"
-)
-
-type PicoFrame struct {
-	Timestamp int64          `json:"timestamp,omitempty"`
-	Type      string         `json:"type"`
-	ID        string         `json:"id,omitempty"`
-	SessionID string         `json:"session_id,omitempty"`
-	Payload   map[string]any `json:"payload,omitempty"`
 }
 
 type SessionSummary struct {

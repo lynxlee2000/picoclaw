@@ -35,7 +35,7 @@ func promptBuildRequestForTurn(
 	}
 	access := ts.toolAccess()
 	var definitions []providers.ToolDefinition
-	if ts.profile.Enabled || access.capabilities != 0 {
+	if ts.profile.Enabled || !access.capabilities.IsZero() {
 		definitions = access.definitions()
 	}
 	hasCallableTools := true
@@ -61,13 +61,13 @@ func promptBuildRequestForTurn(
 		req.AllowedTools = append([]string(nil), ts.profile.AllowedTools...)
 	}
 	// Client-specific guidance must not enter the shared system prompt cache.
-	if !req.SuppressDefaultSystemPrompt && access.capabilities != 0 {
+	if !req.SuppressDefaultSystemPrompt && !access.capabilities.IsZero() {
 		for _, definition := range definitions {
 			tool := access.catalog.ClientTool(definition.Function.Name)
 			if tool == nil {
 				continue
 			}
-			policy := tool.ClientGuidance(ts.opts.Dispatch.Interaction() != nil)
+			policy := tool.ClientGuidance(access.capabilities, ts.opts.Dispatch.Interaction() != nil)
 			if policy == "" {
 				continue
 			}

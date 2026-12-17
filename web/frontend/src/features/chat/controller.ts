@@ -16,7 +16,7 @@ import {
 } from "@/features/chat/history"
 import {
   handlePicoActivityMessage,
-  handlePicoMessage,
+  handleStreamFrame,
 } from "@/features/chat/protocol"
 import {
   mergeSplitConversations,
@@ -55,6 +55,8 @@ import {
   updateSessionState,
 } from "@/store/chat"
 import { gatewayAtom } from "@/store/gateway"
+
+import type { StreamFrame } from "./agui-protocol"
 
 const store = getDefaultStore()
 const gatewayRunning = () => store.get(gatewayAtom).status === "running"
@@ -131,7 +133,7 @@ function sessionSocket(id: string): Socket {
   if (existing) return existing
   const owner = createPicoSocket(
     "session_id=" + encodeURIComponent(id),
-    (message) => handlePicoMessage(message, id),
+    (message) => handleStreamFrame(message, id),
     (state) => {
       if (id === activeId()) updateChatStore({ connectionState: state })
       if (state === "connected") {
@@ -351,7 +353,7 @@ function writeInput(socket: WebSocket, row: ChatMessage) {
   try {
     socket.send(
       JSON.stringify({
-        type: "message.send",
+        type: "input.send",
         id: row.id,
         payload: {
           client_msg_id: row.id,
@@ -360,13 +362,13 @@ function writeInput(socket: WebSocket, row: ChatMessage) {
           attachments: (row.attachments ?? []).map(
             ({ type, filename, contentType, url }) => ({
               type,
-              filename,
+              filename: filename ?? "",
               content_type: contentType,
               url,
             }),
           ),
         },
-      }),
+      } satisfies StreamFrame),
     )
     return true
   } catch (error) {

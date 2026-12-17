@@ -9,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -91,19 +93,22 @@ func TestApprovedCommandContinuesInToolRow(t *testing.T) {
 func TestApprovedRequestDoesNotSplitTurn(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("message.create", "tools", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-		testToolCall("a", "read_file", ""),
-		testToolCall("b", "web_search", ""),
-		testToolCall("c", "exec", ""),
-	}})
-	f.receive("message.create", "approval", map[string]any{
-		"kind": "approval", "approval": map[string]any{"token": "request", "command": "./report.sh"},
-	})
-	f.receive("approval.resolved", "decision", map[string]any{"token": "request", "status": "approved"})
+	f.receive(append(append(
+		teststream.ToolCall("", "tools", 0, "a", "read_file", "", ""),
+		teststream.ToolCall("", "tools", 1, "b", "web_search", "", "")...),
+		teststream.ToolCall("", "tools", 2, "c", "exec", "", "")...)...)
+	f.receive(teststream.Approval("", "approval", protocol.ApprovalActivityContent{
+		Token:   "request",
+		Command: "./report.sh",
+	}))
+	f.receive(teststream.ApprovalDelta("", "decision", protocol.ApprovalActivityContent{
+		Token:  "request",
+		Status: "approved",
+	}))
 	for _, id := range []string{"a", "b", "c"} {
-		f.receive("message.create", "result-"+id, map[string]any{"kind": "tool_result", "tool_batch_id": "tools", "tool_call_id": id, "content": "done"})
+		f.receive(teststream.ToolResult("", "result-"+id, "tools", id, "done", "", ""))
 	}
-	f.receive("message.create", "answer", map[string]any{"content": "完成。", "final": true})
+	f.receive(teststream.AssistantText("", "answer", "完成。", true)...)
 	if f.HasText("read_file") || f.HasText("查看审批请求") {
 		t.Fatalf("unexpected rows: %q", f.Texts())
 	}
@@ -149,17 +154,21 @@ func TestStopWhileAwaitingApprovalIsNotADenial(t *testing.T) {
 func TestPendingApprovalMatchesToolByID(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)
-	f.receive("message.create", "calls", map[string]any{"kind": "tool_calls", "tool_calls": []any{
-		testToolCall("one", "exec", `{"command":"./report.sh"}`),
-		testToolCall("two", "exec", `{"command":"./report.sh"}`),
-	}})
-	f.receive("message.create", "approval", map[string]any{
-		"kind": "approval", "approval": map[string]any{"token": "request", "tool_call_id": "two", "command": "./report.sh"},
-	})
+	f.receive(append(
+		teststream.ToolCall("", "calls", 0, "one", "exec", `{"command":"./report.sh"}`, ""),
+		teststream.ToolCall("", "calls", 1, "two", "exec", `{"command":"./report.sh"}`, "")...)...)
+	f.receive(teststream.Approval("", "approval", protocol.ApprovalActivityContent{
+		Token:      "request",
+		ToolCallID: "two",
+		Command:    "./report.sh",
+	}))
 	if !f.HasText("exec · 待审批") || !f.HasText("exec · 执行中") || f.pane.awaitingApproval("one") || !f.pane.awaitingApproval("two") {
 		t.Fatalf("pending state changed the other call: %q", f.Texts())
 	}
-	f.receive("approval.resolved", "decision", map[string]any{"token": "request", "status": "approved"})
+	f.receive(teststream.ApprovalDelta("", "decision", protocol.ApprovalActivityContent{
+		Token:  "request",
+		Status: "approved",
+	}))
 	if f.HasText("exec · 待审批") || !f.HasText("exec · 执行中") || f.HasText("允许一次") {
 		t.Fatalf("decision did not release the call: %q", f.Texts())
 	}
