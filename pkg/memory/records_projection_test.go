@@ -2,10 +2,12 @@ package memory
 
 import (
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -46,9 +48,10 @@ func TestHistoryEditPreservesIdentityVisibilityAndToolState(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if meta.MessageCount != 4 || meta.Count != 5 || meta.Preview != "identical" || len(page.Rows) != 4 ||
-		page.Rows[0].ID != "head" || page.Rows[1].ID != "public" || page.Rows[2].ID != "tool" ||
-		page.Rows[2].Content != "archived" || page.Rows[2].ToolState != "failed" || page.Rows[3].Content != "caption" {
+	if meta.MessageCount != 4 || meta.Count != 6 || meta.Preview != "identical" || len(page.Rows) != 5 ||
+		page.Rows[0].ID != "head" || page.Rows[1].ID != "drop" || !page.Rows[1].Presentation ||
+		page.Rows[2].ID != "public" || page.Rows[3].ID != "tool" ||
+		page.Rows[3].Content != "archived" || page.Rows[3].ToolState != "failed" || page.Rows[4].Content != "caption" {
 		t.Fatalf("rewritten metadata=%+v rows=%+v", meta, page.Rows)
 	}
 	if err := s.AddMessage(ctx, key, "user", "arrived during compaction"); err != nil {
@@ -63,6 +66,155 @@ func TestHistoryEditPreservesIdentityVisibilityAndToolState(t *testing.T) {
 	); err != nil || len(current) != 5 ||
 		current[4].Content != "arrived during compaction" {
 		t.Fatalf("lost subsequent append: %+v %v", current, err)
+	}
+}
+
+func TestCompactionPreservesDisplayAndLivePresentations(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	const key = "chat"
+	add := func(role, text string) {
+		t.Helper()
+		if err := s.AddMessage(ctx, key, role, text); err != nil {
+			t.Fatal(err)
+		}
+	}
+	canvas := func(text string, op genui.Op) genui.Item {
+		t.Helper()
+		view, err := s.Present(ctx, key, nil, &transcript.Output{
+			CreatedAt: time.Now(), Text: text, Operations: []genui.Op{op},
+		})
+		if err != nil || len(view.Items) != 2 {
+			t.Fatalf("canvas: %+v %v", view, err)
+		}
+		return view.Items[1]
+	}
+	add("user", "first")
+	card := presentTestCard(t, s, key, "form", "choose", true).Items[0]
+	doc := canvas("draft", genui.Op{Kind: genui.OpUpsertCanvas, ID: "doc",
+		Canvas: &genui.CanvasDoc{Kind: genui.CanvasHTML, Source: "v1"}})
+	add("assistant", "ready")
+	add("user", "second")
+	add("assistant", "done")
+	add("user", "latest")
+	check := func(key string, count int, cardText, canvasText string) {
+		t.Helper()
+		history, err := s.GetHistory(ctx, key)
+		if err != nil || len(history) != count || history[count-1].Content != "latest" {
+			t.Fatalf("model: %+v %v", history, err)
+		}
+		view, err := s.Present(ctx, key, nil, nil)
+		if err != nil || len(view.Items) != 2 || view.Items[0].Fallback != cardText || view.Items[1].Fallback != canvasText {
+			t.Fatalf("view: %+v %v", view, err)
+		}
+		want := []string{"first", cardText, canvasText, "ready", "second", "done", "latest"}
+		meta, page, err := s.GetSessionPage(ctx, key, -1, 20)
+		if err != nil || meta.MessageCount != len(history) || meta.Preview != "first" || meta.DisplayCount == nil ||
+			*meta.DisplayCount != page.DisplayTotal || page.DisplayTotal != len(want) || len(page.Rows) != len(want) {
+			t.Fatalf("meta=%+v page=%+v err=%v", meta, page, err)
+		}
+		rows, _, err := ReadTranscript(s.dir, key, meta.Skip)
+		if err != nil || !reflect.DeepEqual(rows, page.Rows) ||
+			rows[1].CardID != view.Items[0].InstanceID || rows[2].CardID != view.Items[1].InstanceID {
+			t.Fatalf("transcript=%+v page=%+v err=%v", rows, page, err)
+		}
+		for i, text := range want {
+			if rows[i].Content != text || rows[i].Presentation != (i < len(want)-count) {
+				t.Fatalf("row %d: %+v, want %q", i, rows[i], text)
+			}
+		}
+	}
+	compact := func() {
+		t.Helper()
+		history, err := s.GetHistory(ctx, key)
+		if err != nil || len(history) < 2 {
+			t.Fatalf("load: %+v %v", history, err)
+		}
+		if err := s.EditHistory(ctx, key, transcript.HistoryEdit{
+			SourceCount: len(history), End: 2, Messages: history[2:],
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	compact()
+	check(key, 3, "choose", "draft")
+	updated := presentTestCard(t, s, key, "form", "chosen", false)
+	patched := canvas("final", genui.Op{Kind: genui.OpPatchCanvas, ID: "doc",
+		Edits: []genui.Edit{{OldText: "v1", NewText: "v2"}}})
+	if updated.Items[0].InstanceID != card.InstanceID || patched.InstanceID != doc.InstanceID || patched.Canvas.Source != "v2" {
+		t.Fatal("updates did not patch the original instances")
+	}
+	compact()
+	if err := s.Compact(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	check(key, 1, "chosen", "final")
+	_, older, err := s.GetSessionPage(ctx, key, 3, 3)
+	if err != nil || len(older.Rows) != 3 || older.Rows[1].Content != "chosen" || older.Rows[2].Content != "final" {
+		t.Fatalf("older page: %+v %v", older, err)
+	}
+	if err := s.ForkSession(ctx, key, -1, "branch", "", nil); err != nil {
+		t.Fatal(err)
+	}
+	check("branch", 1, "chosen", "final")
+	if err := s.SetHistory(ctx, "branch", nil); err != nil {
+		t.Fatal(err)
+	}
+	meta, page, err := s.GetSessionPage(ctx, "branch", -1, 20)
+	if err != nil || meta.Preview != "" || len(page.Rows) != 0 || page.Sequence != 0 {
+		t.Fatalf("explicit clear kept archived rows: %+v %v", page, err)
+	}
+}
+
+func TestCompactionArchivesOnlyPublicBodies(t *testing.T) {
+	s := newTestStore(t)
+	ctx := t.Context()
+	const key = "public"
+	calls := []providers.ToolCall{{
+		ID: "tool", Function: &providers.FunctionCall{Name: "read_file", Arguments: "secret arguments"},
+		ExtraContent: &providers.ExtraContent{ToolFeedbackExplanation: "reading"},
+	}}
+	entries := []transcript.Entry{
+		{ModelOnly: true, Message: providers.Message{Role: "user", Content: "secret input"}},
+		{ID: "ask", Message: providers.Message{Role: "user", Content: "question"}},
+		{Message: providers.Message{Role: "assistant", ToolCalls: calls}},
+		{Message: providers.Message{Role: "tool", ToolCallID: "tool", Content: "secret result"}},
+		{Message: providers.Message{Role: "assistant", Content: " reading ", ToolCalls: calls}},
+		{Message: providers.Message{Role: "assistant", Content: "   "}},
+		{Message: providers.Message{Role: "assistant", Attachments: []providers.Attachment{{Ref: "/secret"}}}},
+		{ID: "reply", Split: true, Message: providers.Message{Role: "assistant", ToolCalls: calls,
+			Content: "one" + transcript.MessageSplitMarker + "two", ReasoningContent: "secret thought"}},
+		{ID: "file", ModelOnly: true, TurnStatus: transcript.TurnCompleted, Message: providers.Message{
+			Role: "assistant", Content: "secret ack", ModelName: "model", Attachments: []providers.Attachment{{Ref: "media://file"}},
+		}},
+		transcript.StoppedReply("stop", "partial", true),
+		{ID: "fail", TurnStatus: transcript.TurnFailed, Message: providers.Message{Role: "assistant"}},
+	}
+	for _, entry := range entries {
+		if err := s.AppendEntry(ctx, key, entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count := len(entries) - 1 // failed delivery is already display-only
+	if err := s.EditHistory(ctx, key, transcript.HistoryEdit{SourceCount: count, End: count}); err != nil {
+		t.Fatal(err)
+	}
+	meta, page, err := s.GetSessionPage(ctx, key, -1, 20)
+	if err != nil || meta.MessageCount != 0 || meta.Preview != "question" || meta.DisplayCount == nil ||
+		*meta.DisplayCount != page.DisplayTotal || page.DisplayTotal != 5 || len(page.Rows) != 5 {
+		t.Fatalf("meta=%+v page=%+v err=%v", meta, page, err)
+	}
+	rows, _, err := ReadTranscript(s.dir, key, meta.Skip)
+	if err != nil || !reflect.DeepEqual(rows, page.Rows) || rows[0].ID != "ask" || rows[1].ID != "reply" || !rows[1].Split ||
+		rows[2].Content != "" || rows[2].ModelName != "model" || rows[2].TurnStatus != transcript.TurnCompleted ||
+		len(rows[2].Attachments) != 1 || rows[3].Content != "partial" || rows[3].TurnStatus != transcript.TurnStopped ||
+		rows[4].TurnStatus != transcript.TurnFailed {
+		t.Fatalf("archived rows: %+v %v", rows, err)
+	}
+	data, err := os.ReadFile(s.jsonlPath(key))
+	if err != nil || strings.Contains(string(data), "secret") || strings.Contains(string(data), "tool_calls") ||
+		strings.Contains(string(data), "[The user stopped") {
+		t.Fatalf("private data in archive: %s %v", data, err)
 	}
 }
 

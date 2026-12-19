@@ -359,8 +359,9 @@ func (s *JSONLStore) recordsForHistory(
 	skip int,
 	history []providers.Message,
 	edit *transcript.HistoryEdit,
+	restoreArchive bool,
 ) ([]transcript.Record, error) {
-	if len(history) == 0 && edit == nil {
+	if len(history) == 0 && edit == nil && !restoreArchive {
 		return nil, nil
 	}
 	if ctx == nil {
@@ -371,10 +372,17 @@ func (s *JSONLStore) recordsForHistory(
 	out := make([]transcript.Record, 0, len(history))
 	source, target := 0, 0
 	keep, matching := false, true
+	compacting := edit != nil && edit.Start < edit.End
 	_, _, err := scanRecords(ctx, s.jsonlPath(key), skip, allRecords, func(_ int, r transcript.Record) error {
 		if d := r.Presentation; d != nil {
+			// Leading deliveries before the first model message belong to
+			// previously compacted turns; keep them across rollbacks and prunes.
+			if source == 0 {
+				keep = true
+			}
+			keepCreations := keep || compacting
 			if d.Epoch == "" {
-				if keep {
+				if keepCreations {
 					out = append(out, r)
 				}
 				return nil
@@ -384,14 +392,14 @@ func (s *JSONLStore) recordsForHistory(
 				return nil
 			}
 			// A rollback discards every revision after the restored prefix.
-			// A middle edit must retain changes to cards outside the cut.
+			// Context compaction retains live cards and canvases.
 			if !keep && edit == nil {
 				return nil
 			}
-			if err := cards.Retain(d, keep); err != nil {
+			if err := cards.Retain(d, keepCreations); err != nil {
 				return err
 			}
-			if keep || len(d.Updated)+len(d.Deleted)+len(d.Evicted) > 0 {
+			if keepCreations || len(d.Updated)+len(d.Deleted)+len(d.Evicted) > 0 {
 				out = append(out, r)
 				retained = d
 			}
@@ -402,6 +410,9 @@ func (s *JSONLStore) recordsForHistory(
 		index := source
 		source++
 		if edit != nil && index >= edit.Start && index < edit.End {
+			if archived, ok := archiveMessage(r); ok {
+				out = append(out, archived)
+			}
 			return nil
 		}
 		if target >= len(history) || !matching {
@@ -443,6 +454,23 @@ func (s *JSONLStore) recordsForHistory(
 		}
 	}
 	return out, nil
+}
+
+// Archive only the public body. Tool activity and reasoning have their own
+// display rows and must not turn into assistant text when the calls are gone.
+func archiveMessage(r transcript.Record) (transcript.Record, bool) {
+	row, visible := r.ForTranscript(0)
+	if !visible || (row.Role != "user" && row.Role != "assistant") {
+		return transcript.Record{}, false
+	}
+	r.Message = row.Message
+	if row.Role == "assistant" && len(row.VisibleCalls(false)) > 0 &&
+		transcript.ToolCallExplanationDuplicatesContent(row.Content, row.ToolCalls) {
+		r.Content = ""
+	}
+	r.ToolCalls, r.ReasoningContent = nil, ""
+	r.Presentation = &genui.Delta{}
+	return r, r.VisibleDelta() > 0
 }
 
 func encodeRecord(r transcript.Record) ([]byte, error) {

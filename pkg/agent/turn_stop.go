@@ -81,7 +81,7 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 	if err := al.closeStoppedCalls(ctx, ts, batchID, entries); err != nil {
 		return err
 	}
-	cards := hasCardCall(entries)
+	cards := ts.summarizedCardCall.Load() || hasCardCall(entries)
 	// Finalization may have just committed the complete answer. Do not
 	// append a second reply with the same ID.
 	last := entries[len(entries)-1]

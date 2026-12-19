@@ -283,6 +283,7 @@ type turnState struct {
 	// holds part of this turn, so a rollback does not keep the aborted work.
 	restoreSummaryPinned bool
 	persistedMessages    []providers.Message
+	summarizedCardCall   atomic.Bool           // a stopped turn must also revert cards from compacted rounds
 	committedStatus      transcript.TurnStatus // terminal journal entry, owned by the turn goroutine
 
 	// SubTurn support (from HEAD)

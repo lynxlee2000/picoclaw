@@ -5,10 +5,14 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/session"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 func TestAutoTailTokenBudget(t *testing.T) {
@@ -191,6 +195,20 @@ func TestLegacySummarize_KeepsProtectedHeadAndTokenTail(t *testing.T) {
 	}
 }
 
+func presentCompactionCard(t *testing.T, agent *AgentInstance, key, text string) string {
+	t.Helper()
+	view, err := agent.Sessions.(session.PresentationStore).Present(t.Context(), key, nil, &transcript.Output{
+		CreatedAt: time.Now(), Text: text, Operations: []genui.Op{{
+			Kind: genui.OpUpsertCard, ID: "card",
+			Card: &genui.CardDoc{Root: genui.Node{Type: "Text", Props: map[string]any{"text": text}}},
+		}},
+	})
+	if err != nil || len(view.Items) != 1 {
+		t.Fatalf("card: %+v %v", view, err)
+	}
+	return view.Items[0].InstanceID
+}
+
 func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
 	cfg := testConfig(t)
 	first, last := 0, 2
@@ -209,8 +227,13 @@ func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
 		{Role: "assistant", Content: "latest answer"},
 	}
 	const sessionKey = "session-short-tail"
-	if err := agent.Sessions.SetHistory(context.Background(), sessionKey, history); err != nil {
-		t.Fatalf("SetHistory: %v", err)
+	for i, msg := range history {
+		if i == 1 {
+			presentCompactionCard(t, agent, sessionKey, "first card")
+		}
+		if err := agent.Sessions.AddFullMessage(t.Context(), sessionKey, msg); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	lcm := al.contextManager.(*legacyContextManager)
@@ -227,6 +250,65 @@ func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
 	}
 	if got[0].Content != "latest question" || got[1].Content != "latest answer" {
 		t.Fatalf("kept history = %+v, want the newest turn", got)
+	}
+	store := agent.Sessions.(*session.JSONLBackend).JSONLStore()
+	meta, page, err := store.GetSessionPage(t.Context(), sessionKey, -1, 10)
+	if err != nil || meta.Preview != "first question" || len(page.Rows) != 5 || page.Rows[0].Content != "first question" ||
+		page.Rows[1].CardID == "" || page.Rows[1].Content != "first card" || page.Rows[2].Content != "first answer" {
+		t.Fatalf("summarized transcript: %+v %v", page, err)
+	}
+}
+
+func TestSummarizedCardRevertedOnInterruption(t *testing.T) {
+	for _, mode := range []string{"stop", "rollback"} {
+		t.Run(mode, func(t *testing.T) {
+			al, agent, ts, turn := activeTurnFixture(t, 4)
+			ctx, key := t.Context(), ts.sessionKey
+			store := agent.Sessions.(*session.JSONLBackend).JSONLStore()
+			if err := store.AddMessage(ctx, key, "user", "previous"); err != nil {
+				t.Fatal(err)
+			}
+			id := presentCompactionCard(t, agent, key, "original")
+			turn[1].ToolCalls[0].Function.Name = "render_card"
+			turn[1].ToolCalls[0].Name = "render_card"
+			for i, msg := range turn {
+				if err := store.AddFullMessage(ctx, key, msg); err != nil {
+					t.Fatal(err)
+				}
+				if i == 1 {
+					presentCompactionCard(t, agent, key, "tentative")
+				}
+			}
+			lcm := al.contextManager.(*legacyContextManager)
+			if !lcm.summarizeSession(ctx, agent, key, ts, "", nil) || !lcm.summarizeActiveTurn(ctx, agent, key, ts, nil) {
+				t.Fatal("expected both the previous and active turns to compact")
+			}
+			if err := ts.refreshRestorePointFromSession(agent); err != nil {
+				t.Fatal(err)
+			}
+			before, err := store.Present(ctx, key, nil, nil)
+			if err != nil || len(before.Items) != 1 || before.Items[0].Fallback != "tentative" {
+				t.Fatalf("lost active revision: %+v %v", before, err)
+			}
+			if mode == "stop" {
+				err = al.keepStoppedTurn(ctx, ts, nil)
+			} else {
+				err = ts.restoreSession(agent)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			after, err := store.Present(ctx, key, nil, nil)
+			if err != nil || len(after.Items) != 1 || after.Items[0].InstanceID != id ||
+				after.Items[0].Fallback != "original" || after.Sequence <= before.Sequence {
+				t.Fatalf("wrong restored card: %+v %v", after, err)
+			}
+			_, page, err := store.GetSessionPage(ctx, key, -1, 20)
+			if err != nil || len(page.Rows) < 2 || page.Rows[0].Content != "previous" ||
+				(mode == "rollback") != (len(page.Rows) == 2) {
+				t.Fatalf("wrong restored transcript: %+v %v", page, err)
+			}
+		})
 	}
 }
 
@@ -329,6 +411,12 @@ func TestLegacyForceCompression_DoesNotCutActiveTurn(t *testing.T) {
 	}
 	if result.DroppedMessages == 0 {
 		t.Fatal("expected prior history to be dropped")
+	}
+	store := agent.Sessions.(*session.JSONLBackend).JSONLStore()
+	meta, page, err := store.GetSessionPage(t.Context(), sessionKey, -1, 20)
+	if err != nil || meta.Preview != prior[0].Content || len(page.Rows) == 0 ||
+		!page.Rows[0].Presentation || page.Rows[0].Content != prior[0].Content {
+		t.Fatalf("lost first prompt on emergency compression: %+v %v", page, err)
 	}
 
 	got, err := agent.Sessions.GetHistory(context.Background(), sessionKey)

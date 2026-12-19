@@ -832,7 +832,9 @@ func (m *legacyContextManager) forceCompressionLocked(
 		compressionNote = existingSummary + "\n\n" + compressionNote
 	}
 
-	edit := transcript.HistoryEdit{SourceCount: len(history), Start: cutStart, End: cutEnd, Messages: keptHistory}
+	edit := transcript.HistoryEdit{
+		SourceCount: len(history), Start: cutStart, End: cutEnd, Messages: keptHistory,
+	}
 	if !saveSummarizedHistory(ctx, agent, sessionKey, existingSummary, compressionNote, edit) {
 		return compressionResult{}, false
 	}

@@ -454,7 +454,7 @@ func TestHistoryCutKeepsDeletionOfSurvivingCard(t *testing.T) {
 	}
 }
 
-func TestHistoryCutDropsDeleteWithoutCreation(t *testing.T) {
+func TestHistoryCutRetainsArchivedPromptAndRetiresDeletedCard(t *testing.T) {
 	ctx := t.Context()
 	s := newTestStore(t)
 	defer s.Close()
@@ -477,7 +477,7 @@ func TestHistoryCutDropsDeleteWithoutCreation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if m.DisplayCount == nil || len(p.Rows) != 1 || p.DisplayTotal != 1 {
+	if m.DisplayCount == nil || len(p.Rows) != 2 || p.DisplayTotal != 2 || p.Rows[0].Content != "drop first" || p.Rows[1].Content != "retain me" {
 		t.Fatalf("unexpected page %+v, meta %+v", p, m)
 	}
 	if *m.DisplayCount != p.DisplayTotal {
@@ -652,9 +652,9 @@ func TestForkPositionReusesMetadataAndReindexesAfterRewrite(t *testing.T) {
 	); err != nil {
 		t.Fatal(err)
 	}
-	check(3)
+	check(4)
 	cached := r.cache[s.shardIndex(key)][s.jsonlPath(key)]
-	check(3)
+	check(4)
 	if cached == nil || r.cache[s.shardIndex(key)][s.jsonlPath(key)] != cached {
 		t.Fatal("re-read the parent for a second page")
 	}

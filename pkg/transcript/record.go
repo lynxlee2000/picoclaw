@@ -47,9 +47,11 @@ type logEntry[T any] struct {
 type Record logEntry[genui.Item]
 
 // HistoryEdit describes a compaction in source message coordinates.
-// Messages contains the retained history after dropping [Start, End).
+// Messages contains the retained model history after dropping [Start, End).
+// Compaction archives public chat bodies and keeps live GenUI cards and
+// canvases in the display transcript while shrinking model context.
 // SourceCount rejects a concurrent append, including during a summary call.
-// Start == End describes an in-place prune of tool results.
+// Start == End describes an in-place prune of tool results or card revert.
 type HistoryEdit struct {
 	// Replace installs a checkpoint instead of selecting a source range.
 	// A non-nil Summary is committed with the same journal generation.

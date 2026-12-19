@@ -102,6 +102,9 @@ type SessionMeta struct {
 func (m *SessionMeta) observeMessage(r transcript.Record) {
 	*m.DisplayCount = max(0, *m.DisplayCount+r.VisibleDelta())
 	m.PresentationVersion = 2
+	if m.Preview == "" && !r.ModelOnly {
+		m.Preview = transcript.Preview(r.Message)
+	}
 	if r.Presentation != nil {
 		if r.Presentation.Epoch != "" {
 			m.GenUISequence = r.Presentation.Sequence
@@ -109,9 +112,6 @@ func (m *SessionMeta) observeMessage(r transcript.Record) {
 		return
 	}
 	m.MessageCount++
-	if m.Preview == "" && !r.ModelOnly {
-		m.Preview = transcript.Preview(r.Message)
-	}
 }
 
 func (m *SessionMeta) summarizeRecords(records []transcript.Record) {
@@ -1089,12 +1089,15 @@ func (s *JSONLStore) EditHistory(ctx context.Context, key string, edit transcrip
 	// before this call. Initializing them first keeps the spend of the messages
 	// this call drops.
 	s.ensureUsageTracked(sessionKey, &meta)
-	records, err := s.recordsForHistory(ctx, sessionKey, meta.Skip, history, selection)
+	// A checkpoint can contain only a summary and the corresponding archived
+	// transcript. An explicit clear has neither a summary nor model history.
+	restoreArchive := edit.Replace && edit.Summary != nil && *edit.Summary != ""
+	records, err := s.recordsForHistory(ctx, sessionKey, meta.Skip, history, selection, restoreArchive)
 	if err != nil {
 		return err
 	}
 	meta.summarizeRecords(records)
-	if len(history) == 0 {
+	if len(history) == 0 && len(records) == 0 {
 		meta.Title, meta.TitleRequest = "", ""
 	}
 	meta.UpdatedAt = now
