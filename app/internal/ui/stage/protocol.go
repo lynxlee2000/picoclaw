@@ -112,7 +112,7 @@ type Protocol struct {
 	copyText func(string)
 	onError  func(document, string)
 	onExpand func(document)
-	onResize func(*mygo.Page, float32)
+	onResize func(document, float32)
 }
 
 // Snapshot reply targets before calling out to MyGo, which may reenter the protocol.
@@ -309,7 +309,7 @@ func (p *Protocol) serve(w http.ResponseWriter, r *http.Request, page *mygo.Page
 		}
 		h := inlineHeight(d.item.Canvas, float32(req.Height))
 		if p.onResize != nil {
-			p.onResize(page, h)
+			p.onResize(d, h)
 		}
 		w.WriteHeader(204)
 		return
@@ -448,22 +448,25 @@ func (d document) wrap() string {
 			d.framePath(), appBridge, meta, d.token, data, d.inline,
 		)
 	}
-	inlineFlag := "false"
+	doc := d.item.Canvas
+	limit := 0
 	if d.inline {
-		inlineFlag = "true"
+		limit = inlineLimit(doc)
 	}
 	scriptOpen := "<script>"
 	if d.streaming {
 		scriptOpen = `<script nonce="` + d.token + `">`
 	}
 	head := `<!doctype html><head><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
-<link rel=stylesheet href="/_pico/tokens.css"><link rel=stylesheet href="/_pico/base.css">` + scriptOpen + bridge + "(" + string(data) + ",'" + d.token + "'," + inlineFlag + ")</script>"
+<link rel=stylesheet href="/_pico/tokens.css"><link rel=stylesheet href="/_pico/base.css">` + scriptOpen + bridge + fmt.Sprintf("(%s,%q,%d)</script>", data, d.token, limit)
+	if d.inline && doc.Kind == genui.CanvasHTML {
+		head += `<style>html,body{height:auto!important;min-height:0!important}</style>`
+	}
 	imports := d.imports()
 	if d.streaming {
 		imports = strings.ReplaceAll(imports, "<script ", `<script nonce="`+d.token+`" `)
 	}
 	head += imports + "</head>"
-	doc := d.item.Canvas
 	if d.streaming {
 		initJSON, _ := json.Marshal(streamPayload{Kind: string(doc.Kind), Source: doc.Source})
 		safeInit := strings.ReplaceAll(string(initJSON), "</", `<\/`)
@@ -501,7 +504,7 @@ func (p *Protocol) appRPC(w http.ResponseWriter, r *http.Request, d document) {
 	switch req.Method {
 	case "ui/size-changed", "ui/notifications/size-changed":
 		if h, ok := req.Params["height"].(float64); ok && d.inline && p.onResize != nil {
-			p.onResize(d.page, inlineHeight(d.item.Canvas, float32(h)))
+			p.onResize(d, inlineHeight(d.item.Canvas, float32(h)))
 		}
 	case "ui/request-display-mode":
 		if d.inline && p.onExpand != nil && req.Params["mode"] == "fullscreen" {

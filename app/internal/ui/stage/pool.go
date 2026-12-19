@@ -11,22 +11,23 @@ import (
 )
 
 type inlineSlot struct {
-	tools       bool
-	frozen      bool
-	snapshot    ui.ImageSource
-	svg         *ui.SVG
-	parsedRev   uint64
-	parsed      bool
-	key         string
-	view        *mygo.WebView
-	height      float32
-	sourceMode  bool
-	selectedRev uint64
-	streaming   bool
-	loadedRev   uint64
-	loadedID    string
-	lastChunk   string
-	dark        bool
+	tools             bool
+	frozen            bool
+	snapshot          ui.ImageSource
+	svg               *ui.SVG
+	parsedRev         uint64
+	parsed            bool
+	key               string
+	view              *mygo.WebView
+	scrollToContainer bool
+	height            float32
+	sourceMode        bool
+	selectedRev       uint64
+	streaming         bool
+	loadedRev         uint64
+	loadedID          string
+	lastChunk         string
+	dark              bool
 }
 
 func (h *Controller) touchInline(key string) {
@@ -95,12 +96,14 @@ func (h *Controller) release(s *inlineSlot, freeze bool) {
 		})
 	}()
 }
-func inlineHeight(doc *genui.CanvasDoc, h float32) float32 {
-	limit := 640
+func inlineLimit(doc *genui.CanvasDoc) int {
 	if doc.MaxHeight > 0 {
-		limit = min(limit, doc.MaxHeight)
+		return min(680, doc.MaxHeight)
 	}
-	return max(120, min(float32(limit), h))
+	return 640
+}
+func inlineHeight(doc *genui.CanvasDoc, h float32) float32 {
+	return max(120, min(float32(inlineLimit(doc)), h))
 }
 func staticSVG(doc *genui.CanvasDoc) *ui.SVG {
 	if doc.Kind != genui.CanvasSVG || doc.Interactive {
@@ -121,16 +124,19 @@ func staticSVG(doc *genui.CanvasDoc) *ui.SVG {
 func (h *Controller) prepareSlot(s *inlineSlot, item genui.Item, streaming bool, t *ui.Theme) {
 	if !streaming && (!s.parsed || s.parsedRev != item.Revision) {
 		s.parsed, s.parsedRev = true, item.Revision
+		s.height = defaultInlineH
 		s.svg = staticSVG(item.Canvas)
 		s.frozen, s.snapshot = false, nil
 	}
-	if s.svg != nil && !streaming {
+	static := s.svg != nil && !streaming
+	options := inlineWebOptions(item.Canvas.Kind)
+	if s.view != nil && (static || s.scrollToContainer != options.ScrollToContainer) {
+		h.release(s, false)
+		delete(h.inline, s.key)
+		h.inlineOrder = slices.DeleteFunc(h.inlineOrder, func(k string) bool { return k == s.key })
+	}
+	if static {
 		s.streaming = false
-		if s.view != nil {
-			h.release(s, false)
-			delete(h.inline, s.key)
-			h.inlineOrder = slices.DeleteFunc(h.inlineOrder, func(k string) bool { return k == s.key })
-		}
 		return
 	}
 	if s.frozen {
@@ -144,12 +150,14 @@ func (h *Controller) prepareSlot(s *inlineSlot, item genui.Item, streaming bool,
 		if h.capturing > 0 {
 			return
 		}
-		v, err := h.win.NewWebView(inlineWebOptions(surfaceHex(t.Surface)))
+		options.BackgroundColor = surfaceHex(t.Surface)
+		v, err := h.win.NewWebView(options)
 		if err != nil {
 			return
 		}
 		h.trackView(v)
 		s.view = v
+		s.scrollToContainer = options.ScrollToContainer
 		s.loadedID = ""
 		h.wirePageGuards(v.Page())
 	}

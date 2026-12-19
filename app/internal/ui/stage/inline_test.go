@@ -28,6 +28,24 @@ func TestStaticSVGAndHeight(t *testing.T) {
 	}
 }
 
+func TestInlineHeightAcrossRevisions(t *testing.T) {
+	h := New(nil)
+	item := genui.Item{InstanceID: "demo", Revision: 1, Canvas: &genui.CanvasDoc{Kind: genui.CanvasHTML}}
+	tt := ui.NewTester(func(c *ui.Context) { h.RenderInline(c, item, false, nil) }, 760, 530)
+	tt.Frame()
+	slot := h.slots[item.InstanceID]
+	slot.height = 640
+	tt.Frame()
+	if slot.height != 640 {
+		t.Fatal("lost measured height on redraw")
+	}
+	item.Revision++
+	tt.Frame()
+	if slot.height != defaultInlineH {
+		t.Fatal("new revision inherited previous height")
+	}
+}
+
 func TestFrozenSlotsStayDormant(t *testing.T) {
 	h := New(nil)
 	th, _ := theme.Build(false)

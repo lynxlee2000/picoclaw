@@ -2,6 +2,7 @@ package stage
 
 import (
 	"net/http/httptest"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -117,18 +118,50 @@ func TestSandbox(t *testing.T) {
 	}
 }
 
+func TestInlineScrollRouting(t *testing.T) {
+	for kind, forward := range map[genui.CanvasKind]bool{genui.CanvasHTML: false, genui.CanvasSVG: true, genui.CanvasMermaid: true} {
+		opt := inlineWebOptions(kind)
+		if !opt.Transparent || opt.ScrollToContainer != forward || !opt.Page.Untrusted {
+			t.Fatalf("%s inline options: %+v", kind, opt)
+		}
+	}
+}
+
+func TestInlineBridgeHeight(t *testing.T) {
+	doc := &genui.CanvasDoc{Kind: genui.CanvasHTML, MaxHeight: 650}
+	d := document{item: genui.Item{Canvas: doc}}
+	const sizing = "html,body{height:auto!important;min-height:0!important}"
+	if strings.Contains(d.wrap(), sizing) {
+		t.Fatal("inline sizing applied to stage")
+	}
+	d.inline = true
+	html := d.wrap()
+	if !strings.Contains(html, sizing) || inlineHeight(doc, 900) != 650 {
+		t.Fatal("inline HTML sizing or explicit limit missing")
+	}
+	doc.MaxHeight = 680
+	if inlineHeight(doc, 900) != 680 {
+		t.Fatal("maximum supported canvas height lost")
+	}
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("bridge execution requires Node.js")
+	}
+	_, script, _ := strings.Cut(html, "<script>")
+	script, _, _ = strings.Cut(script, "</script>")
+	cmd := exec.Command(node, "testdata/resize.cjs")
+	cmd.Stdin = strings.NewReader(script)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+}
+
 func TestInlineStreamingResizeAndIsolation(t *testing.T) {
-	opt := inlineWebOptions("#17171a")
-	if !opt.Transparent || !opt.ScrollToContainer || !opt.Page.Untrusted {
-		t.Fatalf("unsafe inline options: %+v", opt)
-	}
-	var p Protocol
-	var resizedPage *mygo.Page
-	var resizedHeight float32
-	p.onResize = func(pg *mygo.Page, h float32) {
-		resizedPage = pg
-		resizedHeight = h
-	}
+	h := New(nil)
+	p := &h.Protocol
+	p.onResize = h.resizeInline
+	slot := &inlineSlot{key: "inst-b", height: defaultInlineH}
+	h.inline[slot.key] = slot
 	th, pal := theme.Build(true)
 	pageA, pageB := new(mygo.Page), new(mygo.Page)
 	docA := p.put(document{
@@ -178,16 +211,24 @@ func TestInlineStreamingResizeAndIsolation(t *testing.T) {
 	// Valid resize clamps to [120, 640] and rejects bad token / NaN.
 	req("POST", "inst-b/_pico/resize", `{"token":"bad","height":420}`, pageB, 403)
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":420}`, pageB, 204)
-	if resizedPage != pageB || resizedHeight != 420 {
-		t.Fatalf("resize got page=%v height=%v", resizedPage, resizedHeight)
+	if slot.height != 420 {
+		t.Fatalf("resize got height=%v", slot.height)
 	}
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":9999}`, pageB, 204)
-	if resizedHeight != 640 {
-		t.Fatalf("expected clamped max height 640, got %v", resizedHeight)
+	if slot.height != 640 {
+		t.Fatalf("expected clamped max height 640, got %v", slot.height)
 	}
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":40}`, pageB, 204)
-	if resizedHeight != 120 {
-		t.Fatalf("expected clamped min height 120, got %v", resizedHeight)
+	if slot.height != 120 {
+		t.Fatalf("expected clamped min height 120, got %v", slot.height)
+	}
+	next := docB
+	next.token = ""
+	next.item.Revision++
+	p.put(next)
+	p.onResize(docB, 640)
+	if slot.height != 120 {
+		t.Fatal("queued resize from previous revision changed height")
 	}
 }
 
@@ -275,7 +316,7 @@ func TestReadOnlyAppLayout(t *testing.T) {
 		t.Fatal("stale token")
 	}
 	var resized, expanded int
-	h.Protocol.onResize = func(_ *mygo.Page, height float32) {
+	h.Protocol.onResize = func(_ document, height float32) {
 		if height == 240 {
 			resized++
 		}

@@ -1,4 +1,5 @@
-((theme, token, inline) => {
+((theme, token, maxHeight) => {
+  const inline = maxHeight > 0
   const nativeFetch = window.fetch.bind(window)
   const { stringify, parse } = JSON
   const listeners = new Set()
@@ -53,8 +54,16 @@
       const body = document.body
       const root = document.documentElement
       if (!body || !root) return
-      const h = Math.ceil(Math.max(body.scrollHeight, body.offsetHeight, root.scrollHeight))
-      if (h >= 80 && Math.abs(h - lastHeight) >= 4) {
+      // The auto-sized root box includes collapsed body margins. Its scrollHeight has a viewport floor.
+      const rect = root.getBoundingClientRect()
+      let height = rect.height
+      for (const child of body.children) {
+        if (getComputedStyle(child).position === 'absolute') {
+          height = Math.max(height, child.getBoundingClientRect().bottom - rect.top)
+        }
+      }
+      const h = Math.max(120, Math.min(maxHeight, Math.round(height)))
+      if (Math.abs(h - lastHeight) >= 2) {
         lastHeight = h
         post('/_pico/resize', {height: h}).catch(() => {})
       }
@@ -66,14 +75,18 @@
     }
     window.addEventListener('DOMContentLoaded', () => {
       schedule()
-      if (typeof ResizeObserver !== 'undefined' && document.body) {
-        new ResizeObserver(schedule).observe(document.body)
+      if (typeof ResizeObserver !== 'undefined') {
+        const observer = new ResizeObserver(schedule)
+        observer.observe(document.documentElement)
+        observer.observe(document.body)
       }
+      new MutationObserver(schedule).observe(document.body, {
+        childList: true, subtree: true, attributes: true, characterData: true
+      })
     })
-    window.addEventListener('load', () => {
-      schedule()
-      setTimeout(measure, 120)
-    })
+    window.addEventListener('load', schedule)
+    window.addEventListener('toggle', schedule, true)
+    window.addEventListener('transitionend', schedule, true)
     window.__picoMeasure = schedule
   }
 })

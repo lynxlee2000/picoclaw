@@ -81,42 +81,32 @@ func New(s *store.AppStore) *Controller {
 			})
 		}
 	}
-	h.Protocol.onResize = func(page *mygo.Page, height float32) {
-		if h.win == nil {
-			return
+	h.Protocol.onResize = func(d document, height float32) {
+		if h.win != nil {
+			h.win.Update(func() { h.resizeInline(d, height) })
 		}
-		h.win.Update(func() {
-			for _, slot := range h.inline {
-				if slot.view != nil && slot.view.Page() == page {
-					if abs32(slot.height-height) >= 4 {
-						slot.height = height
-					}
-					return
-				}
-			}
-		})
 	}
 	return h
 }
 
-func abs32(v float32) float32 {
-	if v < 0 {
-		return -v
+func (h *Controller) resizeInline(d document, height float32) {
+	// A queued resize can outlive the document that sent it.
+	if current, ok := h.Protocol.docFor(d.page); !d.inline || !ok || current.token != d.token {
+		return
 	}
-	return v
+	if slot := h.inline[d.item.InstanceID]; slot != nil {
+		slot.height = height
+	}
 }
 
 func webOptions() mygo.WebViewOptions {
 	return mygo.WebViewOptions{Transparent: true, Page: mygo.PageOptions{Untrusted: true}}
 }
 
-func inlineWebOptions(bg string) mygo.WebViewOptions {
-	return mygo.WebViewOptions{
-		Transparent:       true,
-		ScrollToContainer: true,
-		BackgroundColor:   bg,
-		Page:              mygo.PageOptions{Untrusted: true},
-	}
+func inlineWebOptions(kind genui.CanvasKind) mygo.WebViewOptions {
+	options := webOptions()
+	options.ScrollToContainer = kind != genui.CanvasHTML
+	return options
 }
 
 func external(raw string) bool {
