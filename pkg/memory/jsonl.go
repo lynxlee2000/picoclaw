@@ -1,7 +1,6 @@
 package memory
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -1124,9 +1123,6 @@ func (s *JSONLStore) EditHistory(ctx context.Context, key string, edit transcrip
 // Compact physically rewrites the JSONL file, dropping all logically
 // skipped lines. This reclaims disk space that accumulates after
 // repeated TruncateHistory calls.
-//
-// It also removes obsolete delivery records from untruncated journals.
-
 func (s *JSONLStore) Compact(
 	_ context.Context, sessionKey string,
 ) error {
@@ -1139,29 +1135,7 @@ func (s *JSONLStore) Compact(
 		return err
 	}
 	if meta.Skip == 0 {
-		f, err := os.Open(s.jsonlPath(sessionKey))
-		if errors.Is(err, os.ErrNotExist) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		found := false
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(nil, maxLineSize)
-		for scanner.Scan() {
-			if legacyDelivery(scanner.Bytes()) {
-				found = true
-				break
-			}
-		}
-		f.Close()
-		if err := scanner.Err(); err != nil {
-			return err
-		}
-		if !found {
-			return nil
-		}
+		return nil
 	}
 
 	// Read only the active messages, skipping truncated lines

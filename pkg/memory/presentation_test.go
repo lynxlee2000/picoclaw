@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -468,40 +467,4 @@ func TestSessionPageIncludesToolBatchAndInterleavedDeliveries(t *testing.T) {
 
 func pickEvent(i genui.Item) genui.ClientEvent {
 	return genui.ClientEvent{ID: i.ID, InstanceID: i.InstanceID, Kind: i.Kind, Revision: i.Revision, Name: "pick"}
-}
-
-func TestCompactLegacyDelivery(t *testing.T) {
-	s := newTestStore(t)
-	ctx := t.Context()
-	key := "legacy"
-	if e := s.AddMessage(ctx, key, "user", "keep"); e != nil {
-		t.Fatal(e)
-	}
-	path := s.jsonlPath(key)
-	f, e := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0)
-	if e != nil {
-		t.Fatal(e)
-	}
-	_, e = fmt.Fprintln(f, `{"delivery":{"unknown":true},"role":"assistant","content":"obsolete"}`+"\n"+`{"deliv\u0065ry":{},"role":"assistant","content":"obsolete"}`)
-	if f.Close() != nil || e != nil {
-		t.Fatal(e)
-	}
-	if e := s.AddMessage(ctx, key, "assistant", "reply"); e != nil {
-		t.Fatal(e)
-	}
-	if h, e := s.GetHistory(ctx, key); e != nil || len(h) != 2 || h[0].Content != "keep" || h[1].Content != "reply" {
-		t.Fatal(h, e)
-	}
-	presentTestCard(t, s, key, "new", "new card", true)
-	if e := s.Compact(ctx, key); e != nil {
-		t.Fatal(e)
-	}
-	b, e := os.ReadFile(path)
-	if e != nil || strings.Contains(string(b), "obsolete") || !strings.Contains(string(b), "keep") || !strings.Contains(string(b), "reply") || !strings.Contains(string(b), `"presentation"`) {
-		t.Fatal(string(b), e)
-	}
-	meta, e := s.GetSessionMeta(ctx, key)
-	if e != nil || meta.PresentationVersion != 2 || meta.GenUISequence != 1 {
-		t.Fatal(meta, e)
-	}
 }

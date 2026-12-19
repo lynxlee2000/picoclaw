@@ -125,9 +125,6 @@ func scanOffsets(ctx context.Context, source io.Reader, skip int, visit func(int
 		if n <= skip {
 			continue
 		}
-		if legacyDelivery(line) {
-			continue
-		}
 		if err := visit(n, offset, line); err != nil {
 			if errors.Is(err, io.EOF) {
 				break
@@ -457,14 +454,4 @@ func encodeRecord(r transcript.Record) ([]byte, error) {
 		return nil, fmt.Errorf("memory: session record too large (%d bytes, maximum %d)", len(line)+1, maxLineSize)
 	}
 	return append(line, '\n'), nil
-}
-
-func legacyDelivery(line []byte) bool {
-	if !bytes.Contains(line, []byte(`"delivery"`)) && !bytes.Contains(line, []byte(`\u`)) {
-		return false
-	}
-	var old struct {
-		Legacy json.RawMessage `json:"delivery"`
-	}
-	return json.Unmarshal(line, &old) == nil && old.Legacy != nil
 }

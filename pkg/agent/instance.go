@@ -787,26 +787,12 @@ func sessionStoreKey(workspace string) string {
 	return filepath.Clean(workspace)
 }
 
-// initSessionStore creates the session persistence backend.
-// It uses the JSONL store and auto-migrates legacy JSON sessions. There is no
-// fallback backend: if the store cannot be created or the migration fails,
-// history cannot be persisted safely, so the caller must abort startup instead
-// of running on a partial or legacy store.
+// initSessionStore creates the JSONL session persistence backend.
 func initSessionStore(dir string, durableWrites bool) (session.SessionStore, error) {
 	store, err := memory.NewJSONLStore(dir, memory.WithDurableWrites(durableWrites))
 	if err != nil {
 		return nil, fmt.Errorf("create JSONL session store: %w", err)
 	}
-
-	n, err := memory.MigrateFromJSON(context.Background(), dir, store)
-	if err != nil {
-		_ = store.Close()
-		return nil, fmt.Errorf("migrate legacy JSON sessions: %w", err)
-	}
-	if n > 0 {
-		logger.InfoCF("agent", "Memory migrated to JSONL", map[string]any{"sessions_migrated": n})
-	}
-
 	return session.NewJSONLBackend(store), nil
 }
 

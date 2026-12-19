@@ -222,12 +222,6 @@ func TestPicoCardOfflineUpdatesAndRestart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		// Match Gateway startup, including the legacy session scan on restart.
-		if n, err := memory.MigrateFromJSON(ctx, dir, sessions); err != nil {
-			t.Fatal(err)
-		} else if n != 0 {
-			t.Fatalf("unexpectedly migrated %d sessions from a JSONL-only directory", n)
-		}
 		ch := newTestPicoChannel(t)
 		ch.SetSessionView(
 			func(ctx context.Context, msg bus.InboundMessage, out *transcript.Output) (transcript.Commit, error) {
