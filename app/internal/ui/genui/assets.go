@@ -197,23 +197,36 @@ func (r renderer) media(c *ui.Context, n *node) {
 }
 func (r renderer) code(c *ui.Context, n *node) {
 	w := n.w
+	editable := yes(n.p["editable"]) && n.s("path") != ""
+	writable := editable && !r.o.Streaming
 	if n.Type == "Code" {
 		code, lang := n.s("code"), n.s("language")
+		if editable {
+			code = str(n.value())
+		}
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			ui.Text(c, cmp.Or(str(n.Accessibility["label"]), lang, "Code")).Grow(1).Bold()
 			if ui.Button(c, "⧉").Label(locales.In(c.Locale()).MessageCopy()).Clicked() {
 				c.WriteClipboard(code)
 			}
 		})
-		e := ui.Column(c.Key(struct{ Code, Lang string }{code, lang})).FillWidth()
-		state := ui.Local(e, "editor", func() editor.State {
-			b := editor.NewBuffer(code)
-			if l := editor.LanguageNamed(lang); l != nil {
-				b.SetLanguage(l)
-			}
-			return editor.State{Buffer: b, ReadOnly: true, FitContent: true, SoftWrap: true, LineNumbers: editor.LineNumbersOn, NoActiveLine: true}
-		})
-		e.Children(func() { editor.View(c, state).FillWidth() })
+		if w.code == nil {
+			w.code = &editor.State{Buffer: editor.NewBuffer(code), FitContent: true, SoftWrap: true, LineNumbers: editor.LineNumbersOn}
+			w.text = code
+		}
+		if w.last != lang {
+			w.code.Buffer.SetLanguage(editor.LanguageNamed(lang))
+			w.last = lang
+		}
+		if w.text != code {
+			w.code.Buffer.Reset(code)
+			w.text = code
+		}
+		w.code.ReadOnly, w.code.NoActiveLine = !writable, !writable
+		editor.View(c, w.code).FillWidth()
+		if writable {
+			r.commitBuffer(c, n, w.code.Buffer)
+		}
 		return
 	}
 	before, after := n.s("before"), n.s("after")
@@ -236,13 +249,39 @@ func (r renderer) code(c *ui.Context, n *node) {
 		}
 		before, after = oldText.String(), newText.String()
 	}
-	if w.diff == nil || w.last != before || w.text != after {
+	if editable {
+		after = str(n.value())
+	}
+	if w.diff == nil {
 		w.last, w.text = before, after
 		w.diff = &editor.DiffState{Old: editor.NewBuffer(before), New: editor.NewBuffer(after), FitContent: true, Wrap: true}
 	}
+	if w.last != before {
+		w.diff.Old.Reset(before)
+		w.last = before
+	}
+	if w.text != after {
+		w.diff.New.Reset(after)
+		w.text = after
+	}
+	w.diff.Editable = writable
 	w.diff.Layout = editor.DiffUnified
 	if n.s("mode") == "split" {
 		w.diff.Layout = editor.DiffSplit
 	}
 	editor.DiffView(c, w.diff).FillWidth()
+	if writable {
+		r.commitBuffer(c, n, w.diff.New)
+	}
+}
+
+func (r renderer) commitBuffer(c *ui.Context, n *node, b *editor.Buffer) {
+	if !b.Modified() {
+		return
+	}
+	var text strings.Builder
+	b.WriteTo(&text) // Preserve the original line endings.
+	n.w.text = text.String()
+	b.MarkSaved()
+	r.change(c, n, n.s("path"), n.w.text)
 }

@@ -186,6 +186,16 @@ func (r renderer) render(c *ui.Context, n *node) {
 				})
 				r.render(c, n.children[w.index])
 			}
+		case "Split":
+			r.split(c, n)
+		case "Tree":
+			r.tree(c, n)
+		case "Accordion":
+			r.accordion(c, n)
+		case "Breadcrumbs":
+			r.breadcrumbs(c, n)
+		case "Popover":
+			r.popover(c, n)
 		case "Collapsible", "Modal":
 			prev := w.open
 			if n.Type == "Modal" {
@@ -219,6 +229,8 @@ func (r renderer) render(c *ui.Context, n *node) {
 			}
 		case "Button", "TextField", "Switch", "CheckBox", "Choice", "Slider", "Stepper", "DateTime":
 			r.input(c, n)
+		case "RangeSlider", "Combobox", "TokenField", "Calendar", "NumberInput", "Rating", "ColorPicker", "ToggleGroup":
+			r.form(c, n)
 		default:
 			r.display(c, n)
 		}

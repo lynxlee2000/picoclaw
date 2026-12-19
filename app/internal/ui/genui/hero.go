@@ -189,7 +189,21 @@ func (r renderer) mediaList(c *ui.Context, n *node) {
 	}
 	for j, x := range items {
 		m := obj(x)
-		ui.Row(c.Key(j)).Gap(9).PaddingY(5).AlignItems(ui.Center).Children(func() {
+		var row ui.Element
+		if path := n.s("path"); path != "" {
+			value := itemValue(m, n.s("itemKey"), j)
+			selected := sameSelection(n.value(), value)
+			row = ui.ButtonBase(c.Key(j)).Row().Label(str(m["title"])).Selected(selected).Radius(r.t.Radius)
+			if selected {
+				row.Background(r.accent.Alpha(.14)).TextColor(r.t.Text)
+			}
+			if row.Clicked() {
+				r.set(c, path, value)
+			}
+		} else {
+			row = ui.Row(c.Key(j))
+		}
+		row.Gap(r.t.Space(2)).PaddingY(r.t.Space(1.25)).AlignItems(ui.Center).Children(func() {
 			if img := r.source(c, str(m["image"])); img != nil {
 				ui.Image(c, img).Size(46, 46).Radius(10).Fit(ui.Cover)
 			} else if name := str(m["icon"]); name != "" {

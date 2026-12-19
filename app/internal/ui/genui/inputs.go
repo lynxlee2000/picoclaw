@@ -22,13 +22,7 @@ func (r renderer) input(c *ui.Context, n *node) {
 	path, label, kind := n.s("path"), n.s("label"), n.s("kind")
 	w.path = path
 	v := n.value()
-	change := func(x any) {
-		w.dirty = true
-		r.set(c, path, x)
-		if n.Action != nil {
-			r.act(c, n, n.Action)
-		}
-	}
+	change := func(x any) { r.change(c, n, path, x) }
 	off := yes(n.p["disabled"]) || r.o.Streaming
 	switch n.Type {
 	case "Button":

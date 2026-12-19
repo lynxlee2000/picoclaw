@@ -56,14 +56,20 @@ func resolve(s expr.Scope, x any) any {
 }
 
 type widget struct {
-	scroll                     ui.ScrollState
-	open, desc, dirty, invalid bool
-	index                      int
-	text, search, sort, last   string
-	date                       time.Time
-	svg                        *ui.SVG
-	diff                       *editor.DiffState
-	path                       string
+	scroll               ui.ScrollState
+	open, dirty, invalid bool
+	percent              float32
+	expanded             map[string]*bool
+	active               any
+	table                *ui.ListState
+	sort                 ui.SortOrder
+	index                int
+	text, search, last   string
+	date                 time.Time
+	svg                  *ui.SVG
+	code                 *editor.State
+	diff                 *editor.DiffState
+	path                 string
 }
 type node struct {
 	model.Node
@@ -72,6 +78,7 @@ type node struct {
 	scope    expr.Scope
 	w        *widget
 	children []*node
+	sections [][]*node
 	minimum  float32
 }
 
@@ -118,12 +125,23 @@ func (s *State) tree() *node {
 			switch d.Type {
 			case "Tabs":
 				n.w.index = int(num(n.value(), 0))
-			case "Modal", "Collapsible":
+			case "Modal", "Collapsible", "Popover":
 				n.w.open = yes(n.value())
 			}
 		}
+		if d.Type == "Accordion" && n.s("path") != "" {
+			n.w.active = n.value()
+		}
 		for j, ch := range d.Children {
-			n.children = append(n.children, expand(ch, fmt.Sprintf("%s/%d", key, j), sc)...)
+			children := expand(ch, fmt.Sprintf("%s/%d", key, j), sc)
+			if d.Type == "Accordion" {
+				// Keep each header paired with its original child even when hidden or repeated.
+				n.sections = append(n.sections, children)
+				if items := list(n.p["items"]); j >= len(items) || !n.sectionOpen(itemValue(obj(items[j]), "id", j)) {
+					continue
+				}
+			}
+			n.children = append(n.children, children...)
 		}
 		if d.Type == "Tabs" {
 			n.w.index = max(0, min(n.w.index, len(n.children)-1))
@@ -167,7 +185,7 @@ func (n *node) valid() bool {
 	if n.w != nil && n.problem() != "" {
 		return false
 	}
-	if (n.Type == "Modal" || n.Type == "Collapsible") && !n.w.open {
+	if (n.Type == "Modal" || n.Type == "Collapsible" || n.Type == "Popover") && !n.w.open {
 		return true
 	}
 	for j, ch := range n.children {
@@ -189,15 +207,23 @@ type renderer struct {
 	accent ui.Color
 }
 
-func (r renderer) set(c *ui.Context, path string, v any) {
+func (r renderer) set(c *ui.Context, path string, v any) bool {
 	if path == "" {
-		return
+		return false
 	}
 	if err := r.s.edit.SetData(path, v); err != nil {
 		c.Toast(locales.In(c.Locale()).CardEditFailed())
-		return
+		return false
 	}
 	c.Invalidate()
+	return true
+}
+
+func (r renderer) change(c *ui.Context, n *node, path string, v any) {
+	if r.set(c, path, v) {
+		n.w.dirty = true
+		r.act(c, n, n.Action)
+	}
 }
 func (r renderer) open(c *ui.Context, url string) {
 	if u := model.LinkURL(url); u != "" {
@@ -251,8 +277,10 @@ func (r renderer) act(c *ui.Context, n *node, a *model.Action) {
 				if w.path == a.Path || strings.HasPrefix(w.path, a.Path+"/") {
 					w.dirty = false
 					w.invalid = false
-					w.last = ""
-					w.text = ""
+					if w.code == nil && w.diff == nil {
+						w.last = ""
+						w.text = ""
+					}
 				}
 			}
 		}
