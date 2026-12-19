@@ -33,6 +33,7 @@ func TestCanvasGate(t *testing.T) {
 		}
 	}
 }
+
 func TestCanvasHTMLWarnings(t *testing.T) {
 	const (
 		dark   = "CANVAS_HARDCODED_DARK_BG"
@@ -108,6 +109,37 @@ func TestCanvasWarningKinds(t *testing.T) {
 	}
 }
 
+func TestChartNestedBindings(t *testing.T) {
+	c := &genui.CardDoc{Root: genui.Node{Type: "Chart", Props: map[string]any{"kind": "line", "path": "/selected", "series": []any{map[string]any{"data": map[string]any{"$": "slice(/samples,0)"}}}, "annotations": []any{map[string]any{"index": 0, "label": "{{at(/rows, /selected, 'name')}}"}}}}}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	f := AuditCard(c)
+	if len(f) != 1 || !strings.Contains(f[0].Error(), "/rows, /samples, /selected") {
+		t.Fatal(f)
+	}
+	c.Data = map[string]any{"samples": []any{1}, "rows": []any{map[string]any{"name": "Test"}}, "selected": 0}
+	if f := AuditCard(c); len(f) > 0 {
+		t.Fatal(f)
+	}
+	c.Data["selected"] = "bad"
+	if f := AuditCard(c); len(f) != 1 || f[0].Code != "CARD_CHART_SELECTION" {
+		t.Fatal(f)
+	}
+}
+func TestWorkspaceActionScope(t *testing.T) {
+	for _, kind := range []string{"Table", "Tree", "Breadcrumbs"} {
+		doc := genui.CardDoc{Data: map[string]any{"selected": nil}, Root: genui.Node{Type: kind, Props: map[string]any{"path": "/selected"}, Action: &genui.Action{Type: "submit", Event: "pick", Payload: map[string]any{"label": map[string]any{"@": "@item/label"}, "index": map[string]any{"@": "@index"}}}}}
+		if f := AuditCard(&doc); len(f) != 0 {
+			t.Error(kind, f)
+		}
+		delete(doc.Data, "selected")
+		if f := AuditCard(&doc); len(f) != 1 || f[0].Message != "Missing bindings: /selected" {
+			t.Error(kind, f)
+		}
+	}
+}
+
 func TestCardPaths(t *testing.T) {
 	doc := genui.CardDoc{Data: map[string]any{"rows": []any{}, "n": 1}, Root: genui.Node{Type: "Stack", Each: "/rows", Children: []genui.Node{{Type: "Text", Props: map[string]any{"text": "{{ @item/name }} {{ @index }} {{ /n / 2 }} {{ '/literal' }}"}}}}}
 	if got := AuditCard(&doc); len(got) > 0 {
@@ -139,6 +171,17 @@ func TestSoftWarnings(t *testing.T) {
 		if f.Severity != SeverityWarning || f.FixHint == "" {
 			t.Fatal(f)
 		}
+	}
+}
+
+func TestRangeSliderPointers(t *testing.T) {
+	doc := genui.CardDoc{Root: genui.Node{Type: "RangeSlider", Props: map[string]any{"minPath": "/lo", "maxPath": "/hi"}}}
+	if got := AuditCard(&doc); len(got) != 1 || got[0].Code != "CARD_BROKEN_POINTER" || !strings.Contains(got[0].Message, "/hi, /lo") {
+		t.Fatal(got)
+	}
+	doc.Data = map[string]any{"lo": 0, "hi": 1}
+	if got := AuditCard(&doc); len(got) != 0 {
+		t.Fatal(got)
 	}
 }
 

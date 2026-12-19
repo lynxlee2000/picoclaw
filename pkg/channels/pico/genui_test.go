@@ -986,19 +986,22 @@ func TestAppContextLifetime(t *testing.T) {
 	}
 }
 
-func TestSupportsItemChecksV2AndCanvasLibs(t *testing.T) {
-	v1Card := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true}}
-	v2Card := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true, Protocols: []string{"genui/2"}}}
+func TestSupportsItemChecksCardAndCanvasLibs(t *testing.T) {
+	cardClient := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true, Protocols: []string{"genui/3"}}}
 	heroItem := genui.Item{Kind: genui.KindCard, Card: &genui.CardDoc{Root: genui.Node{Type: "Hero", Props: map[string]any{"title": "Hi"}}}}
-	if supportsItem(v1Card, heroItem) {
-		t.Fatal("v1 client must not receive genui/2 Hero component")
+	if !supportsItem(cardClient, heroItem) {
+		t.Fatal("card client should receive Hero component")
 	}
-	if !supportsItem(v2Card, heroItem) {
-		t.Fatal("v2 client should receive genui/2 Hero component")
+	advanced := genui.Item{Kind: genui.KindCard, Card: &genui.CardDoc{Root: genui.Node{Type: "Chart", Props: map[string]any{"kind": "scatter", "data": []any{2}}}}}
+	if !supportsItem(cardClient, advanced) || !supportsItem(bus.NativeClientCapabilities(), advanced) {
+		t.Fatal("card client should receive full chart catalog")
 	}
 	htmlOnly := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Canvas: []string{"html"}}}
 	htmlChart := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Canvas: []string{"html"}, Libs: []string{"chart"}}}
 	chartCanvas := genui.Item{Kind: genui.KindCanvas, Canvas: &genui.CanvasDoc{Kind: genui.CanvasHTML, Libs: []string{"chart"}}}
+	if supportsItem(htmlOnly, heroItem) {
+		t.Fatal("canvas-only client must not receive card")
+	}
 	if supportsItem(htmlOnly, chartCanvas) {
 		t.Fatal("client without chart lib must not receive chart canvas")
 	}

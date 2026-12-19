@@ -27,10 +27,10 @@ type Scope struct {
 
 type parser struct {
 	Scope
-	s     string
-	steps int
-	check bool
-	visit func(string)
+	s      string
+	steps  int
+	check  bool
+	visit  func(string)
 }
 
 var invalid = errors.New("invalid or over-budget expression")
@@ -348,6 +348,12 @@ func binary(op string, a, b any) any {
 
 var arity = map[string][2]int{
 	"abs":            {1, 1},
+	"at":             {2, 3},
+	"slice":          {2, 3},
+	"minOf":          {1, 2},
+	"maxOf":          {1, 2},
+	"contains":       {2, 2},
+	"coalesce":       {1, MaxSteps},
 	"round":          {1, 2},
 	"ceil":           {1, 1},
 	"floor":          {1, 1},
@@ -374,6 +380,79 @@ var email = regexp.MustCompile(`^[^@\s]+@[^@\s]+\.[^@\s]+$`)
 func (p *parser) call(fn string, a []any) any {
 	v := a[0]
 	switch fn {
+	case "coalesce":
+		for _, x := range a {
+			switch y := x.(type) {
+			case nil:
+				continue
+			case string:
+				if strings.TrimSpace(y) == "" {
+					continue
+				}
+			case []any:
+				if len(y) == 0 {
+					continue
+				}
+			case map[string]any:
+				if len(y) == 0 {
+					continue
+				}
+			}
+			return x
+		}
+		return nil
+	case "contains":
+		switch x := v.(type) {
+		case string:
+			needle, ok := a[1].(string)
+			if !ok {
+				return false
+			}
+			p.step((len(x) + len(needle)) / 16)
+			return strings.Contains(strings.ToLower(x), strings.ToLower(needle))
+		case []any:
+			p.step(len(x))
+			for _, item := range x {
+				if equal(item, a[1]) {
+					return true
+				}
+			}
+			return false
+		}
+		return false
+	case "at", "slice":
+		arr, _ := v.([]any)
+		index := func(x any) int {
+			n, ok := number(x)
+			if !ok || math.Trunc(n) != n {
+				panic(invalid)
+			}
+			size := float64(len(arr))
+			if n < 0 {
+				n += size
+			}
+			return int(max(-1, min(size, n)))
+		}
+		if a[1] == nil {
+			return nil
+		}
+		i := index(a[1])
+		if fn == "at" {
+			if i < 0 || i >= len(arr) {
+				return nil
+			}
+			if len(a) == 3 {
+				row, _ := arr[i].(map[string]any)
+				return row[a[2].(string)]
+			}
+			return arr[i]
+		}
+		i = max(i, 0)
+		j := len(arr)
+		if len(a) == 3 && a[2] != nil {
+			j = max(i, index(a[2]))
+		}
+		return arr[i:j:j]
 	case "required":
 		return v != nil && !(reflect.ValueOf(v).Kind() == reflect.Slice && reflect.ValueOf(v).Len() == 0) && strings.TrimSpace(fmt.Sprint(v)) != ""
 	case "email":
@@ -410,18 +489,32 @@ func (p *parser) call(fn string, a []any) any {
 			}
 		}
 		return t.Format(strings.NewReplacer("YYYY", "2006", "yyyy", "2006", "MM", "01", "DD", "02", "dd", "02", "HH", "15", "mm", "04", "ss", "05").Replace(a[1].(string)))
-	case "count", "sum", "avg", "filterCount":
-		arr := v.([]any)
+	case "count", "sum", "avg", "filterCount", "minOf", "maxOf":
+		arr, ok := v.([]any)
+		if !ok {
+			if fn == "minOf" || fn == "maxOf" {
+				return nil
+			}
+			panic(invalid)
+		}
 		if fn == "count" {
 			return float64(len(arr))
 		}
 		p.step(len(arr))
 		var total float64
-		for _, x := range arr {
+		if len(arr) == 0 && (fn == "minOf" || fn == "maxOf") {
+			return nil
+		}
+		for i, x := range arr {
 			if len(a) > 1 {
 				x = x.(map[string]any)[a[1].(string)]
 			}
-			if fn == "filterCount" {
+			if fn == "minOf" || fn == "maxOf" {
+				n := num(x)
+				if i == 0 || fn == "minOf" && n < total || fn == "maxOf" && n > total {
+					total = n
+				}
+			} else if fn == "filterCount" {
 				if equal(x, a[2]) {
 					total++
 				}

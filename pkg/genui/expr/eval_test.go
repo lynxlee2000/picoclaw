@@ -1,6 +1,7 @@
 package expr
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -56,5 +57,26 @@ func TestPointerHyphensAndEscapes(t *testing.T) {
 	}
 	if _, e = Eval(`'\q'`, nil); e == nil {
 		t.Fatal("invalid escape")
+	}
+}
+
+func TestCollectionBindings(t *testing.T) {
+	rows := []any{map[string]any{"n": 4}, map[string]any{"n": -2}}
+	data := map[string]any{"rows": rows, "selected": 1, "a": []any{2, 0, 3}, "big": make([]any, MaxSteps), "empty": []any{}}
+	for src, want := range map[string]any{
+		"at(/rows, /selected, 'n')": -2, "at(/rows,-2)": rows[0], "at(/a, -1)": 3, "at(/a,3)": nil, "at(/a,-4)": nil, "at(/a,null)": nil, "at(/rows,0,'absent')": nil,
+		"slice(/a,-2)": []any{0, 3}, "slice(/a,-99,-1)": []any{2, 0}, "slice(/a,2,1)": []any{}, "slice(/a,1,99)": []any{0, 3}, "slice(/a,1,null)": []any{0, 3},
+		"minOf(/rows,'n')": -2., "maxOf(/rows,'n')": 4., "minOf(/a)": 0., "maxOf(/a)": 3., "minOf(/empty)": nil, "maxOf(/empty)": nil, "minOf(null)": nil, "maxOf(null)": nil,
+		"contains('École','éC')": true, "contains('École',null)": false, "contains(/a,2)": true, "contains(/a,'2')": false, "contains(/rows,at(/rows,0))": true,
+		"coalesce(null,'',/empty,false,3)": false, "coalesce('',0,1)": 0., "coalesce(null,' ')": nil, "coalesce(at(/a,9),'none')": "none",
+	} {
+		if got, err := Eval(src, data); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("%s = %v, %v, want %v", src, got, err, want)
+		}
+	}
+	for _, src := range []string{"at(/a)", "at(/a,1.2)", "slice(/a,0,1,2)", "coalesce()", "contains(/big,1)", "minOf(/big)", "maxOf(/big)"} {
+		if _, err := Eval(src, data); err == nil {
+			t.Error(src)
+		}
 	}
 }

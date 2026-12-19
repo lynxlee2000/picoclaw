@@ -626,9 +626,6 @@ func supportsItem(c bus.ClientCapabilities, i genui.Item) bool {
 	if c.GenUI == nil {
 		return false
 	}
-	if i.Card != nil && i.Card.RequiresV2() && !slices.Contains(c.GenUI.Protocols, "genui/2") {
-		return false
-	}
 	var k string
 	if i.Canvas != nil {
 		if i.Canvas.Origin == genui.OriginMCPApp && !c.GenUI.MCPApps {

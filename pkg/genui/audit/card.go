@@ -2,6 +2,7 @@ package audit
 
 import (
 	"maps"
+	"math"
 	"slices"
 	"strings"
 
@@ -15,6 +16,7 @@ func AuditCard(doc *genui.CardDoc) []Finding {
 	}
 	missing := map[string]bool{}
 	var nested, unfinished bool
+	var out []Finding
 	checkPath := func(path string, each bool) {
 		if path == "" || each && (path == "@index" || path == "@item" || strings.HasPrefix(path, "@item/")) {
 			return
@@ -68,11 +70,32 @@ func AuditCard(doc *genui.CardDoc) []Finding {
 		}
 		path, _ := n.Props["path"].(string)
 		checkPath(path, each)
+		if n.Type == "RangeSlider" {
+			for _, key := range []string{"minPath", "maxPath"} {
+				endpoint, _ := n.Props[key].(string)
+				checkPath(endpoint, each)
+			}
+		}
+		if n.Type == "Chart" && path != "" {
+			if v, ok := expr.Get(doc.Data, path); ok && v != nil {
+				valid := false
+				switch x := v.(type) {
+				case int:
+					valid = x >= 0
+				case float64:
+					valid = x >= 0 && x == math.Trunc(x)
+				}
+				if !valid {
+					out = append(out, Finding{"CARD_CHART_SELECTION", SeverityError, "Invalid chart selection at " + path, "Initialize the path to a zero-based index or null."})
+				}
+			}
+		}
 		if s, _ := n.Props["surface"].(string); s != "" && s != "plain" {
 			layers++
 		}
 		nested = nested || layers > 2
-		for _, v := range []any{n.Visible, n.Filter, n.Checks, n.Accessibility, n.Action, n.Props} {
+		scan(n.Action, each || n.Type == "Table" || n.Type == "Tree" || n.Type == "Breadcrumbs")
+		for _, v := range []any{n.Visible, n.Filter, n.Checks, n.Accessibility, n.Props} {
 			scan(v, each)
 		}
 		for _, child := range n.Children {
@@ -84,7 +107,6 @@ func AuditCard(doc *genui.CardDoc) []Finding {
 		layers = 0
 	}
 	walk(doc.Root, layers, false)
-	var out []Finding
 	if len(missing) > 0 {
 		out = append(out, Finding{"CARD_BROKEN_POINTER", SeverityError, "Missing bindings: " + strings.Join(slices.Sorted(maps.Keys(missing)), ", "), "Initialize these paths in card.data or correct the binding scope."})
 	}

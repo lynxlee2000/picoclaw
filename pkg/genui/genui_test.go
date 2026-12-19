@@ -119,8 +119,11 @@ func TestCatalogAndPreview(t *testing.T) {
 
 func TestEveryPrimitiveAndAction(t *testing.T) {
 	props := map[string]map[string]any{
+		"RangeSlider": {"path": "/range"}, "Combobox": {"path": "/choice", "options": []any{"A"}}, "TokenField": {"path": "/tags"}, "Calendar": {"path": "/day"},
+		"NumberInput": {"path": "/n"}, "Rating": {"value": 3}, "ColorPicker": {"path": "/color"}, "ToggleGroup": {"path": "/mode", "options": []any{"A"}},
+		"Split": {}, "Tree": {"items": []any{}}, "Accordion": {"items": []any{map[string]any{"title": "Help", "text": "Ready"}}}, "Breadcrumbs": {"items": []any{"Home"}}, "Popover": {"trigger": "Help"},
 		"Hero": {"title": "Trip"}, "KeyValue": {"items": []any{map[string]any{"label": "Total", "value": 2}}}, "Comparison": {"columns": []any{"A"}, "rows": []any{}}, "Gauge": {"value": 80}, "MediaList": {"items": []any{}},
-		"Stack": {"dir": "row", "gap": "sm"}, "Grid": {"cols": 2, "minWidth": 8}, "Overlay": {"scrim": true}, "ScrollRow": {"width": 10, "arrows": true}, "Tabs": {"path": "/tab"}, "Collapsible": {"open": true}, "Modal": {"trigger": "Details"}, "Divider": {},
+		"Stack": {"dir": "row", "gap": "sm"}, "Grid": {"cols": 2, "minWidth": 8}, "Overlay": {"scrim": "dark"}, "ScrollRow": {"width": 10, "arrows": true}, "Tabs": {"path": "/tab"}, "Collapsible": {"open": true}, "Modal": {"trigger": "Details"}, "Divider": {},
 		"Text": {"text": "{{ /value }}"}, "Metric": {"label": "Cost", "value": map[string]any{"@": "/value"}, "sparkline": []any{1, 2, 3}}, "Badge": {"text": "New", "style": "soft"}, "Callout": {"title": "Heads up"}, "Timeline": {"items": []any{map[string]any{"title": "Arrive"}}},
 		"Image": {"url": "https://example.org/a.jpg"}, "Graphic": {"viewBox": "0 0 10 10", "elements": []any{map[string]any{"tag": "circle", "cx": 2, "cy": 2, "r": 1, "fill": "#fff"}}}, "Progress": {"value": 0.2}, "Meter": {"value": 60}, "Chart": {"kind": "bar", "data": []any{1, 2}}, "Table": {"columns": []any{"x"}, "rows": []any{[]any{1}}}, "Code": {"code": "x"}, "Diff": {"before": "x", "after": "y"}, "Media": {"kind": "video", "url": "https://example.org/a.mp4"},
 		"Button": {"text": "Go"}, "TextField": {"path": "/user"}, "Choice": {"path": "/tab", "options": []any{"a", "b"}}, "Switch": {"path": "/on"}, "CheckBox": {"path": "/done"}, "Slider": {"path": "/value"}, "Stepper": {"path": "/value"}, "DateTime": {"path": "/time"},
@@ -131,6 +134,9 @@ func TestEveryPrimitiveAndAction(t *testing.T) {
 	for typ, v := range props {
 		t.Run(typ, func(t *testing.T) {
 			n := Node{Type: typ, Props: v, Visible: map[string]any{"$": "/value > 0"}}
+			if typ == "Split" {
+				n.Children = []Node{{Type: "Divider"}, {Type: "Divider"}}
+			}
 			if typ == "Button" {
 				n.Action = &Action{Type: "batch", Actions: []Action{{Type: "set", Path: "/tab", Value: 1}, {Type: "inc", Path: "/value", By: 1}, {Type: "reset", Path: "/filters"}, {Type: "toggle", Path: "/on"}, {Type: "openStage"}, {Type: "openUrl", URL: "https://example.org"}, {Type: "submit", Event: "ok"}}}
 			}
@@ -175,7 +181,7 @@ func TestCanvasExtensions(t *testing.T) {
 
 func TestGeneratedReference(t *testing.T) {
 	ref := ComponentReference()
-	if len(ref) > 2800 || len(catalog) != 35 {
+	if len(ref) > 3800 || len(catalog) != 48 {
 		t.Fatal(len(ref), len(catalog))
 	}
 	for name := range catalog {
