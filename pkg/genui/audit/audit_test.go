@@ -33,6 +33,81 @@ func TestCanvasGate(t *testing.T) {
 		}
 	}
 }
+func TestCanvasHTMLWarnings(t *testing.T) {
+	const (
+		dark   = "CANVAS_HARDCODED_DARK_BG"
+		light  = "CANVAS_HARDCODED_LIGHT_BG"
+		height = "CANVAS_VIEWPORT_HEIGHT"
+		unused = "CANVAS_UNUSED_INTERACTIVE"
+	)
+	for _, tc := range []struct {
+		source      string
+		interactive bool
+		code, hint  string
+	}{
+		{`<style>body { background: #091019 }</style>`, false, dark, "var(--bg)"},
+		{`<style>:root { --bg: #0d101a } body { background: var(--bg) }</style>`, false, dark, ":root"},
+		{`<style>:root { --base: #0b111b } body { background: var(--base) }</style>`, false, dark, ":root"},
+		{`<style>:root { color-scheme: dark; --base: #0b111c } body { background: var(--base) }</style>`, false, dark, ":root"},
+		{`<style>body { background: radial-gradient(circle at 20% 0%, rgba(56,189,248,0.14), transparent 45%), #091019 }</style>`, false, dark, "--bg"},
+		{`<style>body{background:#091019}@media (prefers-color-scheme: dark){body{background:#000}}</style>`, false, dark, "--bg"},
+		{`<style>:root { --bg: #fff } body { background: var(--bg) }</style>`, false, light, "transparent"},
+		{`<html style="background-color:BLACK">`, false, dark, "var(--surface)"},
+		{`<body style="--bg:#123">`, false, dark, "var(--text)"},
+		{`<style>html,body{background:#0d101aff!important}</style>`, false, dark, "onThemeChange"},
+		{`<style>html{background:rgb(9 16 25)}</style>`, false, dark, "--bg"},
+		{`<style>body{background-color:rgba(9,16,25,.95)}</style>`, false, dark, "--bg"},
+		{`<style>:root{--bg:hsl(220, 25%, 8%)}</style>`, false, dark, "--bg"},
+		{`<style>body{background:linear-gradient(135deg,#091019 10%,rgb(13,16,26))}</style>`, false, dark, "--bg"},
+		{`<style>body{background:var(--bg, #091019)}</style>`, false, "", ""},
+		{`<style>body{background:linear-gradient(#091019, var(--surface,#123))}</style>`, false, "", ""},
+		{`<style>body .card{background:black} html > main{--bg:#123} body{background:#00000000}</style>`, false, "", ""},
+		{`<style>body{background:#123}@media (prefers-color-scheme: light){body{background:white}}</style>`, false, "", ""},
+		{`<style>:root{--bg:#123}[data-theme="light"]{--bg:#fff}</style>`, false, "", ""},
+		{`<style>body{background:#123}body.light{background:white}</style>`, false, "", ""},
+		{`<body style="background:black"><script>picoclaw.onThemeChange(draw)</script>`, false, "", ""},
+		{`<body style="background:black"><script>if (!window.picoclaw.theme.dark) document.body.style.background='white'</script>`, false, "", ""},
+		{`<style>/* .light */body{background:#123}</style><script>// picoclaw.onThemeChange(draw)</script>`, false, dark, "--bg"},
+		{`<html data-theme="dark"><style>:root{--bg:#091019}</style>`, false, dark, "--bg"},
+		{`<body style="background:black"><script>console.log(window.picoclaw.theme)</script>`, false, dark, "--bg"},
+		{`<style>body{background:linear-gradient(#123, white)}</style>`, false, "", ""},
+		{`<style>.panel{max-height: 87vh}</style>`, false, height, "vh"},
+		{`<div style="min-height: 100dvh"></div>`, false, height, "px"},
+		{`<style>div{height:calc(90.5svh - 1rem)}</style><div style="height:75lvh"></div>`, false, height, "rem"},
+		{`<style>p{/* max-height: 87vh */line-height:1vh}</style><p style="/*height:95dvh*/">100vh</p>`, false, "", ""},
+		{`<p>height:100vh</p><script>const css = '<style>body{height:90vh}</style>'</script>`, false, "", ""},
+		{`<button>Local</button>`, true, unused, "interactive"},
+		{`<script>// window.picoclaw.sendAction('apply')</script>`, true, unused, "sendAction"},
+		{`<p>sendAction()</p><script>/* sendAction() */ const s = 'sendAction()'</script>`, true, unused, "sendAction"},
+		{`<script>window.picoclaw.sendAction("apply", {})</script>`, true, "", ""},
+		{`<script>const url='https://example.org'; /* local */ picoclaw.sendAction("apply")</script>`, true, "", ""},
+		{`<button onclick="picoclaw.sendAction ('apply', {})">Apply</button>`, true, "", ""},
+		{`<button>Local</button>`, false, "", ""},
+	} {
+		got := AuditCanvas(&genui.CanvasDoc{Source: tc.source, Interactive: tc.interactive}, nil)
+		if tc.code == "" {
+			if len(got) != 0 {
+				t.Errorf("%s: unexpected findings %v", tc.source, got)
+			}
+		} else if len(got) != 1 || got[0].Code != tc.code || got[0].Severity != SeverityWarning || !strings.Contains(got[0].FixHint, tc.hint) {
+			t.Errorf("%s: want %s with hint %q, got %v", tc.source, tc.code, tc.hint, got)
+		}
+	}
+}
+
+func TestCanvasWarningKinds(t *testing.T) {
+	for _, kind := range []genui.CanvasKind{"", genui.CanvasHTML, genui.CanvasSVG, genui.CanvasMermaid} {
+		doc := genui.CanvasDoc{Kind: kind, Interactive: true, Source: `<style>:root{--bg:#091019;height:100vh}</style>`}
+		want := 0
+		if kind == "" || kind == genui.CanvasHTML {
+			want = 3
+		}
+		if got := AuditCanvas(&doc, nil); len(got) != want {
+			t.Errorf("kind %q: want %d warnings, got %v", kind, want, got)
+		}
+	}
+}
+
 func TestCardPaths(t *testing.T) {
 	doc := genui.CardDoc{Data: map[string]any{"rows": []any{}, "n": 1}, Root: genui.Node{Type: "Stack", Each: "/rows", Children: []genui.Node{{Type: "Text", Props: map[string]any{"text": "{{ @item/name }} {{ @index }} {{ /n / 2 }} {{ '/literal' }}"}}}}}
 	if got := AuditCard(&doc); len(got) > 0 {
