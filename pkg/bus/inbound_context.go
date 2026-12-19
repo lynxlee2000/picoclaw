@@ -48,7 +48,7 @@ func (ctx InboundContext) isZero() bool {
 		ctx.MessageID == "" &&
 		!ctx.Mentioned &&
 		ctx.Stream == nil &&
-		ctx.Capabilities.IsZero() && ctx.Interaction == nil &&
+		ctx.Capabilities.IsZero() && ctx.Interaction == nil && ctx.AppContext == nil &&
 		ctx.UserRecordID == "" && ctx.ReplyRecordID == "" &&
 		ctx.ReplyToMessageID == "" &&
 		ctx.ReplyToSenderID == "" &&
@@ -74,6 +74,10 @@ func normalizeInboundContext(ctx InboundContext) InboundContext {
 
 // Clone detaches request options and metadata before crossing a queue or hook boundary.
 func (ctx InboundContext) Clone() InboundContext {
+	if ctx.AppContext != nil {
+		a := *ctx.AppContext
+		ctx.AppContext = &a
+	}
 	if ctx.Interaction != nil {
 		event := *ctx.Interaction
 		ctx.Interaction = &event

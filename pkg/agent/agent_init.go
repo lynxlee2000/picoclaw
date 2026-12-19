@@ -308,23 +308,7 @@ func registerSharedTools(
 			if !cfg.Tools.IsToolEnabled(renderTool.Name()) {
 				continue
 			}
-			renderTool.SetSendCallback(func(ctx context.Context, presentation bus.Presentation, text string) error {
-				channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
-				if channel == "" || chatID == "" {
-					return fmt.Errorf("missing client conversation")
-				}
-				return al.sendOutbound(ctx, bus.OutboundMessage{
-					Channel:      channel,
-					ChatID:       chatID,
-					Content:      text,
-					Presentation: presentation,
-					AgentID: toolshared.ToolAgentID(
-						ctx,
-					),
-					SessionKey: toolshared.ToolSessionKey(ctx),
-					Scope:      toolshared.ToolSessionScope(ctx),
-				})
-			})
+			renderTool.SetSendCallback(al.sendPresentation)
 			agent.Tools.Register(renderTool)
 		}
 		// Send file tool (outbound media via MediaStore — store injected later by SetMediaStore)
@@ -421,4 +405,27 @@ func registerSharedTools(
 
 		warnOnUnknownAgentToolDeclarations(agentID, agent.Workspace, agent.Definition, agent.Tools)
 	}
+}
+
+func (al *AgentLoop) sendPresentation(ctx context.Context, presentation bus.Presentation, text string) error {
+	channel, chatID := toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx)
+	if channel == "" || chatID == "" {
+		return fmt.Errorf("missing client conversation")
+	}
+	// Persist the same journal turn ID as the surrounding text and tools.
+	// A reconnect cannot recover it from the live typing indicator.
+	outbound := bus.NewOutboundContext(channel, chatID, "")
+	if ts := turnStateFromContext(ctx); ts != nil && ts.channel == channel && ts.chatID == chatID {
+		outbound.UserRecordID = ts.opts.Dispatch.UserRecordID()
+	}
+	return al.sendOutbound(ctx, bus.OutboundMessage{
+		Channel:      channel,
+		ChatID:       chatID,
+		Context:      outbound,
+		Content:      text,
+		Presentation: presentation,
+		AgentID:      toolshared.ToolAgentID(ctx),
+		SessionKey:   toolshared.ToolSessionKey(ctx),
+		Scope:        toolshared.ToolSessionScope(ctx),
+	})
 }

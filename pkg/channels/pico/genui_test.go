@@ -733,3 +733,282 @@ func TestGenUICanvasProjectionAndAction(t *testing.T) {
 		}
 	}
 }
+
+func TestAppEventScope(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	m := &genui.MCPAppMeta{ServerName: "local", ToolName: "show", ResourceURI: "ui://local/view"}
+	s, _, e := (genui.Snapshot{}).Apply([]genui.Op{{ID: "demo", Kind: genui.OpUpsertCanvas, Canvas: &genui.CanvasDoc{Kind: "html", Source: "<main/>", Origin: genui.OriginMCPApp, MCPApp: m, Interactive: true}}}, "demo", time.Now())
+	if e != nil {
+		t.Fatal(e)
+	}
+	ch.SetSessionView(func(context.Context, bus.InboundMessage, *transcript.Output) (transcript.Commit, error) {
+		return transcript.Commit{Snapshot: s}, nil
+	})
+	i := s.Items[0]
+	msg := bus.InboundMessage{Context: bus.InboundContext{Capabilities: bus.NativeClientCapabilities(), Raw: map[string]string{"session_id": "room"}}}
+	params := map[string]any{"name": "read"}
+	ev := genui.ClientEvent{ID: i.ID, InstanceID: i.InstanceID, Revision: i.Revision, Kind: i.Kind, Name: "tools/call", Payload: map[string]any{"jsonrpc": "2.0", "method": "tools/call", "id": 1, "params": params}}
+	check := func(kind string, ok bool) {
+		t.Helper()
+		code, _ := ch.prepareInteraction(kind, rawJSON(ev), &msg)
+		if (code == "") != ok {
+			t.Fatal(kind, code)
+		}
+	}
+	check("genui", false)
+	check("mcp_app", true)
+	if msg.Context.Interaction.MCPServer != "local" || msg.Context.Interaction.MCPTool != "read" {
+		t.Fatal(msg)
+	}
+	params["serverName"] = "other"
+	check("mcp_app", false)
+	delete(params, "serverName")
+	ev.Revision++
+	check("mcp_app", false)
+	ev.Revision--
+	ev.InstanceID = "other"
+	check("mcp_app", false)
+	caps := protocol.NegotiateCapabilities(bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Protocols: []string{"a2ui/1.0"}}}, protocol.DefaultAgentCapabilities("", true))
+	if !caps.A2UIOnly() || !caps.HasGenUI() {
+		t.Fatal(caps)
+	}
+	raw := surface[protocol.GenUISnapshotContent](t, ch.snapshotFrame("room", s, nil, caps)).Items
+	if !strings.Contains(string(raw), "updateComponents") || strings.Contains(string(raw), "resourceUri") {
+		t.Fatal(string(raw))
+	}
+}
+
+func TestA2UIDeltaAndVerifiedAction(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	caps := protocol.NegotiateCapabilities(bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Protocols: []string{"a2ui/1.0"}}}, protocol.DefaultAgentCapabilities("", true))
+	ops := testPresentation(t, `{"kind":"upsert_card","id":"book","card":{"root":{"type":"Button","props":{"text":"Book"},"action":{"type":"submit","event":"reserve"}}}}`).Operations
+	s, _, err := (genui.Snapshot{}).Apply(ops, "Book", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch.SetSessionView(func(context.Context, bus.InboundMessage, *transcript.Output) (transcript.Commit, error) {
+		return transcript.Commit{Snapshot: s}, nil
+	})
+	i := s.Items[0]
+	msg := bus.InboundMessage{Context: bus.InboundContext{Capabilities: caps, Raw: map[string]string{"session_id": "room"}}}
+	if code, _ := ch.prepareInteraction("a2ui", rawJSON(map[string]any{"userAction": map[string]any{"surfaceId": i.ID, "name": "reserve"}}), &msg); code != "" || msg.Context.Interaction.InstanceID != i.InstanceID || msg.Context.Interaction.Revision != i.Revision {
+		t.Fatal(code, msg.Context.Interaction)
+	}
+	for _, rev := range []uint64{i.Revision, i.Revision + 1} {
+		event := map[string]any{"userAction": map[string]any{"surfaceId": i.ID, "instanceId": i.InstanceID, "revision": rev, "actionName": "reserve"}}
+		code, _ := ch.prepareInteraction("a2ui", rawJSON(event), &msg)
+		if (code == "") != (rev == i.Revision) {
+			t.Fatal(code)
+		}
+	}
+	frame, err := protocol.NewActivityFrame(protocol.EventActivityDelta, "room", "turn", "msg", protocol.ActivityGenUIDelta, protocol.GenUIDeltaContent{Epoch: s.Epoch, Sequence: s.Sequence, Operations: rawJSON(ops)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"updateComponents", "deleteSurface"} {
+		delta, err := a2Delta(frame, s, nil, ops)
+		if err != nil {
+			t.Fatal(err)
+		}
+		payload := surface[protocol.GenUIDeltaContent](t, delta)
+		if payload.Sequence != s.Sequence || !strings.Contains(string(payload.Operations), want) {
+			t.Fatal(payload)
+		}
+		ops = []genui.Op{{ID: "book", Kind: genui.OpDelete}}
+	}
+}
+
+func TestAppReplyOnlyReachesCaller(t *testing.T) {
+	b := bus.NewMessageBus()
+	defer b.Close()
+	cfg := &config.PicoSettings{}
+	cfg.SetToken("test-token")
+	ch, err := NewPicoChannel(&config.Channel{Type: config.ChannelPico, Enabled: true}, cfg, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = ch.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	defer ch.Stop(context.Background())
+	server := httptest.NewServer(ch)
+	defer server.Close()
+	read := func(conn *websocket.Conn, want string) protocol.StreamFrame {
+		t.Helper()
+		var f protocol.StreamFrame
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		if err := conn.ReadJSON(&f); err != nil || f.Type != want {
+			t.Fatal(f, err)
+		}
+		return f
+	}
+	dial := func() *websocket.Conn {
+		conn, resp, e := websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL, "http")+"/pico/ws?session_id=demo", http.Header{"Authorization": {"Bearer test-token"}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		resp.Body.Close()
+		handshake(t, conn, protocol.NativeClientCapabilities())
+		read(conn, protocol.EventActivitySnapshot)
+		return conn
+	}
+	first := dial()
+	defer first.Close()
+	other := dial()
+	defer other.Close()
+	batch := testPresentation(t, `{"kind":"upsert_canvas","id":"app","canvas":{"kind":"html","source":"<main/>","origin":"mcpapp","interactive":true,"mcpApp":{"serverName":"local","toolName":"view","resourceUri":"ui://app/view"}}}`)
+	if _, e := ch.Send(t.Context(), bus.OutboundMessage{Channel: "pico", ChatID: "pico:demo", Content: "App", Presentation: batch}); e != nil {
+		t.Fatal(e)
+	}
+	var ops []genui.Op
+	if e := json.Unmarshal(surface[protocol.GenUIDeltaContent](t, read(first, protocol.EventActivityDelta)).Operations, &ops); e != nil {
+		t.Fatal(e)
+	}
+	read(other, protocol.EventActivityDelta)
+	ev := genui.ClientEvent{ID: "app", Kind: genui.KindCanvas, InstanceID: ops[0].InstanceID, Revision: ops[0].Revision, Name: "tools/call", Payload: map[string]any{"jsonrpc": "2.0", "method": "tools/call", "id": "rpc-1", "params": map[string]any{"name": "read"}}}
+	update := ev
+	update.Name = "ui/update-model-context"
+	update.Payload = map[string]any{"jsonrpc": "2.0", "method": update.Name, "id": "ctx-1", "params": map[string]any{"text": "private-data"}}
+	if err := first.WriteJSON(testInput(protocol.FrameInteractionSubmit, "context-1", "demo", protocol.InteractionSubmitPayload{ClientMessageID: "context-1", Kind: "mcp_app", Event: rawJSON(update)})); err != nil {
+		t.Fatal(err)
+	}
+	read(first, protocol.FrameInputAck)
+	read(first, protocol.FrameInteractionDone)
+	read(other, protocol.FrameInteractionDone)
+	// Control replies must NOT consume or attach the pending app model context.
+	for _, command := range []string{"approve", "deny", "/stop"} {
+		if err := first.WriteJSON(testInput(protocol.FrameInputSend, command, "demo", protocol.InputSendPayload{ClientMessageID: command, Content: command})); err != nil {
+			t.Fatal(err)
+		}
+		read(first, protocol.FrameInputAck)
+		select {
+		case in := <-b.InboundChan():
+			if in.Content != command || in.Context.AppContext != nil {
+				t.Fatalf("control reply %q unexpectedly consumed app context: %+v", command, in.Context.AppContext)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("missing input")
+		}
+	}
+	// The next real user turn receives and consumes the preserved app model context.
+	if err := first.WriteJSON(testInput(protocol.FrameInputSend, "hello", "demo", protocol.InputSendPayload{ClientMessageID: "hello", Content: "hello"})); err != nil {
+		t.Fatal(err)
+	}
+	read(first, protocol.FrameInputAck)
+	select {
+	case in := <-b.InboundChan():
+		wire, _ := json.Marshal(in)
+		if in.Content != "hello" || in.Context.AppContext == nil || in.Context.AppContext.InstanceID != ev.InstanceID || !strings.Contains(in.Context.AppContext.Content, "private-data") || strings.Contains(string(wire), "private-data") {
+			t.Fatal(in, string(wire))
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing input")
+	}
+	if e := first.WriteJSON(testInput(protocol.FrameInteractionSubmit, "call", "demo", protocol.InteractionSubmitPayload{ClientMessageID: "call", Kind: "mcp_app", Event: rawJSON(ev)})); e != nil {
+		t.Fatal(e)
+	}
+	read(first, protocol.FrameInputAck)
+	select {
+	case msg := <-b.InboundChan():
+		ch.ReplyApp(msg, map[string]any{"content": "private"})
+		ch.FinishInteraction(msg.ChatID, msg.MessageID)
+	case <-time.After(time.Second):
+		t.Fatal("missing callback")
+	}
+	f := read(first, protocol.EventCustom)
+	if !strings.Contains(string(f.Payload), "private") || !strings.Contains(string(f.Payload), "rpc-1") {
+		t.Fatal(string(f.Payload))
+	}
+	read(first, protocol.FrameInteractionDone)
+	read(other, protocol.FrameInteractionDone)
+}
+
+func TestUnchangedPeerPollPreservesRevision(t *testing.T) {
+	c := newTestPicoChannel(t)
+	var current genui.Snapshot
+	writes := 0
+	c.SetSessionView(func(_ context.Context, _ bus.InboundMessage, out *transcript.Output) (transcript.Commit, error) {
+		if out == nil {
+			return transcript.Commit{Snapshot: current}, nil
+		}
+		next, rec, err := out.Apply(current)
+		if err == nil {
+			current = next
+			writes++
+		}
+		return transcript.Commit{Snapshot: current, Delta: rec.Presentation}, err
+	})
+	batch := testPresentation(t, `{"kind":"upsert_card","id":"a2a:demo:book","card":{"root":{"type":"Button","props":{"text":"Book"},"action":{"type":"submit","event":"reserve"}}}}`)
+	batch.SkipUnchanged = true
+	msg := bus.OutboundMessage{ChatID: "pico:demo", Content: "Book", Presentation: batch}
+	for range 2 {
+		if _, err := c.sendGenUI(t.Context(), msg); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if writes != 1 {
+		t.Fatal(writes)
+	}
+	msg.Content = "Changed"
+	if _, err := c.sendGenUI(t.Context(), msg); err != nil || writes != 2 {
+		t.Fatal(err, writes)
+	}
+}
+
+func TestAppContextLifetime(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	pc, err := ch.createAndAddConnection(nil, "pico:room", 1, protocol.NativeClientCapabilities())
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := &bus.AppModelContext{TargetID: "app", InstanceID: "instance", Revision: 2, Content: "private"}
+	pc.setAppContext(a)
+	frame := protocol.MustStreamFrame(protocol.FrameInteractionDone, pc.sessionID, "", protocol.InteractionDonePayload{RequestID: "id"})
+	commit := transcript.Commit{Snapshot: genui.Snapshot{Items: []genui.Item{{ID: a.TargetID, InstanceID: a.InstanceID, Revision: a.Revision}}}, Delta: &genui.Delta{}}
+	_ = ch.broadcastCards(pc.sessionID, frame, commit, nil)
+	if pc.peekAppContext("") != a {
+		t.Fatal("unrelated edit lost context")
+	}
+	commit.Items[0].Revision++
+	_ = ch.broadcastCards(pc.sessionID, frame, commit, nil)
+	if pc.peekAppContext("") != nil {
+		t.Fatal("replacement retained context")
+	}
+	pc.setAppContext(a)
+	commit.Items = nil
+	_ = ch.broadcastCards(pc.sessionID, frame, commit, nil)
+	if pc.peekAppContext("") != nil {
+		t.Fatal("deletion retained context")
+	}
+	pc.setAppContext(a)
+	ch.RefreshSessionView(t.Context(), "pico:"+pc.sessionID)
+	if pc.peekAppContext("") != nil {
+		t.Fatal("reset retained context")
+	}
+	pc.setAppContext(a)
+	pc.close()
+	if pc.peekAppContext("") != nil {
+		t.Fatal("disconnect retained context")
+	}
+}
+
+func TestSupportsItemChecksV2AndCanvasLibs(t *testing.T) {
+	v1Card := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true}}
+	v2Card := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Card: true, Protocols: []string{"genui/2"}}}
+	heroItem := genui.Item{Kind: genui.KindCard, Card: &genui.CardDoc{Root: genui.Node{Type: "Hero", Props: map[string]any{"title": "Hi"}}}}
+	if supportsItem(v1Card, heroItem) {
+		t.Fatal("v1 client must not receive genui/2 Hero component")
+	}
+	if !supportsItem(v2Card, heroItem) {
+		t.Fatal("v2 client should receive genui/2 Hero component")
+	}
+	htmlOnly := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Canvas: []string{"html"}}}
+	htmlChart := bus.ClientCapabilities{GenUI: &bus.GenUIClientCap{Canvas: []string{"html"}, Libs: []string{"chart"}}}
+	chartCanvas := genui.Item{Kind: genui.KindCanvas, Canvas: &genui.CanvasDoc{Kind: genui.CanvasHTML, Libs: []string{"chart"}}}
+	if supportsItem(htmlOnly, chartCanvas) {
+		t.Fatal("client without chart lib must not receive chart canvas")
+	}
+	if !supportsItem(htmlChart, chartCanvas) {
+		t.Fatal("client with chart lib should receive chart canvas")
+	}
+}

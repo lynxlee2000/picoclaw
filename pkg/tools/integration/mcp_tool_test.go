@@ -1433,3 +1433,49 @@ func TestMCPToolParallelSafetyPerServer(t *testing.T) {
 		t.Fatalf("PlanBatch = %+v, want %+v", got, want)
 	}
 }
+
+func TestMCPAppVisibilityAndRuntimeEvents(t *testing.T) {
+	manager := &MockMCPManager{}
+	for _, ui := range []any{nil, 42, "bad", map[string]any{"visibility": []string{"other"}}, map[string]any{"resourceUri": "ui://demo/test", "visibility": []string{}}, map[string]any{"visibility": []string{"app"}, "resourceUri": "http://bad"}} {
+		tool := NewMCPTool(manager, "demo", &mcp.Tool{Name: "test", Meta: mcp.Meta{"ui": ui}})
+		if tool.AppTarget("demo", "test") || tool.ModelVisible() {
+			t.Fatal(ui)
+		}
+		if _, err := tool.CallFromApp(t.Context(), nil); err == nil {
+			t.Fatal("invalid metadata allowed")
+		}
+	}
+	tool := NewMCPTool(manager, "demo", &mcp.Tool{Name: "test", Meta: mcp.Meta{"ui": map[string]any{"visibility": []string{"app"}}}})
+	for _, hidden := range []bool{false, true} {
+		reg := tools.NewToolRegistry()
+		if hidden {
+			reg.RegisterHidden(tool)
+		} else {
+			reg.Register(tool)
+		}
+		if len(reg.ToProviderDefs()) != 0 || len(reg.SnapshotHiddenTools().Docs) != 0 || len(reg.List()) != 0 {
+			t.Fatal("app tool advertised")
+		}
+		if _, ok := reg.AuthorizedTool(tool.Name()); ok {
+			t.Fatal("model can call app tool")
+		}
+		if got, ok := reg.AppTool(tool.Name()); !ok || got != tool || !tool.AppTarget("demo", "test") {
+			t.Fatal("app cannot call tool")
+		}
+	}
+	events := runtimeevents.NewBus()
+	defer events.Close()
+	_, ch, err := events.Channel().OfKind(runtimeevents.KindMCPToolCallStart, runtimeevents.KindMCPToolCallEnd).SubscribeChan(t.Context(), runtimeevents.SubscribeOptions{Name: "app", Buffer: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tool.SetEventPublisher(events)
+	if _, err = tool.CallFromApp(t.Context(), nil); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []runtimeevents.Kind{runtimeevents.KindMCPToolCallStart, runtimeevents.KindMCPToolCallEnd} {
+		if got := receiveMCPToolRuntimeEvent(t, ch); got.Kind != kind {
+			t.Fatal(got)
+		}
+	}
+}

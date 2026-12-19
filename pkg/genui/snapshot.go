@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/netip"
+	"net/url"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -46,7 +50,7 @@ func (s Snapshot) CheckEvent(e ClientEvent) error {
 		return ErrStaleAction
 	}
 	i := s.Items[s.index(e.ID)]
-	if e.Kind == i.Kind && (i.Canvas != nil && i.Canvas.Interactive || i.Card != nil && i.Card.Root.accepts(e.Name)) {
+	if e.Kind == i.Kind && (i.Canvas != nil && i.Canvas.Interactive || i.Card != nil && i.Card.Root.accepts(e.Name, i.Card.Data)) {
 		return nil
 	}
 	return ErrStaleAction
@@ -83,7 +87,80 @@ func (i Item) validate() error {
 	return errors.New("item kind mismatch")
 }
 
+var hostLabel = regexp.MustCompile(`(?i)^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// ValidAppOrigin accepts only a single origin, never a CSP source expression.
+func ValidAppOrigin(s string) bool {
+	u, err := url.Parse(s)
+	if err != nil || (u.Scheme != "https" && u.Scheme != "wss") || s != u.Scheme+"://"+u.Host || strings.HasSuffix(s, ":") {
+		return false
+	}
+	if port := u.Port(); port != "" {
+		if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+			return false
+		}
+	}
+	host := u.Hostname()
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6() && ip.Zone() == ""
+	}
+	if len(host) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(host, ".") {
+		if !hostLabel.MatchString(label) {
+			return false
+		}
+	}
+	return true
+}
+
 func (c CanvasDoc) Validate() error {
+	if c.Placement != "" && !one(string(c.Placement), "auto inline stage") {
+		return errors.New("invalid placement")
+	}
+	if c.Chrome != "" && !one(string(c.Chrome), "compact frameless toolbar") {
+		return errors.New("invalid chrome")
+	}
+	if c.MaxHeight != 0 && (c.MaxHeight < 160 || c.MaxHeight > 680) {
+		return errors.New("maxHeight must be 160..680")
+	}
+	seen := map[string]bool{}
+	for _, lib := range c.Libs {
+		if !libraryName.MatchString(lib) || seen[lib] {
+			return errors.New("invalid or duplicate library name")
+		}
+		seen[lib] = true
+	}
+	m := c.MCPApp
+	switch c.Origin {
+	case OriginModel:
+		if m != nil {
+			return errors.New("mcpApp requires mcpapp origin")
+		}
+	case OriginMCPApp:
+		if c.Kind != CanvasHTML {
+			return errors.New("MCP apps require HTML")
+		}
+		if m == nil || strings.TrimSpace(m.ServerName) == "" || strings.TrimSpace(m.ToolName) == "" || !strings.HasPrefix(m.ResourceURI, "ui://") || strings.TrimSpace(m.ResourceURI[5:]) == "" {
+			return errors.New("mcpapp requires serverName, toolName and ui:// resourceUri")
+		}
+		for _, origins := range [][]string{m.AllowConnect, m.AllowResources} {
+			for _, origin := range origins {
+				if !ValidAppOrigin(origin) {
+					return errors.New("invalid MCP app origin")
+				}
+			}
+		}
+		for _, data := range []map[string]any{m.ToolInput, m.ToolResult} {
+			if b, err := json.Marshal(data); err != nil || len(b) > MaxCardDataBytes {
+				return errors.New("invalid MCP app tool data")
+			}
+		}
+	default:
+		return errors.New("invalid canvas origin")
+	}
 	if !one(string(c.Kind), "html svg mermaid") || c.AspectHint != "" && !one(c.AspectHint, "auto wide tall square") || strings.TrimSpace(c.Source) == "" || len(c.Source) > MaxCanvasBytes {
 		return errors.New("invalid canvas kind, aspect or source")
 	}
@@ -132,6 +209,9 @@ func (s Snapshot) Apply(ops []Op, text string, now time.Time) (Snapshot, *Delta,
 			next.Items = slices.Delete(next.Items, n, n+1)
 			continue
 		}
+		if i.Canvas != nil && o.Canvas != nil && i.Canvas.Origin != o.Canvas.Origin {
+			return s, nil, errors.New("cannot change canvas origin")
+		}
 		if i.Canvas != nil {
 			h := append(slices.Clone(i.History), CanvasRevision{i.Revision, *i.Canvas})
 			i.History = h[max(0, len(h)-MaxCanvasHistory):]
@@ -157,7 +237,7 @@ func (s Snapshot) Apply(ops []Op, text string, now time.Time) (Snapshot, *Delta,
 			}
 			i.Card = &card
 		case OpPatchCanvas:
-			if i.Canvas == nil {
+			if i.Canvas == nil || i.Canvas.Origin == OriginMCPApp {
 				return s, nil, errors.New("missing canvas or invalid edits")
 			}
 			c, err := PatchCanvas(*i.Canvas, o.Edits)

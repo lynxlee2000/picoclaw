@@ -47,25 +47,3 @@ func contextUsage(u *bus.ContextUsage) *protocol.ChatContextUsage {
 		Percent:           u.UsedPercent,
 	}
 }
-
-func tokenUsage(u *bus.TokenUsage) *protocol.UsageMeta {
-	if u == nil {
-		return nil
-	}
-	total := u.TotalTokens
-	if total <= 0 {
-		total = u.InputTokens + u.OutputTokens
-	}
-	if total <= 0 && u.CostUSD <= 0 {
-		return nil
-	}
-	return &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{
-		TotalTokens:         total,
-		InputTokens:         u.InputTokens,
-		OutputTokens:        u.OutputTokens,
-		CacheCreationTokens: u.CacheCreationTokens,
-		CacheReadTokens:     u.CacheReadTokens,
-		CostUSD:             u.CostUSD,
-		Requests:            u.Requests,
-	}, ContextTokens: u.ContextTokens, DurationMS: u.DurationMS, ElapsedMS: u.ElapsedMS, ToolDurationMS: u.ToolDurationMS, ToolCalls: u.ToolCalls, AverageTTFTMS: float64(u.AverageTTFTMS)}
-}

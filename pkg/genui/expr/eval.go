@@ -30,6 +30,7 @@ type parser struct {
 	s     string
 	steps int
 	check bool
+	visit func(string)
 }
 
 var invalid = errors.New("invalid or over-budget expression")
@@ -42,6 +43,9 @@ func (p *parser) step(n int) {
 }
 
 func (p *parser) get(path string) any {
+	if p.visit != nil {
+		p.visit(path)
+	}
 	root := p.Data
 	if path == "@index" {
 		return float64(p.Index)
@@ -61,6 +65,12 @@ func Eval(s string, data any) (any, error) { return Scope{Data: data}.Resolve(ma
 
 func Resolve(v, data any) (any, error) { return Scope{Data: data}.Resolve(v) }
 
+// VisitPaths parses a binding without evaluating it, including inactive branches.
+func VisitPaths(v any, visit func(string)) error {
+	_, err := (&parser{check: true, visit: visit}).resolve(v)
+	return err
+}
+
 func Check(v any) error { _, e := (&parser{check: true}).resolve(v); return e }
 
 func (s Scope) Resolve(v any) (any, error) { return (&parser{Scope: s}).resolve(v) }
@@ -74,11 +84,19 @@ func (p *parser) resolve(v any) (out any, err error) {
 	}()
 	switch x := v.(type) {
 	case map[string]any:
-		if len(x) > 1 && (x["@"] != nil || x["$"] != nil) {
-			panic(invalid)
-		}
 		if a, ok := x["@"]; ok {
-			return p.get(a.(string)), nil
+			fallback, hasDefault := x["default"]
+			if len(x) != 1 && (len(x) != 2 || !hasDefault) {
+				panic(invalid)
+			}
+			value := p.get(a.(string))
+			if value == nil {
+				return fallback, nil
+			}
+			return value, nil
+		}
+		if len(x) > 1 && x["$"] != nil {
+			panic(invalid)
 		}
 		if a, ok := x["$"]; ok {
 			return p.eval(a.(string)), nil
@@ -142,7 +160,7 @@ func (p *parser) need(s string) {
 }
 
 var prec = map[string]int{"||": 2, "&&": 3, "==": 4, "!=": 4, "<": 5, "<=": 5, ">": 5, ">=": 5, "+": 6, "-": 6, "*": 7, "/": 7, "%": 7}
-var atom = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|[a-zA-Z_][a-zA-Z_0-9]*|(?:@item|@index|/)[^\s(),?:+*%<>=!&|\-]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+var atom = regexp.MustCompile(`^(?:[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?|[a-zA-Z_][a-zA-Z_0-9]*|(?:@item|@index|/)[^\s(),?:+*%<>=!&|]*|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
 
 func (p *parser) parse(level, depth int, run bool) any {
 	p.step(1)
@@ -178,7 +196,21 @@ func (p *parser) parse(level, depth int, run bool) any {
 			v = p.get(t)
 		case t[0] == '"' || t[0] == 39:
 			if t[0] == 39 {
-				t = strconv.Quote(t[1 : len(t)-1])
+				var b strings.Builder
+				for rest := t[1 : len(t)-1]; len(rest) > 0; {
+					ch, multi, tail, err := strconv.UnquoteChar(rest, 39)
+					if err != nil {
+						panic(invalid)
+					}
+					if multi {
+						b.WriteRune(ch)
+					} else {
+						b.WriteByte(byte(ch))
+					}
+					rest = tail
+				}
+				v = b.String()
+				break
 			}
 			var e error
 			v, e = strconv.Unquote(t)

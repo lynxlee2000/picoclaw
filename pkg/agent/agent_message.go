@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
@@ -244,6 +245,10 @@ func (al *AgentLoop) processPreparedMessage(
 		return "", err
 	}
 
+	if isAppCall(msg) {
+		al.handleAppCall(ctx, agent, msg, opts)
+		return "", nil
+	}
 	// context-dependent commands check their own Runtime fields and report
 	// "unavailable" when the required capability is nil.
 	if response, handled := al.handleCommand(ctx, msg, agent, &opts); handled {
@@ -280,6 +285,17 @@ func (al *AgentLoop) processPreparedMessage(
 		return notice, nil
 	}
 
+	// The card may have changed while this input waited in the session queue.
+	if in := opts.Dispatch.InboundContext; in != nil && in.AppContext != nil {
+		a := in.AppContext
+		current := false
+		if handler, ok := al.channel(msg.Channel).(channels.InteractionHandler); ok {
+			current, err = handler.InteractionCurrent(ctx, msg.ChatID, bus.Interaction{TargetID: a.TargetID, InstanceID: a.InstanceID, Revision: a.Revision})
+		}
+		if err != nil || !current {
+			in.AppContext = nil
+		}
+	}
 	return al.runPreparedTurn(ctx, agent, opts)
 }
 

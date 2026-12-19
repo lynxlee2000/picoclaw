@@ -218,6 +218,7 @@ func (s *server) sessionDetail(w http.ResponseWriter, r *http.Request) {
 		Attachments: caps.Attachments(),
 		Thoughts:    activity && query.Get("include_thoughts") == "1",
 		Tools:       activity && query.Get("include_tools") == "1",
+		Usage:       activity && query.Get("include_usage") == "1",
 	}
 	result.Messages = view.Messages(page.Rows)
 	respond(w, http.StatusOK, result)

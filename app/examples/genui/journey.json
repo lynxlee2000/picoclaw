@@ -1,0 +1,12 @@
+{
+  "id":"journey","instanceId":"journey","revision":1,"kind":"card",
+  "title":"Weekend rail pass","fallback":"Compare two train fares to Kyoto.",
+  "card":{"accent":"emerald","stage":true,"data":{"seats":1},"root":{"type":"Stack","children":[
+    {"type":"Hero","props":{"eyebrow":"TOKYO → KYOTO","icon":"train","title":"Kyoto","value":"2h 08m","subtitle":"Direct · Friday","badge":"N700S"},
+     "children":[{"type":"Gauge","props":{"label":"Seats left","value":62,"unit":"%","thresholds":[{"value":0,"tone":"warning"},{"value":50,"tone":"success"}]}}]},
+    {"type":"KeyValue","props":{"divider":true,"density":"compact","items":[{"label":"Departure","value":"08:12","badge":"Track 14","tone":"success"},{"label":"Service","value":"Nozomi 21","copyable":true}]}},
+    {"type":"Comparison","props":{"columns":[{"title":"Standard","price":"¥14,000"},{"title":"Green","price":"¥18,600","recommended":true,"action":{"type":"inc","path":"/seats","label":"Add"}}],"rows":[["Seats","3 + 2","2 + 2"],{"label":"Recline","values":["20°","30°"]}]}},
+    {"type":"MediaList","props":{"items":[{"icon":"shopping-bag","title":"Station bento","subtitle":"Collect on platform","price":"¥980","meta":"Optional","action":{"type":"inc","path":"/seats","label":"+"}}]}},
+    {"type":"Text","props":{"text":"Selections {{/seats}}"}}
+  ]}}
+}

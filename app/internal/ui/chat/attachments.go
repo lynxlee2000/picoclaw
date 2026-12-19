@@ -170,7 +170,7 @@ func readAttachments(sources []attachmentSource, budget int, l locales.Messages)
 					preview = attachment.Thumbnail(file.Filename, picture)
 				}
 			}
-			preview.Load = attachmentLoader(file, store.InlineAttachment)
+			preview.Load = attachmentLoader(file, store.InlineAttachment, attachment.OpenVideo)
 			budget -= size
 			files = append(files, draftAttachment{Attachment: file, preview: preview})
 		}
@@ -209,10 +209,19 @@ func (d *draft) previews() []attachment.Preview {
 	return items
 }
 
+func isVideoAttachment(file protocol.Attachment) bool {
+	if strings.EqualFold(strings.TrimSpace(file.Type), "video") {
+		return true
+	}
+	return file.Type == "file" && protocol.AttachmentKind(file.Filename, file.ContentType) == "video"
+}
+
 func attachmentPlaceholder(file protocol.Attachment, l locales.Messages) attachment.Preview {
 	switch {
 	case file.Type == "image":
 		return attachment.Placeholder(file.Filename, "image", "")
+	case isVideoAttachment(file):
+		return attachment.Placeholder(firstNonEmpty(file.Filename, l.ChatVideoAttachment()), "video", "")
 	case file.Filename == pastedTextFilename:
 		return attachment.Placeholder(l.ChatLongText(), "file", l.ChatLongText())
 	default:
@@ -220,8 +229,9 @@ func attachmentPlaceholder(file protocol.Attachment, l locales.Messages) attachm
 	}
 }
 
-func attachmentLoader(file protocol.Attachment, read func(context.Context, string) ([]byte, error)) func(context.Context) (attachment.Content, error) {
-	if file.Type != "image" {
+func attachmentLoader(file protocol.Attachment, read func(context.Context, string) ([]byte, error), openVideo func([]byte) (*ui.VideoPlayer, error)) func(context.Context) (attachment.Content, error) {
+	isVideo := isVideoAttachment(file)
+	if file.Type != "image" && !isVideo {
 		contentType, _, _ := mime.ParseMediaType(mime.TypeByExtension(filepath.Ext(file.Filename)))
 		if contentType == "" && file.ContentType != "" {
 			contentType, _, _ = mime.ParseMediaType(file.ContentType)
@@ -234,6 +244,9 @@ func attachmentLoader(file protocol.Attachment, read func(context.Context, strin
 			return nil
 		}
 	}
+	if isVideo && file.URL == "" {
+		return nil
+	}
 	return func(ctx context.Context) (attachment.Content, error) {
 		data, err := read(ctx, file.URL)
 		if err != nil {
@@ -242,6 +255,20 @@ func attachmentLoader(file protocol.Attachment, read func(context.Context, strin
 		if file.Type == "image" {
 			picture, err := attachment.DecodePicture(data, 2560)
 			return attachment.Content{Picture: picture}, err
+		}
+		if isVideo {
+			if openVideo == nil {
+				openVideo = attachment.OpenVideo
+			}
+			player, err := openVideo(data)
+			if err != nil {
+				return attachment.Content{}, err
+			}
+			if ctx.Err() != nil {
+				player.Close()
+				return attachment.Content{}, ctx.Err()
+			}
+			return attachment.Content{Video: player}, nil
 		}
 		if !utf8.Valid(data) {
 			return attachment.Content{}, errors.New("attachment is not UTF-8 text")

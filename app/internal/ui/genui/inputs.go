@@ -41,6 +41,15 @@ func (r renderer) input(c *ui.Context, n *node) {
 			button = ui.PrimaryButton
 		}
 		b := button(c, n.label("text")).Disabled(off)
+		if iconName := n.s("icon"); iconName != "" {
+			b.Row().AlignItems(ui.Center).Gap(5).Children(func() {
+				col := r.accent
+				if n.s("variant") == "primary" || n.s("variant") == "danger" {
+					col = t.AccentText
+				}
+				drawIcon(c, iconName, col)
+			})
+		}
 		switch n.s("variant") {
 		case "danger":
 			b.Background(t.Danger)

@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/app/internal/store"
@@ -13,7 +14,14 @@ type turnKey string
 type timelineRow struct {
 	message *store.ChatMessage
 	header  *turnHeader
+	footer  *replyFooter
 	active  bool
+}
+
+type replyFooter struct {
+	text    string
+	sources []store.Source
+	usage   *store.UsageMeta
 }
 
 type turnHeader struct {
@@ -67,7 +75,16 @@ func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 	for _, group := range groups {
 		turn := s.Turns[group.id]
 		latest := group.id == latestID
+		start := len(rows)
 		rows = p.appendTurn(rows, group, turn, latest, latest && pendingClock)
+		if group.id != "" {
+			attachReplyFooter(rows[start:], turn)
+		} else {
+			// Unscoped messages (e.g. command replies) need not be related.
+			for i := start; i < len(rows); i++ {
+				attachReplyFooter(rows[i:i+1], store.Turn{})
+			}
+		}
 		if latest {
 			pendingClock = false
 		}
@@ -77,6 +94,51 @@ func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 		rows = append(rows, timelineRow{header: &turnHeader{key: turnKey(s.CurrentTurnID), status: protocol.TurnRunning}})
 	}
 	return rows
+}
+
+// Keep each delivery's position and selection, but put the actions after
+// the last one. Expanding the work log must not change the copied Markdown.
+func attachReplyFooter(rows []timelineRow, turn store.Turn) {
+	var last *timelineRow
+	var parts []string
+	var footer replyFooter
+	for i := range rows {
+		m := rows[i].message
+		if m == nil || m.Tag == "tool_feedback" {
+			continue
+		}
+		switch m.Kind {
+		case "assistant", "normal", "voice", "artifact", "genui":
+			last = &rows[i]
+		default:
+			continue
+		}
+		if !m.Done || m.GenUIStreaming {
+			return
+		}
+		// A rendered card's accessibility fallback is not a text reply.
+		if m.GenUIItem == nil && strings.TrimSpace(m.Text) != "" {
+			parts = append(parts, m.Text)
+		}
+		footer.sources = append(footer.sources, m.Sources...)
+		if hasUsageMeta(m.UsageMeta) {
+			footer.usage = m.UsageMeta
+		}
+	}
+	if last == nil {
+		return
+	}
+	if hasUsageMeta(&turn.Usage) {
+		usage := turn.Usage
+		if usage.ElapsedMS == 0 {
+			usage.ElapsedMS = turn.ElapsedMS
+		}
+		footer.usage = &usage
+	}
+	if len(parts) > 0 || len(footer.sources) > 0 || footer.usage != nil {
+		footer.text = strings.Join(parts, "\n\n")
+		last.footer = &footer
+	}
 }
 
 func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn, latest, clock bool) []timelineRow {

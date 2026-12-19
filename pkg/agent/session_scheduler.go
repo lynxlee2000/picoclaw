@@ -316,7 +316,8 @@ func (al *AgentLoop) enqueue(key, agentID string, req sessionRequest) string {
 	// A click starts its own turn. Once a whole request is waiting, later
 	// inputs cannot steer an earlier turn past it. Read-only commands still
 	// use the preparer so they can report progress without waiting for a model.
-	if msg.Context.Interaction != nil || w.phase != workerRunning ||
+	// An app overlay needs a fresh prompt. Steering only appends user content.
+	if msg.Context.Interaction != nil || msg.Context.AppContext != nil || w.phase != workerRunning ||
 		!readOnly && (w.interaction || len(slot.waiting) != 0) {
 		al.requests.retain(ctx)
 		slot.waiting = append(slot.waiting, req)

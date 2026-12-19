@@ -1,6 +1,7 @@
 package genui
 
 import (
+	"encoding/json"
 	"fmt"
 	"reflect"
 	"strings"
@@ -118,7 +119,8 @@ func TestCatalogAndPreview(t *testing.T) {
 
 func TestEveryPrimitiveAndAction(t *testing.T) {
 	props := map[string]map[string]any{
-		"Stack": {"dir": "row", "gap": "sm"}, "Grid": {"cols": 2, "minWidth": 8}, "Overlay": {"scrim": true}, "ScrollRow": {"width": 10}, "Tabs": {"path": "/tab"}, "Collapsible": {"open": true}, "Modal": {"trigger": "Details"}, "Divider": {},
+		"Hero": {"title": "Trip"}, "KeyValue": {"items": []any{map[string]any{"label": "Total", "value": 2}}}, "Comparison": {"columns": []any{"A"}, "rows": []any{}}, "Gauge": {"value": 80}, "MediaList": {"items": []any{}},
+		"Stack": {"dir": "row", "gap": "sm"}, "Grid": {"cols": 2, "minWidth": 8}, "Overlay": {"scrim": true}, "ScrollRow": {"width": 10, "arrows": true}, "Tabs": {"path": "/tab"}, "Collapsible": {"open": true}, "Modal": {"trigger": "Details"}, "Divider": {},
 		"Text": {"text": "{{ /value }}"}, "Metric": {"label": "Cost", "value": map[string]any{"@": "/value"}, "sparkline": []any{1, 2, 3}}, "Badge": {"text": "New", "style": "soft"}, "Callout": {"title": "Heads up"}, "Timeline": {"items": []any{map[string]any{"title": "Arrive"}}},
 		"Image": {"url": "https://example.org/a.jpg"}, "Graphic": {"viewBox": "0 0 10 10", "elements": []any{map[string]any{"tag": "circle", "cx": 2, "cy": 2, "r": 1, "fill": "#fff"}}}, "Progress": {"value": 0.2}, "Meter": {"value": 60}, "Chart": {"kind": "bar", "data": []any{1, 2}}, "Table": {"columns": []any{"x"}, "rows": []any{[]any{1}}}, "Code": {"code": "x"}, "Diff": {"before": "x", "after": "y"}, "Media": {"kind": "video", "url": "https://example.org/a.mp4"},
 		"Button": {"text": "Go"}, "TextField": {"path": "/user"}, "Choice": {"path": "/tab", "options": []any{"a", "b"}}, "Switch": {"path": "/on"}, "CheckBox": {"path": "/done"}, "Slider": {"path": "/value"}, "Stepper": {"path": "/value"}, "DateTime": {"path": "/time"},
@@ -155,5 +157,135 @@ func TestGraphicAndLinkAllowlist(t *testing.T) {
 		if LinkURL(u) != "" {
 			t.Error(u)
 		}
+	}
+}
+
+func TestCanvasExtensions(t *testing.T) {
+	for _, invalid := range []CanvasDoc{{Placement: "panel"}, {Chrome: "plain"}, {MaxHeight: 159}, {MaxHeight: 681}, {Libs: []string{"../chart"}}, {Libs: []string{"chart", "chart"}}, {Origin: "unknown"}, {Origin: OriginMCPApp}, {MCPApp: &MCPAppMeta{}}} {
+		invalid.Kind, invalid.Source = CanvasHTML, "<p>Hello</p>"
+		if invalid.Validate() == nil {
+			t.Errorf("accepted %+v", invalid)
+		}
+	}
+	valid := CanvasDoc{Kind: CanvasHTML, Source: "Hello", Placement: PlacementInline, Chrome: ChromeFrameless, MaxHeight: 680, Libs: []string{"d3"}, Origin: OriginMCPApp, MCPApp: &MCPAppMeta{ServerName: "demo", ToolName: "show", ResourceURI: "ui://demo/app"}}
+	if err := valid.Validate(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestGeneratedReference(t *testing.T) {
+	ref := ComponentReference()
+	if len(ref) > 2800 || len(catalog) != 35 {
+		t.Fatal(len(ref), len(catalog))
+	}
+	for name := range catalog {
+		if !strings.Contains(ref, "\n"+name) {
+			t.Fatal(name)
+		}
+	}
+	for _, scrim := range []string{"dark", "accent", "surface", "bottom", "top", "none", "invalid"} {
+		c := CardDoc{Root: Node{Type: "Overlay", Props: map[string]any{"scrim": scrim}}}
+		if (c.Validate() != nil) != (scrim == "invalid") {
+			t.Fatal(scrim)
+		}
+	}
+}
+
+func TestCanvasV1WireShape(t *testing.T) {
+	const raw = `{"kind":"html","source":"Hello","summary":"Intro","interactive":true,"aspectHint":"wide"}`
+	var c CanvasDoc
+	if err := json.Unmarshal([]byte(raw), &c); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := json.Marshal(c); err != nil || string(b) != raw {
+		t.Fatalf("v1 changed: %s %v", b, err)
+	}
+}
+
+func TestRowActionAllowlist(t *testing.T) {
+	for kind, key := range map[string]string{"Comparison": "columns", "MediaList": "items"} {
+		action := map[string]any{"type": "submit", "event": "pick"}
+		doc := CardDoc{Root: Node{Type: kind, Props: map[string]any{key: []any{map[string]any{"title": "One", "action": action}}}}}
+		if kind == "Comparison" {
+			doc.Root.Props["rows"] = []any{}
+		}
+		if err := doc.Validate(); err != nil || !doc.Root.accepts("pick", doc.Data) || doc.Root.accepts("other", doc.Data) {
+			t.Fatal(kind, err)
+		}
+		action["event"] = ""
+		if doc.Validate() == nil || doc.Root.accepts("", doc.Data) {
+			t.Fatal("invalid row submit", kind)
+		}
+	}
+}
+
+func TestBindingObjectsAndBoundEvents(t *testing.T) {
+	for range 100 {
+		if bindings(map[string]any{"@": "/x", "default": "{{"}, 0) != nil {
+			t.Fatal("scalar fallback is literal")
+		}
+		for _, v := range []map[string]any{{"@": "/x", "default": []any{}}, {"@": "/x", "extra": true}, {"$": "true", "@": "/x"}} {
+			if bindings(v, 0) == nil {
+				t.Fatal(v)
+			}
+		}
+	}
+	for typ, key := range map[string]string{"MediaList": "items", "Comparison": "columns"} {
+		props := map[string]any{key: map[string]any{"@": "/items"}}
+		if typ == "MediaList" {
+			props["badge"] = "New"
+			props["actionLabel"] = "Pick"
+		} else {
+			props["rows"] = []any{}
+		}
+		row := map[string]any{"action": map[string]any{"type": "submit", "event": "pick"}}
+		doc := &CardDoc{Root: Node{Type: typ, Props: props}, Data: map[string]any{"items": []any{row}}}
+		s := Snapshot{Items: []Item{{ID: "x", InstanceID: "y", Revision: 1, Kind: KindCard, Card: doc}}}
+		ev := ClientEvent{ID: "x", InstanceID: "y", Revision: 1, Kind: KindCard, Name: "pick"}
+		if doc.Validate() != nil || s.CheckEvent(ev) != nil {
+			t.Fatal(typ)
+		}
+		row["action"] = "bad"
+		if doc.Validate() == nil || s.CheckEvent(ev) == nil {
+			t.Fatal("invalid action", typ)
+		}
+	}
+}
+
+func TestMCPAppCanvasBounds(t *testing.T) {
+	m := &MCPAppMeta{ServerName: "s", ToolName: "t", ResourceURI: "ui://app", AllowConnect: []string{"wss://example.org:443"}, AllowResources: []string{"https://[::1]"}}
+	c := CanvasDoc{Origin: OriginMCPApp, Kind: CanvasHTML, Source: "ok", MCPApp: m}
+	if err := c.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	c.Kind = CanvasSVG
+	if c.Validate() == nil {
+		t.Fatal("SVG app")
+	}
+	c.Kind = CanvasHTML
+	for _, bad := range []string{"http://a", "https://a;script-src", "https://a b", "https://a'", "https://a:99999", "https://a..b", "https://a/path", "https://u@a", "https://a?", "https://a#"} {
+		for _, field := range []*[]string{&m.AllowConnect, &m.AllowResources} {
+			*field = []string{bad}
+			if c.Validate() == nil {
+				t.Fatal(bad)
+			}
+			*field = nil
+		}
+	}
+	for _, field := range []*map[string]any{&m.ToolInput, &m.ToolResult} {
+		*field = map[string]any{"x": strings.Repeat("x", MaxCardDataBytes)}
+		if c.Validate() == nil {
+			t.Fatal("oversize")
+		}
+		*field = nil
+	}
+}
+func TestPreviewPrunesOnlyIncompleteBranch(t *testing.T) {
+	c, ok := CompileCardPreview(`{"card":{"root":{"type":"Stack","children":[{"type":"Stack","children":[{"type":"Hero","props":{"title":"A"}},{"type":"Hero"}]},{"type":"Stack","children":[{"type":"Chart"}]}]}}}`)
+	if !ok || len(c.Root.Children) != 1 || len(c.Root.Children[0].Children) != 1 || c.Validate() != nil {
+		t.Fatal(c)
 	}
 }

@@ -219,6 +219,7 @@ func cardRow(index int, msg protocoltypes.Message, turnID, id, fallback string) 
 
 // Output is the input to one atomic delivery. Empty operations deliver text.
 type Output struct {
+	CheckUpdate func(genui.Item) error `json:"-"`
 	Attachments []protocoltypes.Attachment
 	ID          string
 	TurnID      string
@@ -248,6 +249,13 @@ func (out Output) Apply(previous genui.Snapshot) (genui.Snapshot, Record, error)
 	next, delta, err := previous.Apply(out.Operations, out.Text, out.CreatedAt)
 	if err != nil {
 		return previous, Record{}, err
+	}
+	if out.CheckUpdate != nil {
+		for _, item := range delta.Updated {
+			if err := out.CheckUpdate(item); err != nil {
+				return previous, Record{}, err
+			}
+		}
 	}
 	record.Presentation = delta
 	return next, record, nil

@@ -53,12 +53,51 @@ const (
 	CanvasMermaid CanvasKind = "mermaid"
 )
 
+type CanvasPlacement string
+
+const (
+	PlacementAuto   CanvasPlacement = "auto"
+	PlacementInline CanvasPlacement = "inline"
+	PlacementStage  CanvasPlacement = "stage"
+)
+
+type CanvasChrome string
+
+const (
+	ChromeCompact   CanvasChrome = "compact"
+	ChromeFrameless CanvasChrome = "frameless"
+	ChromeToolbar   CanvasChrome = "toolbar"
+)
+
+type CanvasOrigin string
+
+const (
+	OriginModel  CanvasOrigin = ""
+	OriginMCPApp CanvasOrigin = "mcpapp"
+)
+
+type MCPAppMeta struct {
+	ServerName     string         `json:"serverName"`
+	ToolName       string         `json:"toolName"`
+	ResourceURI    string         `json:"resourceUri"`
+	ToolInput      map[string]any `json:"toolInput,omitempty"`
+	ToolResult     map[string]any `json:"toolResult,omitempty"`
+	AllowConnect   []string       `json:"allowConnect,omitempty"`
+	AllowResources []string       `json:"allowResources,omitempty"`
+}
+
 type CanvasDoc struct {
-	Kind        CanvasKind `json:"kind"`
-	Source      string     `json:"source"`
-	Summary     string     `json:"summary,omitempty"`
-	Interactive bool       `json:"interactive,omitempty"`
-	AspectHint  string     `json:"aspectHint,omitempty"`
+	Kind        CanvasKind      `json:"kind"`
+	Source      string          `json:"source"`
+	Summary     string          `json:"summary,omitempty"`
+	Interactive bool            `json:"interactive,omitempty"`
+	AspectHint  string          `json:"aspectHint,omitempty"`
+	Placement   CanvasPlacement `json:"placement,omitempty"`
+	Chrome      CanvasChrome    `json:"chrome,omitempty"`
+	Libs        []string        `json:"libs,omitempty"`
+	MaxHeight   int             `json:"maxHeight,omitempty"`
+	Origin      CanvasOrigin    `json:"origin,omitempty"`
+	MCPApp      *MCPAppMeta     `json:"mcpApp,omitempty"`
 }
 
 type CanvasRevision struct {
@@ -91,8 +130,12 @@ type Op struct {
 }
 
 type Batch struct {
-	Operations []Op
-	PreviewID  string
+	// CheckUpdate runs on the complete patched item before journaling.
+	CheckUpdate func(Item) error `json:"-"`
+	// SkipUnchanged drops operations whose content matches the existing item in the snapshot.
+	SkipUnchanged bool `json:"-"`
+	Operations    []Op
+	PreviewID     string
 }
 
 const PresentationType = "genui"
@@ -100,6 +143,7 @@ const PresentationType = "genui"
 func (*Batch) PresentationType() string { return PresentationType }
 
 type ClientEvent struct {
+	Origin      CanvasOrigin   `json:"-"` // Local transport selection, never derived from the payload.
 	InstanceID  string         `json:"instanceId"`
 	ID          string         `json:"id"`
 	Kind        Kind           `json:"kind"`

@@ -83,6 +83,10 @@ export type MessageDelivery =
   | "cancelled"
 
 export interface ChatMessage {
+  genui?: import("@/features/genui/types").Item
+  preview?: boolean
+  interactionId?: string
+  autoExpand?: boolean
   id: string
   turnId?: string
   steered?: boolean
@@ -173,6 +177,7 @@ export interface SessionHistoryPage {
 }
 
 export interface SplitSessionState extends SessionHistoryPage {
+  genui?: import("@/features/genui/types").Snapshot
   activeTurnId?: string
   isTyping: boolean
   isCompacting: boolean
@@ -276,6 +281,7 @@ export function sessionState(
     forkIndex: page?.forkIndex,
     historyLoaded: page?.historyLoaded ?? Boolean(page),
     historyLoadError: page?.historyLoadError ?? false,
+    genui: page?.genui,
     activeTurnId: page?.activeTurnId,
     isTyping: page?.isTyping ?? false,
     isCompacting: page?.isCompacting ?? false,

@@ -3,6 +3,7 @@ package channels
 import (
 	"encoding/json"
 	"fmt"
+
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -136,6 +137,9 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 		}
 
 	case protocol.ActivityGenUIPreview:
+		if caps.A2UIOnly() {
+			return nil
+		}
 		var preview protocol.GenUIPreviewContent
 		if !caps.HasGenUI() || json.Unmarshal(rawContent, &preview) != nil || !caps.SupportsGenUI(preview.Kind, preview.CanvasKind) {
 			return nil
@@ -186,6 +190,12 @@ func projectCustomFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities)
 
 	case protocol.CustomSteeringInjected:
 		if !caps.Steering {
+			return nil
+		}
+		return []protocol.StreamFrame{frame}
+
+	case protocol.CustomMCPRPC:
+		if caps.GenUI == nil || !caps.GenUI.MCPApps {
 			return nil
 		}
 		return []protocol.StreamFrame{frame}

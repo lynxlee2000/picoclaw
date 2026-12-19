@@ -12,25 +12,45 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
+func videoControlsLabels(l locales.Messages) attachment.VideoControlsLabels {
+	return attachment.VideoControlsLabels{
+		Play:        l.ChatVideoPlay(),
+		Pause:       l.ChatVideoPause(),
+		Mute:        l.ChatVideoMute(),
+		Unmute:      l.ChatVideoUnmute(),
+		Seek:        l.ChatVideoSeek(),
+		Loading:     l.ChatVideoLoading(),
+		Unavailable: l.ChatVideoUnavailable(),
+		Retry:       l.ChatRetry(),
+	}
+}
+
 func (p *Pane) previewForAttachment(file protocol.Attachment, l locales.Messages) attachment.Preview {
 	preview := attachmentPlaceholder(file, l)
-	preview.Load = attachmentLoader(file, p.store.AttachmentReader(p.gateway))
+	preview.Load = attachmentLoader(file, p.store.AttachmentReader(p.gateway), p.media.videoOpener())
 	if p.SaveFile != nil && file.URL != "" {
 		preview.Save = func() { p.media.save(p, file, l) }
 	}
 	return preview
 }
 
-func (p *Pane) assistantMedia(c *ui.Context, m store.ChatMessage, l locales.Messages) {
-	files := m.Media
-	if len(files) == 0 && m.ArtifactCard != nil {
-		files = []protocol.Attachment{{
+func messageAttachments(m store.ChatMessage) []protocol.Attachment {
+	if len(m.Media) > 0 {
+		return m.Media
+	}
+	if m.ArtifactCard != nil {
+		return []protocol.Attachment{{
 			Type:        "file",
 			Filename:    firstNonEmpty(m.ArtifactCard.Title, filepath.Base(m.ArtifactCard.FilePath)),
 			URL:         m.ArtifactCard.URL,
 			ContentType: m.ArtifactCard.MIMEType,
 		}}
 	}
+	return nil
+}
+
+func (p *Pane) assistantMedia(c *ui.Context, m store.ChatMessage, l locales.Messages) {
+	files := messageAttachments(m)
 	if len(files) == 0 {
 		return
 	}
@@ -94,9 +114,54 @@ func (p *Pane) assistantMedia(c *ui.Context, m store.ChatMessage, l locales.Mess
 					OnSave:     onSave,
 				})
 			default:
+				if isVideoAttachment(file) {
+					p.renderVideoCard(c.Key(key), file, m.ArtifactCard, onSave, l)
+					continue
+				}
 				p.renderFileCard(c.Key(key), file, m.ArtifactCard, onSave, l)
 			}
 		}
+	})
+}
+
+func (p *Pane) renderVideoCard(c *ui.Context, file protocol.Attachment, card *store.ArtifactCard, onSave func(), l locales.Messages) {
+	title := firstNonEmpty(file.Filename, l.ChatVideoAttachment())
+	var filePath, mimeType string
+	if card != nil {
+		title = firstNonEmpty(card.Title, title)
+		filePath = strings.TrimSpace(card.FilePath)
+		mimeType = strings.TrimSpace(card.MIMEType)
+	}
+	if mimeType == "" {
+		mimeType = strings.TrimSpace(file.ContentType)
+	}
+	preview := p.previewForAttachment(file, l)
+	var onPlay, onPreview func()
+	if file.URL != "" {
+		f := file
+		onPlay = func() { p.media.playVideo(p, f.URL) }
+	}
+	if preview.Load != nil {
+		onPreview = func() {
+			p.media.stopAudio()
+			p.openAttachment(preview)
+		}
+	}
+	state := p.media.videoState(file.URL)
+	attachment.VideoCard(c, attachment.VideoCardProps{
+		Title:        title,
+		Subtitle:     formatFileSubtitle(title, filePath, mimeType),
+		Loading:      state.loading,
+		Failed:       state.failed,
+		Active:       state.active,
+		AlwaysShow:   p.phone,
+		Player:       state.player,
+		PreviewLabel: l.ChatPreviewOpen(),
+		SaveLabel:    l.ChatSaveFile(),
+		Controls:     videoControlsLabels(l),
+		OnPlay:       onPlay,
+		OnPreview:    onPreview,
+		OnSave:       onSave,
 	})
 }
 

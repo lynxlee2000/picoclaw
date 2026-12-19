@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -104,4 +105,35 @@ type UsageMeta struct {
 	ToolDurationMS int64   `json:"tool_duration_ms,omitempty"`
 	ToolCalls      int     `json:"tool_calls,omitempty"`
 	AverageTTFTMS  float64 `json:"average_ttft_ms,omitempty"`
+}
+
+// NewUsageMeta projects a turn's public counters identically for live chat and history.
+func NewUsageMeta(u *protocoltypes.TokenUsage) *UsageMeta {
+	if u == nil {
+		return nil
+	}
+	total := u.TotalTokens
+	if total <= 0 {
+		total = u.InputTokens + u.OutputTokens
+	}
+	if total <= 0 && u.CostUSD <= 0 {
+		return nil
+	}
+	return &UsageMeta{
+		UsageTotals: UsageTotals{
+			TotalTokens:         total,
+			InputTokens:         u.InputTokens,
+			OutputTokens:        u.OutputTokens,
+			CacheCreationTokens: u.CacheCreationTokens,
+			CacheReadTokens:     u.CacheReadTokens,
+			CostUSD:             u.CostUSD,
+			Requests:            u.Requests,
+		},
+		ContextTokens:  u.ContextTokens,
+		DurationMS:     u.DurationMS,
+		ElapsedMS:      u.ElapsedMS,
+		ToolDurationMS: u.ToolDurationMS,
+		ToolCalls:      u.ToolCalls,
+		AverageTTFTMS:  float64(u.AverageTTFTMS),
+	}
 }

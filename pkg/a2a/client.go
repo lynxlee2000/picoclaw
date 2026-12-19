@@ -302,7 +302,12 @@ func (c *Client) Wait(ctx context.Context, t *Task) (*Task, error) {
 // Ask sends text and waits for a settled task. On ctx expiry the remote task
 // is canceled best-effort. Returns the last known task even on error.
 func (c *Client) Ask(ctx context.Context, contextID, text string) (*Task, error) {
-	res, err := c.Send(ctx, contextID, text, &SendConfig{AcceptedOutputModes: []string{"text/plain"}})
+	return c.AskWithModes(ctx, contextID, text, []string{"text/plain"})
+}
+
+// AskWithModes accepts additional artifact types for clients with presentation support.
+func (c *Client) AskWithModes(ctx context.Context, contextID, text string, modes []string) (*Task, error) {
+	res, err := c.Send(ctx, contextID, text, &SendConfig{AcceptedOutputModes: modes})
 	if err != nil {
 		return nil, err
 	}

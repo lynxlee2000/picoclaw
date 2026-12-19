@@ -152,7 +152,7 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	default:
 		frames = messageFrames(turn, msgID, model, content, kind == MessageKindThought, true, true, true, protocol.TextMessageEndPayload{
 			Final:        msg.IsFinal(),
-			Usage:        tokenUsage(msg.Usage),
+			Usage:        protocol.NewUsageMeta(msg.Usage),
 			ContextUsage: contextUsage(msg.ContextUsage),
 		})
 	}
@@ -223,7 +223,7 @@ func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.O
 	}
 	frames := messageFrames(msg.Context.UserRecordID, id, msg.Context.Raw["model_name"], msg.Content, false, true, true, true, protocol.TextMessageEndPayload{
 		Final:        msg.IsFinal(),
-		Usage:        tokenUsage(msg.Usage),
+		Usage:        protocol.NewUsageMeta(msg.Usage),
 		ContextUsage: contextUsage(msg.ContextUsage),
 	})
 	if c.sendFrames(msg.ChatID, frames) != nil {

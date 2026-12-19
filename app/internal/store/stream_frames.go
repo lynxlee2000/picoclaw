@@ -1,6 +1,7 @@
 package store
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"strings"
@@ -91,6 +92,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			RunID:     firstText(turn, p.RunID),
 			Status:    protocol.TurnFailed,
 			ElapsedMS: p.ElapsedMS,
+			Usage:     p.Usage,
 		}, created)
 	case protocol.FrameInputCancelled:
 		p, _ := protocol.DecodePayload[protocol.InputCancelledPayload](frame)
@@ -333,6 +335,15 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			return
 		}
 		switch a.Name {
+		case protocol.CustomMCPRPC:
+			var res struct {
+				InstanceID string
+				Revision   uint64
+				Response   json.RawMessage
+			}
+			if json.Unmarshal(a.Value, &res) == nil && s.appReply != nil {
+				s.dispatchAppReply(res.InstanceID, res.Revision, res.Response)
+			}
 		case protocol.CustomContextUsage:
 			var p protocol.ChatContextUsage
 			if json.Unmarshal(a.Value, &p) == nil {
@@ -400,4 +411,50 @@ func (chat *conversation) deleteMessage(id string) {
 		}
 	}
 	chat.removeMessage(id)
+}
+
+type appReplyItem struct {
+	instanceID string
+	revision   uint64
+	response   json.RawMessage
+}
+
+func (s *AppStore) SetAppReply(f func(string, uint64, json.RawMessage)) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.appReply = f
+	if f != nil && s.appReplyCh == nil {
+		ch := make(chan appReplyItem, 64)
+		s.appReplyCh = ch
+		ctx := s.ctx
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		go func() {
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case item := <-ch:
+					s.mu.Lock()
+					fn := s.appReply
+					s.mu.Unlock()
+					if fn != nil {
+						fn(item.instanceID, item.revision, item.response)
+					}
+				}
+			}
+		}()
+	}
+}
+
+func (s *AppStore) dispatchAppReply(instanceID string, revision uint64, response json.RawMessage) {
+	ch := s.appReplyCh
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- appReplyItem{instanceID: instanceID, revision: revision, response: response}:
+	default:
+	}
 }

@@ -2,6 +2,7 @@ package genui
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 )
 
@@ -25,10 +26,10 @@ func CompileCardPreview(raw string) (*CardDoc, bool) {
 	if json.Unmarshal(b, &c) != nil {
 		return nil, false
 	}
-	if !one(c.Surface, enums["surface"]) {
+	if !slices.Contains(commonFields["surface"].Enum, c.Surface) {
 		c.Surface = ""
 	}
-	if !one(c.Accent, enums["accent"]) {
+	if !slices.Contains(commonFields["accent"].Enum, c.Accent) {
 		c.Accent = ""
 	}
 	if dataBytes, err := json.Marshal(c.Data); err != nil || len(dataBytes) > MaxCardDataBytes {
@@ -92,17 +93,15 @@ func prunePreviewNode(n Node, depth int, count *int, ids map[string]bool) (Node,
 		// action block finishes.
 		n.Action = &Action{Type: "openStage"}
 	}
-	allAllowed := allowed + " surface accent tone span slot"
+
 	cleanProps := make(map[string]any, len(n.Props))
 	for k, v := range n.Props {
-		if !one(k, allAllowed) || bindings(v, 0) != nil {
+		field, known := allowed.fields[k]
+		if !known || bindings(v, 0) != nil {
 			continue
 		}
 		if s, ok := v.(string); ok {
-			if enum, has := enums[n.Type+"."+k]; has && !one(s, enum) {
-				continue
-			}
-			if enum, has := enums[k]; has && !one(s, enum) {
+			if len(field.Enum) > 0 && !slices.Contains(field.Enum, s) {
 				continue
 			}
 		}
@@ -110,7 +109,7 @@ func prunePreviewNode(n Node, depth int, count *int, ids map[string]bool) (Node,
 	}
 	n.Props = cleanProps
 
-	if one(n.Type, "Stack Grid Overlay ScrollRow Tabs Collapsible Modal") {
+	if allowed.AllowsChild {
 		*count++
 		var kept []Node
 		for _, ch := range n.Children {
@@ -124,7 +123,10 @@ func prunePreviewNode(n Node, depth int, count *int, ids map[string]bool) (Node,
 		*count++
 	}
 
+	// Children were checked as they were retained. CompileCardPreview checks
+	// whole-tree limits once after pruning.
 	probe := CardDoc{Root: n}
+	probe.Root.Children = nil
 	if probe.Validate() != nil {
 		return Node{}, false
 	}

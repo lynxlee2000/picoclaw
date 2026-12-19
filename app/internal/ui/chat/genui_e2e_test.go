@@ -132,8 +132,15 @@ func stageLayout(t *testing.T, f *harness, w, h int, open, want string) {
 	tt.Frame()
 	tt.Advance(time.Second)
 	tt.Frame()
-	if ctrl.ActiveID() == "" || !tt.HasText("关闭") || !tt.HasText(want) || st.SheetOpen || st.RightOpen {
+	if ctrl.ActiveID() == "" || !tt.HasText("关闭") || !tt.HasText(want) || st.SheetOpen != (w < 1024) || st.RightOpen != (w >= 1024) {
 		t.Fatalf("stage %d: right=%v sheet=%v texts=%v", w, st.RightOpen, st.SheetOpen, tt.Texts())
+	}
+	if err := tt.Click("全屏"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(time.Second)
+	if st.SheetOpen || st.RightOpen || !tt.HasText("退出全屏") || !tt.HasText(want) {
+		t.Fatal(tt.Texts())
 	}
 	if err := tt.Click("关闭"); err != nil {
 		t.Fatal(err)

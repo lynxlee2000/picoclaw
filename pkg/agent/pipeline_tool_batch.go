@@ -12,11 +12,14 @@ import (
 	"time"
 	"unicode/utf8"
 
+	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
+
 	"github.com/sipeed/picoclaw/pkg/agent/interfaces"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/constants"
 	runtimeevents "github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/genui/audit"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
@@ -48,6 +51,11 @@ const (
 	preparedDenied                      // the turn profile, a hook or an approval refused the call
 )
 
+type stagedPresentation struct {
+	presentation bus.Presentation
+	fallback     string
+}
+
 // preparedCall is one tool call after the prepare phase. Only run touches the
 // tool concurrently; everything else happens on the turn goroutine, in the
 // original call order.
@@ -62,13 +70,14 @@ type preparedCall struct {
 	args     map[string]any
 	loopArgs map[string]any
 
-	denyContent    string                 // preparedDenied
-	denyHint       string                 // preparedDenied: what would unblock the action
-	hookResult     *toolshared.ToolResult // preparedRespond
-	execCtx        context.Context        // preparedRun
-	outputRelay    *toolOutputStreamRelay // preparedRun, structured activity only
-	asyncCallback  toolshared.AsyncCallback
-	genuiPreviewID string // preparedRun, links render_card to its streaming preview
+	denyContent         string                 // preparedDenied
+	denyHint            string                 // preparedDenied: what would unblock the action
+	hookResult          *toolshared.ToolResult // preparedRespond
+	execCtx             context.Context        // preparedRun
+	outputRelay         *toolOutputStreamRelay // preparedRun, structured activity only
+	asyncCallback       toolshared.AsyncCallback
+	stagedPresentations []stagedPresentation
+	genuiPreviewID      string // preparedRun, links render_card to its streaming preview
 
 	result               *toolshared.ToolResult // set by run
 	duration             time.Duration
@@ -388,6 +397,18 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	)
 	if event := ts.opts.Dispatch.Interaction(); ts.depth == 0 && event != nil {
 		pc.execCtx = toolshared.WithInteraction(pc.execCtx, *event)
+	}
+	if g := ts.toolAccess().capabilities.GenUI; g != nil {
+		// Stage external tool presentations (MCP Apps, A2A, etc.) until AfterTool approves.
+		stageSend := func(_ context.Context, p bus.Presentation, text string) error {
+			if p == nil {
+				return nil
+			}
+			pc.stagedPresentations = append(pc.stagedPresentations, stagedPresentation{presentation: p, fallback: text})
+			return nil
+		}
+		pc.execCtx = integrationtools.WithPresentation(pc.execCtx, *g, stageSend)
+		pc.execCtx = integrationtools.WithAsyncPresentation(pc.execCtx, al.requests.ctx, al.sendExternalPresentation)
 	}
 	if isGenUITool(pc.name) && b.exec != nil && b.exec.genuiPreviews != nil {
 		if previewID := b.exec.genuiPreviews.PreviewIDForCall(i, pc.tc.ID); previewID != "" {
@@ -1024,6 +1045,19 @@ func (b *toolBatch) resultState(pc *preparedCall, result *toolshared.ToolResult)
 	return toolOutcome(result.IsError)
 }
 
+func (ts *turnState) recordRenderAudit(name string, err error) {
+	var finding audit.Finding
+	if !errors.As(err, &finding) || finding.Severity != audit.SeverityError {
+		return
+	}
+	switch name {
+	case "render_card":
+		ts.cardAuditFailures.Add(1)
+	case "render_canvas":
+		ts.canvasAuditFailures.Add(1)
+	}
+}
+
 // finishRun completes an executed call: AfterTool hook, media and user
 // delivery, end event, history and loop detection. It reports a critical
 // repeated-call loop, or toolStepBreak when the turn is aborted.
@@ -1046,6 +1080,9 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolResult = toolshared.ErrorResult(fmt.Sprintf("tool %q did not return a result", toolName))
 	}
 
+	if isGenUITool(toolName) {
+		ts.recordRenderAudit(toolName, toolResult.Err)
+	}
 	if al.hooks != nil && !ts.stoppedByUser() {
 		toolResp, decision := al.hooks.AfterTool(b.turnCtx, &ToolResultHookResponse{
 			Meta:      ts.eventMeta("runTurn", "turn.tool.after"),
@@ -1079,6 +1116,13 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolResult = toolshared.ErrorResult("hook returned nil tool result")
 	}
 
+	if len(pc.stagedPresentations) > 0 && !toolResult.IsError && !ts.stoppedByUser() {
+		for _, staged := range pc.stagedPresentations {
+			if err := al.sendExternalPresentation(pc.execCtx, staged.presentation, staged.fallback); err != nil {
+				logger.WarnCF("agent", "External presentation delivery failed", map[string]any{"tool": toolName, "error": err.Error()})
+			}
+		}
+	}
 	// Re-apply the large-result spill: the registry already spilled the
 	// original result, but an AfterTool hook may have replaced it with a
 	// fresh oversized payload. Spilling here keeps every code path bounded.

@@ -1,6 +1,9 @@
 package protocol
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	c := NativeClientCapabilities()
@@ -25,5 +28,48 @@ func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	}
 	if n = NegotiateCapabilities(c, AgentCapabilities{}); n.HasStructuredActivity() || n.Steering || n.Attachments || n.Streaming {
 		t.Fatal(n)
+	}
+}
+
+func TestGenUIExtensionsNegotiatedOnlyWhenSupported(t *testing.T) {
+	if !WebClientCapabilities().HasGenUI() {
+		t.Fatal("web renderer missing")
+	}
+	c := NativeClientCapabilities()
+	c.GenUI.Libs = []string{"chart", "d3"}
+	c.GenUI.Protocols = []string{"genui/2"}
+	c.GenUI.InlineCanvas, c.GenUI.SplitStage, c.GenUI.MCPApps = true, true, true
+	a := DefaultAgentCapabilities("test", true)
+	a.GenUI.Libs = []string{"chart"}
+	a.GenUI.Protocols = []string{"genui/2"}
+	a.GenUI.MCPApps = false
+	a.GenUI.SplitStage = false
+	g := NegotiateCapabilities(c, a).GenUI
+	if len(g.Libs) != 1 || g.Libs[0] != "chart" || len(g.Protocols) != 1 || !g.InlineCanvas || g.SplitStage || g.MCPApps {
+		t.Fatal(g)
+	}
+	g.Libs[0] = "changed"
+	if c.GenUI.Libs[0] != "chart" {
+		t.Fatal("mutated caller")
+	}
+}
+
+func TestAppsRequireHTMLAndMutualProtocol(t *testing.T) {
+	for _, mode := range []string{"native", "svg", "missing", "disabled", "server"} {
+		c, s := NativeClientCapabilities(), DefaultAgentCapabilities("", true)
+		switch mode {
+		case "svg":
+			c.GenUI.Canvas = []string{"svg"}
+		case "missing":
+			c.GenUI.Protocols = []string{"genui/2"}
+		case "disabled":
+			c.GenUI.MCPApps = false
+		case "server":
+			s.GenUI.MCPApps = false
+		}
+		g := NegotiateCapabilities(c, s).GenUI
+		if g.MCPApps != (mode == "native") || slices.Contains(g.Protocols, "mcp-apps/1.0") != g.MCPApps {
+			t.Fatal(mode, g)
+		}
 	}
 }

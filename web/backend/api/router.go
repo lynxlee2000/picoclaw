@@ -92,6 +92,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Session history
 	h.registerSessionRoutes(mux)
 	h.registerFileRoutes(mux)
+	h.registerGenUIAssetRoutes(mux)
 
 	// OAuth login and credential management
 	h.registerOAuthRoutes(mux)

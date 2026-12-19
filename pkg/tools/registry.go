@@ -328,7 +328,7 @@ func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	defer r.mu.RUnlock()
 	docs := make([]HiddenToolDoc, 0, len(r.tools))
 	for name, entry := range r.tools {
-		if !entry.IsCore {
+		if !entry.IsCore && modelVisible(entry.Tool) {
 			docs = append(docs, HiddenToolDoc{
 				Name:        name,
 				Description: entry.Tool.Description(),
@@ -341,11 +341,32 @@ func (r *ToolRegistry) SnapshotHiddenTools() HiddenToolSnapshot {
 	}
 }
 
+func modelVisible(t toolshared.Tool) bool {
+	v, ok := t.(interface{ ModelVisible() bool })
+	return !ok || v.ModelVisible()
+}
+
+// AppTool retains the registry allowlist and deferred execution checks.
+// The caller must additionally check the exact app target and audience.
+func (r *ToolRegistry) AppTool(name string) (toolshared.Tool, bool) {
+	return r.lookup(name, true, true)
+}
+
+// ValidateArgs validates tool arguments against the tool's declared JSON Schema.
+func (r *ToolRegistry) ValidateArgs(tool toolshared.Tool, args map[string]any) error {
+	if tool == nil {
+		return fmt.Errorf("tool is nil")
+	}
+	return validateToolArgs(tool.Parameters(), args)
+}
 func (r *ToolRegistry) get(name string, allowExactName bool) (toolshared.Tool, bool) {
+	return r.lookup(name, allowExactName, false)
+}
+func (r *ToolRegistry) lookup(name string, allowExactName, app bool) (toolshared.Tool, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 	entry, ok := r.tools[name]
-	if !ok || !r.toolAllowedLocked(name) {
+	if !ok || !r.toolAllowedLocked(name) || !app && !modelVisible(entry.Tool) {
 		return nil, false
 	}
 	if !entry.IsCore && entry.TTL <= 0 {
@@ -356,6 +377,9 @@ func (r *ToolRegistry) get(name string, allowExactName bool) (toolshared.Tool, b
 	}
 	return entry.Tool, true
 }
+
+// AuthorizedTool applies the same lookup rules as ExecuteAuthorizedWithContext.
+func (r *ToolRegistry) AuthorizedTool(name string) (toolshared.Tool, bool) { return r.get(name, true) }
 
 func (r *ToolRegistry) Get(name string) (toolshared.Tool, bool) {
 	return r.get(name, false)
@@ -535,7 +559,10 @@ func (r *ToolRegistry) executeWithContext(
 // the LLM's prefix cache even when no tools have changed.
 func (r *ToolRegistry) sortedToolNames() []string {
 	names := make([]string, 0, len(r.tools))
-	for name := range r.tools {
+	for name, entry := range r.tools {
+		if !modelVisible(entry.Tool) {
+			continue
+		}
 		names = append(names, name)
 	}
 	sort.Strings(names)

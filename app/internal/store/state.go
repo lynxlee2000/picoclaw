@@ -95,6 +95,7 @@ type Turn struct {
 	StartedAt, CompletedAt time.Time
 	ElapsedMS              int64
 	Status                 protocol.TurnStatus
+	Usage                  UsageMeta
 }
 
 type Source = protocol.Source

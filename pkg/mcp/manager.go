@@ -574,7 +574,19 @@ func (m *Manager) CallTool(
 	serverName, toolName string,
 	arguments map[string]any,
 ) (*mcp.CallToolResult, error) {
-	// Check if closed before acquiring lock (fast path)
+	return withSession(m, ctx, serverName, toolName, false, func(s *mcp.ClientSession) (*mcp.CallToolResult, error) {
+		return s.CallTool(ctx, &mcp.CallToolParams{Name: toolName, Arguments: arguments})
+	})
+}
+
+func (m *Manager) ReadResource(ctx context.Context, serverName, uri string) (*mcp.ReadResourceResult, error) {
+	return withSession(m, ctx, serverName, "", true, func(s *mcp.ClientSession) (*mcp.ReadResourceResult, error) {
+		return s.ReadResource(ctx, &mcp.ReadResourceParams{URI: uri})
+	})
+}
+
+func withSession[T any](m *Manager, ctx context.Context, serverName, toolName string, readResource bool, call func(*mcp.ClientSession) (*T, error)) (*T, error) {
+
 	if m.closed.Load() {
 		return nil, fmt.Errorf("manager is closed")
 	}
@@ -608,22 +620,26 @@ func (m *Manager) CallTool(
 		return nil, err
 	}
 
-	params := &mcp.CallToolParams{
-		Name:      toolName,
-		Arguments: arguments,
+	replaySafe := readResource || mcpToolIsReadOnly(conn, toolName)
+	opName := "tool call"
+	errPrefix := "failed to call tool"
+	if readResource {
+		opName = "resource read"
+		errPrefix = "failed to read resource"
 	}
-	replaySafe := mcpToolIsReadOnly(conn, toolName)
 
-	result, err := conn.Session.CallTool(ctx, params)
+	result, err := call(conn.Session)
 	if err != nil {
 		if !conn.plugin && shouldReconnectCallError(err, conn.Config) {
-			logger.WarnCF("mcp", "MCP server session was lost during tool call, reconnecting",
-				map[string]any{
-					"server": serverName,
-					"tool":   toolName,
-					"replay": replaySafe,
-					"error":  err.Error(),
-				})
+			fields := map[string]any{
+				"server": serverName,
+				"replay": replaySafe,
+				"error":  err.Error(),
+			}
+			if !readResource {
+				fields["tool"] = toolName
+			}
+			logger.WarnCF("mcp", "MCP server session was lost during "+opName+", reconnecting", fields)
 
 			reconnectedConn, reconnectErr := m.reconnectServer(ctx, serverName, conn)
 			if reconnectErr != nil {
@@ -641,15 +657,15 @@ func (m *Manager) CallTool(
 			conn.release()
 			var startErr error
 			if conn, startErr = m.ensureStarted(ctx, serverName, reconnectedConn); startErr != nil {
-				return nil, fmt.Errorf("failed to call tool: %w", startErr)
+				return nil, fmt.Errorf("%s: %w", errPrefix, startErr)
 			}
-			result, err = conn.Session.CallTool(ctx, params)
+			result, err = call(conn.Session)
 			if err == nil {
 				return result, nil
 			}
 		}
 
-		return nil, fmt.Errorf("failed to call tool: %w", err)
+		return nil, fmt.Errorf("%s: %w", errPrefix, err)
 	}
 
 	return result, nil

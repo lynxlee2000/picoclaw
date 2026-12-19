@@ -89,7 +89,7 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 				ThreadID:  sessionID,
 				RunID:     id,
 				Message:   "Turn failed",
-				Usage:     tokenUsage(result.Usage),
+				Usage:     protocol.NewUsageMeta(result.Usage),
 				ElapsedMS: result.ElapsedMS,
 			}))
 			return
@@ -98,7 +98,7 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 			ThreadID:          sessionID,
 			RunID:             id,
 			Status:            result.Status,
-			Usage:             tokenUsage(result.Usage),
+			Usage:             protocol.NewUsageMeta(result.Usage),
 			ElapsedMS:         result.ElapsedMS,
 			CancelledInputIDs: result.CancelledInputIDs,
 		}))
@@ -373,7 +373,7 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 		turnID = s.turn.id
 	}
 	thought := kind == MessageKindThought
-	end := protocol.TextMessageEndPayload{Final: flush, Usage: tokenUsage(s.turnUsage), ContextUsage: contextUsage(usage)}
+	end := protocol.TextMessageEndPayload{Final: flush, Usage: protocol.NewUsageMeta(s.turnUsage), ContextUsage: contextUsage(usage)}
 	delta, prefix := strings.CutPrefix(content, part.content)
 	live := messageFrames(turnID, id, s.modelName, delta, thought, part.id == "", !prefix, flush, end)
 	snap := streamSnapshot{id: id, model: s.modelName, text: content, thought: thought, finished: flush, end: end}

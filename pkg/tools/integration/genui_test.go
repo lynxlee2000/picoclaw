@@ -2,11 +2,14 @@ package integrationtools
 
 import (
 	"context"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/genui"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 func TestGenUITools(t *testing.T) {
@@ -40,5 +43,58 @@ func TestGenUITools(t *testing.T) {
 		if r := tc.tool.Execute(ctx, tc.args); r.IsError || calls != 1 {
 			t.Fatal(tc.kind, r)
 		}
+	}
+}
+
+func TestGenUIAuditBeforeSend(t *testing.T) {
+	calls := 0
+	send := func(_ context.Context, p bus.Presentation, _ string) error {
+		calls++
+		c := p.(*genui.Batch).Operations[0].Canvas
+		if c == nil || c.Chrome != "frameless" || c.Placement != "inline" || c.MaxHeight != 320 {
+			t.Fatal(c)
+		}
+		return nil
+	}
+	card := NewRenderCardTool()
+	card.SetSendCallback(send)
+	if r := card.Execute(t.Context(), map[string]any{"fallback_text": "text", "card": map[string]any{"root": map[string]any{"type": "Text", "props": map[string]any{"text": "{{ /missing }}"}}}}); !r.IsError || !strings.Contains(r.ForLLM, "card.data") {
+		t.Fatal(r)
+	}
+	canvas := NewRenderCanvasTool()
+	canvas.SetSendCallback(send)
+	args := map[string]any{"id": "demo", "kind": "html", "source": `<script src="/_pico/lib/chart.min.js"></script>`, "libs": []string{"chart"}, "placement": "inline", "chrome": "frameless", "maxHeight": 320, "title": "Title", "fallback_text": "Title"}
+	if r := canvas.Execute(t.Context(), args); !r.IsError || calls != 0 {
+		t.Fatal(r, calls)
+	}
+	ctx := WithPresentation(t.Context(), bus.GenUIClientCap{Libs: []string{"chart"}}, nil)
+	if r := canvas.Execute(ctx, args); r.IsError || !r.Silent || calls != 1 || !strings.Contains(r.ForLLM, "CARD_EMPTY_FALLBACK") {
+		t.Fatal(r, calls)
+	}
+}
+
+func TestGenUIPatchAuditIsAtomic(t *testing.T) {
+	var view genui.Snapshot
+	tool := NewRenderCanvasTool()
+	tool.SetSendCallback(func(_ context.Context, p bus.Presentation, text string) error {
+		b := p.(*genui.Batch)
+		out := transcript.Output{Operations: b.Operations, CheckUpdate: b.CheckUpdate, Text: text, CreatedAt: time.Now()}
+		next, _, err := out.Apply(view)
+		if err == nil {
+			view = next
+		}
+		return err
+	})
+	if r := tool.Execute(t.Context(), map[string]any{"id": "demo", "kind": "html", "source": "<script>let n=1</script>", "fallback_text": "n=1"}); r.IsError {
+		t.Fatal(r)
+	}
+	patch := func(replacement string) *toolshared.ToolResult {
+		return tool.Execute(t.Context(), map[string]any{"id": "demo", "edits": []genui.Edit{{OldText: "let n=1", NewText: replacement}}, "fallback_text": "updated"})
+	}
+	if r := patch("document.write(1)"); !r.IsError || !strings.Contains(r.ForLLM, "CANVAS_BROKEN_SCRIPT") || view.Sequence != 1 {
+		t.Fatal(r, view)
+	}
+	if r := patch("let n=2 // TODO"); r.IsError || !strings.Contains(r.ForLLM, "PLACEHOLDER") || view.Sequence != 2 {
+		t.Fatal(r, view)
 	}
 }

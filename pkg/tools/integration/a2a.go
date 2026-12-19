@@ -2,6 +2,7 @@ package integrationtools
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -9,6 +10,9 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/genui/adapters/a2ui"
 
 	"github.com/sipeed/picoclaw/pkg/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -107,7 +111,15 @@ func (h *a2aHub) target(args map[string]any) (*a2aPeer, string, *toolshared.Tool
 func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a2a.Task, error) {
 	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
-	return p.cl.Ask(ctx, contextID, msg)
+	return p.cl.AskWithModes(ctx, contextID, msg, a2aModes(ctx))
+}
+
+func a2aModes(ctx context.Context) []string {
+	p, _ := ctx.Value(presentationKey{}).(presentation)
+	if p.caps.Card && p.send != nil {
+		return []string{"text/plain", "application/json+a2ui", "application/json"}
+	}
+	return []string{"text/plain"}
 }
 
 // startAsync submits a task and returns at once; a watcher reports the outcome
@@ -128,7 +140,7 @@ func (h *a2aHub) startAsync(
 	}
 	sctx, cancel := context.WithTimeout(ctx, p.timeout)
 	res, err := p.cl.Send(sctx, cid, msg, &a2a.SendConfig{
-		AcceptedOutputModes: []string{"text/plain"}, ReturnImmediately: true,
+		AcceptedOutputModes: a2aModes(ctx), ReturnImmediately: true,
 	})
 	cancel()
 	if err != nil {
@@ -141,20 +153,22 @@ func (h *a2aHub) startAsync(
 	}
 	if a2a.IsSettled(task.Status.State) {
 		<-h.watch
-		return p.result(task)
+		return p.result(ctx, task)
 	}
 	go func() {
 		defer func() { <-h.watch }()
 		// The turn that started the task may be over: only the peer deadline bounds the wait.
-		wctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), p.timeout)
+		wctx, cancel := context.WithTimeout(watcherContext(ctx), p.timeout)
 		defer cancel()
 		final, err := p.cl.Wait(wctx, task)
-		out := p.result(final)
+		var out *toolshared.ToolResult
 		if err != nil {
 			out = toolshared.ErrorResult(
 				fmt.Sprintf("[%s] async task_id=%s not finished (%v); it may still be running: "+
 					"check with a2a_poll, stop it with a2a_cancel", p.name, task.ID, err),
 			)
+		} else {
+			out = p.result(wctx, final)
 		}
 		cb(wctx, out)
 	}()
@@ -182,7 +196,11 @@ func (p *a2aPeer) format(t *a2a.Task) string {
 }
 
 // result renders a settled task: failures and rejections are errors for the model.
-func (p *a2aPeer) result(t *a2a.Task) *toolshared.ToolResult {
+func (p *a2aPeer) result(ctx context.Context, t *a2a.Task) *toolshared.ToolResult {
+	if t == nil {
+		return toolshared.ErrorResult("empty A2A task")
+	}
+	p.present(ctx, t)
 	if a2a.IsTerminal(t.Status.State) && t.Status.State != a2a.StateCompleted {
 		return toolshared.ErrorResult(p.format(t))
 	}
@@ -335,7 +353,7 @@ func (t *a2aCallTool) ExecuteAsync(
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("a2a call to %s failed: %v", p.name, err))
 	}
-	return p.result(task)
+	return p.result(ctx, task)
 }
 
 // ---- a2a_poll ----
@@ -363,6 +381,7 @@ func (t *a2aPollTool) Execute(ctx context.Context, args map[string]any) *toolsha
 	if err != nil {
 		return toolshared.ErrorResult(fmt.Sprintf("a2a poll of %s failed: %v", p.name, err))
 	}
+	p.present(ctx, task)
 	res := p.format(task)
 	if !a2a.IsSettled(task.Status.State) {
 		res += "\n(still running)"
@@ -395,4 +414,71 @@ func (t *a2aCancelTool) Execute(ctx context.Context, args map[string]any) *tools
 		return toolshared.ErrorResult(fmt.Sprintf("a2a cancel on %s failed: %v", p.name, err))
 	}
 	return toolshared.NewToolResult(p.format(task))
+}
+
+// Only copy delivery coordinates. The original turn may already be committed.
+func watcherContext(ctx context.Context) context.Context {
+	dest, _ := ctx.Value(presentationKey{}).(presentation)
+	root := dest.lifecycleCtx
+	if root == nil {
+		root = context.Background()
+	}
+	base := toolshared.WithToolContext(root, toolshared.ToolChannel(ctx), toolshared.ToolChatID(ctx))
+	base = toolshared.WithToolSessionContext(base, toolshared.ToolAgentID(ctx), toolshared.ToolSessionKey(ctx), toolshared.ToolSessionScope(ctx))
+	send := dest.asyncSend
+	if send == nil {
+		send = dest.send
+	}
+	return WithPresentation(base, dest.caps, send)
+}
+
+func peerSurfaceID(peer, id string) string {
+	full := "a2a:" + peer + ":" + id
+	if len(full) <= 256 {
+		return full
+	}
+	sum := sha256.Sum256([]byte(full))
+	return textutil.TruncateBytes(full, 223) + fmt.Sprintf(":%x", sum[:16])
+}
+
+func (p *a2aPeer) present(ctx context.Context, t *a2a.Task) {
+	dest, _ := ctx.Value(presentationKey{}).(presentation)
+	if !dest.caps.Card || dest.send == nil || t.Status.State != a2a.StateCompleted {
+		return
+	}
+	var parts []a2a.Part
+	for _, art := range t.Artifacts {
+		parts = append(parts, art.Parts...)
+	}
+	if m := t.Status.Message; m != nil {
+		parts = append(parts, m.Parts...)
+	}
+	var allOps []genui.Op
+	var fallback string
+	for _, part := range parts {
+		if len(part.Data) == 0 {
+			continue
+		}
+		ops, e := a2ui.DecodeToOps(part.Data)
+		if e != nil || len(ops) == 0 {
+			continue
+		}
+		if len(allOps)+len(ops) > genui.MaxItems {
+			return
+		}
+		for _, op := range ops {
+			op.ID = peerSurfaceID(p.name, op.ID)
+			if fallback == "" {
+				fallback = strings.TrimSpace(op.Title)
+			}
+			allOps = append(allOps, op)
+		}
+	}
+	if len(allOps) == 0 {
+		return
+	}
+	if fallback == "" {
+		fallback = "Result from " + p.name
+	}
+	_ = dest.send(ctx, &genui.Batch{Operations: allOps, SkipUnchanged: true}, fallback)
 }

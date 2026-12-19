@@ -1291,6 +1291,14 @@ func (t *scriptedTransport) Write(ctx context.Context, msg jsonrpc.Message) erro
 	case "notifications/initialized":
 		return nil
 
+	case "resources/read":
+		payload, _ := json.Marshal(&sdkmcp.ReadResourceResult{Contents: []*sdkmcp.ResourceContents{{URI: "ui://demo/view", MIMEType: "text/html", Text: "<main/>"}}})
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case t.incoming <- &jsonrpc.Response{ID: req.ID, Result: payload}:
+			return nil
+		}
 	case "tools/call":
 		t.mu.Lock()
 		t.toolCallCalls++
@@ -1732,5 +1740,22 @@ func TestCallTool_ReconnectsWhenServerExpiresSessionWith400PlainTextBody(t *test
 	}
 	if newID := current.Session.ID(); newID == "" || newID == oldID {
 		t.Fatalf("Session.ID() = %q, want a fresh ID different from %q", newID, oldID)
+	}
+}
+
+func TestReadAppResource(t *testing.T) {
+	mgr := NewManager()
+	conn, _, err := newScriptedServerConnection("resource", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mgr.servers["s"] = conn
+	defer mgr.Close()
+	r, err := mgr.ReadResource(t.Context(), "s", "ui://demo/view")
+	if err != nil || len(r.Contents) != 1 || r.Contents[0].Text != "<main/>" || conn.inflight.Load() != 0 {
+		t.Fatal(r, err)
+	}
+	if _, err = mgr.ReadResource(t.Context(), "other", "ui://demo/view"); err == nil {
+		t.Fatal("unknown server")
 	}
 }

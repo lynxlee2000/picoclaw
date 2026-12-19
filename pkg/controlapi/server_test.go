@@ -1121,7 +1121,10 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 	for _, channel := range []string{"pico", "other"} {
 		key := "tool-history-" + channel
 		history := []providers.Message{
-			{Role: "assistant", Usage: &providers.UsageInfo{ElapsedMS: 12345, PromptTokens: 4321}, ToolCalls: []providers.ToolCall{
+			{Role: "assistant", ModelName: "chat-model", Usage: &providers.UsageInfo{
+				ElapsedMS: 12345, PromptTokens: 4321, CompletionTokens: 123, CacheReadTokens: 500,
+				ByModel: []providers.ModelUsage{{Model: "private routing"}},
+			}, ToolCalls: []providers.ToolCall{
 				{
 					ID:           "call",
 					Function:     &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"docs.md"}`},
@@ -1147,15 +1150,21 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 		if err := store.UpsertSessionMeta(t.Context(), key, scope, nil); err != nil {
 			t.Fatal(err)
 		}
+		reader := http.Header{"Authorization": {"Bearer " + readToken}}
+		picoChat := channel == "pico"
 		for _, tc := range []struct {
 			query   string
 			headers http.Header
-			visible bool
+			tools   bool
+			usage   bool
 		}{
-			{"", localControlHeaders(), false},
-			{"?include_thoughts=1", localControlHeaders(), false},
-			{"?include_tools=1", http.Header{"Authorization": {"Bearer " + readToken}}, false},
-			{"?include_tools=1", localControlHeaders(), channel == "pico"},
+			{"", localControlHeaders(), false, false},
+			{"?include_thoughts=1", localControlHeaders(), false, false},
+			{"?include_tools=1", reader, false, false},
+			{"?include_tools=1", localControlHeaders(), picoChat, false},
+			{"?include_usage=1", reader, false, false},
+			{"?include_usage=1", localControlHeaders(), false, picoChat},
+			{"?include_tools=1&include_usage=1", localControlHeaders(), picoChat, picoChat},
 		} {
 			res := controlRequest(t, cp, "GET", "/v1/sessions/"+key+tc.query, "", tc.headers, 200)
 			var page protocol.SessionDetail
@@ -1167,13 +1176,22 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 			}
 			a, b := page.Messages[0], page.Messages[1]
 			wantElapsed, wantID := int64(0), ""
-			if tc.visible || channel == "pico" && tc.query == "?include_thoughts=1" {
+			if tc.tools || tc.usage || picoChat && tc.query == "?include_thoughts=1" {
 				wantElapsed, wantID = 12345, "turn-input"
+			}
+			if tc.usage {
+				u := a.Usage
+				if u == nil || u.Model != "chat-model" || u.InputTokens != 4321 || u.OutputTokens != 123 || u.TotalTokens != 4444 ||
+					u.CacheReadTokens != 500 || u.ElapsedMS != 12345 {
+					t.Fatalf("missing public usage: %s", res.Body)
+				}
+			} else if a.Usage != nil || strings.Contains(res.Body.String(), "chat-model") {
+				t.Fatalf("unexpected usage: %s", res.Body)
 			}
 			if b.TurnID != wantID || a.ElapsedMS != wantElapsed || b.ElapsedMS != 0 || strings.Contains(res.Body.String(), "prompt_tokens") {
 				t.Fatalf("unexpected activity timing: %s", res.Body)
 			}
-			if tc.visible {
+			if tc.tools {
 				if len(a.ToolCalls) != 1 || a.ToolCalls[0].ID != "call" || a.ToolCalls[0].Name != "read_file" ||
 					a.ToolCalls[0].Arguments != `{"path":"docs.md"}` ||
 					b.ToolCallID != "call" ||

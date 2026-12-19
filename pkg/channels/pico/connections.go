@@ -2,12 +2,14 @@ package pico
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/genui"
@@ -16,14 +18,102 @@ import (
 
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
-	id        string
-	conn      *wsutil.Conn
-	sessionID string
-	writer    *wsutil.AsyncConn
-	closed    atomic.Bool
-	caps      protocol.ClientCapabilities
-	textCards map[string]uint64 // Last published instance revisions, shared by text peers.
-	view      *genui.Snapshot   // Standalone channels retain the view only while a client is connected.
+	appCtxMu     sync.Mutex
+	appContexts  map[string]*bus.AppModelContext // keyed by InstanceID so multiple open apps never overwrite each other
+	appCtxLatest string
+	id           string
+	conn         *wsutil.Conn
+	sessionID    string
+	writer       *wsutil.AsyncConn
+	closed       atomic.Bool
+	caps         protocol.ClientCapabilities
+	textCards    map[string]uint64   // Last published instance revisions, shared by text peers.
+	visibleGenUI map[string]struct{} // InstanceIDs currently visible on this GenUI connection (guarded by view lock).
+	view         *genui.Snapshot     // Standalone channels retain the view only while a client is connected.
+}
+
+func (pc *picoConn) setAppContext(a *bus.AppModelContext) {
+	if pc == nil || a == nil {
+		return
+	}
+	pc.appCtxMu.Lock()
+	defer pc.appCtxMu.Unlock()
+	if pc.closed.Load() {
+		return
+	}
+	if pc.appContexts == nil {
+		pc.appContexts = make(map[string]*bus.AppModelContext)
+	}
+	pc.appContexts[a.InstanceID] = a
+	pc.appCtxLatest = a.InstanceID
+}
+
+func (pc *picoConn) clearAppContexts() {
+	if pc == nil {
+		return
+	}
+	pc.appCtxMu.Lock()
+	pc.appContexts = nil
+	pc.appCtxLatest = ""
+	pc.appCtxMu.Unlock()
+}
+
+func (pc *picoConn) pruneAppContexts(valid func(*bus.AppModelContext) bool) {
+	if pc == nil {
+		return
+	}
+	pc.appCtxMu.Lock()
+	defer pc.appCtxMu.Unlock()
+	for id, a := range pc.appContexts {
+		if a == nil || !valid(a) {
+			delete(pc.appContexts, id)
+			if pc.appCtxLatest == id {
+				pc.appCtxLatest = ""
+			}
+		}
+	}
+	if pc.appCtxLatest == "" {
+		for id := range pc.appContexts {
+			pc.appCtxLatest = id
+			break
+		}
+	}
+}
+
+func (pc *picoConn) peekAppContext(instanceID string) *bus.AppModelContext {
+	if pc == nil {
+		return nil
+	}
+	pc.appCtxMu.Lock()
+	defer pc.appCtxMu.Unlock()
+	if instanceID != "" {
+		return pc.appContexts[instanceID]
+	}
+	if pc.appCtxLatest != "" {
+		return pc.appContexts[pc.appCtxLatest]
+	}
+	for _, a := range pc.appContexts {
+		return a
+	}
+	return nil
+}
+
+func (pc *picoConn) consumeAppContext(a *bus.AppModelContext) {
+	if pc == nil || a == nil {
+		return
+	}
+	pc.appCtxMu.Lock()
+	defer pc.appCtxMu.Unlock()
+	if cur, ok := pc.appContexts[a.InstanceID]; ok && cur == a {
+		delete(pc.appContexts, a.InstanceID)
+		if pc.appCtxLatest == a.InstanceID {
+			pc.appCtxLatest = ""
+			for id := range pc.appContexts {
+				pc.appCtxLatest = id
+				break
+			}
+		}
+	}
 }
 
 func (pc *picoConn) writeJSON(v any) error {
@@ -36,6 +126,7 @@ func (pc *picoConn) writeJSON(v any) error {
 // close closes the connection.
 func (pc *picoConn) close() {
 	if pc.closed.CompareAndSwap(false, true) {
+		pc.clearAppContexts()
 		if pc.writer != nil {
 			pc.writer.Close()
 		}

@@ -7,11 +7,12 @@ import (
 // Interaction identifies a control verified by the receiving transport.
 // Form data is user input; this reference grants no tool permissions.
 type Interaction struct {
-	Kind       string // Verified GenUI track, card or canvas.
-	InstanceID string
-	Revision   uint64
-	TargetID   string
-	Name       string
+	MCPServer, MCPTool, MCPArguments, MCPRequestID string
+	Kind                                           string // Verified GenUI track, card or canvas.
+	InstanceID                                     string
+	Revision                                       uint64
+	TargetID                                       string
+	Name                                           string
 }
 
 // SenderInfo provides structured sender identity information.
@@ -22,6 +23,16 @@ type SenderInfo struct {
 	Username    string `json:"username,omitempty"`     // username (e.g. @alice)
 	DisplayName string `json:"display_name,omitempty"` // display name
 }
+
+// AppModelContext is untrusted, transient data from a verified app revision.
+type AppModelContext struct {
+	TargetID, InstanceID string
+	Revision             uint64
+	Content              string
+}
+
+// AppRPCError conveys a public error without exposing internal tool errors.
+type AppRPCError string
 
 // InboundContext captures the normalized, platform-agnostic facts about an
 // inbound message. This is the source of truth for routing and session
@@ -52,6 +63,7 @@ type InboundContext struct {
 	ReplyRecordID string `json:"-"`
 
 	Capabilities ClientCapabilities `json:"-"`
+	AppContext   *AppModelContext   `json:"-"`
 	Interaction  *Interaction       `json:"-"`
 
 	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`

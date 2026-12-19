@@ -323,11 +323,15 @@ func TestToastViewportPlacementAndDismiss(t *testing.T) {
 	}
 }
 
-type testStage struct{ id string }
+type testStage struct {
+	id       string
+	consumed bool
+}
 
-func (s *testStage) ActiveID() string { return s.id }
-func (s *testStage) Suspend()         {}
-func (s *testStage) Close()           { s.id = "" }
+func (s *testStage) ActiveID() string         { return s.id }
+func (s *testStage) ConsumeStageRequest(bool) { s.consumed = true }
+func (s *testStage) Suspend()                 {}
+func (s *testStage) Close()                   { s.id = "" }
 func (s *testStage) View(c *ui.Context, _ theme.Palette, full *bool, closeStage func()) {
 	ui.Column(c).Fill().Children(func() {
 		if ui.Button(c, "Expand stage").Clicked() {
@@ -355,9 +359,22 @@ func TestStageSelection(t *testing.T) {
 		}
 		tt.Frame()
 		tt.Advance(time.Second)
-		// Stage opens directly as a true fullscreen overlay (not a sidebar or sheet).
+		if !stub.consumed || state.RightOpen != (w >= 1024) || state.SheetOpen != (w < 1024) || tt.HasText("Expanded") {
+			t.Fatal(w, state)
+		}
+		if err := tt.Click("Expand stage"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Frame()
 		if !tt.HasText("Expanded") || state.RightOpen || state.SheetOpen {
 			t.Fatalf("%d: expected direct fullscreen stage without sidebar, right=%v sheet=%v texts=%q", w, state.RightOpen, state.SheetOpen, tt.Texts())
+		}
+		if err := tt.Click("Expand stage"); err != nil {
+			t.Fatal(err)
+		}
+		tt.Advance(time.Second)
+		if tt.HasText("Expanded") || state.RightOpen != (w >= 1024) || state.SheetOpen != (w < 1024) {
+			t.Fatal("failed to restore split/sheet", w)
 		}
 		if err := tt.Click("Dismiss stage"); err != nil {
 			t.Fatal(err)
@@ -366,5 +383,21 @@ func TestStageSelection(t *testing.T) {
 		if stub.id != "" || state.SheetOpen || state.RightOpen {
 			t.Fatal("stage remained active")
 		}
+	}
+}
+
+func TestStageSheetOutsideTapCloses(t *testing.T) {
+	state := shell.New()
+	slots := shell.DefaultSlots(state)
+	stub := &testStage{id: "canvas"}
+	slots.Stage = stub
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, 390, 844)
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.FingerDown(195, 55)
+	tt.FingerUp(195, 55)
+	tt.Frame()
+	if stub.id != "" || state.SheetOpen {
+		t.Fatal("outside tap left stage open")
 	}
 }

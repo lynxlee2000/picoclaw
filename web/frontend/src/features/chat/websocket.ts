@@ -19,6 +19,9 @@ export function createPicoSocket(
   let timer: number | undefined
   let handshakeTimer: number | undefined
   let attempts = 0
+  // A successful hello alone does not mean the snapshot repaired the gap.
+  let resyncs = 0
+  let connectedAt = 0
 
   function clearHandshakeTimer() {
     if (handshakeTimer !== undefined) window.clearTimeout(handshakeTimer)
@@ -110,6 +113,7 @@ export function createPicoSocket(
           return
         }
         clearHandshakeTimer()
+        connectedAt = Date.now()
         attempts = 0
         setState("connected")
         return
@@ -138,7 +142,19 @@ export function createPicoSocket(
       return state === "connected" ? socket : null
     },
     connect,
+    forceReconnect() {
+      if (!socket || timer !== undefined) return
+      if (Date.now() - connectedAt > 30_000) resyncs = 0
+      if (resyncs >= 4) {
+        detach()
+        setState("error")
+        return
+      }
+      attempts = resyncs++
+      retry("disconnected")
+    },
     reconnect() {
+      if (!socket) resyncs = 0
       resetRetry()
       connect()
     },

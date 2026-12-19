@@ -38,6 +38,7 @@ import {
   updateSessionState,
 } from "@/store/chat"
 
+import { project } from "../genui/projection"
 import type {
   Attachment,
   StreamFrame,
@@ -266,6 +267,7 @@ export function handleStreamFrame(
             cut < 0
               ? prev.messages.filter((row) => row.delivery === "pending")
               : prev.messages.slice(cut),
+          genui: undefined,
           compactionMarkers: [],
           activeTurnId: undefined,
           isCompacting: false,
@@ -427,6 +429,18 @@ export function handleStreamFrame(
     case "ACTIVITY_SNAPSHOT":
     case "ACTIVITY_DELTA": {
       const a = message.payload
+      if (
+        a.activityType === "genui-preview" ||
+        a.activityType === "genui-snapshot" ||
+        a.activityType === "genui-delta"
+      ) {
+        try {
+          updateSession((prev) => project(prev, a, timestamp, turnId))
+        } catch {
+          return "resync"
+        }
+        break
+      }
       if (a.activityType === "tool_output") {
         result(a.content)
         break
@@ -488,6 +502,13 @@ export function handleStreamFrame(
     case "CUSTOM": {
       const a = message.payload
       switch (a.name) {
+        case "picoclaw.mcp_rpc":
+          window.dispatchEvent(
+            new CustomEvent("pico-mcp-response", {
+              detail: { ...a.value, sessionId: expectedSessionId },
+            }),
+          )
+          break
         case "picoclaw.media": {
           const p = a.value
           const attachments = parseAttachments(p.attachments)
@@ -643,6 +664,18 @@ export function handleStreamFrame(
       break
     }
 
+    case "interaction.done": {
+      const id = message.payload.request_id
+      if (id)
+        updateSession((prev) => ({
+          messages: prev.messages.map((row) =>
+            row.interactionId === id
+              ? { ...row, interactionId: undefined }
+              : row,
+          ),
+        }))
+      break
+    }
     case "input.rejected": {
       const payload = message.payload
       const requestId =
@@ -650,10 +683,21 @@ export function handleStreamFrame(
       const errorMessage =
         typeof payload.message === "string" ? payload.message : ""
 
+      if (requestId) {
+        window.dispatchEvent(
+          new CustomEvent("pico-mcp-failure", {
+            detail: { sessionId: expectedSessionId, requestId },
+          }),
+        )
+      }
       const rejection = rejectedInputCodes.has(String(payload.code))
       const prev = getSessionState(expectedSessionId)
       if (!prev) break
-      const messages = prev.messages.slice()
+      const messages = prev.messages.map((row) =>
+        requestId && row.interactionId === requestId
+          ? { ...row, interactionId: undefined }
+          : row,
+      )
       const index = messages.findIndex((row) => row.id === requestId)
       const row = messages[index]
       if (row && requestId) {

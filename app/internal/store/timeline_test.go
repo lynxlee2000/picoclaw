@@ -221,6 +221,61 @@ func TestHistoryDurationSharedAcrossSegments(t *testing.T) {
 	}
 }
 
+func TestHistoryRestoresOnlyCardsInsideOneTurn(t *testing.T) {
+	page := protocol.SessionDetail{Messages: []protocol.Message{
+		{Role: "assistant", CardID: "before"},
+		{Role: "user", TurnID: "one", Content: "first"},
+		{Role: "assistant", CardID: "canvas"},
+		{Role: "assistant", CardID: "card"},
+		{Role: "assistant", TurnID: "one", TurnStatus: protocol.TurnCompleted},
+		{Role: "assistant", CardID: "between"},
+		{Role: "user", TurnID: "two", Content: "second"},
+		{Role: "assistant", CardID: "after"},
+	}}
+	rows, _ := historyMessages(page, "pico")
+	var got []string
+	for _, row := range rows {
+		got = append(got, row.TurnID)
+	}
+	if !reflect.DeepEqual(got, []string{"", "one", "one", "one", "", "two", ""}) {
+		t.Fatalf("incorrect card owners: %q", got)
+	}
+}
+
+func TestTurnUsageSurvivesRefreshAndLateDelivery(t *testing.T) {
+	s := NewAppStore(t.Context(), nil, nil)
+	defer s.Close()
+	s.chat = &conversation{ctx: s.ctx, cancel: func() {}}
+	report := &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{InputTokens: 70, OutputTokens: 35}}
+	teststream.Apply(s,
+		teststream.RunStarted("q", time.Time{}),
+		protocol.MustStreamFrame(protocol.EventRunFinished, "", "q", protocol.RunFinishedPayload{
+			RunID: "q", Status: protocol.TurnCompleted, ElapsedMS: 3000, Usage: report,
+		}),
+	)
+	before := s.Snapshot()
+	teststream.Apply(s,
+		teststream.TextContent("q", "a", "reply", true),
+		teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "a", ModelName: "demo", Usage: report}),
+	)
+	// An older server may omit usage on refresh even after a live report.
+	history, turns := historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
+		{ID: "a", TurnID: "q", Role: "assistant", Content: "reply", TurnStatus: protocol.TurnCompleted},
+	}}, "pico")
+	s.chat.mergeHistory(history, turns, historyRefresh)
+	if got := s.Snapshot().Turns["q"].Usage; got.InputTokens != 70 || got.OutputTokens != 35 || got.Model != "demo" ||
+		before.Turns["q"].Usage.Model != "" {
+		t.Fatalf("live usage changed on refresh: %+v, before: %+v", got, before.Turns["q"].Usage)
+	}
+	teststream.Apply(s, teststream.RunStarted("next", time.Time{}),
+		protocol.MustStreamFrame(protocol.EventRunError, "", "next", protocol.RunErrorPayload{
+			RunID: "next", Usage: &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{TotalTokens: 9}},
+		}))
+	if turns := s.Snapshot().Turns; turns["next"].Usage.TotalTokens != 9 || turns["q"].Usage.InputTokens != 70 {
+		t.Fatalf("usage crossed turns: %+v", turns)
+	}
+}
+
 func TestTurnIdentityIgnoresStaleFrames(t *testing.T) {
 	s := NewAppStore(t.Context(), nil, nil)
 	defer s.Close()
@@ -317,5 +372,16 @@ func TestReplayBeforeHistoryBindsActiveRows(t *testing.T) {
 				t.Fatalf("stop did not settle the restored turn: %+v", end)
 			}
 		})
+	}
+}
+
+func TestPartialTurnUsage(t *testing.T) {
+	var turn Turn
+	totals := protocol.UsageTotals{InputTokens: 10, OutputTokens: 3, TotalTokens: 13, CacheReadTokens: 2}
+	turn.setUsage(UsageMeta{UsageTotals: totals, ContextTokens: 9})
+	turn.setUsage(UsageMeta{Model: "model"})
+	turn.setUsage(UsageMeta{ElapsedMS: 123})
+	if turn.Usage.UsageTotals != totals || turn.Usage.ContextTokens != 9 || turn.Usage.Model != "model" || turn.ElapsedMS != 123 {
+		t.Fatal(turn.Usage)
 	}
 }

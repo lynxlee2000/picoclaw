@@ -94,7 +94,11 @@ type Pane struct {
 	MessageSlots func(store.ChatMessage, message.Slots) message.Slots
 
 	// CanvasHost renders interactive HTML/SVG/Mermaid canvases directly inline inside chat messages.
-	CanvasHost genuiui.CanvasHost
+	CanvasHost interface {
+		genuiui.CanvasHost
+		Reset()
+		Prune(string)
+	}
 
 	record                             recordFunc
 	recording                          *recording
@@ -204,6 +208,9 @@ func (p *Pane) Update(change store.Change) {
 	snapshot.Messages = slices.DeleteFunc(snapshot.Messages, func(m *store.ChatMessage) bool {
 		return m.ApprovalCard != nil && m.ApprovalCard.Status == "approved"
 	})
+	if p.CanvasHost != nil && canvasSessionChanged(p.snapshot, snapshot) {
+		p.CanvasHost.Reset()
+	}
 	p.bind(snapshot)
 	for _, gone := range change.Retired {
 		for key, entry := range p.drafts {
@@ -284,6 +291,10 @@ func (p *Pane) pruneConversationUI(snapshot store.Snapshot) {
 	}
 }
 
+func canvasSessionChanged(old, next store.Snapshot) bool {
+	return old.ActiveGatewayID != next.ActiveGatewayID || old.ActiveSession.ChatID != next.ActiveSession.ChatID || old.ActiveSession.Key != next.ActiveSession.Key || len(old.Messages) > 0 && len(next.Messages) == 0
+}
+
 func (p *Pane) bind(snapshot store.Snapshot) {
 	key := conversation{snapshot.ActiveGatewayID, snapshot.ActiveSession.ChatID}
 	// Installing the Gateway and opening its first chat are two separate
@@ -354,6 +365,9 @@ func (p *Pane) syncCards(snapshot store.Snapshot) {
 	for id := range p.ui.surfaces {
 		if snapshot.CardRetired(id) {
 			delete(p.ui.surfaces, id)
+			if p.CanvasHost != nil {
+				p.CanvasHost.Prune(id)
+			}
 		}
 	}
 }
@@ -569,6 +583,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	p.viewer.View(c, attachment.ViewerLabels{
 		Title: l.ChatPreviewTitle(), Close: l.ChatPreviewClose(), Copy: l.ChatPreviewCopy(),
 		Copied: l.ChatPreviewCopied(), Save: l.ChatSaveFile(), Loading: l.ChatPreviewLoading(), Unavailable: l.ChatPreviewUnavailable(),
+		Video: videoControlsLabels(l),
 	})
 	if !desktop {
 		p.pairDialog(c, l)
@@ -578,6 +593,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 }
 
 func (p *Pane) openAttachment(item attachment.Preview) {
+	p.media.pauseVideos()
 	p.viewer.Show(p.ctx, item, p.dispatch)
 }
 
@@ -641,8 +657,8 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 			p.renderTurnHeader(c, item.header, s.WorkingSince, l)
 			return
 		}
-		last := i == len(visible)-1
-		p.messageRow(c, *item.message, p.ui.list.Key(i), s.Typing && item.active, p.phone || narrow || last, l)
+		showActions := item.message.Kind != "user" || p.phone || narrow || i == len(visible)-1
+		p.messageRow(c, item, p.ui.list.Key(i), s.Typing, showActions, l)
 	}
 	list := ui.List(c, &p.ui.list, rows, func(i int) {
 		col := chatColumn(c, narrow)
@@ -653,6 +669,8 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 	}).Grow(1).MinHeight(0).FillWidth().PaddingY(t.Space(2))
 	first, last := p.ui.list.Visible()
 	p.media.showImages(p, visible, first, last)
+	p.media.showVideos(p, visible, first, last)
+	p.media.settleVideoPosters()
 	if !p.ui.list.AtEnd() {
 		label := l.ChatScrollToBottom()
 		button := ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label).KeepFocus().
@@ -674,6 +692,9 @@ func timelineGap(t *ui.Theme, rows []timelineRow, i int) float32 {
 	if rows[i].header != nil {
 		return t.Space(1.5)
 	}
+	if rows[i].footer != nil {
+		return t.Space(4)
+	}
 	next := ""
 	if i+1 < len(rows) && rows[i+1].message != nil {
 		next = rows[i+1].message.Kind
@@ -688,11 +709,7 @@ func timelineGap(t *ui.Theme, rows []timelineRow, i int) float32 {
 		if next == "user" {
 			return t.Space(1)
 		}
-		return t.Space(4)
-	case "assistant", "normal":
-		if m.Done && (m.Text != "" || hasUsageMeta(m.UsageMeta)) {
-			return t.Space(4)
-		}
+		return t.Space(2.5)
 	}
 	return t.Space(2)
 }

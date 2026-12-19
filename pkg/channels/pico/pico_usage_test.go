@@ -21,7 +21,7 @@ func TestStreamerFinalUsage(t *testing.T) {
 	if !end.Final || end.ContextUsage.UsedTokens != 93 || u.TotalTokens != 150 || u.InputTokens != 100 || u.OutputTokens != 50 || u.CacheReadTokens != 40 || u.CacheCreationTokens != 10 || u.CostUSD != 0.0123 || u.Requests != 4 || u.ContextTokens != 320 || u.DurationMS != 4200 || u.ElapsedMS != 8500 || u.ToolDurationMS != 3600 || u.ToolCalls != 7 || u.AverageTTFTMS != 700 {
 		t.Fatal(end, u)
 	}
-	if tokenUsage(nil) != nil || tokenUsage(&bus.TokenUsage{}) != nil {
+	if protocol.NewUsageMeta(nil) != nil || protocol.NewUsageMeta(&bus.TokenUsage{}) != nil {
 		t.Fatal("empty usage")
 	}
 }

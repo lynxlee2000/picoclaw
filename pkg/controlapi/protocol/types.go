@@ -98,6 +98,7 @@ type Message struct {
 	Media             []string          `json:"media,omitempty"`
 	CreatedAt         *time.Time        `json:"created_at,omitempty"`
 	ElapsedMS         int64             `json:"elapsed_ms,omitempty"`
+	Usage             *UsageMeta        `json:"usage,omitempty"`
 	Attachments       []Attachment      `json:"attachments,omitzero"`
 	Role              string            `json:"role"`
 	Content           string            `json:"content"`

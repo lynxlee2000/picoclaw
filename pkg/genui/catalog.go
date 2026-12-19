@@ -44,74 +44,8 @@ func (e *DataEditor) SetData(path string, value any) error {
 	return nil
 }
 
-var catalog = map[string]string{
-	"Stack":       "dir gap wrap align justify padding",
-	"Grid":        "cols minWidth gap",
-	"Overlay":     "background scrim",
-	"ScrollRow":   "width gap hint",
-	"Tabs":        "path labels tabs",
-	"Collapsible": "title open path",
-	"Modal":       "title open path trigger",
-	"Divider":     "text",
-	"Text":        "text role tabular markdown",
-	"Metric":      "label value unit delta icon sparkline",
-	"Badge":       "text icon style",
-	"Callout":     "title text icon",
-	"Timeline":    "items",
-	"Image":       "url ratio fit radius caption alt",
-	"Graphic":     "viewBox elements",
-	"Progress":    "value min max label percent",
-	"Meter":       "value min max label thresholds",
-	"Chart":       "kind series data labels stacked referenceLine",
-	"Table":       "columns rows sortable searchable",
-	"Code":        "code language",
-	"Diff":        "before after mode diff",
-	"Media":       "url kind poster caption",
-	"Button":      "text icon variant disabled loading",
-	"TextField":   "path label placeholder multiline kind disabled",
-	"Choice":      "path label options multiple style disabled",
-	"Switch":      "path label disabled",
-	"CheckBox":    "path label disabled",
-	"Slider":      "path label min max step disabled",
-	"Stepper":     "path label min max step disabled",
-	"DateTime":    "path label kind disabled",
-}
-var enums = map[string]string{
-	"surface":        "default tinted hero outlined plain",
-	"accent":         "brand blue emerald amber rose violet slate",
-	"dir":            "col row",
-	"gap":            "none xs sm md lg",
-	"tone":           "default muted accent success warning danger",
-	"role":           "display title heading body caption mono",
-	"variant":        "primary secondary ghost danger",
-	"ratio":          "16:9 4:3 1:1 21:9",
-	"Badge.style":    "soft solid outline",
-	"Choice.style":   "chips segmented radio dropdown",
-	"Chart.kind":     "bar line area pie donut sparkline",
-	"Media.kind":     "audio video",
-	"DateTime.kind":  "date time datetime",
-	"TextField.kind": "text number password multiline",
-	"Diff.mode":      "unified split",
-}
-var required = map[string]string{
-	"Text":     "text",
-	"Metric":   "value",
-	"Badge":    "text",
-	"Timeline": "items",
-	"Image":    "url",
-	"Graphic":  "viewBox elements",
-	"Progress": "value",
-	"Meter":    "value",
-	"Chart":    "kind",
-	"Table":    "columns rows",
-	"Code":     "code",
-	"Media":    "url",
-	"Button":   "text",
-	"Choice":   "path options",
-}
-
 func (c CardDoc) Validate() error {
-	if c.Surface != "" && !one(c.Surface, enums["surface"]) || c.Accent != "" && !one(c.Accent, enums["accent"]) {
+	if c.Surface != "" && !slices.Contains(commonFields["surface"].Enum, c.Surface) || c.Accent != "" && !slices.Contains(commonFields["accent"].Enum, c.Accent) {
 		return errors.New("invalid card theme")
 	}
 	b, e := json.Marshal(c.Data)
@@ -124,7 +58,7 @@ func (c CardDoc) Validate() error {
 	walk = func(n Node, d int) error {
 		count++
 		props, ok := catalog[n.Type]
-		if !ok || d > MaxCardDepth || count > MaxCardNodes || n.Weight < 0 || ids[n.ID] || len(n.Children) > 0 && !one(n.Type, "Stack Grid Overlay ScrollRow Tabs Collapsible Modal") {
+		if !ok || d > MaxCardDepth || count > MaxCardNodes || n.Weight < 0 || ids[n.ID] || len(n.Children) > 0 && !props.AllowsChild {
 			return fmt.Errorf("invalid node %q or tree limit", n.Type)
 		}
 		if n.ID != "" {
@@ -153,19 +87,22 @@ func (c CardDoc) Validate() error {
 		if n.Type == "Button" && n.Action == nil {
 			return errors.New("button needs action")
 		}
+		for _, row := range n.actionRows(c.Data) {
+			if m, _ := row.(map[string]any); m["action"] != nil && RowAction(m["action"]) == nil {
+				return errors.New("invalid row action")
+			}
+		}
 		if n.Action != nil && !n.Action.valid(0) {
 			return errors.New("invalid action")
 		}
-		for _, k := range strings.Fields(required[n.Type]) {
-			if n.Props[k] == nil {
-				return fmt.Errorf("%s requires %s", n.Type, k)
+		for _, p := range props.Props {
+			if p.Required && n.Props[p.Name] == nil {
+				return fmt.Errorf("%s requires %s", n.Type, p.Name)
 			}
 		}
-		if one(n.Type, "TextField Choice Switch CheckBox Slider Stepper DateTime") && n.Props["path"] == nil {
-			return errors.New("input needs path")
-		}
 		for k, v := range n.Props {
-			if !one(k, props+" surface accent tone span slot") {
+			field, ok := props.fields[k]
+			if !ok {
 				return fmt.Errorf("unknown %s property %s", n.Type, k)
 			}
 			if err := bindings(v, 0); err != nil {
@@ -198,14 +135,14 @@ func (c CardDoc) Validate() error {
 			if m, ok := v.(map[string]any); ok && (m["@"] != nil || m["$"] != nil) {
 				continue
 			}
+			// v1 persisted Overlay.scrim as a boolean.
+			if _, legacy := v.(bool); legacy && k == "scrim" {
+				continue
+			}
 			if err := literalProperty(n.Type, k, v); err != nil {
 				return err
 			}
-			list := enums[k]
-			if list == "" {
-				list = enums[n.Type+"."+k]
-			}
-			if list != "" && !one(s, list) {
+			if len(field.Enum) > 0 && !slices.Contains(field.Enum, s) {
 				return fmt.Errorf("invalid %s", k)
 			}
 			if k == "cols" || k == "span" {
@@ -213,12 +150,27 @@ func (c CardDoc) Validate() error {
 					return errors.New("invalid grid width")
 				}
 			}
-			if k == "url" || k == "poster" {
+			if k == "url" || k == "poster" || k == "image" {
 				if LinkURL(s) == "" || !strings.HasPrefix(s, "https://") && !strings.HasPrefix(s, "http://") {
 					return errors.New("invalid asset URL")
 				}
 			}
-			if one(k, "series sparkline items thresholds columns rows options labels tabs") {
+			if k == "items" && (n.Type == "MediaList" || n.Type == "Timeline") {
+				if list, ok := v.([]any); ok {
+					for _, rawItem := range list {
+						m, ok := rawItem.(map[string]any)
+						if !ok {
+							continue
+						}
+						if img, ok := m["image"].(string); ok && strings.TrimSpace(img) != "" {
+							if LinkURL(img) == "" || !strings.HasPrefix(img, "https://") && !strings.HasPrefix(img, "http://") {
+								return errors.New("invalid asset URL")
+							}
+						}
+					}
+				}
+			}
+			if field.Type == "array" {
 				if _, ok := v.([]any); !ok {
 					return fmt.Errorf("%s requires array", k)
 				}
@@ -246,13 +198,18 @@ func bindings(v any, d int) error {
 			}
 		}
 	case map[string]any:
-		for k, y := range x {
-			if k == "@" || k == "$" {
-				if len(x) != 1 {
-					return errors.New("ambiguous binding")
+		_, pointer := x["@"]
+		_, expression := x["$"]
+		if pointer || expression {
+			if fallback, ok := x["default"]; ok {
+				switch fallback.(type) {
+				case map[string]any, []any:
+					return errors.New("binding default must be a scalar")
 				}
-				return expr.Check(x)
 			}
+			return expr.Check(x)
+		}
+		for _, y := range x {
 			if e := bindings(y, d+1); e != nil {
 				return e
 			}
@@ -293,9 +250,43 @@ func (a Action) accepts(name string) bool {
 	return a.Type == "submit" && a.Event == name || a.Type == "batch" && slices.ContainsFunc(a.Actions, func(ch Action) bool { return ch.accepts(name) })
 }
 
-func (n Node) accepts(name string) bool {
-	return n.Action != nil && n.Action.accepts(name) || slices.ContainsFunc(n.Children, func(ch Node) bool { return ch.accepts(name) })
+// RowAction decodes the same action vocabulary for comparison columns and media rows.
+func RowAction(raw any) *Action {
+	if raw == nil {
+		return nil
+	}
+	b, err := json.Marshal(raw)
+	var a Action
+	if err != nil || json.Unmarshal(b, &a) != nil || !a.valid(0) {
+		return nil
+	}
+	return &a
 }
+func (n Node) actionRows(data map[string]any) []any {
+	var key string
+	switch n.Type {
+	case "Comparison":
+		key = "columns"
+	case "MediaList":
+		key = "items"
+	default:
+		return nil
+	}
+	value, _ := expr.Resolve(n.Props[key], data)
+	rows, _ := value.([]any)
+	return rows
+}
+func (n Node) accepts(name string, data map[string]any) bool {
+	for _, row := range n.actionRows(data) {
+		m, _ := row.(map[string]any)
+		if a := RowAction(m["action"]); a != nil && a.accepts(name) {
+			return true
+		}
+	}
+	return n.Action != nil && n.Action.accepts(name) || slices.ContainsFunc(n.Children, func(ch Node) bool { return ch.accepts(name, data) })
+}
+
+var libraryName = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,63}$`)
 
 var svgValue = regexp.MustCompile(`^[a-zA-Z0-9#., %+-]+$`)
 
@@ -336,16 +327,17 @@ func booleanBinding(v any) bool {
 
 func literalProperty(typ, k string, v any) error {
 	invalid := fmt.Errorf("invalid %s.%s", typ, k)
+	field := catalog[typ].fields[k]
 	switch {
-	case one(k, "wrap tabular markdown stacked sortable searchable disabled loading multiple multiline percent open"):
+	case field.Type == "boolean":
 		if _, ok := v.(bool); !ok {
 			return invalid
 		}
-	case one(k, "label text title caption icon code language diff before after placeholder alt unit trigger"):
+	case field.Type == "string":
 		if _, ok := v.(string); !ok {
 			return invalid
 		}
-	case one(k, "min max step minWidth width cols span") || k == "value" && one(typ, "Meter Progress"):
+	case field.Type == "number":
 		switch v.(type) {
 		case int, int32, int64, float32, float64, json.Number:
 		default:
@@ -355,7 +347,7 @@ func literalProperty(typ, k string, v any) error {
 		if err != nil || math.IsNaN(n) || math.IsInf(n, 0) || one(k, "step minWidth width") && n <= 0 {
 			return invalid
 		}
-	case k == "items":
+	case k == "items" && typ == "Timeline":
 		rows, ok := v.([]any)
 		if !ok {
 			return invalid

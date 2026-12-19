@@ -89,13 +89,13 @@ func answerSources(text string, supplied []store.Source) []sourceLink {
 	return links
 }
 
-func (p *Pane) addSources(slots *message.Slots, key any, m store.ChatMessage, l locales.Messages) {
+func (p *Pane) addSources(slots *message.Slots, key any, reply *replyFooter, l locales.Messages) {
 	if p.ui.sources == nil {
 		p.ui.sources = make(map[any]*sourceView)
 	}
 	s := p.ui.sources[key]
-	if s == nil || s.text != m.Text || !slices.Equal(s.supplied, m.Sources) {
-		s = &sourceView{text: m.Text, supplied: m.Sources, links: answerSources(m.Text, m.Sources)}
+	if s == nil || s.text != reply.text || !slices.Equal(s.supplied, reply.sources) {
+		s = &sourceView{text: reply.text, supplied: reply.sources, links: answerSources(reply.text, reply.sources)}
 		p.ui.sources[key] = s
 	}
 	if len(s.links) == 0 {

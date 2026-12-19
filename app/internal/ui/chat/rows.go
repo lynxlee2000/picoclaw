@@ -15,8 +15,20 @@ import (
 	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
-func (p *Pane) messageRow(c *ui.Context, m store.ChatMessage, key any, active, showActions bool, l locales.Messages) {
-	slots := p.messageParts(m, key, active, l)
+func (p *Pane) messageRow(c *ui.Context, row timelineRow, key any, typing, showActions bool, l locales.Messages) {
+	m := *row.message
+	slots := p.messageParts(m, key, typing && row.active, l)
+	if reply := row.footer; reply != nil {
+		if reply.text != "" || reply.usage != nil {
+			slots.Actions = func(c *ui.Context) {
+				if reply.text != "" {
+					p.messageActions(c, reply.text, l.MessageCopy(), l.MessageQuote())
+				}
+				p.turnStatsButton(c, key, reply.usage, l)
+			}
+		}
+		p.addSources(&slots, key, reply, l)
+	}
 	if p.MessageSlots != nil {
 		slots = p.MessageSlots(m, slots)
 	}
@@ -41,22 +53,6 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 		}
 		if len(m.Media) > 0 {
 			slots.Attachments = func(c *ui.Context) { p.assistantMedia(c, m, l) }
-		}
-		if m.Done {
-			hasText := strings.TrimSpace(m.Text) != ""
-			hasUsage := hasUsageMeta(m.UsageMeta)
-			if hasText || hasUsage {
-				var extra []message.Slot
-				if hasUsage {
-					extra = append(extra, func(c *ui.Context) { p.turnStatsButton(c, key, m.UsageMeta, l) })
-				}
-				if hasText {
-					slots.Actions = p.messageActions(m.Text, l.MessageCopy(), l.MessageQuote(), extra...)
-				} else {
-					slots.Actions = extra[0]
-				}
-			}
-			p.addSources(&slots, key, m, l)
 		}
 	case "artifact", "voice":
 		if strings.TrimSpace(m.Text) != "" {
@@ -112,15 +108,10 @@ func (p *Pane) markdownBody(m store.ChatMessage) message.Slot {
 	}
 }
 
-func (p *Pane) messageActions(text, copyLabel, quoteLabel string, extra ...message.Slot) message.Slot {
-	return func(c *ui.Context) {
-		message.Copy(c, text, copyLabel)
-		if message.InlineAction(c, "quote", quoteLabel, p.input.sending) {
-			p.quote(c, text)
-		}
-		for _, slot := range extra {
-			slot(c)
-		}
+func (p *Pane) messageActions(c *ui.Context, text, copyLabel, quoteLabel string) {
+	message.Copy(c, text, copyLabel)
+	if message.InlineAction(c, "quote", quoteLabel, p.input.sending) {
+		p.quote(c, text)
 	}
 }
 
@@ -142,7 +133,9 @@ func (p *Pane) userParts(m store.ChatMessage, l locales.Messages) message.Slots 
 				ui.Text(c, text).Selectable()
 			}
 		}
-		slots.Actions = p.messageActions(text, l.MessageCopyUser(), l.MessageQuoteUser())
+		slots.Actions = func(c *ui.Context) {
+			p.messageActions(c, text, l.MessageCopyUser(), l.MessageQuoteUser())
+		}
 	}
 	previews := make([]attachment.Preview, len(m.Media))
 	for i, file := range m.Media {

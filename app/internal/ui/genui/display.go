@@ -13,6 +13,16 @@ func (r renderer) display(c *ui.Context, n *node) {
 	t, a := r.t, r.accent
 	tone := r.color(n.s("tone"))
 	switch n.Type {
+	case "Hero":
+		r.hero(c, n)
+	case "Gauge":
+		r.gauge(c, n)
+	case "Comparison":
+		r.comparison(c, n)
+	case "MediaList":
+		r.mediaList(c, n)
+	case "KeyValue":
+		r.keyValue(c, n)
 	case "Text":
 		if yes(n.p["markdown"]) {
 			o := r.o.Markdown
@@ -22,7 +32,7 @@ func (r renderer) display(c *ui.Context, n *node) {
 			markdown.View(c, n.s("text"), o)
 			return
 		}
-		e := ui.Text(c, n.s("text")).MinWidth(0).Selectable()
+		e := ui.Text(c, n.s("text")).MinWidth(0).Selectable().TextColor(t.Text)
 		if n.s("tone") != "" {
 			e.TextColor(tone)
 		}
@@ -45,11 +55,14 @@ func (r renderer) display(c *ui.Context, n *node) {
 			e.FontFeatures("tnum").ContentTransition(ui.ContentTransition{Numeric: true})
 		}
 	case "Badge":
-		ui.Row(c).Children(func() { r.badge(c, n.label("text"), n.s("style"), tone) })
+		ui.Row(c).Gap(4).AlignItems(ui.Center).Children(func() { drawIcon(c, n.s("icon"), tone); r.badge(c, n.label("text"), n.s("style"), tone) })
 	case "Metric":
-		if x := n.label("label"); x != "" {
-			ui.Text(c, x).FontSize(t.Rem(.88)).TextColor(t.TextMuted)
-		}
+		ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+			drawIcon(c, n.s("icon"), tone)
+			if x := n.label("label"); x != "" {
+				ui.Text(c, x).FontSize(t.Rem(.88)).TextColor(t.TextMuted)
+			}
+		})
 		x := n.s("value")
 		size := t.Rem(1.95)
 		if w, _ := c.MeasureText(0, ui.Span{Text: x + n.s("unit"), Size: size}); w > r.width {
@@ -77,9 +90,12 @@ func (r renderer) display(c *ui.Context, n *node) {
 		ui.Row(c).Gap(10).AlignItems(ui.Stretch).Children(func() {
 			ui.Box(c).Width(3).Background(tone).Radius(2)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(4).Children(func() {
-				if h := n.label("title"); h != "" {
-					ui.Text(c, h).Bold().TextColor(tone)
-				}
+				ui.Row(c).Gap(5).AlignItems(ui.Center).Children(func() {
+					drawIcon(c, n.s("icon"), tone)
+					if h := n.label("title"); h != "" {
+						ui.Text(c, h).Bold().TextColor(tone)
+					}
+				})
 				if x := n.s("text"); x != "" {
 					ui.Text(c, x).Selectable()
 				}

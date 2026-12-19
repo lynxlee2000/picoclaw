@@ -168,7 +168,11 @@ func PrepareGenUIEvent(msg genui.ClientEvent) (PreparedChatRequest, error) {
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
-	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "genui", Event: data})
+	kind := "genui"
+	if msg.Origin == genui.OriginMCPApp {
+		kind = "mcp_app"
+	}
+	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: kind, Event: data})
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}

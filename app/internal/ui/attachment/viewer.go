@@ -11,15 +11,20 @@ import (
 
 type Content struct {
 	Picture Picture
+	Video   *ui.VideoPlayer
 	Text    string
 }
 
 func (c Content) Close() {
 	c.Picture.Close()
+	if c.Video != nil {
+		c.Video.Close()
+	}
 }
 
 type ViewerLabels struct {
 	Title, Close, Copy, Copied, Save, Loading, Unavailable string
+	Video                                                  VideoControlsLabels
 }
 
 // Viewer hosts the full content of an attachment while the preview dialog is open.
@@ -78,6 +83,14 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 			width = min(width, max(t.Rem(12), float32(iw)*scale+inset))
 			height = float32(ih)*scale + inset + header
 		}
+	} else if v.content.Video != nil {
+		if vw, vh := v.content.Video.Size(); vw > 0 && vh > 0 {
+			inset := 2 * (t.Space(3) + 1)
+			chrome := message.ActionSize(c) + t.Space(8) + 2*t.Space(2)
+			scale := min((width-inset)/float32(vw), (height-inset-chrome)/float32(vh))
+			width = min(width, max(t.Rem(24), float32(vw)*scale+inset))
+			height = min(height, max(t.Rem(16), float32(vh)*scale+inset+chrome))
+		}
 	}
 	ui.DialogBase(c, &v.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .6)).Padding(top, right, bottom, left)
@@ -111,6 +124,16 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 			ui.Text(c, labels.Unavailable).TextColor(t.Danger).Center().Grow(1).FillWidth()
 		case v.content.Picture.Valid():
 			v.content.Picture.Element(c).Label(v.label).Fit(ui.Contain).Grow(1).MinHeight(0).FillWidth()
+		case v.content.Video != nil:
+			if v.content.Video.Err() != nil {
+				msg := labels.Video.Unavailable
+				if msg == "" {
+					msg = labels.Unavailable
+				}
+				ui.Text(c, msg).TextColor(t.Danger).Center().Grow(1).FillWidth()
+			} else {
+				videoViewerBody(c, v.label, v.content.Video, labels.Video)
+			}
 		default:
 			ui.List(c, &v.list, len(v.rows), func(i int) {
 				ui.Text(c, v.rows[i]).FillWidth().Selectable()

@@ -359,7 +359,13 @@ export function mergeHistoryMessages(
       merged.push({ ...row, toolCalls })
       continue
     }
-    if (!live || live === prior || live.role === "user") merged.push(row)
+    if (live?.genui)
+      merged.push({
+        ...live,
+        historyIndex: row.historyIndex,
+        autoExpand: false,
+      })
+    else if (!live || live === prior || live.role === "user") merged.push(row)
     else
       merged.push(
         row.historyIndex === undefined
@@ -369,6 +375,7 @@ export function mergeHistoryMessages(
   }
   for (const row of remaining.values()) {
     if (
+      (row.genui && row.historyIndex === undefined) ||
       direction === "older" ||
       baseline.get(row.id) !== row ||
       localInput(row) ||
@@ -385,7 +392,10 @@ export function mergeHistoryMessages(
 // rows. In-flight edits and local messages retain identity across both paths.
 export function mergeHistoryPage(
   page: SessionHistoryPage,
-  previous: Pick<SplitSessionState, "messages" | "history" | "activeTurnId">,
+  previous: Pick<
+    SplitSessionState,
+    "messages" | "history" | "activeTurnId" | "genui"
+  >,
   atRequest: readonly ChatMessage[],
   direction: "latest" | "older" = "latest",
 ) {
@@ -398,7 +408,12 @@ export function mergeHistoryPage(
     (turn) => turn.turn_id === previous.activeTurnId,
   )
   const merged = mergeHistoryMessages(
-    page.messages,
+    page.messages.map((row) => {
+      const item = previous.genui?.items?.find(
+        (i) => row.id === "genui:" + i.instanceId,
+      )
+      return item ? { ...row, genui: item } : row
+    }),
     previous.messages,
     atRequest,
     direction,

@@ -40,7 +40,7 @@ func TestSandbox(t *testing.T) {
 		if w.Code != status {
 			t.Fatalf("%s got %d want %d", path, w.Code, status)
 		}
-		if w.Header().Get("Content-Security-Policy") != "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none';" {
+		if w.Header().Get("Content-Security-Policy") != "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; media-src data: blob:; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" {
 			t.Fatal("CSP")
 		}
 		return w.Body.String()
@@ -61,6 +61,19 @@ func TestSandbox(t *testing.T) {
 		if !strings.Contains(css, "--"+k+":") {
 			t.Error(k)
 		}
+	}
+	const report = "one/_pico/error"
+	var diagnostic string
+	p.onError = func(_ document, msg string) { diagnostic = msg }
+	failure := `{"token":"` + p.current().token + `","message":"bad plot"}`
+	request("POST", report, failure, new(mygo.Page), 403)
+	request("POST", report, `{"token":"stale","message":"bad plot"}`, page, 403)
+	if diagnostic != "" {
+		t.Fatal("untrusted error")
+	}
+	request("POST", report, failure, page, 204)
+	if diagnostic != "bad plot" || !strings.Contains(body, "unhandledrejection") {
+		t.Fatal(diagnostic)
 	}
 	const action = "one/_pico/action"
 	var got genui.ClientEvent
@@ -136,7 +149,15 @@ func TestInlineStreamingResizeAndIsolation(t *testing.T) {
 		t.Helper()
 		w := httptest.NewRecorder()
 		p.serve(w, httptest.NewRequest(method, "canvas://"+target, strings.NewReader(body)), caller)
-		if w.Code != want || w.Header().Get("Content-Security-Policy") != csp {
+		policy := w.Header().Get("Content-Security-Policy")
+		if caller == pageA && want == 200 {
+			if !strings.Contains(policy, "script-src 'nonce-"+docA.token+"'") || strings.Contains(policy, "script-src 'self'") || strings.Count(w.Body.String(), `nonce="`+docA.token+`"`) < 2 {
+				t.Fatal(policy)
+			}
+		} else if policy != csp && want != 403 {
+			t.Fatal(policy)
+		}
+		if w.Code != want {
 			t.Fatalf("%s %s got %d want %d", method, target, w.Code, want)
 		}
 		return w.Body.String()
@@ -154,18 +175,141 @@ func TestInlineStreamingResizeAndIsolation(t *testing.T) {
 	req("GET", "inst-a/stream.html", "", pageB, 403)
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":420}`, pageA, 403)
 
-	// Valid resize clamps to [160, 680] and rejects bad token / NaN.
+	// Valid resize clamps to [120, 640] and rejects bad token / NaN.
 	req("POST", "inst-b/_pico/resize", `{"token":"bad","height":420}`, pageB, 403)
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":420}`, pageB, 204)
 	if resizedPage != pageB || resizedHeight != 420 {
 		t.Fatalf("resize got page=%v height=%v", resizedPage, resizedHeight)
 	}
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":9999}`, pageB, 204)
-	if resizedHeight != 680 {
-		t.Fatalf("expected clamped max height 680, got %v", resizedHeight)
+	if resizedHeight != 640 {
+		t.Fatalf("expected clamped max height 640, got %v", resizedHeight)
 	}
 	req("POST", "inst-b/_pico/resize", `{"token":"`+docB.token+`","height":40}`, pageB, 204)
-	if resizedHeight != 160 {
-		t.Fatalf("expected clamped min height 160, got %v", resizedHeight)
+	if resizedHeight != 120 {
+		t.Fatalf("expected clamped min height 120, got %v", resizedHeight)
 	}
+}
+
+func TestRuntime(t *testing.T) {
+	page := new(mygo.Page)
+	var p Protocol
+	expanded := false
+	p.onExpand = func(d document) { expanded = d.item.InstanceID == "demo" }
+	for _, dark := range []bool{false, true} {
+		th, pal := theme.Build(dark)
+		d := p.put(document{inline: true, page: page, theme: colors(th, pal), item: genui.Item{InstanceID: "demo", Canvas: &genui.CanvasDoc{Kind: "html", Libs: []string{"chart", "katex"}, Source: "<script src='/_pico/lib/chart.min.js'></script>"}}})
+		request := func(method, path, body string, status int) string {
+			t.Helper()
+			w := httptest.NewRecorder()
+			p.serve(w, httptest.NewRequest(method, "canvas://demo/_pico/"+path, strings.NewReader(body)), page)
+			if w.Code != status {
+				t.Fatalf("%s: %d", path, w.Code)
+			}
+			return w.Body.String()
+		}
+		css := request("GET", "tokens.css", "", 200)
+		if !strings.Contains(css, "--bg:"+d.theme.Vars["--bg"]) || !strings.Contains(css, "--text-3xl:") {
+			t.Fatal(css)
+		}
+		request("GET", "ui.css", "", 200)
+		request("GET", "lib/chart.min.js", "", 200)
+		request("GET", "lib/mermaid.min.js", "", 404)
+		request("GET", "lib/ui.css", "", 404)
+		for _, file := range []string{"chart.min.js", "katex.min.js", "katex.min.css", "ui.css"} {
+			if strings.Count(d.wrap(), file) != 1 {
+				t.Error(file)
+			}
+		}
+		request("POST", "expand", "{}", 403)
+		request("POST", "expand", `{"token":"`+d.token+`"}`, 204)
+		if !expanded {
+			t.Error("not expanded")
+		}
+	}
+}
+
+func TestAppSandbox(t *testing.T) {
+	var p Protocol
+	page := new(mygo.Page)
+	m := &genui.MCPAppMeta{ServerName: "local", ToolName: "demo", ResourceURI: "ui://local/view", AllowConnect: []string{"*", "https://good.test", "unsafe-eval", "https://bad.test; script-src *"}}
+	d := p.put(document{page: page, item: genui.Item{ID: "app", InstanceID: "demo", Revision: 1, Kind: "canvas", Canvas: &genui.CanvasDoc{Origin: genui.OriginMCPApp, MCPApp: m, Interactive: true, Kind: "html", Source: "<main/>"}}})
+	if d.url() != "mcpapp://demo/v1/index.html" || d.allows("canvas://demo/v1/index.html") {
+		t.Fatal(d.url())
+	}
+	w := httptest.NewRecorder()
+	p.serve(w, httptest.NewRequest("GET", d.url(), nil), page)
+	policy := w.Header().Get("Content-Security-Policy")
+	if w.Code != 200 || strings.ContainsAny(policy, "*") || strings.Contains(policy, "unsafe-eval") || !strings.Contains(policy, "https://good.test") || !strings.Contains(w.Body.String(), "ui/initialize") {
+		t.Fatal(w.Code, policy)
+	}
+	calls := 0
+	p.send = func(e genui.ClientEvent) error {
+		calls++
+		if e.Origin != genui.OriginMCPApp || e.Name != "tools/call" {
+			t.Error(e)
+		}
+		return nil
+	}
+	for _, token := range []string{"", d.token, "stale"} {
+		req := httptest.NewRequest("POST", "mcpapp://demo/_pico/mcp-rpc", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"x"}}`))
+		req.Header.Set("X-Pico-Token", token)
+		w = httptest.NewRecorder()
+		p.serve(w, req, page)
+		if (w.Code == 204) != (token == d.token) {
+			t.Fatal(w.Code)
+		}
+	}
+	if calls != 1 {
+		t.Fatal(calls)
+	}
+}
+
+func TestReadOnlyAppLayout(t *testing.T) {
+	h := New(nil)
+	d := h.replaceInline(document{page: new(mygo.Page), inline: true, item: genui.Item{InstanceID: "demo", Canvas: &genui.CanvasDoc{Origin: genui.OriginMCPApp, MCPApp: &genui.MCPAppMeta{ServerName: "test"}}}})
+	h.errors[d.token] = "error"
+	d.token = ""
+	d = h.replaceInline(d)
+	if len(h.errors) != 0 {
+		t.Fatal("stale token")
+	}
+	var resized, expanded int
+	h.Protocol.onResize = func(_ *mygo.Page, height float32) {
+		if height == 240 {
+			resized++
+		}
+	}
+	h.Protocol.onExpand = func(document) { expanded++ }
+	for body, want := range map[string]int{
+		`{"jsonrpc":"2.0","method":"ui/notifications/size-changed","params":{"height":240}}`:         204,
+		`{"jsonrpc":"2.0","method":"ui/size-changed","params":{"height":240}}`:                       204,
+		`{"jsonrpc":"2.0","id":1,"method":"ui/request-display-mode","params":{"mode":"fullscreen"}}`: 204,
+		`{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"x"}}`:                       403,
+	} {
+		r := httptest.NewRequest("POST", "mcpapp://demo/_pico/mcp-rpc", strings.NewReader(body))
+		r.Header.Set("X-Pico-Token", d.token)
+		w := httptest.NewRecorder()
+		h.Protocol.serve(w, r, d.page)
+		if w.Code != want {
+			t.Errorf("%s: %d", body, w.Code)
+		}
+	}
+	if resized != 2 || expanded != 1 {
+		t.Fatal(resized, expanded)
+	}
+}
+
+func TestAppReplySnapshot(t *testing.T) {
+	var p Protocol
+	page := new(mygo.Page)
+	d := p.put(document{page: page, item: genui.Item{InstanceID: "x", Revision: 2, Canvas: &genui.CanvasDoc{Origin: genui.OriginMCPApp}}})
+	d.page = new(mygo.Page)
+	d.item.Revision++
+	p.put(d)
+	pages := p.appPages("x", 2)
+	if len(pages) != 1 || pages[0] != page || !p.mu.TryLock() {
+		t.Fatal("reply targets must be filtered and unlocked")
+	}
+	p.mu.Unlock()
 }

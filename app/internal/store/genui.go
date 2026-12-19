@@ -230,6 +230,11 @@ func (chat *conversation) commitCard(change cardChange) bool {
 		}
 		return true
 	}
+	for _, created := range change.delta.Created {
+		if item := chat.activeCards[created.InstanceID]; item.Canvas != nil && item.Canvas.Placement == genui.PlacementStage && active[item.InstanceID].InstanceID == "" {
+			chat.pendingStage = item.InstanceID
+		}
+	}
 	chat.retireCardRows(active, change.delta)
 	promoted := false
 	if change.previewID != "" {
@@ -348,6 +353,7 @@ func hasItem(s genui.Snapshot, id string) bool {
 func (s *AppStore) OpenStage(id string, revision uint64) {
 	s.mu.Lock()
 	if chat := s.chat; chat != nil && (id == "" || chat.activeCards[id].InstanceID != "") {
+		chat.pendingStage = ""
 		chat.stageID, chat.stageRevision = id, revision
 	}
 	s.mu.Unlock()
@@ -360,4 +366,17 @@ func (s *AppStore) StageItem() (genui.Item, uint64) {
 		return genui.Item{}, 0
 	}
 	return s.chat.activeCards[s.chat.stageID], s.chat.stageRevision
+}
+
+// ConsumeStageRequest consumes live creations once, never snapshot replay or updates.
+func (s *AppStore) ConsumeStageRequest(wide bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if chat := s.chat; chat != nil && chat.pendingStage != "" {
+		id := chat.pendingStage
+		chat.pendingStage = ""
+		if item := chat.activeCards[id]; wide && item.Canvas != nil && item.Canvas.Placement == genui.PlacementStage {
+			chat.stageID, chat.stageRevision = id, 0
+		}
+	}
 }

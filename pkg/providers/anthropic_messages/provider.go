@@ -364,7 +364,7 @@ func buildRequestBody(
 				}
 				for _, part := range msg.SystemParts {
 					block := map[string]any{"type": "text", "text": part.Text}
-					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" {
+					if part.CacheControl != nil && part.CacheControl.Type == "ephemeral" && breakpoints < maxCacheBreakpoints {
 						block["cache_control"] = map[string]any{"type": "ephemeral"}
 						breakpoints++
 					}

@@ -16,16 +16,14 @@ import (
 // State belongs to one mounted presentation. DataEditor path-copies nested values,
 // so local writes never change the immutable item used by reset or replay.
 type State struct {
-	item       *model.Item
-	id         string
-	rev        uint64
-	doc        model.CardDoc
-	edit       *model.DataEditor
-	widgets    map[string]*widget
-	checked    bool
-	image      ui.ImageSource
-	loading    bool
-	generation uint64
+	item      *model.Item
+	id        string
+	rev       uint64
+	doc       model.CardDoc
+	edit      *model.DataEditor
+	widgets   map[string]*widget
+	checked   bool
+	thumbnail Thumbnail
 }
 
 func (s *State) Update(i *model.Item) {
@@ -76,7 +74,7 @@ func View(c *ui.Context, s *State, o Options) {
 	}
 	s.Update(i)
 	// Inline live Canvases own their own visual chrome (frameless, zero nested borders).
-	if i.Canvas != nil && o.Canvas != nil {
+	if i.Canvas != nil && o.Canvas != nil && i.Canvas.Placement != model.PlacementStage {
 		ui.Column(c.Key(i.InstanceID)).FillWidth().MinWidth(0).Children(func() {
 			o.Canvas.RenderInline(c, *i, o.Streaming, o.OnOpenStage)
 		})
@@ -147,27 +145,8 @@ func CanvasEntryCard(c *ui.Context, s *State, o Options) {
 		return
 	}
 	if s != nil && o.Cache != nil && o.Dispatch != nil {
-		gen := o.Cache.Generation() + 1
-		if !s.loading && gen != s.generation && s.image == nil {
-			s.loading = true
-			id, rev := i.InstanceID, i.Revision
-			go func() {
-				b := o.Cache.Read(id, rev)
-				var img ui.ImageSource
-				if len(b) > 0 {
-					img, _ = ui.DecodeImage(b)
-				}
-				o.Dispatch(func() {
-					if s.id == id && s.rev == rev {
-						s.loading = false
-						s.image = img
-						s.generation = gen
-					}
-				})
-			}()
-		}
-		if s.image != nil {
-			preview := ui.ButtonBase(c).FillWidth().Radius(t.Radius).Clip().Border(1, t.Border).Children(func() { ui.Image(c, s.image).Fit(ui.Cover).FillWidth().Height(t.Rem(10)) })
+		if img := s.thumbnail.Load(o.Cache, o.Dispatch, i.InstanceID, i.Revision, t.Dark); img != nil {
+			preview := ui.ButtonBase(c).FillWidth().Radius(t.Radius).Clip().Border(1, t.Border).Children(func() { ui.Image(c, img).Fit(ui.Cover).FillWidth().Height(t.Rem(10)) })
 			pose := ui.Pose{}
 			if preview.Hovered() {
 				pose.Y = -2
@@ -185,4 +164,35 @@ func CanvasEntryCard(c *ui.Context, s *State, o Options) {
 	if summary != "" && summary != i.Title {
 		ui.Text(c, summary).TextColor(t.TextMuted)
 	}
+}
+
+// Thumbnail retains a decoded preview only for the lifetime of its mounted view.
+type Thumbnail struct {
+	id              string
+	rev, generation uint64
+	dark, loading   bool
+	image           ui.ImageSource
+}
+
+func (s *Thumbnail) Load(cache *store.ThumbnailCache, dispatch func(func()), id string, rev uint64, dark bool) ui.ImageSource {
+	if s.id != id || s.rev != rev || s.dark != dark {
+		*s = Thumbnail{id: id, rev: rev, dark: dark}
+	}
+	gen := cache.Generation(id, rev, dark) + 1
+	if !s.loading && s.generation != gen && s.image == nil {
+		s.loading = true
+		go func() {
+			b := cache.Read(id, rev, dark)
+			var img ui.ImageSource
+			if len(b) > 0 {
+				img, _ = ui.DecodeImage(b)
+			}
+			dispatch(func() {
+				if s.id == id && s.rev == rev && s.dark == dark {
+					s.image, s.loading, s.generation = img, false, gen
+				}
+			})
+		}()
+	}
+	return s.image
 }

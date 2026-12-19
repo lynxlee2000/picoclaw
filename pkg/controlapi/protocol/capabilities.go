@@ -138,7 +138,7 @@ func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities 
 			Interrupts:    true,
 			ExactTurnStop: true,
 		},
-		GenUI: &AgentGenUICap{Card: true, Canvas: []string{"html", "svg", "mermaid"}},
+		GenUI: bus.DefaultGenUI(),
 	}
 }
 
@@ -174,6 +174,22 @@ func NegotiateCapabilities(client ClientCapabilities, server AgentCapabilities) 
 		} else {
 			out.GenUI.Card = out.GenUI.Card && server.GenUI.Card
 			out.GenUI.Canvas = intersectStrings(out.GenUI.Canvas, server.GenUI.Canvas)
+			g, s := out.GenUI, server.GenUI
+			g.Protocols = intersectStrings(g.Protocols, s.Protocols)
+			if out.A2UIOnly() {
+				g.Card = s.Card
+				g.Canvas = nil
+			}
+			g.InlineCanvas = len(g.Canvas) > 0 && g.InlineCanvas && s.InlineCanvas
+			g.SplitStage = len(g.Canvas) > 0 && g.SplitStage && s.SplitStage
+			g.MCPApps = slices.Contains(g.Canvas, "html") && g.MCPApps && s.MCPApps && slices.Contains(g.Protocols, "mcp-apps/1.0")
+			if !g.MCPApps {
+				g.Protocols = slices.DeleteFunc(g.Protocols, func(v string) bool { return v == "mcp-apps/1.0" })
+			}
+			g.Libs = intersectStrings(g.Libs, s.Libs)
+			if len(g.Canvas) == 0 {
+				g.Libs = nil
+			}
 			if !out.HasGenUI() {
 				out.GenUI = nil
 			}

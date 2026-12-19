@@ -24,6 +24,7 @@ import {
   newSplitChatSession,
   resendCancelledMessage,
   sendChatMessage,
+  submitInteraction,
   switchChatSession,
   teardownChatStore,
 } from "./controller"
@@ -62,15 +63,25 @@ class MockSocket {
     this.onopen?.()
     const hello = JSON.parse(this.send.mock.calls[0][0])
     expect(hello.type).toBe("client.hello")
+    if (hello.payload.capabilities.genui)
+      expect(hello.payload.capabilities.genui.protocols).not.toContain(
+        "a2ui/1.0",
+      )
     if (this.url.includes("all_sessions=1"))
       expect(hello.payload.capabilities.ephemeral_ui).toEqual([
         "session_activity",
       ])
+    if (this.url.includes("all_sessions=1"))
+      expect(hello.payload.capabilities.genui).toBeUndefined()
     else
-      expect(hello.payload.capabilities.genui).toEqual({
-        card: true,
-        canvas: ["html", "svg", "mermaid"],
-      })
+      expect(hello.payload.capabilities.genui.libs).toEqual([
+        "ui",
+        "lucide",
+        "chart",
+        "katex",
+        "mermaid",
+        "d3",
+      ])
     this.send.mockClear()
     this.onmessage?.({
       data: JSON.stringify({
@@ -1106,4 +1117,184 @@ describe("input receipts across sockets and panes", () => {
       getChatState().messages.filter((m) => m.delivery === "unconfirmed"),
     ).toHaveLength(4)
   })
+})
+
+it("projects previews and commits, submits current revisions only", async () => {
+  api.mockResolvedValue(detail("session-a", []))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  const socket = sessionSockets("session-a")[0]
+  socket.open()
+  const deliver = (activityType: string, content: unknown) =>
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type:
+          activityType === "genui-snapshot"
+            ? "ACTIVITY_SNAPSHOT"
+            : "ACTIVITY_DELTA",
+        payload: { activityType, content },
+      }),
+    })
+  const card = {
+    root: {
+      type: "Button",
+      props: { text: "Send" },
+      action: { type: "submit", event: "send" },
+    },
+  }
+  deliver("genui-snapshot", { epoch: "e", sequence: 0, items: [] })
+  deliver("genui-preview", {
+    previewId: "p",
+    state: "streaming",
+    kind: "card",
+    revision: 1,
+    card,
+  })
+  expect(getChatState().messages.at(-1)?.preview).toBe(true)
+  const identity = { instanceId: "a", id: "demo" }
+  deliver("genui-delta", {
+    epoch: "e",
+    sequence: 1,
+    previewId: "p",
+    ops: [{ kind: "upsert_card", ...identity, card }],
+  })
+  expect(getChatState().messages.some((x) => x.preview)).toBe(false)
+  const event = {
+    ...identity,
+    revision: 1,
+    kind: "card" as const,
+    name: "send",
+  }
+  expect(submitInteraction("session-a", event)).toBe(true)
+  expect(submitInteraction("session-a", event)).toBe(false)
+  const request_id = JSON.parse(socket.send.mock.calls.at(-1)![0]).id
+  socket.onmessage?.({
+    data: JSON.stringify({ type: "interaction.done", payload: { request_id } }),
+  })
+  expect(getChatState().messages.at(-1)?.interactionId).toBeUndefined()
+  expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toMatchObject({
+    type: "interaction.submit",
+    payload: { kind: "genui", event },
+  })
+  deliver("genui-delta", {
+    epoch: "e",
+    sequence: 2,
+    ops: [
+      { kind: "patch_card", ...identity, patches: [{ path: "/a", value: 42 }] },
+    ],
+  })
+  expect(getChatState().messages.at(-1)?.genui?.card?.data).toEqual({ a: 42 })
+  expect(submitInteraction("session-a", event)).toBe(false)
+  deliver("genui-delta", {
+    epoch: "e",
+    sequence: 3,
+    ops: [{ kind: "delete", ...identity }],
+  })
+  expect(getChatState().messages.some((x) => x.genui)).toBe(false)
+})
+
+it("forces a new connection on gaps without fallback rows and bounds repeated resyncs", async () => {
+  api.mockResolvedValue(detail("session-a", []))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  vi.useFakeTimers()
+  try {
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const socket = sessionSockets("session-a")[attempt]
+      socket.open()
+      socket.onmessage?.({
+        data: JSON.stringify({
+          type: "ACTIVITY_DELTA",
+          payload: {
+            activityType: "genui-delta",
+            content: {
+              epoch: "gap",
+              sequence: 99,
+              ops: [],
+              fallback: "Orphan",
+            },
+          },
+        }),
+      })
+      expect(socket.closeCalls).toBe(1)
+      expect(socket.onmessage).toBeNull()
+      expect(
+        getChatState().messages.some(
+          (m) => m.id.startsWith("fallback-") || m.content === "Orphan",
+        ),
+      ).toBe(false)
+      vi.advanceTimersByTime(7000)
+    }
+    expect(sessionSockets("session-a")).toHaveLength(5)
+    expect(getChatState().connectionState).toBe("error")
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it("allows simultaneous app calls and signals rejection and disconnect", async () => {
+  api.mockResolvedValue(detail("session-a", []))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  const socket = sessionSockets("session-a")[0]
+  socket.open()
+  const event = {
+    kind: "canvas" as const,
+    id: "demo",
+    instanceId: "app",
+    revision: 1,
+    name: "tools/call",
+  }
+  socket.onmessage?.({
+    data: JSON.stringify({
+      type: "ACTIVITY_SNAPSHOT",
+      payload: {
+        activityType: "genui-snapshot",
+        content: {
+          epoch: "mcp",
+          sequence: 1,
+          items: [
+            {
+              ...event,
+              canvas: {
+                kind: "html",
+                source: "",
+                origin: "mcpapp",
+                interactive: true,
+              },
+            },
+          ],
+        },
+      },
+    }),
+  })
+  const failures: unknown[] = []
+  const listener = (e: Event) => failures.push((e as CustomEvent).detail)
+  window.addEventListener("pico-mcp-failure", listener)
+  try {
+    const first = submitInteraction("session-a", {
+      ...event,
+      payload: { id: 1 },
+    })
+    const second = submitInteraction("session-a", {
+      ...event,
+      payload: { id: 2 },
+    })
+    expect(typeof first).toBe("string")
+    expect(typeof second).toBe("string")
+    expect(second).not.toBe(first)
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "input.rejected",
+        payload: { request_id: first, code: "invalid_input" },
+      }),
+    })
+    socket.triggerClose()
+    expect(failures).toEqual([
+      { sessionId: "session-a", requestId: first },
+      { sessionId: "session-a" },
+    ])
+  } finally {
+    window.removeEventListener("pico-mcp-failure", listener)
+  }
 })

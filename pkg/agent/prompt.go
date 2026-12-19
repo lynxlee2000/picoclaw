@@ -94,8 +94,9 @@ type PromptBuildRequest struct {
 	History []providers.Message
 	Summary string
 
-	CurrentMessage string
-	Media          []string
+	CurrentMessage       string
+	Media                []string
+	EphemeralUserContext string
 
 	Channel           string
 	ChatID            string

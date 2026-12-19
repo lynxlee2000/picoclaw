@@ -22,6 +22,7 @@ type conversation struct {
 	stream  *client.ChatStream
 	messageTimeline
 	cardMu        sync.Mutex // Serializes card projections without blocking UI snapshots.
+	pendingStage  string
 	stageID       string
 	stageRevision uint64
 	cards         genui.Snapshot
@@ -359,6 +360,17 @@ func (s *AppStore) SendGenUIEvent(msg genui.ClientEvent) (string, error) {
 		return "", err
 	}
 	instance := msg.InstanceID
+	if msg.Origin == genui.OriginMCPApp {
+		// MCP App RPC calls carry independent JSON-RPC IDs and may run concurrently;
+		// never collapse them onto single-flight card debounce.
+		chat.cardError = nil
+		id, err := chat.stream.Enqueue(request, false)
+		s.mu.Unlock()
+		if err == nil {
+			s.notify()
+		}
+		return id, err
+	}
 	if previous, ok := chat.cardRequests[instance]; ok {
 		s.mu.Unlock()
 		return previous.id, nil

@@ -25,9 +25,13 @@ export function waitingForTurn(row: ChatMessage) {
 }
 
 export function disconnectedInput(row: ChatMessage): ChatMessage {
-  return row.delivery === "pending" && row.role === "user"
-    ? { ...row, delivery: "unconfirmed" }
-    : row
+  if (row.delivery === "pending" && row.role === "user") {
+    return { ...row, delivery: "unconfirmed" }
+  }
+  if (row.interactionId) {
+    return { ...row, interactionId: undefined }
+  }
+  return row
 }
 
 // Final replies can race their ACK. Commands do not have a RUN_FINISHED of

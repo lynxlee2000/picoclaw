@@ -85,7 +85,7 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 
 var httpClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: checkRedirect}
 
-var mediaClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+var mediaClient = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 	if err := checkRedirect(req, via); err != nil {
 		return err
 	}
@@ -188,7 +188,7 @@ func (c *GatewayClient) Media(ctx context.Context, route string) ([]byte, error)
 		(u.IsAbs() && !sameOrigin(c.base, u)) || (!u.IsAbs() && u.Host != "") {
 		return nil, errors.New("invalid Gateway media URL")
 	}
-	limit := 16 << 20
+	limit := 64 << 20
 	if upload, ok := strings.CutPrefix(u.Path, protocol.PicoUploadsRoute); ok {
 		id, name, found := strings.Cut(upload, "/")
 		if _, valid := protocol.PicoUploadPath(id, name); !found || !valid || u.RawQuery != "" || u.ForceQuery {
@@ -312,6 +312,7 @@ func (c *GatewayClient) GetSession(ctx context.Context, key string, limit int, b
 	q := limitQuery(limit)
 	q.Set("include_thoughts", "1")
 	q.Set("include_tools", "1")
+	q.Set("include_usage", "1")
 	if before != nil {
 		q.Set("before", strconv.Itoa(*before))
 	}

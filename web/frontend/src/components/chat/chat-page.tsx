@@ -67,7 +67,10 @@ import {
   buildChatRenderItems,
 } from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
-import { resendCancelledMessage } from "@/features/chat/controller"
+import {
+  resendCancelledMessage,
+  submitInteraction,
+} from "@/features/chat/controller"
 import {
   type PendingFollowUp,
   enqueuePendingFollowUp,
@@ -93,6 +96,7 @@ import {
   lastTurnWorkedMs,
   summarizeConversationUsage,
 } from "@/features/chat/usage"
+import { GenUIView } from "@/features/genui/StageDrawer"
 import { useChatModels } from "@/hooks/use-chat-models"
 import { useGateway } from "@/hooks/use-gateway"
 import { usePicoChat } from "@/hooks/use-pico-chat"
@@ -123,6 +127,7 @@ import {
   splitLayoutsAtom,
   splitSessionStatesAtom,
   updateChatDraft,
+  updateSessionState,
 } from "@/store/chat"
 import type { GatewayState } from "@/store/gateway"
 
@@ -661,6 +666,20 @@ const ChatMessageRow = memo(function ChatMessageRow({
   const approval = msg.kind === "approval" ? msg.approval : undefined
   const approvalToken = approval?.token
 
+  const handleInteraction = useCallback(
+    (event: Parameters<typeof submitInteraction>[1]) =>
+      submitInteraction(sessionId, event),
+    [sessionId],
+  )
+  useEffect(() => {
+    if (!msg.autoExpand) return
+    updateSessionState(sessionId, (prev) => ({
+      messages: prev.messages.map((row) =>
+        row.id === msg.id ? { ...row, autoExpand: false } : row,
+      ),
+    }))
+  }, [sessionId, msg.id, msg.autoExpand])
+
   const handleForkMessage = useCallback(() => {
     onFork(sessionId, messageIndex, forkMessageId)
   }, [onFork, sessionId, messageIndex, forkMessageId])
@@ -689,7 +708,17 @@ const ChatMessageRow = memo(function ChatMessageRow({
       data-chat-preview={msg.content.replace(/\s+/g, " ").trim().slice(0, 80)}
       className={`group flex w-full flex-col ${activityChild ? "gap-0" : "gap-1"}`}
     >
-      {msg.role === "assistant" ? (
+      {msg.genui ? (
+        <GenUIView
+          key={msg.genui.instanceId}
+          item={msg.genui}
+          preview={msg.preview}
+          pending={!!msg.interactionId}
+          autoExpand={msg.autoExpand}
+          sessionId={sessionId}
+          onAction={handleInteraction}
+        />
+      ) : msg.role === "assistant" ? (
         approval ? (
           <ApprovalMessage
             approval={approval}

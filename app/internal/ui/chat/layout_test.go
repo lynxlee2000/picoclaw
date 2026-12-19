@@ -8,6 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/ui/shell"
+	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -90,12 +92,12 @@ func TestTranscriptSpacing(t *testing.T) {
 
 func TestTimelineScrollbarAtRightEdge(t *testing.T) {
 	for _, size := range []struct {
-		w, h      int
-		hideRight bool
+		w, h  int
+		split bool
 	}{{1760, 760, false}, {1160, 760, false}, {1160, 760, true}, {760, 530, false}, {375, 812, false}} {
 		name := fmt.Sprintf("%dx%d", size.w, size.h)
-		if size.hideRight {
-			name += "-collapsed"
+		if size.split {
+			name += "-split"
 		}
 		t.Run(name, func(t *testing.T) {
 			f := newHarness(t, size.w, size.h, true)
@@ -108,8 +110,14 @@ func TestTimelineScrollbarAtRightEdge(t *testing.T) {
 			}
 			f.receive(teststream.UserText("", "question", "下一步呢？")...)
 			f.receive(teststream.AssistantText("", "answer", "请看这里。", true)...)
-			if size.hideRight {
-				f.click(t, "收起右侧栏")
+			if size.split {
+				state := shell.New()
+				state.RightOpen, state.RightWidth = true, 380
+				slots := shell.WithChat(state, f.pane)
+				slots.Right = func(c *ui.Context, _ theme.Palette, _ bool) { ui.Box(c).Fill() }
+				f.Tester = ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, size.w, size.h)
+				f.SetLocale("zh-Hans")
+				f.Advance(time.Second)
 			}
 			b := f.bounds(t, ui.RoleList, "")
 			if !f.pane.ui.list.AtEnd() {

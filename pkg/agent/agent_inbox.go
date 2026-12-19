@@ -23,6 +23,9 @@ func (al *AgentLoop) interactionHandler(msg bus.InboundMessage) channels.Interac
 }
 
 func (al *AgentLoop) retireRequest(msg bus.InboundMessage) {
+	if isAppCall(msg) {
+		al.replyApp(msg, nil)
+	}
 	if handler := al.interactionHandler(msg); handler != nil {
 		handler.FinishInteraction(msg.ChatID, msg.MessageID)
 	}
@@ -80,7 +83,7 @@ func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) 
 	key, agentID := msg.SessionKey, msg.AgentID
 	if target != nil {
 		key, agentID = target.allocation.SessionKey, target.agent.ID
-	} else if msg.Reservation != nil {
+	} else if msg.Reservation != nil || isAppCall(msg) {
 		// The route vanished during reload. Do not bypass the reservation
 		// and dispatch this identified input as an unrelated direct request.
 		al.rejectRequest(msg)
@@ -108,6 +111,9 @@ func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) 
 	}
 	if notice := al.enqueue(key, agentID, sessionRequest{ctx: ctx, msg: msg, target: target}); notice != "" {
 		al.rejectRequest(msg)
+		if isAppCall(msg) {
+			return
+		}
 		al.requests.retain(ctx)
 		go func() {
 			defer al.requests.release(ctx)
@@ -151,7 +157,8 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 	}
 	var reply sessionReply
 	run := initial
-	for ctx.Err() == nil {
+	// Even a pre-cancelled RPC needs to enter executeSessionTurn to reply.
+	for ctx.Err() == nil || initial && isAppCall(msg) {
 		if run {
 			var err error
 			reply, err = al.executeSessionTurn(ctx, key, req, initial, channel, chatID)
@@ -159,7 +166,7 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 			if ctx.Err() != nil {
 				return
 			}
-			if err != nil && !errors.Is(err, errAfterCommit) {
+			if err != nil && !errors.Is(err, errAfterCommit) && !isAppCall(msg) {
 				al.maybePublishError(ctx, reply.origin, channel, chatID, key, err)
 				reply = sessionReply{}
 			}
@@ -192,6 +199,14 @@ func (al *AgentLoop) executeSessionTurn(
 	initial bool,
 	channel, chatID string,
 ) (sessionReply, error) {
+	// Own the reply before waiting for a worker or checking a revision.
+	// Every return (including panic recovery) completes exactly one RPC.
+	rpc := initial && isAppCall(req.msg)
+	if rpc {
+		response := &appReply{}
+		ctx = context.WithValue(ctx, appReplyKey{}, response)
+		defer func() { al.replyApp(req.msg, response.result) }()
+	}
 	// Recovery belongs to this turn. Already admitted follow-ups still
 	// pass through the same publication and hand-off path after a panic.
 	defer func() {
@@ -202,6 +217,9 @@ func (al *AgentLoop) executeSessionTurn(
 				"Session turn panicked",
 				map[string]any{"session_key": key, "panic": fmt.Sprint(r)},
 			)
+			if rpc {
+				return
+			}
 			al.publishTurnFailureNotice(ctx, &req.msg.Context, channel, chatID, key, panicNoticeMessage)
 		}
 	}()
@@ -229,6 +247,9 @@ func (al *AgentLoop) executeSessionTurn(
 			return sessionReply{origin: &msg.Context}, err
 		}
 		if !current {
+			if rpc {
+				return sessionReply{}, nil
+			}
 			al.publishActiveTurnCommandReply(
 				ctx,
 				msg,

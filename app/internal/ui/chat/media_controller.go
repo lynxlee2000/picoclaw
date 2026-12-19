@@ -21,6 +21,8 @@ import (
 const (
 	maxImageLoads   = 2
 	maxCachedImages = 12
+	maxVideoLoads   = 1
+	maxCachedVideos = 4
 	maxSentDrafts   = 64
 )
 
@@ -56,16 +58,38 @@ type audioSnapshot struct {
 	pos, dur                 time.Duration
 }
 
-// mediaController encapsulates off-thread image decoding, active audio playback,
-// file saving, and deferred save-result toasts for a single Pane.
+type mediaVideoEntry struct {
+	retained       bool
+	lastUsed       uint64
+	loading        bool
+	failed         bool
+	active         bool
+	holdFirstFrame bool
+	atPoster       bool
+	player         *ui.VideoPlayer
+	cancel         context.CancelFunc
+}
+
+type videoSnapshot struct {
+	loading, failed, active bool
+	player                  *ui.VideoPlayer
+}
+
+// mediaController encapsulates off-thread image/video poster decoding, active
+// audio/video playback, file saving, and deferred save-result toasts for a single Pane.
 type mediaController struct {
-	images    map[string]*mediaImageEntry
-	visible   []string
-	loading   int
-	frame     uint64
-	audio     *activeAudio
-	openAudio func([]byte) (audioPlayer, error)
-	toast     string
+	images        map[string]*mediaImageEntry
+	visible       []string
+	loading       int
+	frame         uint64
+	videos        map[string]*mediaVideoEntry
+	visibleVideos []string
+	videoLoading  int
+	videoFrame    uint64
+	audio         *activeAudio
+	openAudio     func([]byte) (audioPlayer, error)
+	openVideo     func([]byte) (*ui.VideoPlayer, error)
+	toast         string
 }
 
 func defaultOpenAudio(data []byte) (audioPlayer, error) {
@@ -89,6 +113,26 @@ func (m *mediaController) audioState(url string) audioSnapshot {
 	return snap
 }
 
+func (m *mediaController) videoOpener() func([]byte) (*ui.VideoPlayer, error) {
+	if m.openVideo != nil {
+		return m.openVideo
+	}
+	return attachment.OpenVideo
+}
+
+func (m *mediaController) videoState(url string) videoSnapshot {
+	v := m.videos[url]
+	if v == nil {
+		return videoSnapshot{}
+	}
+	return videoSnapshot{
+		loading: v.loading,
+		failed:  v.failed,
+		active:  v.active,
+		player:  v.player,
+	}
+}
+
 func (m *mediaController) flushToast(c *ui.Context) {
 	if m.toast != "" {
 		c.Toast(m.toast)
@@ -107,6 +151,7 @@ func (m *mediaController) clear() {
 	}
 	clear(m.images)
 	m.stopAudio()
+	m.clearVideos()
 }
 
 func (m *mediaController) stopAudio() {
@@ -121,13 +166,76 @@ func (m *mediaController) stopAudio() {
 	}
 }
 
+func (m *mediaController) clearVideos() {
+	for _, entry := range m.videos {
+		if entry != nil {
+			if entry.cancel != nil {
+				entry.cancel()
+			}
+			if entry.player != nil {
+				entry.player.Close()
+			}
+		}
+	}
+	clear(m.videos)
+	m.visibleVideos = m.visibleVideos[:0]
+}
+
+func (m *mediaController) dropVideo(address string) {
+	if e := m.videos[address]; e != nil {
+		if e.cancel != nil {
+			e.cancel()
+		}
+		if e.player != nil {
+			e.player.Close()
+		}
+	}
+	delete(m.videos, address)
+}
+
+func (m *mediaController) pauseVideos() {
+	m.pauseOtherVideos("")
+}
+
+func (m *mediaController) pauseOtherVideos(keep string) {
+	for address, entry := range m.videos {
+		if entry == nil || address == keep {
+			continue
+		}
+		if entry.player != nil && entry.player.Playing() {
+			entry.player.Pause()
+		}
+		if entry.loading && entry.active {
+			entry.active = false
+		}
+	}
+}
+
+// settleVideoPosters pauses preloaded poster videos as soon as their first frame
+// has been decoded and displayed by ui.Video, holding frame 0 as a cover.
+func (m *mediaController) settleVideoPosters() {
+	for _, entry := range m.videos {
+		if entry == nil || !entry.holdFirstFrame || entry.active || entry.player == nil {
+			continue
+		}
+		if entry.player.Ready() {
+			entry.holdFirstFrame = false
+			entry.atPoster = true
+			entry.player.Pause()
+		}
+	}
+}
+
 // Retain only assets still referenced by the current snapshot. In particular,
 // a /clear changes neither the conversation nor its Gateway identity.
 func (m *mediaController) sync(p *Pane, snapshot store.Snapshot) {
-	if len(m.images) == 0 && m.audio == nil && len(p.ui.sent) == 0 {
+	if len(m.images) == 0 && len(m.videos) == 0 && m.audio == nil && len(p.ui.sent) == 0 {
 		return
 	}
 	for _, entry := range m.images {
+		entry.retained = false
+	}
+	for _, entry := range m.videos {
 		entry.retained = false
 	}
 	audioPresent := false
@@ -142,8 +250,11 @@ func (m *mediaController) sync(p *Pane, snapshot store.Snapshot) {
 			}
 			continue
 		}
-		for _, file := range row.Media {
+		for _, file := range messageAttachments(*row) {
 			if entry := m.images[file.URL]; entry != nil {
+				entry.retained = true
+			}
+			if entry := m.videos[file.URL]; entry != nil {
 				entry.retained = true
 			}
 			if m.audio != nil && m.audio.url == file.URL {
@@ -163,6 +274,11 @@ func (m *mediaController) sync(p *Pane, snapshot store.Snapshot) {
 	for address, entry := range m.images {
 		if !entry.retained {
 			m.dropImage(address)
+		}
+	}
+	for address, entry := range m.videos {
+		if !entry.retained {
+			m.dropVideo(address)
 		}
 	}
 	if m.audio != nil && !audioPresent {
@@ -298,6 +414,7 @@ func (m *mediaController) toggleAudio(p *Pane, address string) {
 		}
 	}
 	m.stopAudio()
+	m.pauseVideos()
 	ctx, cancel := context.WithCancel(p.ctx)
 	state := &activeAudio{url: address, loading: true, cancel: cancel}
 	m.audio = state
@@ -334,6 +451,165 @@ func (m *mediaController) toggleAudio(p *Pane, address string) {
 			player.Play()
 		})
 	}()
+}
+
+func (m *mediaController) showVideos(p *Pane, rows []timelineRow, first, last int) {
+	m.videoFrame++
+	var pending [maxCachedVideos]string
+	n := 0
+	for i := max(first, 0); i <= last && i < len(rows) && n < len(pending); i++ {
+		if rows[i].message == nil || rows[i].message.Kind == "user" {
+			continue
+		}
+		for _, file := range messageAttachments(*rows[i].message) {
+			if !isVideoAttachment(file) || file.URL == "" {
+				continue
+			}
+			if entry := m.videos[file.URL]; entry != nil {
+				entry.lastUsed = m.videoFrame
+			} else if !slices.Contains(pending[:n], file.URL) {
+				pending[n] = file.URL
+				n++
+				if n == len(pending) {
+					break
+				}
+			}
+		}
+	}
+	for url, entry := range m.videos {
+		if entry.loading && !entry.active && entry.lastUsed != m.videoFrame {
+			m.dropVideo(url)
+		}
+	}
+	m.visibleVideos = append(m.visibleVideos[:0], pending[:n]...)
+	m.pumpVideos(p)
+}
+
+func (m *mediaController) pumpVideos(p *Pane) {
+	for _, address := range m.visibleVideos {
+		if m.videoLoading >= maxVideoLoads {
+			break
+		}
+		if entry := m.videos[address]; entry == nil {
+			m.fetchVideo(p, address, false)
+		}
+	}
+}
+
+func (m *mediaController) fetchVideo(p *Pane, address string, active bool) {
+	if address == "" || p.ctx.Err() != nil {
+		return
+	}
+	if m.videos == nil {
+		m.videos = make(map[string]*mediaVideoEntry)
+	}
+	m.dropVideo(address)
+	if !active && m.videoLoading >= maxVideoLoads {
+		return
+	}
+	if len(m.videos) >= maxCachedVideos {
+		var victim string
+		oldest := m.videoFrame
+		for url, entry := range m.videos {
+			if entry.active && entry.player != nil && entry.player.Playing() {
+				continue
+			}
+			if entry.lastUsed <= oldest {
+				victim, oldest = url, entry.lastUsed
+			}
+		}
+		if victim == "" {
+			return
+		}
+		m.dropVideo(victim)
+	}
+	ctx, cancel := context.WithCancel(p.ctx)
+	entry := &mediaVideoEntry{
+		loading:  true,
+		active:   active,
+		cancel:   cancel,
+		lastUsed: m.videoFrame,
+	}
+	m.videos[address] = entry
+	m.videoLoading++
+	read := p.store.AttachmentReader(p.gateway)
+	conv := p.current
+	open := m.videoOpener()
+	go func() {
+		data, err := read(ctx, address)
+		var player *ui.VideoPlayer
+		if err == nil && ctx.Err() == nil {
+			player, err = open(data)
+		}
+		p.dispatch(func() {
+			m.videoLoading--
+			defer cancel()
+			if ctx.Err() != nil || p.ctx.Err() != nil || p.current != conv || m.videos[address] != entry {
+				if player != nil {
+					player.Close()
+				}
+				m.pumpVideos(p)
+				return
+			}
+			entry.loading = false
+			entry.cancel = nil
+			if err != nil {
+				if player != nil {
+					player.Close()
+				}
+				entry.failed = true
+				m.pumpVideos(p)
+				return
+			}
+			entry.player = player
+			if !entry.active {
+				player.SetMuted(true)
+				if player.Ready() {
+					player.Pause()
+					entry.atPoster = true
+				} else {
+					entry.holdFirstFrame = true
+				}
+			}
+			m.pumpVideos(p)
+		})
+	}()
+}
+
+func (m *mediaController) playVideo(p *Pane, address string) {
+	if address == "" || p.ctx.Err() != nil {
+		return
+	}
+	m.stopAudio()
+	m.pauseOtherVideos(address)
+	if entry := m.videos[address]; entry != nil && !entry.failed {
+		entry.lastUsed = m.videoFrame
+		if entry.loading {
+			entry.active = true
+			entry.holdFirstFrame = false
+			return
+		}
+		if entry.player != nil && entry.player.Err() == nil {
+			if !entry.active {
+				entry.active = true
+				entry.holdFirstFrame = false
+				if entry.atPoster {
+					entry.atPoster = false
+					entry.player.Seek(0)
+				}
+				entry.player.SetMuted(false)
+				entry.player.Play()
+				return
+			}
+			if entry.player.Playing() {
+				entry.player.Pause()
+			} else {
+				entry.player.Play()
+			}
+			return
+		}
+	}
+	m.fetchVideo(p, address, true)
 }
 
 func (m *mediaController) save(p *Pane, file protocol.Attachment, l locales.Messages) {

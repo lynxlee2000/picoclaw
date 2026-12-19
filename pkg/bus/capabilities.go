@@ -24,8 +24,13 @@ type ToolActivityCap struct {
 
 // GenUIClientCap declares native declarative card support.
 type GenUIClientCap struct {
-	Card   bool     `json:"card,omitempty"`
-	Canvas []string `json:"canvas,omitempty"`
+	Libs         []string `json:"libs,omitempty"`
+	InlineCanvas bool     `json:"inlineCanvas,omitempty"`
+	SplitStage   bool     `json:"splitStage,omitempty"`
+	MCPApps      bool     `json:"mcpApps,omitempty"`
+	Protocols    []string `json:"protocols,omitempty"`
+	Card         bool     `json:"card,omitempty"`
+	Canvas       []string `json:"canvas,omitempty"`
 }
 
 // MultimodalClientCap declares which non-text assistant media modalities the
@@ -119,6 +124,8 @@ func (c ClientCapabilities) Clone() ClientCapabilities {
 	out := c
 	if c.GenUI != nil {
 		cp := *c.GenUI
+		cp.Libs = slices.Clone(c.GenUI.Libs)
+		cp.Protocols = slices.Clone(c.GenUI.Protocols)
 		cp.Canvas = slices.Clone(c.GenUI.Canvas)
 		out.GenUI = &cp
 	}
@@ -146,7 +153,7 @@ func NativeClientCapabilities() ClientCapabilities {
 			Feedback:   true,
 		},
 		Approvals: ApprovalInteractive,
-		GenUI:     &GenUIClientCap{Card: true, Canvas: []string{"html", "svg", "mermaid"}},
+		GenUI:     DefaultGenUI(),
 		Multimodal: MultimodalClientCap{
 			Image: true,
 			Audio: true,
@@ -164,35 +171,9 @@ func NativeClientCapabilities() ClientCapabilities {
 	}
 }
 
-// WebClientCapabilities returns the capability set for the Web UI frontend
-// including both GenUI tracks.
+// WebClientCapabilities mirrors the web hello including the sandboxed canvas runtime.
 func WebClientCapabilities() ClientCapabilities {
-	return ClientCapabilities{
-		GenUI:     &GenUIClientCap{Card: true, Canvas: []string{"html", "svg", "mermaid"}},
-		Streaming: true,
-		Reasoning: true,
-		ToolActivity: ToolActivityCap{
-			Calls:      true,
-			Results:    true,
-			LiveOutput: true,
-			Feedback:   true,
-		},
-		Approvals: ApprovalInteractive,
-		Multimodal: MultimodalClientCap{
-			Image: true,
-			Audio: true,
-			Video: true,
-			File:  true,
-		},
-		EphemeralUI: []string{
-			EphemeralContextUsage,
-			EphemeralCompaction,
-			EphemeralModelFailover,
-			EphemeralSessionActivity,
-		},
-		Steering:    true,
-		Attachments: true,
-	}
+	return NativeClientCapabilities()
 }
 
 // TextOnlyCapabilities returns a minimal capability set suitable for simple
@@ -215,4 +196,12 @@ func (c ClientCapabilities) SupportsGenUI(kind, canvasKind string) bool {
 		return slices.Contains(c.GenUI.Canvas, canvasKind)
 	}
 	return false
+}
+
+func DefaultGenUI() *GenUIClientCap {
+	return &GenUIClientCap{MCPApps: true, Protocols: []string{"genui/2", "a2ui/1.0", "mcp-apps/1.0"}, Libs: []string{"ui", "lucide", "chart", "katex", "mermaid", "d3"}, Card: true, InlineCanvas: true, SplitStage: true, Canvas: []string{"html", "svg", "mermaid"}}
+}
+
+func (c ClientCapabilities) A2UIOnly() bool {
+	return c.GenUI != nil && slices.Contains(c.GenUI.Protocols, "a2ui/1.0") && !slices.Contains(c.GenUI.Protocols, "genui/2")
 }

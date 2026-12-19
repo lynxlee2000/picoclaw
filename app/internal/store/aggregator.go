@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"maps"
 	"slices"
@@ -27,6 +28,8 @@ type Result[T any] struct {
 // Actions complete on buffered result channels. Dispatch marshals notifications
 // to the UI thread. Set Dispatch and Notify before starting the store.
 type AppStore struct {
+	appReply   func(string, uint64, json.RawMessage)
+	appReplyCh chan appReplyItem
 	Thumbnails *ThumbnailCache
 	Dispatch   func(func())
 	Notify     func(Change)

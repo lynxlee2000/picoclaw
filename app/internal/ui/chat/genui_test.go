@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/store"
 	p "github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -45,5 +46,22 @@ func TestGenUIEntry(t *testing.T) {
 		if !f.HasText("Tree text") {
 			t.Fatal(f.Texts())
 		}
+	}
+}
+
+func TestCanvasSessionChanged(t *testing.T) {
+	old := store.Snapshot{ActiveGatewayID: "one", ActiveSession: p.SessionSummary{ChatID: "chat"}, Messages: []*store.ChatMessage{{}}}
+	if canvasSessionChanged(old, old) {
+		t.Fatal("same session")
+	}
+	next := old
+	next.Messages = nil
+	if !canvasSessionChanged(old, next) {
+		t.Fatal("clear")
+	}
+	next = old
+	next.ActiveSession.ChatID = "other"
+	if !canvasSessionChanged(old, next) {
+		t.Fatal("switch")
 	}
 }

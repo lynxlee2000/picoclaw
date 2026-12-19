@@ -24,6 +24,7 @@ var slotTitleFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.Ease
 
 // Slots defines the three independent content regions of the application skeleton.
 type Stage interface {
+	ConsumeStageRequest(bool)
 	ActiveID() string
 	Suspend()
 	Close()
@@ -100,22 +101,36 @@ func View(c *ui.Context, s *State, slots Slots) {
 	narrow := Mobile || (w > 0 && w < theme.NarrowWidth)
 	var fullscreen func()
 	if stage := slots.Stage; stage != nil {
+		stage.ConsumeStageRequest(!narrow)
 		id := stage.ActiveID()
 		if id != "" {
-			s.full = true
-			closeStage := func() { stage.Close(); s.full = false; s.stageID = "" }
-			fullscreen = func() {
-				top := float32(0)
-				if !narrow {
-					top = desktopTopBandHeight(c.TitleBar())
-				} else {
-					top, _, _, _ = c.SafeArea()
+			if s.stageID != id {
+				s.full = false
+			}
+			if !narrow && s.RightWidth == theme.RightWidth {
+				s.RightWidth = max(380, w*.46)
+			}
+			s.RightOpen, s.SheetOpen = !s.full && !narrow, !s.full && narrow
+			closeStage := func() { stage.Close(); s.full, s.RightOpen, s.SheetOpen = false, false, false; s.stageID = "" }
+			if !s.full {
+				slots.Right = func(c *ui.Context, p theme.Palette, _ bool) { stage.View(c, p, &s.full, closeStage) }
+			} else {
+				fullscreen = func() {
+					top := float32(0)
+					if !narrow {
+						top = desktopTopBandHeight(c.TitleBar())
+					} else {
+						top, _, _, _ = c.SafeArea()
+					}
+					ui.Column(c).Fill().Background(p.Surface).PaddingTop(top).ContentTransition(ui.ContentTransition{Animation: &slotTitleFade}).Children(func() {
+						stage.View(c, p, &s.full, closeStage)
+					})
 				}
-				ui.Column(c).Fill().Background(p.Surface).PaddingTop(top).ContentTransition(ui.ContentTransition{Animation: &slotTitleFade}).Children(func() {
-					stage.View(c, p, &s.full, closeStage)
-				})
 			}
 		} else {
+			if s.stageID != "" {
+				s.RightOpen, s.SheetOpen = false, false
+			}
 			stage.Suspend()
 			s.full = false
 		}

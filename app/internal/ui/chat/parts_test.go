@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -61,7 +62,7 @@ func TestMessageParts(t *testing.T) {
 			f.click(t, "来源（2）")
 			f.Advance(time.Second)
 			f.snapshot(t, "sources-"+size.name)
-			if !f.HasText("pkg.go.dev") {
+			if !slices.Contains(f.Texts(), "pkg.go.dev") {
 				t.Fatalf("missing reference details: %q", f.Texts())
 			}
 			f.click(t, "复制链接")
@@ -70,7 +71,9 @@ func TestMessageParts(t *testing.T) {
 			}
 			f.click(t, "来源（2）")
 			f.Advance(time.Second)
-			if f.HasText("pkg.go.dev") {
+			// On a short window the link can scroll under the pointer on
+			// collapse. Its URL tooltip also contains the host name.
+			if b, ok := f.AccessByRole(ui.RoleButton, "来源（2）"); !ok || b.Expanded || slices.Contains(f.Texts(), "pkg.go.dev") {
 				t.Fatal("sources did not collapse")
 			}
 		})

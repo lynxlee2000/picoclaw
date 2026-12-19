@@ -88,7 +88,22 @@ func (ts *turnState) toolAccess() toolAccess {
 	if ts.depth != 0 {
 		inbound = nil
 	}
-	return toolsForRequest(ts.agent, ts.profile, inbound, ts.opts.NoHistory)
+	access := toolsForRequest(ts.agent, ts.profile, inbound, ts.opts.NoHistory)
+	// One attempt and two repair attempts per renderer per turn.
+	if access.capabilities.HasGenUI() && (ts.cardAuditFailures.Load() >= 3 || ts.canvasAuditFailures.Load() >= 3) {
+		access.capabilities = access.capabilities.Clone()
+		if ts.cardAuditFailures.Load() >= 3 {
+			access.capabilities.GenUI.Card = false
+		}
+		if ts.canvasAuditFailures.Load() >= 3 {
+			access.capabilities.GenUI.Canvas = nil
+			access.capabilities.GenUI.InlineCanvas = false
+			access.capabilities.GenUI.SplitStage = false
+			access.capabilities.GenUI.MCPApps = false
+			access.capabilities.GenUI.Libs = nil
+		}
+	}
+	return access
 }
 
 func (ts *turnState) providerTools() []providers.ToolDefinition {

@@ -13,6 +13,7 @@ RUN npm install --global "$(node -p 'require("./package.json").packageManager')"
 
 # Build frontend
 COPY web/frontend/ ./
+COPY testdata/protocol-fixtures/ /src/testdata/protocol-fixtures/
 RUN pnpm build:backend
 
 # ============================================================

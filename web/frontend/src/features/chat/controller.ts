@@ -133,12 +133,17 @@ function sessionSocket(id: string): Socket {
   if (existing) return existing
   const owner = createPicoSocket(
     "session_id=" + encodeURIComponent(id),
-    (message) => handleStreamFrame(message, id),
+    (message) => {
+      if (handleStreamFrame(message, id) === "resync") owner.forceReconnect()
+    },
     (state) => {
       if (id === activeId()) updateChatStore({ connectionState: state })
       if (state === "connected") {
         void refreshSession(id, owner)
       } else if (state !== "connecting") {
+        window.dispatchEvent(
+          new CustomEvent("pico-mcp-failure", { detail: { sessionId: id } }),
+        )
         updateSessionState(id, (prev) => ({
           messages: prev.messages.map(disconnectedInput),
           isTyping: false,
@@ -649,4 +654,55 @@ export function teardownChatStore() {
     isTyping: false,
     isCompacting: false,
   })
+}
+
+export function submitInteraction(
+  sessionId: string,
+  event: import("../genui/types").ClientEvent,
+) {
+  const socket = sockets.get(sessionId)?.current
+  const session = getSessionState(sessionId)
+  const row = session?.messages.find(
+    (m) => m.genui?.instanceId === event.instanceId,
+  )
+  const item = session?.genui?.items.find(
+    (i) => i.instanceId === event.instanceId,
+  )
+  if (
+    !item ||
+    !row ||
+    (row.interactionId && item.canvas?.origin !== "mcpapp") ||
+    !event.name.trim() ||
+    item.id !== event.id ||
+    item.revision !== event.revision ||
+    item.kind !== event.kind ||
+    (item.canvas && !item.canvas.interactive) ||
+    socket?.readyState !== WebSocket.OPEN
+  )
+    return false
+  const id = "msg-" + generateSessionId()
+  try {
+    const frame = {
+      type: "interaction.submit",
+      id,
+      payload: {
+        kind: item.canvas?.origin === "mcpapp" ? "mcp_app" : "genui",
+        event,
+        client_msg_id: id,
+        stream: true,
+      },
+    } satisfies StreamFrame
+    const data = JSON.stringify(frame)
+    if (new TextEncoder().encode(data).length > 65536 + 4096) return false
+    socket.send(data)
+    if (item.canvas?.origin === "mcpapp") return id
+    updateSessionState(sessionId, (prev) => ({
+      messages: prev.messages.map((m) =>
+        m === row ? { ...m, interactionId: id } : m,
+      ),
+    }))
+    return true
+  } catch {
+    return false
+  }
 }

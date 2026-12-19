@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/genui/audit"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
@@ -77,7 +78,7 @@ func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 			if tc.want {
 				want = 1
 			}
-			plain, structured := 0, 0
+			plain, structured, design := 0, 0, 0
 			for _, m := range messages {
 				if m.Role != "system" {
 					continue
@@ -87,6 +88,12 @@ func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 				}
 				plain += strings.Count(m.Content, genuiPresentationPolicy)
 				for _, part := range m.SystemParts {
+					if strings.Contains(part.Text, "Generative UI Design System") {
+						design++
+						if part.CacheControl == nil || part.CacheControl.Type != "ephemeral" {
+							t.Fatal("design baseline must be cacheable")
+						}
+					}
 					if strings.Contains(part.Text, genuiPresentationPolicy) {
 						structured++
 						if part.PromptSlot != string(PromptSlotOutput) || part.CacheControl != nil {
@@ -94,6 +101,9 @@ func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 						}
 					}
 				}
+			}
+			if design != want {
+				t.Fatalf("design copies=%d want %d", design, want)
 			}
 			if plain != want || structured != want {
 				t.Fatalf("policy copies in system text and blocks = %d, %d; want %d", plain, structured, want)
@@ -470,5 +480,21 @@ func TestHookRewriteChecksCapabilityBeforeApproval(t *testing.T) {
 	})
 	if err != nil || hook.approvals != 0 {
 		t.Fatalf("a disallowed rewrite reached approval: %d, %v", hook.approvals, err)
+	}
+}
+
+func TestGenUIAuditRetryLimit(t *testing.T) {
+	inbound := &bus.InboundContext{Capabilities: bus.NativeClientCapabilities()}
+	ts := &turnState{}
+	ts.opts.Dispatch.InboundContext = inbound
+	for i := 0; i < 3; i++ {
+		if !ts.toolAccess().capabilities.GenUI.Card {
+			t.Fatal("repair blocked too early")
+		}
+		ts.recordRenderAudit("render_card", audit.Finding{Severity: audit.SeverityError})
+	}
+	g := ts.toolAccess().capabilities.GenUI
+	if g.Card || len(g.Canvas) == 0 || !inbound.Capabilities.GenUI.Card {
+		t.Fatal("retry limit leaked", g)
 	}
 }

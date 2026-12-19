@@ -44,7 +44,9 @@ The optional `pico_chat_id` filter resolves the routed session before pagination
 
 A device with chat access can request more detail for a saved Pico conversation. Pass `include_thoughts=1` for assistant `reasoning_content` and `include_tools=1` for assistant `tool_calls` and the corresponding `tool_call_id` on tool results. Each call carries its `id`, `name` and optional `arguments` string. Match results by ID within the turn, since parallel calls can return in a different order. These options preserve page indices and exclude provider metadata. Native cards use their own `card_id` projection.
 
-With either activity option, `turn_id` groups all records from one execution. It is the journal ID of the input that owns the reply. When several inputs start a continuation together, the last user input owns the reply and its token budget. Display the inputs in their original order under one clock. Only a user record with `steered: true` joined a running execution.
+Pass `include_usage=1` to request the recorded `usage` for each turn under the same chat permission. The report uses the live chat counters and includes the model name when available. A terminal record can carry usage even when its body is empty. The history and live reports describe the same turn and should be counted only once.
+
+With any of these options, `turn_id` groups all records from one execution. It is the journal ID of the input that owns the reply. When several inputs start a continuation together, the last user input owns the reply and its token budget. Display the inputs in their original order under one clock. Only a user record with `steered: true` joined a running execution.
 
 The terminal record carries `turn_status` (`completed`, `stopped` or `failed`) and `elapsed_ms` when available. Read these fields even if the body is empty. A tool can deliver a file or a fallback message separately. Its private acknowledgement contributes the terminal metadata without creating an extra chat bubble.
 

@@ -224,7 +224,8 @@ type turnTiming struct {
 // =============================================================================
 
 type turnState struct {
-	mu sync.RWMutex
+	cardAuditFailures, canvasAuditFailures atomic.Int32
+	mu                                     sync.RWMutex
 
 	agent   *AgentInstance
 	opts    processOptions

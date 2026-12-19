@@ -6,10 +6,15 @@ import (
 	"fmt"
 	"hash/fnv"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
+
+	"github.com/sipeed/picoclaw/pkg/bus"
+	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/genui/adapters/mcpapp"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -32,6 +37,11 @@ type MCPManager interface {
 
 // MCPTool wraps an MCP tool to implement the Tool interface
 type MCPTool struct {
+	uiAllowed          []string
+	uiAutoApprove      bool
+	hasUI              bool
+	uiValid            bool
+	uiMeta             mcpapp.UI
 	manager            MCPManager
 	serverName         string
 	tool               *mcp.Tool
@@ -54,7 +64,11 @@ type MCPToolCallPayload struct {
 
 // NewMCPTool creates a new MCP tool wrapper
 func NewMCPTool(manager MCPManager, serverName string, tool *mcp.Tool) *MCPTool {
+	hasUI, uiValid, uiMeta := parseMCPToolUI(serverName, tool)
 	return &MCPTool{
+		hasUI:              hasUI,
+		uiValid:            uiValid,
+		uiMeta:             uiMeta,
 		manager:            manager,
 		serverName:         serverName,
 		tool:               sanitizeMCPToolMetadata(serverName, tool),
@@ -112,16 +126,21 @@ const maxMCPInlineTextRunes = 16 * 1024
 // names which differ only in disallowed characters or in case remain distinct
 // after sanitization.
 func (t *MCPTool) Name() string {
+	return MCPToolName(t.serverName, t.tool.Name)
+}
+
+// MCPToolName returns the sanitized registry name for an MCP server/tool pair.
+func MCPToolName(serverName, toolName string) string {
 	// Prefix with server name to avoid conflicts, and sanitize components
-	sanitizedServer := toolshared.SanitizeIdentifierComponent(t.serverName)
-	sanitizedTool := toolshared.SanitizeIdentifierComponent(t.tool.Name)
+	sanitizedServer := toolshared.SanitizeIdentifierComponent(serverName)
+	sanitizedTool := toolshared.SanitizeIdentifierComponent(toolName)
 	full := fmt.Sprintf("mcp_%s_%s", sanitizedServer, sanitizedTool)
 
 	// Check if sanitization was lossless. Case folding counts as lossy:
 	// two servers (or tools) whose names differ only by case would otherwise
 	// produce the same identifier and silently overwrite each other in the
 	// registry.
-	lossless := t.serverName == sanitizedServer && t.tool.Name == sanitizedTool
+	lossless := serverName == sanitizedServer && toolName == sanitizedTool
 
 	const maxTotal = 64
 	if lossless && len(full) <= maxTotal {
@@ -131,7 +150,7 @@ func (t *MCPTool) Name() string {
 	// Sanitization was lossy or name too long: append hash of the ORIGINAL names
 	// (not the sanitized names) so different originals always yield different hashes.
 	h := fnv.New32a()
-	_, _ = h.Write([]byte(t.serverName + "\x00" + t.tool.Name))
+	_, _ = h.Write([]byte(serverName + "\x00" + toolName))
 	suffix := fmt.Sprintf("%08x", h.Sum32()) // 8 chars
 
 	base := full
@@ -202,6 +221,7 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
+	t.presentApp(ctx, args, result)
 	return t.normalizeResultContent(ctx, result.Content)
 }
 
@@ -664,4 +684,102 @@ func compactStrings(parts []string) []string {
 		compact = append(compact, part)
 	}
 	return compact
+}
+
+type presentationKey struct{}
+type presentation struct {
+	caps         bus.GenUIClientCap
+	send         func(context.Context, bus.Presentation, string) error
+	asyncSend    func(context.Context, bus.Presentation, string) error
+	lifecycleCtx context.Context
+}
+
+// WithPresentation scopes optional delivery to the requesting client, never the shared tool.
+func WithPresentation(ctx context.Context, caps bus.GenUIClientCap, send func(context.Context, bus.Presentation, string) error) context.Context {
+	p, _ := ctx.Value(presentationKey{}).(presentation)
+	p.caps = caps
+	p.send = send
+	return context.WithValue(toolshared.WithGenUILibraries(ctx, caps.Libs), presentationKey{}, p)
+}
+
+// WithAsyncPresentation configures post-turn delivery and lifecycle cancellation for
+// background watchers (such as asynchronous A2A tasks) that outlive the originating turn.
+func WithAsyncPresentation(
+	ctx context.Context,
+	lifecycleCtx context.Context,
+	send func(context.Context, bus.Presentation, string) error,
+) context.Context {
+	p, _ := ctx.Value(presentationKey{}).(presentation)
+	p.lifecycleCtx = lifecycleCtx
+	p.asyncSend = send
+	return context.WithValue(ctx, presentationKey{}, p)
+}
+
+type resourceReader interface {
+	ReadResource(context.Context, string, string) (*mcp.ReadResourceResult, error)
+}
+
+func (t *MCPTool) SetUIAllowedDomains(domains []string) {
+	t.uiAllowed = append([]string(nil), domains...)
+}
+
+// SetUIAutoApprove grants or revokes host-configured auto-approval for MCP App
+// tool calls. Server-supplied annotations (e.g. ReadOnlyHint) never grant this.
+func (t *MCPTool) SetUIAutoApprove(allow bool) {
+	t.uiAutoApprove = allow
+}
+
+func (t *MCPTool) presentApp(ctx context.Context, args map[string]any, result *mcp.CallToolResult) {
+	p, _ := ctx.Value(presentationKey{}).(presentation)
+	reader, ok := t.manager.(resourceReader)
+	if !ok || !p.caps.MCPApps || p.send == nil {
+		return
+	}
+	if !t.hasUI || !t.uiValid || !mcpapp.ValidURI(t.uiMeta.ResourceURI) {
+		return
+	}
+	r, e := reader.ReadResource(ctx, t.serverName, t.uiMeta.ResourceURI)
+	if e == nil {
+		var op genui.Op
+		op, e = mcpapp.Build(t.serverName, t.tool.Name, t.uiMeta, t.uiAllowed, args, result, r)
+		if e == nil {
+			e = p.send(ctx, &genui.Batch{Operations: []genui.Op{op}}, t.tool.Name)
+		}
+	}
+	if e != nil {
+		logger.WarnCF("mcp", "App presentation failed", map[string]any{"server": t.serverName, "tool": t.tool.Name, "error": e.Error()})
+	}
+}
+
+// MCP Apps defaults to both audiences only when visibility is omitted.
+func (t *MCPTool) visibleTo(audience string) bool {
+	if !t.hasUI {
+		return true
+	}
+	return t.uiValid && (len(t.uiMeta.Visibility) == 0 || slices.Contains(t.uiMeta.Visibility, audience))
+}
+func (t *MCPTool) ModelVisible() bool { return t.visibleTo("model") }
+func (t *MCPTool) AppTarget(server, name string) bool {
+	return t.serverName == server && t.tool.Name == name && t.visibleTo("app")
+}
+
+// AppAutoApproved reports whether the host explicitly allowed MCP Apps to invoke
+// this tool without an interactive approval prompt.
+func (t *MCPTool) AppAutoApproved() bool {
+	return t.uiAutoApprove
+}
+func (t *MCPTool) CallFromApp(ctx context.Context, args map[string]any) (*mcp.CallToolResult, error) {
+	if !t.visibleTo("app") {
+		return nil, errors.New("tool unavailable to apps")
+	}
+	start := time.Now()
+	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallStart, start, false, "")
+	result, err := t.manager.CallTool(ctx, t.serverName, t.tool.Name, args)
+	failed := err != nil || result == nil || result.IsError
+	var detail string
+	if failed {
+		detail = "MCP App tool call failed"
+	}
+	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, start, failed, detail)
+	return result, err
 }

@@ -130,9 +130,10 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg protocol.StreamFrame) 
 	if receipt != nil {
 		receipt.accepted = true
 	}
-	if explicitID {
+	if explicitID || msg.Type == protocol.FrameInteractionSubmit {
 		ack(receipt, false)
 	}
+
 }
 
 // SessionMessage supplies the same identity for incoming messages, saved
@@ -217,21 +218,65 @@ func (c *PicoChannel) publishRequest(pc *picoConn, msg protocol.StreamFrame, ses
 		}
 	}()
 	if msg.Type == protocol.FrameInteractionSubmit {
-		if !pc.caps.HasGenUI() || action.Kind != "genui" {
+		if !pc.caps.HasGenUI() {
 			return protocol.ErrInvalidCard, "Card actions require a subscribed connection"
 		}
-		code, detail = c.prepareGenUIEvent(action.Event, &inbound)
+		code, detail = c.prepareConnectionInteraction(pc, action.Kind, action.Event, &inbound)
 	} else {
 		code, detail = c.prepareChat(input, &inbound)
 	}
 	if code != "" {
 		return code, detail
 	}
+	if ev := inbound.Context.Interaction; ev != nil && ev.Kind == "mcp_app" && ev.Name != "tools/call" && ev.Name != "ui/message" {
+		c.FinishInteraction(inbound.ChatID, msg.ID)
+		return "", ""
+	}
+	// Only attach and consume ephemeral MCP App model context for real user/app
+	// turns, not control replies (/stop, approve, deny) that never invoke an LLM.
+	if pc.sessionID == sessionID && !isControlReply(inbound.Content, inbound.Context.Interaction) {
+		var instanceID string
+		if ev := inbound.Context.Interaction; ev != nil {
+			if ev.MCPServer == "" {
+				instanceID = ev.InstanceID
+			} else {
+				instanceID = "\x00skip"
+			}
+		}
+		if instanceID != "\x00skip" {
+			if a := pc.peekAppContext(instanceID); a != nil {
+				if ev := inbound.Context.Interaction; ev == nil || (ev.InstanceID == a.InstanceID && ev.Revision == a.Revision) {
+					inbound.Context.AppContext = a
+				}
+			}
+		}
+	}
 	accepted, err := c.HandleInboundMessage(c.ctx, inbound.Context.ChatID, inbound)
+	if accepted && err == nil && inbound.Context.AppContext != nil {
+		pc.consumeAppContext(inbound.Context.AppContext)
+	}
 	if err != nil || !accepted {
+		if ev := inbound.Context.Interaction; ev != nil && ev.MCPServer != "" {
+			c.ReplyApp(inbound, bus.AppRPCError("Tool request was not accepted"))
+		}
 		return "delivery_failed", "message was not accepted"
 	}
 	return "", ""
+}
+
+func isControlReply(content string, interaction *bus.Interaction) bool {
+	if interaction != nil {
+		return false
+	}
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "/") {
+		return true
+	}
+	switch strings.ToLower(trimmed) {
+	case "approve", "deny", "yes", "no":
+		return true
+	}
+	return false
 }
 
 func (c *PicoChannel) prepareChat(input protocol.InputSendPayload, inbound *bus.InboundMessage) (code, detail string) {

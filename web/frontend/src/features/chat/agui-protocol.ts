@@ -1,3 +1,5 @@
+import type { ClientEvent, Delta, Preview, Snapshot } from "../genui/types"
+
 // Wire types follow pkg/controlapi/protocol. The event name discriminates the payload.
 export const protocolVersion = "2.0"
 type ApprovalMode = "none" | "text" | "interactive"
@@ -31,21 +33,6 @@ interface SteeringInjected {
   count: number
   total_content_len: number
   message_ids?: string[]
-}
-
-interface GenUISnapshotContent {
-  epoch?: string
-  sequence: number
-  pendingActions?: string[]
-  items: unknown[]
-}
-
-interface GenUIDeltaContent {
-  epoch: string
-  sequence: number
-  ops: unknown[]
-  previewId?: string
-  fallback?: string
 }
 
 interface ApprovalActivityContent {
@@ -132,6 +119,11 @@ interface ToolActivityCap {
 }
 
 interface GenUIClientCap {
+  libs?: string[]
+  inlineCanvas?: boolean
+  splitStage?: boolean
+  mcpApps?: boolean
+  protocols?: string[]
   card?: boolean
   canvas?: ("html" | "svg" | "mermaid")[]
 }
@@ -169,16 +161,8 @@ interface InputSendPayload {
 
 interface InteractionSubmitPayload {
   client_msg_id: string
-  kind: "genui"
-  event: {
-    instanceId: string
-    id: string
-    kind: "card" | "canvas"
-    revision: number
-    name: string
-    payload?: Record<string, unknown>
-    userMessage?: string
-  }
+  kind: "genui" | "mcp_app"
+  event: ClientEvent
   stream?: boolean
 }
 
@@ -226,10 +210,7 @@ interface AgentHITLCap {
   exact_turn_stop: boolean
 }
 
-interface AgentGenUICap {
-  card?: boolean
-  canvas?: ("html" | "svg" | "mermaid")[]
-}
+type AgentGenUICap = GenUIClientCap
 
 interface AgentCapabilities {
   protocol_version: string
@@ -412,25 +393,20 @@ type Activity = { messageId?: string } & (
   | { activityType: "tool_output"; content: ToolOutputActivityContent }
   | {
       activityType: "genui-snapshot"
-      content: GenUISnapshotContent
+      content: Snapshot
     }
-  | { activityType: "genui-delta"; content: GenUIDeltaContent }
+  | { activityType: "genui-delta"; content: Delta }
   | {
       activityType: "genui-preview"
-      content: {
-        previewId: string
-        kind: "card" | "canvas"
-        state: "streaming" | "clear"
-        title?: string
-        revision: number
-        card?: unknown
-        canvasChunk?: string
-        canvasKind?: string
-      }
+      content: Preview
     }
 )
 
 type Custom =
+  | {
+      name: "picoclaw.mcp_rpc"
+      value: { instanceId: string; revision: number; response: unknown }
+    }
   | { name: "picoclaw.media"; value: MediaEventValue }
   | { name: "picoclaw.context_usage"; value: ChatContextUsage }
   | { name: "picoclaw.model_failover"; value: ModelFailoverEventValue }
@@ -489,6 +465,15 @@ export function clientHello(observer: boolean): StreamFrame {
   const capabilities: ClientCapabilities = observer
     ? { ephemeral_ui: ["session_activity"] }
     : {
+        genui: {
+          mcpApps: true,
+          protocols: ["genui/2", "mcp-apps/1.0"],
+          card: true,
+          canvas: ["html", "svg", "mermaid"],
+          inlineCanvas: true,
+          splitStage: true,
+          libs: ["ui", "lucide", "chart", "katex", "mermaid", "d3"],
+        },
         streaming: true,
         reasoning: true,
         tool_activity: {
@@ -498,7 +483,6 @@ export function clientHello(observer: boolean): StreamFrame {
           live_output: true,
         },
         approvals: "interactive",
-        genui: { card: true, canvas: ["html", "svg", "mermaid"] },
         multimodal: { image: true, audio: true, video: true, file: true },
         attachments: true,
         steering: true,

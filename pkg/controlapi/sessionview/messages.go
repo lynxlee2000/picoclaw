@@ -14,6 +14,7 @@ type Options struct {
 	Attachments      bool
 	Thoughts         bool
 	Tools            bool
+	Usage            bool
 	ToolExplanations bool
 	// The Web UI can display previously persisted public URLs. Authenticated
 	// native downloads are limited to Gateway-relative paths.
@@ -38,11 +39,14 @@ func (v Options) Message(row transcript.Row) protocol.Message {
 		Content:   row.Content,
 		CreatedAt: row.CreatedAt,
 	}
-	if v.Thoughts || v.Tools {
+	if v.Thoughts || v.Tools || v.Usage {
 		msg.TurnID = row.TurnID
 		msg.TurnStatus = row.TurnStatus
 		msg.Steered = row.Steered
 		msg.CancelledInputIDs = row.CancelledInputIDs
+		if row.Role == "assistant" && row.Usage != nil && row.Usage.ElapsedMS > 0 {
+			msg.ElapsedMS = row.Usage.ElapsedMS
+		}
 	}
 	if v.Attachments && (row.Role == "user" || row.Role == "assistant") {
 		if v.PublicURLs {
@@ -80,10 +84,12 @@ func (v Options) Message(row transcript.Row) protocol.Message {
 	}
 	switch row.Role {
 	case "assistant":
-		// Only expose the turn's wall time with opt-in activity. The full
-		// usage report contains model and provider details.
-		if (v.Thoughts || v.Tools) && row.Usage != nil && row.Usage.ElapsedMS > 0 {
-			msg.ElapsedMS = row.Usage.ElapsedMS
+		if v.Usage {
+			// Keep provider-specific details and per-model breakdowns private.
+			msg.Usage = protocol.NewUsageMeta(row.Usage.TokenUsage())
+			if msg.Usage != nil {
+				msg.Usage.Model = row.ModelName
+			}
 		}
 		if v.Thoughts {
 			msg.ReasoningContent = transcript.Reasoning(row.Content, row.ReasoningContent)

@@ -35,3 +35,26 @@ func TestRejectUnsafe(t *testing.T) {
 		}
 	}
 }
+
+func TestExplicitBindingDefault(t *testing.T) {
+	for path, want := range map[string]any{"/missing": 42, "/zero": 0, "/off": false} {
+		got, err := Resolve(map[string]any{"@": path, "default": 42}, map[string]any{"zero": 0, "off": false})
+		if err != nil || got != want {
+			t.Errorf("%s: %v %v", path, got, err)
+		}
+	}
+}
+
+func TestPointerHyphensAndEscapes(t *testing.T) {
+	v, e := Resolve("{{ /first-name }}", map[string]any{"first-name": "Joe"})
+	if e != nil || v != "Joe" {
+		t.Fatal(v, e)
+	}
+	v, e = Eval(`'it\'s \\ ok\n\t世界'`, nil)
+	if e != nil || v != "it's \\ ok\n\t世界" {
+		t.Fatal(v, e)
+	}
+	if _, e = Eval(`'\q'`, nil); e == nil {
+		t.Fatal("invalid escape")
+	}
+}

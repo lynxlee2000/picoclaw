@@ -16,6 +16,7 @@ type ThumbnailCache struct {
 	dir        string
 	limit      int64
 	generation atomic.Uint64
+	versions   sync.Map // basename -> last successful write
 }
 
 func NewThumbnailCache(root string) *ThumbnailCache {
@@ -28,14 +29,18 @@ func NewThumbnailCache(root string) *ThumbnailCache {
 	}
 	return c
 }
-func (c *ThumbnailCache) Generation() uint64 { return c.generation.Load() }
-func (c *ThumbnailCache) path(id string, r uint64) string {
-	return filepath.Join(c.dir, fmt.Sprintf("%x@%d.png", sha256.Sum256([]byte(id)), r))
+func (c *ThumbnailCache) Generation(id string, r uint64, dark bool) uint64 {
+	v, _ := c.versions.Load(filepath.Base(c.path(id, r, dark)))
+	gen, _ := v.(uint64)
+	return gen
 }
-func (c *ThumbnailCache) Read(id string, r uint64) []byte {
+func (c *ThumbnailCache) path(id string, r uint64, dark bool) string {
+	return filepath.Join(c.dir, fmt.Sprintf("%x@%d-%t.png", sha256.Sum256([]byte(id)), r, dark))
+}
+func (c *ThumbnailCache) Read(id string, r uint64, dark bool) []byte {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	path := c.path(id, r)
+	path := c.path(id, r, dark)
 	b, err := os.ReadFile(path)
 	if err == nil {
 		now := time.Now()
@@ -43,17 +48,17 @@ func (c *ThumbnailCache) Read(id string, r uint64) []byte {
 	}
 	return b
 }
-func (c *ThumbnailCache) Put(id string, r uint64, b []byte) error {
+func (c *ThumbnailCache) Put(id string, r uint64, dark bool, b []byte) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if len(b) == 0 || int64(len(b)) > c.limit {
 		return fmt.Errorf("invalid thumbnail size")
 	}
-	if err := os.WriteFile(c.path(id, r), b, 0600); err != nil {
+	if err := os.WriteFile(c.path(id, r, dark), b, 0600); err != nil {
 		return err
 	}
+	c.versions.Store(filepath.Base(c.path(id, r, dark)), c.generation.Add(1))
 	c.trim()
-	c.generation.Add(1)
 	return nil
 }
 func (c *ThumbnailCache) trim() {
@@ -72,6 +77,7 @@ func (c *ThumbnailCache) trim() {
 			break
 		}
 		if os.Remove(filepath.Join(c.dir, f.Name())) == nil {
+			c.versions.Delete(f.Name())
 			size -= f.Size()
 		}
 	}

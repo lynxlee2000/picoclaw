@@ -117,11 +117,11 @@ func (al *AgentLoop) finishExecApproval(token string, p *pendingExecApproval, st
 // current config, so a hot reload applies to the next request.
 func (h *execUnknownCommandApprovalHook) ApprovalTimeout() time.Duration {
 	if h == nil || h.agent == nil {
-		return 0
+		return config.DefaultExecApprovalTimeoutSeconds * time.Second
 	}
 	cfg := h.agent.GetConfig()
 	if cfg == nil {
-		return 0
+		return config.DefaultExecApprovalTimeoutSeconds * time.Second
 	}
 	return time.Duration(cfg.Tools.Exec.GetApprovalTimeoutSeconds()) * time.Second
 }
@@ -184,21 +184,30 @@ func (h *execUnknownCommandApprovalHook) ask(
 	req *ToolApprovalRequest,
 	command, reason string,
 ) (ApprovalDecision, error) {
+	return h.requestUserApproval(ctx, req, approvalSpec{
+		prompt: "an unknown exec command", subject: "unknown command", label: "Command", value: command, reason: reason,
+	})
+}
+
+type approvalSpec struct{ prompt, subject, label, value, reason string }
+
+func (h *execUnknownCommandApprovalHook) requestUserApproval(ctx context.Context, req *ToolApprovalRequest, spec approvalSpec) (ApprovalDecision, error) {
+	command, reason := spec.value, spec.reason
 	al := h.agent
 	if !al.running.Load() {
 		return ApprovalDecision{
-			Reason: "unknown command requires approval, but no interactive user is available",
+			Reason: spec.subject + " requires approval, but no interactive user is available",
 		}, nil
 	}
 	manager := al.getChannelManager()
 	if manager == nil {
 		return ApprovalDecision{
-			Reason: "unknown command requires approval, but no channel is available",
+			Reason: spec.subject + " requires approval, but no channel is available",
 		}, nil
 	}
 	if req.Context == nil || req.Context.Inbound == nil {
 		return ApprovalDecision{
-			Reason: "unknown command requires approval, but the request has no origin",
+			Reason: spec.subject + " requires approval, but the request has no origin",
 		}, nil
 	}
 
@@ -206,12 +215,12 @@ func (h *execUnknownCommandApprovalHook) ask(
 	if origin.Channel == "" || origin.ChatID == "" || origin.SenderID == "" ||
 		origin.Channel == "system" || isAutomatedExecSender(origin.SenderID) {
 		return ApprovalDecision{
-			Reason: "unknown command requires approval, but no interactive user is available",
+			Reason: spec.subject + " requires approval, but no interactive user is available",
 		}, nil
 	}
 
 	cfg := al.GetConfig()
-	if cfg != nil && !cfg.Tools.Exec.AllowRemote && !constants.IsInternalChannel(origin.Channel) {
+	if req.Tool == "exec" && cfg != nil && !cfg.Tools.Exec.AllowRemote && !constants.IsInternalChannel(origin.Channel) {
 		// The exec tool rejects remote runs before executing them, so there is
 		// nothing for the user to approve.
 		return ApprovalDecision{Approved: true}, nil
@@ -220,19 +229,22 @@ func (h *execUnknownCommandApprovalHook) ask(
 	channel, ok := manager.GetChannel(origin.Channel)
 	if !ok || !channel.IsRunning() {
 		return ApprovalDecision{
-			Reason: "unknown command requires approval, but its channel is not running",
+			Reason: spec.subject + " requires approval, but its channel is not running",
 		}, nil
 	}
 
 	deadline, ok := ctx.Deadline()
 	if !ok {
-		deadline = time.Now().Add(defaultHookApprovalTimeout)
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, h.ApprovalTimeout())
+		defer cancel()
+		deadline, _ = ctx.Deadline()
 	}
 
 	display, ok := formatExecApprovalCommand(command)
 	if !ok {
 		return ApprovalDecision{
-			Reason: "unknown command is too long to display for approval; shorten it or set unknown_command_policy to allow",
+			Reason: spec.subject + " is too long to display for approval",
 		}, nil
 	}
 
@@ -263,11 +275,11 @@ func (h *execUnknownCommandApprovalHook) ask(
 		reasonLine = fmt.Sprintf("Reason: %s\n", reason)
 	}
 	message := fmt.Sprintf(
-		"Approval required for an unknown exec command.\n"+
+		"Approval required for %s.\n"+
 			"Reply \"approve\" to run it or \"deny\" to cancel. "+
 			"If more than one request is pending, reply \"approve %s\" or \"deny %s\" instead. "+
-			"This request expires in %s.\n\n%sCommand: %s",
-		token, token, remaining.Round(time.Second), reasonLine, display,
+			"This request expires in %s.\n\n%s%s: %s",
+		spec.prompt, token, token, remaining.Round(time.Second), reasonLine, spec.label, display,
 	)
 	outboundCtx := outboundContextFromInbound(
 		req.Context.Inbound,
@@ -309,14 +321,14 @@ func (h *execUnknownCommandApprovalHook) ask(
 	cancel()
 	if err != nil {
 		al.finishExecApproval(token, pending, approvalCanceled)
-		logger.WarnCF("agent", "Failed to deliver unknown-command approval prompt", map[string]any{
+		logger.WarnCF("agent", "Failed to deliver approval prompt", map[string]any{
 			"agent_id": req.Meta.AgentID,
 			"channel":  origin.Channel,
 			"error":    err.Error(),
 		})
 		return ApprovalDecision{Reason: "could not deliver the approval request"}, err
 	}
-	logger.InfoCF("agent", "Unknown-command approval requested", map[string]any{
+	logger.InfoCF("agent", "User approval requested", map[string]any{
 		"agent_id": req.Meta.AgentID,
 		"channel":  origin.Channel,
 		"chat_id":  origin.ChatID,
@@ -324,14 +336,14 @@ func (h *execUnknownCommandApprovalHook) ask(
 
 	select {
 	case approved := <-pending.decision:
-		return execApprovalDecision(approved), nil
+		return spec.decision(approved), nil
 	case <-ctx.Done():
 		status := approvalCanceled
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			status = "expired"
 		}
 		if !al.finishExecApproval(token, pending, status) {
-			return execApprovalDecision(<-pending.decision), nil
+			return spec.decision(<-pending.decision), nil
 		}
 		if status == approvalCanceled {
 			return ApprovalDecision{Reason: "approval cancelled"}, nil
@@ -339,17 +351,17 @@ func (h *execUnknownCommandApprovalHook) ask(
 		al.sendExecApprovalReply(
 			ctx,
 			origin,
-			fmt.Sprintf("Approval request %s expired; the command was denied.", token),
+			fmt.Sprintf("Approval request %s expired; the %s was denied.", token, spec.subject),
 		)
 		return ApprovalDecision{Reason: "approval expired or was canceled"}, nil
 	}
 }
 
-func execApprovalDecision(approved bool) ApprovalDecision {
+func (spec approvalSpec) decision(approved bool) ApprovalDecision {
 	if approved {
 		return ApprovalDecision{Approved: true}
 	}
-	return ApprovalDecision{Reason: "user denied the unknown command"}
+	return ApprovalDecision{Reason: "user denied the " + spec.subject}
 }
 
 func isAutomatedExecSender(senderID string) bool {
@@ -451,7 +463,7 @@ func (al *AgentLoop) resolveApprovalReply(incoming bus.InboundContext, token, ac
 			approved := action == "approve" || action == "/approve"
 			if al.answerExecApproval(token, pending, approved) {
 				response = "Approval response received."
-				logger.InfoCF("agent", "Unknown-command approval answered", map[string]any{
+				logger.InfoCF("agent", "User approval answered", map[string]any{
 					"channel":  origin.Channel,
 					"chat_id":  origin.ChatID,
 					"approved": approved,

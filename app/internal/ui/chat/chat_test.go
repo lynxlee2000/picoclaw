@@ -779,7 +779,6 @@ func TestDesktopGuttersAndAttachmentOnlyMessage(t *testing.T) {
 	const width = 1660
 	f := newHarness(t, width, 780, true)
 	f.ready(t)
-	f.click(t, "收起右侧栏")
 
 	title := make(chan string, 1)
 	selection := make(chan struct{})
@@ -871,7 +870,6 @@ func TestPasteAttachmentsIntoComposer(t *testing.T) {
 	f.SetDark(true)
 	f.pane.PickFiles = func(string) ([]string, error) { return nil, nil }
 	f.ready(t)
-	f.click(t, "收起右侧栏")
 	f.click(t, "消息")
 	f.SetClipboard("请看看")
 	f.Key(ui.Cmd, ui.KeyV)

@@ -1189,9 +1189,18 @@ func (cb *ContextBuilder) BuildMessagesFromPrompt(req PromptBuildRequest) []prov
 
 	// Add current user message. Media-only turns must still be preserved so
 	// multimodal providers receive the uploaded image even when the user sends
-	// no accompanying text.
+	// no accompanying text. EphemeralUserContext (e.g. untrusted MCP App data)
+	// is attached only to this model-facing projection and never persisted.
 	if strings.TrimSpace(req.CurrentMessage) != "" || len(req.Media) > 0 {
-		messages = append(messages, userPromptMessage(req.CurrentMessage, req.Media))
+		content := req.CurrentMessage
+		if extra := strings.TrimSpace(req.EphemeralUserContext); extra != "" {
+			if strings.TrimSpace(content) != "" {
+				content = extra + "\n\n" + content
+			} else {
+				content = extra
+			}
+		}
+		messages = append(messages, userPromptMessage(content, req.Media))
 	}
 	if len(messages) == 0 {
 		messages = append(messages, userPromptMessage("", nil))

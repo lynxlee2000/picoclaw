@@ -2209,6 +2209,11 @@ type MCPOAuthConfig struct {
 
 // MCPServerConfig defines configuration for a single MCP server
 type MCPServerConfig struct {
+	UIAllowedDomains []string `json:"ui_allowed_domains,omitempty"`
+	// UIAutoApproveTools lists raw MCP tool names from this server that an MCP App
+	// may invoke without an interactive user approval prompt. Empty means every
+	// MCP App tool call requires explicit user approval regardless of server hints.
+	UIAutoApproveTools []string `json:"ui_auto_approve_tools,omitempty"`
 	// Enabled indicates whether this MCP server is active
 	Enabled bool `json:"enabled"`
 	// Deferred controls whether this server's tools are registered as hidden (deferred/discovery mode).

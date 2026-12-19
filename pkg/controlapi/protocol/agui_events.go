@@ -75,6 +75,7 @@ const (
 	CustomSessionCompaction = "picoclaw.session_compaction"
 	CustomSteeringInjected  = "picoclaw.steering_injected"
 	CustomMessageRetract    = "picoclaw.message.retract"
+	CustomMCPRPC            = "picoclaw.mcp_rpc"
 )
 
 // Standard rejection and interaction error codes.

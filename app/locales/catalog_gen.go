@@ -114,6 +114,26 @@ func (msgs Messages) StageExit() string {
 	return Catalog.Format(msgs.locale, "stageExit", nil)
 }
 
+// StageFix says "Fix with AI"
+// in the language the app shows.
+func StageFix() string { return In(i18n.Locale()).StageFix() }
+
+// StageFix says "Fix with AI"
+// in the language of msgs.
+func (msgs Messages) StageFix() string {
+	return Catalog.Format(msgs.locale, "stageFix", nil)
+}
+
+// StageActivate says "Activate"
+// in the language the app shows.
+func StageActivate() string { return In(i18n.Locale()).StageActivate() }
+
+// StageActivate says "Activate"
+// in the language of msgs.
+func (msgs Messages) StageActivate() string {
+	return Catalog.Format(msgs.locale, "stageActivate", nil)
+}
+
 // StageFull says "Fullscreen"
 // in the language the app shows.
 func StageFull() string { return In(i18n.Locale()).StageFull() }
@@ -2196,6 +2216,86 @@ func ChatVoiceMessage() string { return In(i18n.Locale()).ChatVoiceMessage() }
 // in the language of msgs.
 func (msgs Messages) ChatVoiceMessage() string {
 	return Catalog.Format(msgs.locale, "chatVoiceMessage", nil)
+}
+
+// ChatVideoPlay says "Play video"
+// in the language the app shows.
+func ChatVideoPlay() string { return In(i18n.Locale()).ChatVideoPlay() }
+
+// ChatVideoPlay says "Play video"
+// in the language of msgs.
+func (msgs Messages) ChatVideoPlay() string {
+	return Catalog.Format(msgs.locale, "chatVideoPlay", nil)
+}
+
+// ChatVideoPause says "Pause video"
+// in the language the app shows.
+func ChatVideoPause() string { return In(i18n.Locale()).ChatVideoPause() }
+
+// ChatVideoPause says "Pause video"
+// in the language of msgs.
+func (msgs Messages) ChatVideoPause() string {
+	return Catalog.Format(msgs.locale, "chatVideoPause", nil)
+}
+
+// ChatVideoMute says "Mute video"
+// in the language the app shows.
+func ChatVideoMute() string { return In(i18n.Locale()).ChatVideoMute() }
+
+// ChatVideoMute says "Mute video"
+// in the language of msgs.
+func (msgs Messages) ChatVideoMute() string {
+	return Catalog.Format(msgs.locale, "chatVideoMute", nil)
+}
+
+// ChatVideoUnmute says "Unmute video"
+// in the language the app shows.
+func ChatVideoUnmute() string { return In(i18n.Locale()).ChatVideoUnmute() }
+
+// ChatVideoUnmute says "Unmute video"
+// in the language of msgs.
+func (msgs Messages) ChatVideoUnmute() string {
+	return Catalog.Format(msgs.locale, "chatVideoUnmute", nil)
+}
+
+// ChatVideoSeek says "Video position"
+// in the language the app shows.
+func ChatVideoSeek() string { return In(i18n.Locale()).ChatVideoSeek() }
+
+// ChatVideoSeek says "Video position"
+// in the language of msgs.
+func (msgs Messages) ChatVideoSeek() string {
+	return Catalog.Format(msgs.locale, "chatVideoSeek", nil)
+}
+
+// ChatVideoLoading says "Loading video…"
+// in the language the app shows.
+func ChatVideoLoading() string { return In(i18n.Locale()).ChatVideoLoading() }
+
+// ChatVideoLoading says "Loading video…"
+// in the language of msgs.
+func (msgs Messages) ChatVideoLoading() string {
+	return Catalog.Format(msgs.locale, "chatVideoLoading", nil)
+}
+
+// ChatVideoUnavailable says "Video unavailable"
+// in the language the app shows.
+func ChatVideoUnavailable() string { return In(i18n.Locale()).ChatVideoUnavailable() }
+
+// ChatVideoUnavailable says "Video unavailable"
+// in the language of msgs.
+func (msgs Messages) ChatVideoUnavailable() string {
+	return Catalog.Format(msgs.locale, "chatVideoUnavailable", nil)
+}
+
+// ChatVideoAttachment says "Video"
+// in the language the app shows.
+func ChatVideoAttachment() string { return In(i18n.Locale()).ChatVideoAttachment() }
+
+// ChatVideoAttachment says "Video"
+// in the language of msgs.
+func (msgs Messages) ChatVideoAttachment() string {
+	return Catalog.Format(msgs.locale, "chatVideoAttachment", nil)
 }
 
 // ChatFileAttachment says "File"

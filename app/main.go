@@ -45,6 +45,9 @@ func main() {
 	if err := mygo.Protocol.Handle("canvas", &controller.Protocol); err != nil {
 		log.Fatal(err)
 	}
+	if err := mygo.Protocol.Handle("mcpapp", &controller.Protocol); err != nil {
+		log.Fatal(err)
+	}
 	mygo.KeepState(state)
 
 	mygo.App.OnActivate(func(bool) { appStore.EnsureConnected() })

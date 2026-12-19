@@ -1,6 +1,7 @@
 package genui
 
 import (
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -35,6 +36,11 @@ func (r renderer) color(name string) ui.Color {
 func (r renderer) surface(e ui.Element, k string) {
 	t, a := r.t, r.accent
 	e.Radius(t.Radius * 1.45)
+	line := t.Border
+	if t.Dark && k != "plain" {
+		line = line.Mix(t.Text, .08)
+		e.InsetShadow(0, 1, 1, 0, t.Text.Alpha(.065))
+	}
 	switch k {
 	case "plain":
 		return
@@ -45,7 +51,10 @@ func (r renderer) surface(e ui.Element, k string) {
 	case "outlined":
 		e.Border(1, a.Alpha(.4))
 	default:
-		e.Background(t.Surface).Border(1, t.Border)
+		e.Background(t.Surface).Border(1, line)
+		if t.Dark {
+			e.Gradient(t.Surface.Mix(t.Text, .035), t.Surface, 180)
+		}
 	}
 }
 func (r renderer) badge(c *ui.Context, text, style string, a ui.Color) {
@@ -63,7 +72,12 @@ func (r renderer) badge(c *ui.Context, text, style string, a ui.Color) {
 		e.Background(a.Alpha(.12))
 	}
 }
-func (n *node) label(k string) string { return strings.TrimSpace(n.s("icon") + " " + n.s(k)) }
+func (n *node) label(k string) string {
+	if icons.Known(n.s("icon")) {
+		return n.s(k)
+	}
+	return strings.TrimSpace(n.s("icon") + " " + n.s(k))
+}
 func align(k string) ui.Align {
 	switch k {
 	case "center":
@@ -87,4 +101,10 @@ func (r renderer) space(k string) float32 {
 		v = 2.5
 	}
 	return r.t.Space(v)
+}
+
+func drawIcon(c *ui.Context, name string, color ui.Color) {
+	if icons.Known(name) {
+		icons.Draw(c, name, c.Theme().Rem(1.1), color).Shrink(0)
+	}
 }

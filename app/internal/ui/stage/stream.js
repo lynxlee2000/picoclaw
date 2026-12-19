@@ -1,7 +1,6 @@
 (() => {
   const styleEl = document.getElementById('__pico_stream_style')
   const rootEl = document.getElementById('__pico_stream_root')
-  let lastGoodMermaid = ''
   let mermaidSeq = 0
 
   function extractStyles(src) {
@@ -50,6 +49,24 @@
     return s
   }
 
+  function renderFragment(markup) {
+    const template = document.createElement('template')
+    template.innerHTML = markup
+    for (const el of template.content.querySelectorAll('*')) {
+      if (/^(script|iframe|frame|frameset|object|embed|base|link|meta|template|foreignObject|animate.*|set|use)$/i.test(el.localName)) {
+        el.remove()
+        continue
+      }
+      for (const attr of Array.from(el.attributes)) {
+        const value = attr.value.replace(/[\u0000-\u0020]+/g, '')
+        if (/^(on|srcdoc$|nonce$)/i.test(attr.localName) || /^(java|vb)script:/i.test(value)) {
+          el.removeAttributeNode(attr)
+        }
+      }
+    }
+    rootEl.replaceChildren(template.content)
+  }
+
   async function applyPatch(patch) {
     if (!patch || !rootEl) return
     const kind = patch.kind || 'html'
@@ -58,7 +75,7 @@
       if (styleEl) styleEl.textContent = extractStyles(src)
       const html = extractBody(src)
       if (html.trim() !== '') {
-        rootEl.innerHTML = html
+        renderFragment(html)
       }
       window.__picoMeasure?.()
       return
@@ -66,7 +83,7 @@
     if (kind === 'svg') {
       const svg = extractSVG(src)
       if (svg !== '') {
-        rootEl.innerHTML = svg
+        renderFragment(svg)
         window.__picoMeasure?.()
       }
       return
@@ -74,21 +91,34 @@
     if (kind === 'mermaid') {
       if (!window.mermaid || !src.trim()) return
       try {
-        mermaid.initialize({startOnLoad: false, securityLevel: 'strict', theme: picoclaw.theme.dark ? 'dark' : 'default'})
-        const id = 'stream_' + (++mermaidSeq)
+        mermaid.initialize({startOnLoad: false, htmlLabels: false, securityLevel: 'strict', theme: picoclaw.theme.dark ? 'dark' : 'default'})
+        const seq = ++mermaidSeq
+        const id = 'stream_' + seq
         const {svg} = await mermaid.render(id, src)
-        lastGoodMermaid = svg
-        rootEl.innerHTML = svg
+        if (seq !== mermaidSeq) return
+        renderFragment(svg)
         window.__picoMeasure?.()
       } catch (_) {
-        if (lastGoodMermaid) {
-          rootEl.innerHTML = lastGoodMermaid
-        }
+        // Keep the last complete diagram while the source is incomplete.
       }
     }
   }
 
-  window.mygo?.on('canvas-stream', applyPatch)
+  let pending, timer
+  let last = -Infinity
+  function flush() {
+    timer = undefined
+    last = performance.now()
+    applyPatch(pending)
+    pending = undefined
+  }
+  window.mygo?.on('canvas-stream', patch => {
+    pending = patch
+    if (timer !== undefined) return
+    const delay = 140 - (performance.now() - last)
+    if (delay <= 0) flush()
+    else timer = setTimeout(flush, delay)
+  })
   const initial = document.getElementById('__pico_stream_init')
   if (initial && initial.textContent) {
     try { applyPatch(JSON.parse(initial.textContent)) } catch (_) {}

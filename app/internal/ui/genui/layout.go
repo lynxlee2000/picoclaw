@@ -32,7 +32,7 @@ func (r renderer) render(c *ui.Context, n *node) {
 		switch n.Type {
 		case "Metric", "Callout":
 			style = "tinted"
-		case "Overlay":
+		case "Overlay", "Hero":
 			style = "hero"
 		}
 	}
@@ -86,7 +86,20 @@ func (r renderer) render(c *ui.Context, n *node) {
 			}
 			if k := n.s("scrim"); k != "" && k != "none" {
 				a, b := ui.RGBA(0, 0, 0, 0), t.Surface.Alpha(.96)
-				if k == "top" {
+				switch k {
+				case "dark":
+					a, b = ui.Hex("#0a0e16").Alpha(0), ui.Hex("#0a0e16").Alpha(.82)
+					light := *t
+					light.Text = ui.Hex("#fffcf5")
+					light.TextMuted = light.Text.Alpha(.88)
+					r.t = &light
+					r.accent = light.Text
+					box.TextColor(light.Text)
+				case "accent":
+					a, b = r.accent.Alpha(.06), r.accent.Alpha(.52)
+				case "surface":
+					a, b = t.Surface.Alpha(0), t.Surface
+				case "top":
 					a, b = b, a
 				}
 				ui.Box(c).Absolute().ZIndex(-1).Left(0).Top(0).Fill().Gradient(a, b, 180)
@@ -116,11 +129,14 @@ func (r renderer) render(c *ui.Context, n *node) {
 			}
 		case "ScrollRow":
 			width := float32(num(n.p["width"], 14))
+			if width <= 0 {
+				width = 14
+			}
 			if width < 40 {
 				width = t.Rem(width)
 			}
 			width = min(max(80, r.width*.91), width)
-			ui.ScrollHorizontal(c).FillWidth().Children(func() {
+			ui.ScrollHorizontal(c).TrackScroll(&w.scroll).FillWidth().Children(func() {
 				ui.Row(c).Gap(gap).Children(func() {
 					for _, ch := range n.children {
 						ui.Column(c.Key(ch.key)).Width(width).Children(func() { r.render(c, ch) })
@@ -128,7 +144,26 @@ func (r renderer) render(c *ui.Context, n *node) {
 				})
 			})
 			if hint := n.s("hint"); hint != "" || float32(len(n.children))*(width+gap) > r.width {
-				ui.Text(c, hint+" →").TextColor(t.TextMuted).FontSize(t.Rem(.84))
+				ui.Row(c).AlignItems(ui.Center).Gap(6).Children(func() {
+					if hint != "" {
+						ui.Text(c, hint).Grow(1).MinWidth(0).TextColor(t.TextMuted).FontSize(t.Rem(.84))
+					}
+					step := max(1, width+gap)
+					if yes(n.p["arrows"]) && ui.Button(c, "‹").Disabled(w.scroll.X <= 0).Clicked() {
+						w.scroll.ScrollTo(w.scroll.X-step, 0, ui.Snappy)
+					}
+					page := min(len(n.children), 1+int((w.scroll.X+step/2)/step))
+					if len(n.children) > 0 {
+						ui.Text(c, fmt.Sprintf("%d / %d", page, len(n.children))).TextColor(t.TextMuted)
+					}
+					if yes(n.p["arrows"]) {
+						if ui.Button(c, "›").Disabled(w.scroll.X >= w.scroll.MaxX).Clicked() {
+							w.scroll.ScrollTo(w.scroll.X+step, 0, ui.Snappy)
+						}
+					} else {
+						drawIcon(c, "arrow-right", t.TextMuted)
+					}
+				})
 			}
 		case "Tabs":
 			names := list(n.p["labels"])
@@ -144,7 +179,7 @@ func (r renderer) render(c *ui.Context, n *node) {
 				labels = append(labels, v)
 			}
 			if len(labels) > 0 {
-				ui.ScrollHorizontal(c).FillWidth().Children(func() {
+				ui.ScrollHorizontal(c).TrackScroll(&w.scroll).FillWidth().Children(func() {
 					if ui.Tabs(c, &w.index, labels...).Changed() {
 						r.set(c, n.s("path"), w.index)
 					}

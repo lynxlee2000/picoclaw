@@ -99,7 +99,9 @@ func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.T
 			m.Done, m.delivery = true, deliveryAccepted
 		}
 	}
-	chat.putTurn(id, Turn{StartedAt: started, Status: protocol.TurnRunning})
+	turn := chat.turns[id]
+	turn.StartedAt, turn.Status = started, protocol.TurnRunning
+	chat.putTurn(id, turn)
 }
 
 func (chat *conversation) endTurn(p protocol.RunFinishedPayload, created time.Time) {
@@ -112,18 +114,44 @@ func (chat *conversation) endTurn(p protocol.RunFinishedPayload, created time.Ti
 	default:
 		return
 	}
+	if p.Usage != nil {
+		turn := chat.turns[p.RunID]
+		turn.setUsage(*p.Usage)
+		chat.putTurn(p.RunID, turn)
+		if chat.turnID == p.RunID {
+			chat.applyUsage(protocol.TextMessageEndPayload{Usage: p.Usage})
+		}
+	}
 	chat.finishTurn(p.RunID, p.Status, created, p.ElapsedMS)
 }
 
+// Text, the terminal event and history can all report the same aggregate.
+// Only the text frame may carry the model name. Never add the reports.
+func (turn *Turn) setUsage(usage UsageMeta) {
+	if usage.UsageTotals == (protocol.UsageTotals{}) {
+		usage.UsageTotals = turn.Usage.UsageTotals
+		if usage.ContextTokens == 0 {
+			usage.ContextTokens = turn.Usage.ContextTokens
+		}
+	}
+	usage.Model = firstText(usage.Model, turn.Usage.Model)
+	turn.Usage = usage
+	if turn.ElapsedMS == 0 {
+		turn.ElapsedMS = usage.ElapsedMS
+	}
+}
+
 func (chat *conversation) noteUsage(id string, usage *UsageMeta) {
-	if id == "" || usage == nil || usage.ElapsedMS <= 0 {
+	if id == "" || usage == nil {
 		return
 	}
 	state := chat.turns[id]
-	if chat.settled(id) && state.ElapsedMS > 0 {
-		return
+	if chat.settled(id) && state.Usage != (UsageMeta{}) {
+		// A non-streamed text delivery can follow the terminal receipt.
+		state.Usage.Model = firstText(state.Usage.Model, usage.Model)
+	} else {
+		state.setUsage(*usage)
 	}
-	state.ElapsedMS = usage.ElapsedMS
 	chat.putTurn(id, state)
 }
 
@@ -215,7 +243,7 @@ func (chat *conversation) editOutput(i int, id, kind, turnID string, created tim
 }
 
 // The journal can split one record into several display rows. Read its
-// duration once, before the visible timeline is grouped or filtered.
+// usage once, including terminal records with no visible body.
 func (turn *Turn) readRecord(m protocol.Message) {
 	if m.TurnStatus != "" {
 		turn.Status = m.TurnStatus
@@ -231,6 +259,9 @@ func (turn *Turn) readRecord(m protocol.Message) {
 	}
 	if m.ElapsedMS > 0 {
 		turn.ElapsedMS = m.ElapsedMS
+	}
+	if m.Usage != nil {
+		turn.setUsage(*m.Usage)
 	}
 }
 
@@ -265,6 +296,9 @@ func (chat *conversation) mergeTurns(history map[string]Turn) {
 		}
 		if saved.ElapsedMS > 0 {
 			current.ElapsedMS = saved.ElapsedMS
+		}
+		if saved.Usage != (UsageMeta{}) {
+			current.setUsage(saved.Usage)
 		}
 		kept[id] = current
 	}

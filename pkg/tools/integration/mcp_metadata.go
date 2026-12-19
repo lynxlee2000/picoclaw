@@ -3,6 +3,8 @@ package integrationtools
 import (
 	"encoding/json"
 
+	"github.com/sipeed/picoclaw/pkg/genui/adapters/mcpapp"
+
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
@@ -49,6 +51,31 @@ func sanitizeMCPToolMetadata(serverName string, tool *mcp.Tool) *mcp.Tool {
 	clone.Description = toolshared.StripInvisibleUnicode(tool.Description)
 	clone.InputSchema = sanitizeMCPSchemaAny(serverName, tool.Name, tool.InputSchema)
 	return &clone
+}
+
+// parseMCPToolUI extracts and validates MCP Apps UI metadata once at tool
+// registration so callers never mutate tool.Meta or repeatedly re-marshal it.
+// Absent UI metadata defaults to both audiences; invalid UI grants neither.
+func parseMCPToolUI(serverName string, tool *mcp.Tool) (hasUI, valid bool, ui mcpapp.UI) {
+	if tool == nil || tool.Meta == nil {
+		return false, false, mcpapp.UI{}
+	}
+	raw, present := tool.Meta["ui"]
+	if !present {
+		return false, false, mcpapp.UI{}
+	}
+	u, ok := mcpapp.Parse(tool.Meta)
+	if ok {
+		encoded, err := json.Marshal(raw)
+		if err == nil {
+			var fields map[string]json.RawMessage
+			if json.Unmarshal(encoded, &fields) == nil && (fields["visibility"] == nil || len(u.Visibility) > 0) {
+				return true, true, u
+			}
+		}
+	}
+	logger.WarnCF("mcp", "Invalid UI metadata", map[string]any{"server": serverName, "tool": tool.Name})
+	return true, false, mcpapp.UI{}
 }
 
 // sanitizeMCPSchemaAny decodes the schema into a map[string]any if needed,

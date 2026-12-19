@@ -12,6 +12,9 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/genui/adapters/a2ui"
+	"github.com/sipeed/picoclaw/pkg/genui/adapters/mcpapp"
+
 	"github.com/gorilla/websocket"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
@@ -19,6 +22,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -69,14 +73,72 @@ func (c *PicoChannel) present(ctx context.Context, id string, out *transcript.Ou
 	return transcript.Commit{Snapshot: next, Delta: record.Presentation}, nil
 }
 
-func (c *PicoChannel) snapshotFrame(id string, s genui.Snapshot, loadErr error, caps bus.ClientCapabilities) protocol.StreamFrame {
-	s.Items = slices.DeleteFunc(slices.Clone(s.Items), func(i genui.Item) bool { return !supportsItem(caps, i) })
-	if s.Items == nil {
-		s.Items = []genui.Item{}
+func visibleItemsForCaps(s genui.Snapshot, caps bus.ClientCapabilities) []genui.Item {
+	items := slices.DeleteFunc(slices.Clone(s.Items), func(i genui.Item) bool { return !supportsItem(caps, i) })
+	if items == nil {
+		return []genui.Item{}
 	}
-	raw, err := json.Marshal(s.Items)
+	return items
+}
+
+func itemIDSet(items []genui.Item) map[string]struct{} {
+	set := make(map[string]struct{}, len(items))
+	for _, item := range items {
+		set[item.InstanceID] = struct{}{}
+	}
+	return set
+}
+
+const maxSnapshotPayloadBytes = protocol.MaxStreamFrameBytes - 64*1024
+
+func marshalBoundedSnapshot(items []genui.Item, a2uiOnly bool) ([]byte, []genui.Item, error) {
+	encode := func(list []genui.Item) ([]byte, error) {
+		if a2uiOnly {
+			messages := []a2ui.Message{}
+			for _, item := range list {
+				if a, e := a2ui.EncodeFromItem(item); e == nil {
+					messages = append(messages, a...)
+				}
+			}
+			return json.Marshal(messages)
+		}
+		return json.Marshal(list)
+	}
+	raw, err := encode(items)
+	if err != nil || len(raw) <= maxSnapshotPayloadBytes {
+		return raw, items, err
+	}
+	// First drop optional Canvas revision history to stay under the WebSocket frame limit.
+	trimmed := make([]genui.Item, len(items))
+	for i, item := range items {
+		item.History = nil
+		trimmed[i] = item
+	}
+	raw, err = encode(trimmed)
+	if err != nil || len(raw) <= maxSnapshotPayloadBytes {
+		return raw, trimmed, err
+	}
+	// If still over budget, drop oldest items so reconnect always recovers cleanly.
+	for len(trimmed) > 1 {
+		trimmed = trimmed[1:]
+		raw, err = encode(trimmed)
+		if err != nil || len(raw) <= maxSnapshotPayloadBytes {
+			return raw, trimmed, err
+		}
+	}
+	return raw, trimmed, err
+}
+
+func (c *PicoChannel) snapshotFrame(id string, s genui.Snapshot, loadErr error, caps bus.ClientCapabilities) protocol.StreamFrame {
+	f, _ := c.snapshotFrameWithVisible(id, s, loadErr, caps)
+	return f
+}
+
+func (c *PicoChannel) snapshotFrameWithVisible(id string, s genui.Snapshot, loadErr error, caps bus.ClientCapabilities) (protocol.StreamFrame, map[string]struct{}) {
+	items := visibleItemsForCaps(s, caps)
+	raw, delivered, err := marshalBoundedSnapshot(items, caps.A2UIOnly())
 	if loadErr != nil || err != nil {
-		return rejected("", protocol.ErrCardsUnavailable, "Could not load saved presentations")
+		return rejected("", protocol.ErrCardsUnavailable, "Could not load saved presentations"), nil
 	}
 	f, _ := protocol.NewActivityFrame(protocol.EventActivitySnapshot, id, "", "", protocol.ActivityGenUISnapshot, protocol.GenUISnapshotContent{
 		Epoch:          s.Epoch,
@@ -84,7 +146,7 @@ func (c *PicoChannel) snapshotFrame(id string, s genui.Snapshot, loadErr error, 
 		PendingActions: c.messageIDs.pendingActions(id),
 		Items:          raw,
 	})
-	return f
+	return f, itemIDSet(delivered)
 }
 
 func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, client protocol.ClientCapabilities) (*picoConn, error) {
@@ -99,11 +161,14 @@ func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, cl
 		NegotiatedCapabilities: caps,
 	})}
 	var current transcript.Commit
+	var visible map[string]struct{}
 	if id != allSessionsSessionID && (caps.HasGenUI() || c.views.storage == nil) {
 		var err error
 		current, err = c.present(c.ctx, id, nil)
 		if caps.HasGenUI() {
-			frames = append(frames, c.snapshotFrame(id, current.Snapshot, err, caps))
+			var snap protocol.StreamFrame
+			snap, visible = c.snapshotFrameWithVisible(id, current.Snapshot, err, caps)
+			frames = append(frames, snap)
 		}
 	}
 	c.typingMu.Lock()
@@ -119,8 +184,13 @@ func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, cl
 		}
 	}
 	pc, err := c.createAndAddConnection(conn, id, limit, caps, first...)
-	if err == nil && c.views.storage == nil {
-		pc.view = &current.Snapshot
+	if err == nil {
+		if visible != nil {
+			pc.visibleGenUI = visible
+		}
+		if c.views.storage == nil {
+			pc.view = &current.Snapshot
+		}
 	}
 	return pc, err
 }
@@ -140,8 +210,12 @@ func (c *PicoChannel) RefreshSessionView(ctx context.Context, chatID string) {
 
 	var versions map[string]uint64
 	for _, pc := range clients {
+		pc.clearAppContexts()
 		if pc.caps.HasGenUI() {
-			pc.project(c.snapshotFrame(id, current.Snapshot, err, pc.caps))
+			snap, visible := c.snapshotFrameWithVisible(id, current.Snapshot, err, pc.caps)
+			if pc.project(snap) == nil && visible != nil {
+				pc.visibleGenUI = visible
+			}
 		} else if err == nil && pc.textCards != nil {
 			if versions == nil {
 				versions = cardVersions(current.Items)
@@ -166,13 +240,22 @@ func (c *PicoChannel) sendGenUI(ctx context.Context, msg bus.OutboundMessage) ([
 	}
 	out := transcript.Output{
 		ID: rand.Text(), TurnID: msg.Context.UserRecordID, Text: msg.Content, CreatedAt: time.Now().UTC(),
-		Operations: slices.Clone(batch.Operations),
+		Operations: slices.Clone(batch.Operations), CheckUpdate: batch.CheckUpdate,
 	}
 	// The model cannot choose an instance or revision. Copy the authoritative
 	// identities into the live operations only after the journal commit.
 	for j := range out.Operations {
 		out.Operations[j].InstanceID = ""
 		out.Operations[j].Revision = 0
+	}
+	// Compare under the session lock so concurrent polls cannot invalidate
+	// an unchanged interactive surface between the read and the commit.
+	if batch.SkipUnchanged && len(out.Operations) > 0 {
+		if current, e := c.present(ctx, id, nil); e == nil {
+			if ids, unchanged := allOpsUnchanged(current.Items, out.Operations, out.Text); unchanged {
+				return ids, nil
+			}
+		}
 	}
 	next, err := c.present(ctx, id, &out)
 	if err != nil {
@@ -210,7 +293,7 @@ func (c *PicoChannel) sendGenUI(ctx context.Context, msg bus.OutboundMessage) ([
 		if e != nil {
 			return nil, e
 		}
-		err = c.broadcastCards(id, frame, next)
+		err = c.broadcastCards(id, frame, next, out.Operations)
 	}
 	if err != nil && !(c.views.storage != nil && errors.Is(err, channels.ErrSendFailed)) {
 		return nil, err
@@ -220,17 +303,57 @@ func (c *PicoChannel) sendGenUI(ctx context.Context, msg bus.OutboundMessage) ([
 
 // Native clients receive one ordered operation batch. Text clients receive
 // only the corresponding visible row edits, under stable transcript IDs.
-func (c *PicoChannel) broadcastCards(id string, frame protocol.StreamFrame, commit transcript.Commit) error {
+func (c *PicoChannel) broadcastCards(id string, frame protocol.StreamFrame, commit transcript.Commit, ops []genui.Op) error {
 	versions := cardVersions(commit.Items)
 	sent := false
 	for _, pc := range c.sessionConnectionsSnapshot(id) {
+		pc.pruneAppContexts(func(a *bus.AppModelContext) bool {
+			return commit.AtRevision(a.TargetID, a.InstanceID, a.Revision)
+		})
 		if pc.caps.HasGenUI() {
-			unsupported := func(i genui.Item) bool { return !supportsItem(pc.caps, i) }
-			if slices.ContainsFunc(commit.Delta.Created, unsupported) || slices.ContainsFunc(commit.Delta.Updated, unsupported) {
-				// A partial client must advance its cursor even for unsupported edits.
-				if pc.project(c.snapshotFrame(id, commit.Snapshot, nil, pc.caps)) != nil {
+			if pc.caps.A2UIOnly() {
+				if len(commit.Delta.Evicted) > 0 {
+					snap, visible := c.snapshotFrameWithVisible(id, commit.Snapshot, nil, pc.caps)
+					if pc.project(snap) == nil {
+						pc.visibleGenUI = visible
+						sent = true
+					}
 					continue
 				}
+				translated, e := a2Delta(frame, commit.Snapshot, commit.Delta, ops)
+				if e != nil {
+					// Fall back to a full snapshot rather than dropping an update and desyncing sequence numbers.
+					snap, visible := c.snapshotFrameWithVisible(id, commit.Snapshot, nil, pc.caps)
+					if pc.project(snap) == nil {
+						pc.visibleGenUI = visible
+						sent = true
+					}
+					continue
+				}
+				if pc.project(translated) == nil {
+					pc.visibleGenUI = itemIDSet(visibleItemsForCaps(commit.Snapshot, pc.caps))
+					sent = true
+				}
+				continue
+			}
+			unsupported := func(i genui.Item) bool { return !supportsItem(pc.caps, i) }
+			invisibleDelete := func(instID string) bool {
+				if pc.visibleGenUI == nil {
+					return false
+				}
+				_, ok := pc.visibleGenUI[instID]
+				return !ok
+			}
+			if slices.ContainsFunc(commit.Delta.Created, unsupported) ||
+				slices.ContainsFunc(commit.Delta.Updated, unsupported) ||
+				slices.ContainsFunc(commit.Delta.Deleted, invisibleDelete) {
+				// A partial client must advance its cursor via a filtered snapshot instead
+				// of receiving unsupported creations/updates or deletes for items it never saw.
+				snap, visible := c.snapshotFrameWithVisible(id, commit.Snapshot, nil, pc.caps)
+				if pc.project(snap) != nil {
+					continue
+				}
+				pc.visibleGenUI = visible
 				for _, items := range [][]genui.Item{commit.Delta.Created, commit.Delta.Updated} {
 					for _, i := range items {
 						if unsupported(i) {
@@ -242,6 +365,22 @@ func (c *PicoChannel) broadcastCards(id string, frame protocol.StreamFrame, comm
 				continue
 			}
 			if pc.project(frame) == nil {
+				if pc.visibleGenUI == nil {
+					pc.visibleGenUI = itemIDSet(visibleItemsForCaps(commit.Snapshot, pc.caps))
+				} else {
+					for _, instID := range commit.Delta.Deleted {
+						delete(pc.visibleGenUI, instID)
+					}
+					for _, instID := range commit.Delta.Evicted {
+						delete(pc.visibleGenUI, instID)
+					}
+					for _, i := range commit.Delta.Created {
+						pc.visibleGenUI[i.InstanceID] = struct{}{}
+					}
+					for _, i := range commit.Delta.Updated {
+						pc.visibleGenUI[i.InstanceID] = struct{}{}
+					}
+				}
 				sent = true
 			}
 			continue
@@ -352,8 +491,24 @@ func (c *PicoChannel) InteractionCurrent(
 }
 
 func (c *PicoChannel) prepareGenUIEvent(data json.RawMessage, inbound *bus.InboundMessage) (code, detail string) {
+	return c.prepareInteraction("genui", data, inbound)
+}
+func (c *PicoChannel) prepareInteraction(kind string, data json.RawMessage, inbound *bus.InboundMessage) (code, detail string) {
+	return c.prepareConnectionInteraction(nil, kind, data, inbound)
+}
+func (c *PicoChannel) prepareConnectionInteraction(pc *picoConn, kind string, data json.RawMessage, inbound *bus.InboundMessage) (code, detail string) {
+	if kind == "mcp_app" {
+		g := inbound.Context.Capabilities.GenUI
+		if g == nil || !g.MCPApps || inbound.Context.Capabilities.A2UIOnly() {
+			return protocol.ErrInvalidCard, "MCP Apps not negotiated"
+		}
+	}
+	isA2 := (kind == "a2ui" || kind == "a2ui/1.0") && inbound.Context.Capabilities.A2UIOnly()
+	if !isA2 && kind != "genui" && kind != "mcp_app" {
+		return protocol.ErrInvalidCard, "Unsupported interaction"
+	}
 	var action genui.ClientEvent
-	if len(data) > genui.MaxActionPayloadBytes+4096 || json.Unmarshal(data, &action) != nil || strings.TrimSpace(action.Name) == "" {
+	if len(data) > genui.MaxActionPayloadBytes+4096 || !isA2 && (json.Unmarshal(data, &action) != nil || strings.TrimSpace(action.Name) == "") {
 		return protocol.ErrInvalidCard, "Invalid GenUI event"
 	}
 	id := inbound.Context.Raw["session_id"]
@@ -362,11 +517,53 @@ func (c *PicoChannel) prepareGenUIEvent(data json.RawMessage, inbound *bus.Inbou
 	defer lock.Unlock()
 	snapshot, err := c.present(c.ctx, id, nil)
 	if err == nil {
-		err = snapshot.CheckEvent(action)
+		if isA2 {
+			action, err = a2ui.DecodeUserActionForSnapshot(data, snapshot.Snapshot)
+			if err != nil && !errors.Is(err, genui.ErrStaleAction) {
+				return protocol.ErrInvalidCard, "Invalid A2UI action"
+			}
+		} else {
+			err = snapshot.CheckEvent(action)
+		}
 		if err == nil {
 			for _, i := range snapshot.Items {
-				if i.ID == action.ID && !supportsItem(inbound.Context.Capabilities, i) {
+				if i.ID != action.ID {
+					continue
+				}
+				if !supportsItem(inbound.Context.Capabilities, i) {
 					return protocol.ErrInvalidCard, "Unsupported GenUI event"
+				}
+				isApp := i.Canvas != nil && i.Canvas.Origin == genui.OriginMCPApp
+				if isApp != (kind == "mcp_app") {
+					return protocol.ErrInvalidCard, "Wrong app origin"
+				}
+				if isApp {
+					raw, _ := json.Marshal(action.Payload)
+					r, e := mcpapp.Validate(raw, i.Canvas.MCPApp)
+					if e != nil || action.Name != r.Method {
+						return protocol.ErrInvalidCard, "Invalid MCP App request"
+					}
+					ev := &bus.Interaction{Kind: "mcp_app", TargetID: i.ID, InstanceID: i.InstanceID, Revision: i.Revision, Name: r.Method}
+					inbound.Context.Interaction = ev
+					params, _ := json.Marshal(r.Params)
+					switch r.Method {
+					case "tools/call":
+						ev.MCPServer = i.Canvas.MCPApp.ServerName
+						ev.MCPTool = r.Params["name"].(string)
+						args, _ := json.Marshal(r.Params["arguments"])
+						ev.MCPArguments = string(args)
+						rid, _ := json.Marshal(r.ID)
+						ev.MCPRequestID = string(rid)
+						inbound.Content = "[MCP App tool request]"
+					case "ui/message":
+						inbound.Content = "[Untrusted MCP App message] " + r.Text()
+					case "ui/update-model-context":
+						inbound.Context.AppContext = &bus.AppModelContext{TargetID: i.ID, InstanceID: i.InstanceID, Revision: i.Revision, Content: string(params)}
+						if pc != nil {
+							pc.setAppContext(inbound.Context.AppContext)
+						}
+					}
+					return "", ""
 				}
 			}
 		}
@@ -392,10 +589,129 @@ func (c *PicoChannel) prepareGenUIEvent(data json.RawMessage, inbound *bus.Inbou
 	return "", ""
 }
 
+func allOpsUnchanged(existing []genui.Item, ops []genui.Op, fallback string) ([]string, bool) {
+	ids := make([]string, 0, len(ops))
+	for _, op := range ops {
+		if op.Kind != genui.OpUpsertCard || op.Card == nil {
+			return nil, false
+		}
+		matched := false
+		for _, item := range existing {
+			if item.ID != op.ID {
+				continue
+			}
+			if item.Title != op.Title || item.Fallback != fallback || item.Card == nil {
+				return nil, false
+			}
+			oldRaw, errA := json.Marshal(item.Card)
+			newRaw, errB := json.Marshal(op.Card)
+			if errA != nil || errB != nil || string(oldRaw) != string(newRaw) {
+				return nil, false
+			}
+			ids = append(ids, genui.CardMessageID(item.InstanceID))
+			matched = true
+			break
+		}
+		if !matched {
+			return nil, false
+		}
+	}
+	return ids, len(ids) > 0
+}
+
 func supportsItem(c bus.ClientCapabilities, i genui.Item) bool {
+	if c.A2UIOnly() {
+		return true
+	}
+	if c.GenUI == nil {
+		return false
+	}
+	if i.Card != nil && i.Card.RequiresV2() && !slices.Contains(c.GenUI.Protocols, "genui/2") {
+		return false
+	}
 	var k string
 	if i.Canvas != nil {
+		if i.Canvas.Origin == genui.OriginMCPApp && !c.GenUI.MCPApps {
+			return false
+		}
+		for _, lib := range i.Canvas.Libs {
+			if !slices.Contains(c.GenUI.Libs, lib) {
+				return false
+			}
+		}
 		k = string(i.Canvas.Kind)
 	}
 	return c.SupportsGenUI(string(i.Kind), k)
+}
+
+func (c *PicoChannel) ReplyApp(msg bus.InboundMessage, result any) {
+	ev := msg.Context.Interaction
+	if ev == nil {
+		return
+	}
+	id := SessionID(msg.ChatID)
+	response := map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(ev.MCPRequestID)}
+	if reason, ok := result.(bus.AppRPCError); ok {
+		response["error"] = map[string]any{"code": -32000, "message": string(reason)}
+	} else if result == nil {
+		response["error"] = map[string]any{"code": -32000, "message": "Tool unavailable or denied"}
+	} else {
+		response["result"] = result
+	}
+	frame := custom("", protocol.CustomMCPRPC, map[string]any{"instanceId": ev.InstanceID, "revision": ev.Revision, "response": response})
+	frame.SessionID = id
+	for _, pc := range c.sessionConnectionsSnapshot(id) {
+		if pc.id == msg.Context.Raw["conn_id"] {
+			if err := pc.project(frame); err != nil {
+				logger.WarnCF("pico", "MCP App reply failed", map[string]any{"error": err.Error()})
+			}
+			return
+		}
+	}
+	logger.DebugCF("pico", "MCP App connection no longer active", map[string]any{"session": id})
+}
+
+// Translate only the affected surfaces. A patch uses the committed tree so
+// peers never need a GenUI patch evaluator or access to the original model op.
+func a2Delta(frame protocol.StreamFrame, s genui.Snapshot, delta *genui.Delta, ops []genui.Op) (protocol.StreamFrame, error) {
+	updatedIDs := map[string]bool{}
+	if delta != nil {
+		for _, item := range delta.Updated {
+			updatedIDs[item.InstanceID] = true
+		}
+	}
+	var messages []a2ui.Message
+	for _, op := range ops {
+		if op.Kind == genui.OpDelete {
+			messages = append(messages, a2ui.DeleteSurface(op.ID))
+			continue
+		}
+		for _, item := range s.Items {
+			if item.ID != op.ID {
+				continue
+			}
+			a, e := a2ui.EncodeFromItem(item)
+			if e != nil {
+				return frame, e
+			}
+			if updatedIDs[item.InstanceID] || op.Kind == genui.OpPatchCard || op.Kind == genui.OpPatchCanvas {
+				messages = append(messages, a2ui.DeleteSurface(op.ID))
+			}
+			messages = append(messages, a...)
+			break
+		}
+	}
+	payload, e := protocol.DecodePayload[protocol.ActivityDeltaPayload](frame)
+	if e != nil {
+		return frame, e
+	}
+	var content protocol.GenUIDeltaContent
+	if e = json.Unmarshal(payload.Content, &content); e != nil {
+		return frame, e
+	}
+	content.Operations, e = json.Marshal(messages)
+	if e != nil {
+		return frame, e
+	}
+	return protocol.NewActivityFrame(protocol.EventActivityDelta, frame.SessionID, frame.TurnID, payload.MessageID, protocol.ActivityGenUIDelta, content)
 }

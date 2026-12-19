@@ -16,13 +16,14 @@ const (
 )
 
 type messageReceipt struct {
-	admission     bus.InboundReceipt // immutable after done closes, including duplicate ACKs
-	timeout       *time.Timer
-	done          chan struct{}
-	accepted      bool // Read only after done closes.
-	expires       time.Time
-	actionPending bool // Protected by messageIDs.mu, separate from transport acceptance.
-	cancelled     bool // Acknowledged by the transport but withdrawn before consumption.
+	finishAfterAck bool               // protected by messageIDs.mu
+	admission      bus.InboundReceipt // immutable after done closes, including duplicate ACKs
+	timeout        *time.Timer
+	done           chan struct{}
+	accepted       bool // Read only after done closes.
+	expires        time.Time
+	actionPending  bool // Protected by messageIDs.mu, separate from transport acceptance.
+	cancelled      bool // Acknowledged by the transport but withdrawn before consumption.
 }
 
 type messageIDs struct {
@@ -86,13 +87,21 @@ func (m *messageIDs) reserve(session, id string, action bool) (*messageReceipt, 
 func (c *PicoChannel) finishReceipt(session, id string, entry *messageReceipt) {
 	m := &c.messageIDs
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	defer close(entry.done)
+	defer func() {
+		close(entry.done)
+		finish := entry.accepted && entry.finishAfterAck
+		m.mu.Unlock()
+		if finish {
+			c.finishAction(session, id, entry)
+		}
+	}()
 	if m.sessions[session][id] != entry {
 		return
 	}
 	if !entry.accepted {
 		delete(m.sessions[session], id)
+	} else if entry.finishAfterAck {
+		return
 	} else if entry.actionPending {
 		entry.timeout = time.AfterFunc(actionReceiptTimeout, func() {
 			c.finishAction(session, id, entry)
@@ -126,6 +135,14 @@ func (m *messageIDs) completeAction(session, id string, expected *messageReceipt
 	entry := m.sessions[session][id]
 	if entry == nil || !entry.actionPending || (expected != nil && entry != expected) {
 		return false
+	}
+	if expected == nil {
+		select {
+		case <-entry.done:
+		default:
+			entry.finishAfterAck = true
+			return false
+		}
 	}
 	entry.actionPending = false
 	if entry.timeout != nil {

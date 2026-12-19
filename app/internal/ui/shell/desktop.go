@@ -44,7 +44,7 @@ func desktopView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 					content()
 					return
 				}
-				ui.Split(c, &s.RightWidth, content, right).SplitSecond().Fill()
+				ui.Split(c, &s.RightWidth, content, right).SplitSecond().SplitLimits(ui.SplitLimits{FirstMin: 240, SecondMin: 380}).Fill()
 			}).Fill()
 		})
 	})

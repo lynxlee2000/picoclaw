@@ -215,7 +215,12 @@ func TestFullStackSplitTurn(t *testing.T) {
 		if stage == "history" {
 			reopenTurn(t, f)
 		}
-		f.wait(t, func() bool { return !f.pane.snapshot.Typing && f.HasText("第二部分") })
+		// RUN_FINISHED and the final text delta can both precede the
+		// TEXT_MESSAGE_END carrying the last segment's own usage.
+		f.wait(t, func() bool {
+			s := f.pane.snapshot
+			return !s.Typing && f.HasText("第二部分") && len(s.Messages) > 0 && s.Messages[len(s.Messages)-1].UsageMeta != nil
+		})
 		snap := f.pane.snapshot
 		for _, m := range snap.Messages {
 			if m.TurnID != id || !m.Done {
@@ -224,7 +229,7 @@ func TestFullStackSplitTurn(t *testing.T) {
 		}
 		if stage == "live" {
 			last := snap.Messages[len(snap.Messages)-1]
-			if last.UsageMeta == nil || last.UsageMeta.ElapsedMS <= 0 {
+			if last.UsageMeta.ElapsedMS <= 0 {
 				t.Fatal("final segment is missing turn usage")
 			}
 			elapsed = last.UsageMeta.ElapsedMS
@@ -235,6 +240,19 @@ func TestFullStackSplitTurn(t *testing.T) {
 		if len(f.pane.ui.rows) != 4 || f.pane.ui.rows[1].header == nil || f.pane.ui.rows[1].header.elapsedMS != elapsed {
 			t.Fatalf("%s: expected a single fold and both segments: %q", stage, f.Texts())
 		}
+		f.checkButtons(t, "复制消息", 1)
+		f.checkButtons(t, "引用消息", 1)
+		f.checkButtons(t, "本轮用量", 1)
+		f.click(t, "复制消息")
+		if got := f.Clipboard(); got != "第一部分\n\n第二部分" {
+			t.Errorf("%s: copied %q", stage, got)
+		}
+		f.click(t, "本轮用量")
+		f.Frame()
+		if !f.HasText("20 ↑ · 10 ↓") {
+			t.Errorf("%s: missing token usage: %q", stage, f.Texts())
+		}
+		f.click(t, "本轮用量")
 	}
 }
 
@@ -245,6 +263,43 @@ func TestFullStackFailedTurnAfterSuccessfulTool(t *testing.T) {
 	if f.pane.snapshot.Turns[id].Status != protocol.TurnFailed || !f.HasText("执行失败") || f.HasText("工作了 ") {
 		t.Fatalf("failure turned into a successful turn on reload: %q", f.Texts())
 	}
+}
+
+func TestFullStackCanvasTurnID(t *testing.T) {
+	p := &genScript{
+		tool: "render_canvas", inputs: make(chan string, 1), release: make(chan struct{}),
+		first: `{"id":"weather","title":"Weather","kind":"html","fallback_text":"Forecast","source":"<h1>Rain</h1>"}`,
+	}
+	close(p.release)
+	f, local, _ := newFullStackChat(t, p)
+	id, err := f.pane.store.SendMessage("Render the forecast")
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := committedDemo(t, f, 1)
+	// Inspect the journal response directly, before the client's fallback
+	// for old cards can recover an omitted ID from adjacent records.
+	c, err := local.ConnectLocal(t.Context(), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session, err := c.PicoSession(t.Context(), "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page, err := c.GetSession(t.Context(), session.Key, 100, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range page.Messages {
+		if m.CardID == item.InstanceID {
+			if m.TurnID != id {
+				t.Fatalf("stored canvas turn = %q, want %q", m.TurnID, id)
+			}
+			return
+		}
+	}
+	t.Fatal("canvas missing from history")
 }
 
 func TestFullStackSteerSharesTurnAcrossReopen(t *testing.T) {

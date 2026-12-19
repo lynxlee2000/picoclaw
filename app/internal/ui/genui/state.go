@@ -56,6 +56,7 @@ func resolve(s expr.Scope, x any) any {
 }
 
 type widget struct {
+	scroll                     ui.ScrollState
 	open, desc, dirty, invalid bool
 	index                      int
 	text, search, sort, last   string

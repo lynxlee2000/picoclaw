@@ -53,7 +53,8 @@ for (const scenario of cases)
         expect(rows[0].approval?.status).toBe("approved")
         break
       case "surface":
-        expect(rows).toHaveLength(0)
+        expect(rows).toHaveLength(1)
+        expect(rows[0].genui).toMatchObject({instanceId:"instance",revision:1,card:{root:{type:"Text",props:{text:"Travel"}}}})
         break
       case "stop":
         expect(state.isTyping).toBe(false)

@@ -333,7 +333,9 @@ func (al *AgentLoop) registerMCPTools(mcpManager *mcp.Manager, mcpCfg config.MCP
 					continue
 				}
 
-				recordRegisteredMCPTool(registeredToolsByAgent, agentID, toolName)
+				if mcpTool.ModelVisible() {
+					recordRegisteredMCPTool(registeredToolsByAgent, agentID, toolName)
+				}
 				totalRegistrations++
 				logger.DebugCF("agent", "Registered MCP tool",
 					map[string]any{
@@ -439,6 +441,10 @@ func (al *AgentLoop) newAgentMCPTool(
 	workspace string,
 ) *integrationtools.MCPTool {
 	mcpTool := integrationtools.NewMCPTool(mcpManager, serverName, tool)
+	mcpTool.SetUIAllowedDomains(serverCfg.UIAllowedDomains)
+	autoApprove := config.FilteredToolNameSet(serverCfg.UIAutoApproveTools)
+	_, allowAuto := autoApprove[strings.ToLower(strings.TrimSpace(tool.Name))]
+	mcpTool.SetUIAutoApprove(allowAuto)
 	mcpTool.SetWorkspace(workspace)
 	mcpTool.SetMaxInlineTextRunes(al.GetConfig().Tools.MCP.GetMaxInlineTextChars())
 	mcpTool.SetEventPublisher(al.runtimeEvents)
@@ -480,7 +486,7 @@ func (al *AgentLoop) registerMCPToolsForServer(
 			mcpTool := al.newAgentMCPTool(mcpManager, serverName, tool, serverCfg, agent.Workspace)
 			toolName := mcpTool.Name()
 			if agent.Tools.HasRegistered(toolName) {
-				hadTools = true
+				hadTools = hadTools || mcpTool.ModelVisible()
 				continue
 			}
 			if registerAsHidden {
@@ -488,7 +494,7 @@ func (al *AgentLoop) registerMCPToolsForServer(
 			} else {
 				agent.Tools.Register(mcpTool)
 			}
-			if !toolRegistryIncludes(agent.Tools, toolName) {
+			if !toolRegistryIncludes(agent.Tools, toolName) || !mcpTool.ModelVisible() {
 				continue
 			}
 			registered++

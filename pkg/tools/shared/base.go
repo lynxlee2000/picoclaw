@@ -45,6 +45,16 @@ func Interaction(ctx context.Context) bus.Interaction {
 	return event
 }
 
+type genuiLibrariesKey struct{}
+
+func WithGenUILibraries(ctx context.Context, libs []string) context.Context {
+	return context.WithValue(ctx, genuiLibrariesKey{}, libs)
+}
+func GenUILibraries(ctx context.Context) []string {
+	libs, _ := ctx.Value(genuiLibrariesKey{}).([]string)
+	return libs
+}
+
 func WithGenUIPreviewID(ctx context.Context, previewID string) context.Context {
 	if previewID == "" {
 		return ctx

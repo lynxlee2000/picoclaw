@@ -36,7 +36,7 @@ func View(c *ui.Context, slots Slots, o Options) {
 		if slots.Quote != nil || slots.Body != nil || slots.Attachments != nil {
 			body := ui.Column(c).Gap(t.Space(2))
 			if o.User {
-				body.MaxWidthPercent(80).Padding(t.Space(3)).Background(t.SurfaceHover).Radius(t.Radius).LineHeight(1.5)
+				body.MaxWidthPercent(80).Padding(t.Space(2), t.Space(3)).Background(t.SurfaceHover).Radius(t.Radius).LineHeight(1.5)
 			} else {
 				body.FillWidth()
 			}

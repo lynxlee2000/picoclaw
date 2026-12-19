@@ -29,7 +29,7 @@ type gallery struct {
 
 func load() (*gallery, error) {
 	g := &gallery{stage: stage.New(store.NewAppStore(context.Background(), nil, nil))}
-	for _, id := range []string{"weather", "mortgage", "compare", "travel", "dashboard", "html", "mermaid"} {
+	for _, id := range []string{"weather", "mortgage", "compare", "travel", "dashboard", "html", "mermaid", "journey", "orbit", "artifact"} {
 		b, e := fixtures.ReadFile(id + ".json")
 		if e != nil {
 			return nil, e
@@ -66,7 +66,7 @@ func (g *gallery) view(c *ui.Context) {
 				ui.Spacer(c)
 			} else {
 				ui.ScrollHorizontal(c).Grow(1).MinWidth(0).Children(func() {
-					ui.Tabs(c, &g.index, "Weather", "Mortgage", "Compare", "Travel", "Dashboard", "HTML", "Mermaid")
+					ui.Tabs(c, &g.index, "Weather", "Mortgage", "Compare", "Travel", "Dashboard", "HTML", "Mermaid", "Journey", "Orbit", "Artifact")
 				})
 			}
 			ui.Toggle(c, &g.dark, "◐")
@@ -78,7 +78,14 @@ func (g *gallery) view(c *ui.Context) {
 				body.MaxWidth(t.Rem(40))
 			}
 			body.Children(func() {
-				native.View(c, &g.states[g.index], native.Options{Item: i, InStage: g.expanded, OnOpenStage: func() { g.expanded = true }, OnAction: func(e model.ClientEvent) { c.Toast(e.UserMessage) }})
+				var host native.CanvasHost
+				if i.Canvas != nil {
+					host = g.stage
+					if i.Canvas.Placement == model.PlacementInline && i.Title != "" {
+						ui.Text(c, i.Title).Bold()
+					}
+				}
+				native.View(c, &g.states[g.index], native.Options{Item: i, Canvas: host, InStage: g.expanded, OnOpenStage: func() { g.expanded = true }, OnAction: func(e model.ClientEvent) { c.Toast(e.UserMessage) }})
 			})
 		})
 	})

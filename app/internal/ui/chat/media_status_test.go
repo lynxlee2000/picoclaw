@@ -336,6 +336,144 @@ func TestAnimatedGIFPlaybackInChatAndViewer(t *testing.T) {
 	waitForHarnessColor(t, f, tx, ty, red)
 }
 
+func TestAssistantVideoPlaybackAndViewer(t *testing.T) {
+	red := color.RGBA{R: 220, G: 30, B: 30, A: 255}
+	green := color.RGBA{R: 30, G: 200, B: 50, A: 255}
+	gifFrames := sampleAnimatedGIF(t, 160, 90, 20, red, green)
+	videoBytes := []byte("FAKE-MP4-VIDEO-DATA")
+
+	for _, size := range []struct {
+		name string
+		w, h int
+		dark bool
+	}{{"desktop", 1280, 850, true}, {"minimum", 760, 530, false}, {"phone", 375, 812, false}} {
+		t.Run(size.name, func(t *testing.T) {
+			f := testGateway(t)
+			var videoFails atomic.Int32
+			f.mux.HandleFunc("/pico/media/clip-1", func(w http.ResponseWriter, r *http.Request) {
+				if videoFails.Add(1) == 1 {
+					http.Error(w, "temporary", http.StatusServiceUnavailable)
+					return
+				}
+				w.Header().Set("Content-Type", "video/mp4")
+				_, _ = w.Write(videoBytes)
+			})
+			f.mux.HandleFunc("/pico/media/poster-1", func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "video/mp4")
+				_, _ = w.Write(videoBytes)
+			})
+			f.start(t, size.w, size.h, true, nil)
+			f.ready(t)
+			f.SetDark(size.dark)
+			if size.w == 375 {
+				f.pane.phone = true
+				f.UsePointer(ui.PointerTouch, 1)
+				f.SetInsets(44, 0, 34, 0)
+			}
+
+			saveDir := t.TempDir()
+			savedPath := filepath.Join(saveDir, "saved.mp4")
+			f.pane.SaveFile = func(title, filename string) (string, error) {
+				return savedPath, nil
+			}
+			f.pane.media.openVideo = func(data []byte) (*ui.VideoPlayer, error) {
+				if !bytes.Equal(data, videoBytes) {
+					t.Errorf("unexpected video bytes: %q", string(data))
+				}
+				dec, err := ui.NewGIFDecoder(gifFrames)
+				if err != nil {
+					return nil, err
+				}
+				return ui.NewVideoPlayer(dec)
+			}
+
+			// 1. Visible video auto-preloads its first frame paused as a poster cover.
+			f.receive(teststream.Media("", protocol.MediaEventValue{
+				MessageID: "poster-msg",
+				Attachments: []protocol.Attachment{{
+					Type: "video", URL: "/pico/media/poster-1", Filename: "poster.mp4", ContentType: "video/mp4",
+				}},
+			}))
+			f.wait(t, func() bool {
+				state := f.pane.media.videoState("/pico/media/poster-1")
+				_, hasPlay := f.AccessByRole(ui.RoleButton, "播放视频")
+				return state.player != nil && !state.active && !state.player.Playing() && f.HasText("poster.mp4") && hasPlay
+			})
+			posterBtn, ok := f.AccessByRole(ui.RoleButton, "播放视频")
+			if !ok {
+				t.Fatal("missing play button on video poster")
+			}
+			// First frame (red) is rendered in the conversation while paused, and view settles.
+			waitForHarnessColor(t, f, int(posterBtn.Bounds.X+12), int(posterBtn.Bounds.Y+12), red)
+			f.Advance(5 * time.Second)
+			if f.FramePending() {
+				t.Fatal("view kept scheduling frames while video poster was paused")
+			}
+
+			// 2. Clicking the poster starts in-place playback unmuted with transport controls.
+			f.click(t, "播放视频")
+			f.wait(t, func() bool {
+				state := f.pane.media.videoState("/pico/media/poster-1")
+				_, hasPause := f.AccessByRole(ui.RoleButton, "暂停视频")
+				_, hasSeek := f.AccessByRole(ui.RoleSlider, "播放进度")
+				return state.active && state.player != nil && state.player.Playing() && !state.player.Muted() && hasPause && hasSeek
+			})
+			f.click(t, "静音")
+			f.Frame()
+			if _, ok := f.AccessByRole(ui.RoleButton, "取消静音"); !ok {
+				t.Fatal("inline video did not switch to unmute button")
+			}
+			f.click(t, "暂停视频")
+			f.Frame()
+			if _, ok := f.AccessByRole(ui.RoleButton, "播放视频"); !ok {
+				t.Fatal("inline video did not switch back to play button")
+			}
+			f.Advance(5 * time.Second)
+			if f.FramePending() {
+				t.Fatal("view kept scheduling frames after inline video paused")
+			}
+
+			// 3. Resume inline, then open modal preview: pauses inline video, saves, and closes cleanly.
+			f.click(t, "播放视频")
+			f.Frame()
+			f.click(t, "预览")
+			f.wait(t, func() bool {
+				_, hasClose := f.AccessByRole(ui.RoleButton, "关闭预览")
+				_, hasPause := f.AccessByRole(ui.RoleButton, "暂停视频")
+				return hasClose && hasPause
+			})
+			if state := f.pane.media.videoState("/pico/media/poster-1"); state.player != nil && state.player.Playing() {
+				t.Fatal("inline video was not paused when opening modal preview")
+			}
+			f.click(t, "保存")
+			f.wait(t, func() bool {
+				got, err := os.ReadFile(savedPath)
+				return err == nil && bytes.Equal(got, videoBytes)
+			})
+			f.click(t, "关闭预览")
+			f.Frame()
+			f.Advance(5 * time.Second)
+			if f.FramePending() {
+				t.Fatal("view kept scheduling frames after closing video preview")
+			}
+
+			// 4. Failed poster fetch shows error state with Retry, and retrying plays inline.
+			f.receive(teststream.Media("", protocol.MediaEventValue{
+				MessageID: "video-msg",
+				Attachments: []protocol.Attachment{{
+					Type: "video", URL: "/pico/media/clip-1", Filename: "demo.mp4", ContentType: "video/mp4",
+				}},
+			}))
+			f.wait(t, func() bool { return f.HasText("demo.mp4") && f.HasText("视频不可用") })
+			f.click(t, "重试")
+			f.wait(t, func() bool {
+				state := f.pane.media.videoState("/pico/media/clip-1")
+				return state.active && state.player != nil && state.player.Playing()
+			})
+		})
+	}
+}
+
 func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)

@@ -242,3 +242,17 @@ func TestStreamingNoFlickerAndInlineCanvasHost(t *testing.T) {
 		}
 	}
 }
+
+func TestScrollRowMediaList(t *testing.T) {
+	item := fixture(t, `{"data":{"width":0},"root":{"type":"ScrollRow","props":{"width":{"@":"/width"},"gap":"none","hint":"More"},"children":[{"type":"MediaList","props":{"title":"Song","badge":"New","actionLabel":"Play"},"action":{"type":"set","path":"/play","value":true}}]}}`)
+	for _, width := range []int{375, 760} {
+		var state State
+		tt := ui.NewTester(func(c *ui.Context) { View(c, &state, Options{Item: item}) }, width, 530)
+		tt.Frame()
+		for _, label := range []string{"New", "Play", "1 / 1"} {
+			if !tt.HasText(label) {
+				t.Fatal(tt.Texts())
+			}
+		}
+	}
+}

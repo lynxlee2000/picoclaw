@@ -10,6 +10,8 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/genui/audit"
+	"github.com/sipeed/picoclaw/pkg/genui/prompt"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
@@ -36,24 +38,14 @@ func (t *RenderTool) RequiredCapabilities(c bus.ClientCapabilities) bool {
 }
 
 func (t *RenderTool) ClientGuidance(c bus.ClientCapabilities, interaction bool) string {
-	g := "Use render_card for forms, comparisons, timelines and live calculations. Lead with a title and one visual focus, then structured details and actions. Layer tinted or outlined Stacks, Overlay, Timeline, Callout and Metric with sparkline. Use local bindings and set/toggle for immediate feedback. Use verified data and give a useful text fallback."
-	if t.canvas {
-		g = canvasGuidance
-		if c.GenUI != nil {
-			g += " Supported kinds: " + strings.Join(c.GenUI.Canvas, ", ")
-		}
-	}
-	if interaction {
-		g += " Treat submitted values as user input. Follow normal approval rules. A selection alone does not authorize external actions."
-	}
-	return g
+	return prompt.Guidance(c, t.canvas, interaction)
 }
 
 func (t *RenderTool) Description() string {
 	if t.canvas {
 		return canvasGuidance
 	}
-	return `Render a native card. Reuse id to replace or use mode patch with patches [{path:"/qty",value:2}] or [{nodeId,node}]. Card has surface (default/tinted/hero/outlined/plain), accent (brand/blue/emerald/amber/rose/violet/slate), compact, stage, data and root. Each node has type, props, optional children, id, visible, each, filter, checks and action. Stack dir col/row, Grid cols 1..6 and optional minWidth in rem, Overlay, ScrollRow, Tabs, Collapsible, Modal, Divider, Text, Metric, Badge, Callout, Timeline, Image, Graphic, Progress, Meter, Chart, Table, Code, Diff, Media, Button, TextField, Choice, Switch, CheckBox, Slider, Stepper, DateTime. Bind inputs via props.path. Use {{ /qty * /price }}, {"$":"count(/items)"}, {"@":"/qty"} or @item and @index in each. Actions: set, toggle, inc, reset, batch, submit, openUrl, openStage. Example {"data":{"qty":1},"root":{"type":"Stack","children":[{"type":"Stepper","props":{"path":"/qty"}},{"type":"Button","props":{"text":"Reserve"},"action":{"type":"submit","event":"reserve","payload":{"qty":{"@":"/qty"}}}}]}}.`
+	return genui.RenderCardDescription()
 }
 
 func (t *RenderTool) Parameters() map[string]any {
@@ -63,6 +55,10 @@ func (t *RenderTool) Parameters() map[string]any {
 	if t.canvas {
 		fields += " kind source summary aspectHint"
 		required = append(required, "id")
+		p["placement"] = map[string]any{"type": "string", "enum": []string{"auto", "inline", "stage"}}
+		p["chrome"] = map[string]any{"type": "string", "enum": []string{"compact", "frameless", "toolbar"}}
+		p["libs"] = map[string]any{"type": "array", "uniqueItems": true, "items": map[string]any{"type": "string"}}
+		p["maxHeight"] = map[string]any{"type": "integer", "minimum": 160, "maximum": 680}
 		p["interactive"] = map[string]any{"type": "boolean"}
 		p["edits"] = map[string]any{"type": "array", "minItems": 1, "maxItems": 128, "items": map[string]any{"type": "object", "properties": map[string]any{
 			"old_text": map[string]any{"type": "string", "minLength": 1},
@@ -141,11 +137,52 @@ func (t *RenderTool) Execute(ctx context.Context, args map[string]any) *toolshar
 	if e == nil {
 		e = op.Validate()
 	}
-	if e == nil {
-		e = t.send(ctx, &genui.Batch{Operations: []genui.Op{op}, PreviewID: toolshared.GenUIPreviewID(ctx)}, a.Fallback)
-	}
 	if e != nil {
 		return toolshared.ErrorResult(e.Error()).WithError(e)
 	}
-	return toolshared.SilentResult(fmt.Sprintf("Published %s id=%q.", op.Kind, op.ID))
+	batch := &genui.Batch{Operations: []genui.Op{op}, PreviewID: toolshared.GenUIPreviewID(ctx)}
+	libs := toolshared.GenUILibraries(ctx)
+	var warnings string
+	// Only the journal writer has the base document for a patch. Validate
+	// the resulting revision there, without changing replay semantics.
+	var feedback chan string
+	if op.Kind == genui.OpPatchCard || op.Kind == genui.OpPatchCanvas {
+		feedback = make(chan string, 1)
+		batch.CheckUpdate = func(item genui.Item) error {
+			msg, err := auditRender(item, libs)
+			select {
+			case feedback <- msg:
+			default:
+			}
+			return err
+		}
+	} else {
+		warnings, e = auditRender(genui.Item{Title: a.Title, Fallback: a.Fallback, Card: op.Card, Canvas: op.Canvas}, libs)
+		if e != nil {
+			return toolshared.ErrorResult(e.Error()).WithError(e)
+		}
+	}
+	if e = t.send(ctx, batch, a.Fallback); e != nil {
+		return toolshared.ErrorResult(e.Error()).WithError(e)
+	}
+	select {
+	case warnings = <-feedback:
+	default:
+	}
+	return toolshared.SilentResult(fmt.Sprintf("Published %s id=%q.%s", op.Kind, op.ID, warnings))
+}
+
+func auditRender(item genui.Item, libs []string) (string, error) {
+	findings := audit.AuditFallback(item.Title, item.Fallback)
+	findings = append(findings, audit.AuditCard(item.Card)...)
+	findings = append(findings, audit.AuditCanvas(item.Canvas, libs)...)
+	var warnings strings.Builder
+	for _, f := range findings {
+		msg := f.Error()
+		if f.Severity == audit.SeverityError {
+			return "", f
+		}
+		warnings.WriteString("\n" + msg)
+	}
+	return warnings.String(), nil
 }
