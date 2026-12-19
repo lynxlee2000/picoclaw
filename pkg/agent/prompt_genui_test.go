@@ -14,6 +14,11 @@ import (
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 )
 
+func containsGenUIRouting(s string) bool {
+	return strings.Contains(s, "render_card") || strings.Contains(s, "render_canvas") ||
+		strings.Contains(s, "read_genui_skill") || strings.Contains(s, "genui-")
+}
+
 func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 	t.Setenv(config.EnvHome, t.TempDir())
 	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
@@ -83,6 +88,9 @@ func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 				if m.Role != "system" {
 					continue
 				}
+				if !tc.want && containsGenUIRouting(m.Content) {
+					t.Fatal("GenUI routing leaked into system prompt")
+				}
 				if strings.Contains(m.Content, genuiInteractionPolicy) != tc.action {
 					t.Fatal("wrong interaction guidance")
 				}
@@ -109,6 +117,64 @@ func TestGenUIPolicyIsScopedToTheRequest(t *testing.T) {
 				t.Fatalf("policy copies in system text and blocks = %d, %d; want %d", plain, structured, want)
 			}
 		})
+	}
+}
+
+func TestGenUISkillDiscoveryAndRead(t *testing.T) {
+	t.Setenv(config.EnvHome, t.TempDir())
+	t.Setenv("PICOCLAW_BUILTIN_SKILLS", t.TempDir())
+	cfg := testConfig(t)
+	cfg.Tools.RenderCard.Enabled = true
+	cfg.Tools.RenderCanvas.Enabled = true
+	b := bus.NewMessageBus()
+	defer b.Close()
+	loop := NewAgentLoop(cfg, b, &toolHookProvider{})
+	defer loop.Close()
+	agent := loop.GetRegistry().GetDefaultAgent()
+	reader, ok := agent.Tools.Get("read_genui_skill")
+	if !ok {
+		t.Fatal("missing skill reader")
+	}
+	for _, g := range []*bus.GenUIClientCap{bus.DefaultGenUI(), nil, {Card: true}, {Canvas: []string{"svg"}}} {
+		caps := bus.ClientCapabilities{GenUI: g}
+		ts := &turnState{agent: agent, channel: config.ChannelPico}
+		ts.opts.Dispatch.InboundContext = &bus.InboundContext{Channel: config.ChannelPico, Capabilities: caps}
+		var prompt string
+		for _, part := range promptBuildRequestForTurn(ts, nil, "", "test", nil, cfg).Overlays {
+			prompt += part.Content
+		}
+		visible := false
+		for _, d := range ts.providerTools() {
+			if !caps.HasGenUI() && containsGenUIRouting(d.Function.Description) {
+				t.Fatalf("GenUI leaked into %s", d.Function.Name)
+			}
+			if d.Function.Name == reader.Name() {
+				visible = true
+			}
+		}
+		if visible != caps.HasGenUI() || strings.Contains(prompt, "read_genui_skill") != visible || !visible && strings.Contains(prompt, "genui-") {
+			t.Fatal(g, prompt)
+		}
+		if strings.Contains(prompt, "render_card") != (g != nil && g.Card) || strings.Contains(prompt, "render_canvas") != (g != nil && len(g.Canvas) > 0) {
+			t.Fatal("wrong renderer guidance", g, prompt)
+		}
+		ctx := t.Context()
+		if g != nil {
+			ctx = integrationtools.WithPresentation(ctx, *g, nil)
+		}
+		for _, name := range []string{"genui-charts", "genui-workspace", "genui-forms", "genui-canvas", "../foo"} {
+			want := g != nil && (name == "genui-canvas" && len(g.Canvas) > 0 || name != "genui-canvas" && name != "../foo" && g.Card)
+			if want && !strings.Contains(prompt, name+" (") {
+				t.Fatal("missing skill hint", name, prompt)
+			}
+			res := reader.Execute(ctx, map[string]any{"name": name})
+			if strings.Contains(prompt, name) != want || res.IsError == want || want && !strings.Contains(res.ForLLM, "name: "+name) {
+				t.Fatal(name, prompt, res)
+			}
+			if want && name == "genui-charts" && !strings.Contains(res.ForLLM, "autoExtrema") {
+				t.Fatal("missing chart pack content", g)
+			}
+		}
 	}
 }
 

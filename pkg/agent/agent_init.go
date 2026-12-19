@@ -304,6 +304,10 @@ func registerSharedTools(
 			agent.Tools.Register(reactionTool)
 		}
 
+		card, canvas := cfg.Tools.IsToolEnabled("render_card"), cfg.Tools.IsToolEnabled("render_canvas")
+		if card || canvas {
+			agent.Tools.Register(integrationtools.GenUISkillTool{Card: card, Canvas: canvas})
+		}
 		for _, renderTool := range []*integrationtools.RenderTool{integrationtools.NewRenderCardTool(), integrationtools.NewRenderCanvasTool()} {
 			if !cfg.Tools.IsToolEnabled(renderTool.Name()) {
 				continue

@@ -467,7 +467,7 @@ export function clientHello(observer: boolean): StreamFrame {
     : {
         genui: {
           mcpApps: true,
-          protocols: ["genui/2", "mcp-apps/1.0"],
+          protocols: ["genui/3", "mcp-apps/1.0"],
           card: true,
           canvas: ["html", "svg", "mermaid"],
           inlineCanvas: true,

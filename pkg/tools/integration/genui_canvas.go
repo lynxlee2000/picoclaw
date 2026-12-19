@@ -6,7 +6,9 @@ import (
 	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
-const canvasGuidance = `Use render_canvas for offline interactive web apps, simulations, visual prototypes, infographics and diagrams. Supply stable id, title, kind (html, svg or mermaid), summary and complete source, or revise by id with edits [{old_text,new_text}] matching exactly once each. Use var(--bg), var(--surface), var(--text), var(--accent) for light and dark themes (or intentional full-bleed themed palettes with theme switcher). Use optional placement auto/inline/stage, chrome compact/frameless/toolbar and maxHeight 160..680 on full documents. Declare supported offline libs for /_pico/lib/ assets. No external images, fonts, CDN or network. Design for both inline chat width and full screen with legible typography and crisp interactive feedback. For meaningful submissions set interactive and call window.picoclaw.sendAction(...).`
+const canvasGuidance = "Offline diagrams (svg/mermaid) or custom visual/simulation sandboxes only when render_card cannot express them. " +
+	"Supply id, kind, source and fallback_text. Revise in place with id + edits [{old_text,new_text}]. " +
+	"No external resources. Do not mirror with send_file. Read genui-canvas for formats, libraries and events."
 
 func NewRenderCanvasTool() *RenderTool { return &RenderTool{canvas: true} }
 

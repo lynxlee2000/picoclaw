@@ -30,6 +30,11 @@ func ComponentReference() string {
 }
 
 func RenderCardDescription() string {
-	return `Render a native card {surface,accent,compact,stage,data,root}. Reuse id to replace or mode patch with patches [{path:"/qty",value:2}] or [{nodeId,node}]. Nodes {type,props,children?,id?,visible?,each?,filter?,checks?,action?}. Initialize props.path in data. Bind {"@":"/qty"}, {"$":"count(/items)"}, {{ /qty * /price }} or @item/@index in each. Button needs action (set,toggle,inc,reset,batch,submit,openUrl,openStage). Chart needs series or data, Diff needs diff or before+after, Callout needs title or text.
-` + ComponentReference()
+	var names []string
+	for _, c := range components {
+		if c.Pack == PackCore {
+			names = append(names, c.Name)
+		}
+	}
+	return `Default for interactive UI. Native card {data,root}. Nodes {type,props,children?,id?,action?}. Initialize paths in data. Bind {"@":"/n"} or {"$":"count(/items)"}. Button needs action, e.g. {"type":"toggle","path":"/on"}. Reuse id to replace or mode=patch with patches [{path,value}] or [{nodeId,node}]. Core: ` + strings.Join(names, ", ") + ". Use read_genui_skill for available genui-* packs."
 }

@@ -173,7 +173,9 @@ func NativeClientCapabilities() ClientCapabilities {
 
 // WebClientCapabilities mirrors the web hello including the sandboxed canvas runtime.
 func WebClientCapabilities() ClientCapabilities {
-	return NativeClientCapabilities()
+	c := NativeClientCapabilities()
+	c.GenUI.Protocols = []string{"genui/3", "mcp-apps/1.0"}
+	return c
 }
 
 // TextOnlyCapabilities returns a minimal capability set suitable for simple
@@ -199,9 +201,9 @@ func (c ClientCapabilities) SupportsGenUI(kind, canvasKind string) bool {
 }
 
 func DefaultGenUI() *GenUIClientCap {
-	return &GenUIClientCap{MCPApps: true, Protocols: []string{"genui/2", "a2ui/1.0", "mcp-apps/1.0"}, Libs: []string{"ui", "lucide", "chart", "katex", "mermaid", "d3"}, Card: true, InlineCanvas: true, SplitStage: true, Canvas: []string{"html", "svg", "mermaid"}}
+	return &GenUIClientCap{MCPApps: true, Protocols: []string{"genui/3", "a2ui/1.0", "mcp-apps/1.0"}, Libs: []string{"ui", "lucide", "chart", "katex", "mermaid", "d3"}, Card: true, InlineCanvas: true, SplitStage: true, Canvas: []string{"html", "svg", "mermaid"}}
 }
 
 func (c ClientCapabilities) A2UIOnly() bool {
-	return c.GenUI != nil && slices.Contains(c.GenUI.Protocols, "a2ui/1.0") && !slices.Contains(c.GenUI.Protocols, "genui/2")
+	return c.GenUI != nil && slices.Contains(c.GenUI.Protocols, "a2ui/1.0") && !slices.Contains(c.GenUI.Protocols, "genui/3")
 }

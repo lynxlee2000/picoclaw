@@ -12,6 +12,29 @@ import (
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
+func TestGenUIRoutingGuidance(t *testing.T) {
+	desc := NewRenderCanvasTool().Description()
+	for _, term := range []string{"svg/mermaid", "only when render_card", "id + edits", "Do not mirror with send_file"} {
+		if !strings.Contains(desc, term) {
+			t.Errorf("missing %q in %q", term, desc)
+		}
+	}
+	caps := bus.NativeClientCapabilities()
+	for _, tool := range []GenUISkillTool{{Card: true}, {Canvas: true}, {}} {
+		got := tool.ClientGuidance(caps, false)
+		for hint, want := range map[string]bool{
+			"genui-charts (dashboards":    tool.Card,
+			"genui-workspace (split/tree": tool.Card,
+			"genui-forms (controls":       tool.Card,
+			"genui-canvas (diagrams":      tool.Canvas,
+		} {
+			if strings.Contains(got, hint) != want {
+				t.Errorf("%+v: expected %q visible=%v in %q", tool, hint, want, got)
+			}
+		}
+	}
+}
+
 func TestGenUITools(t *testing.T) {
 	for _, tc := range []struct {
 		tool *RenderTool

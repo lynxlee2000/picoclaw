@@ -37,11 +37,11 @@ func TestGenUIExtensionsNegotiatedOnlyWhenSupported(t *testing.T) {
 	}
 	c := NativeClientCapabilities()
 	c.GenUI.Libs = []string{"chart", "d3"}
-	c.GenUI.Protocols = []string{"genui/2"}
+	c.GenUI.Protocols = []string{"genui/3"}
 	c.GenUI.InlineCanvas, c.GenUI.SplitStage, c.GenUI.MCPApps = true, true, true
 	a := DefaultAgentCapabilities("test", true)
 	a.GenUI.Libs = []string{"chart"}
-	a.GenUI.Protocols = []string{"genui/2"}
+	a.GenUI.Protocols = []string{"genui/3"}
 	a.GenUI.MCPApps = false
 	a.GenUI.SplitStage = false
 	g := NegotiateCapabilities(c, a).GenUI
@@ -61,7 +61,7 @@ func TestAppsRequireHTMLAndMutualProtocol(t *testing.T) {
 		case "svg":
 			c.GenUI.Canvas = []string{"svg"}
 		case "missing":
-			c.GenUI.Protocols = []string{"genui/2"}
+			c.GenUI.Protocols = []string{"genui/3"}
 		case "disabled":
 			c.GenUI.MCPApps = false
 		case "server":
