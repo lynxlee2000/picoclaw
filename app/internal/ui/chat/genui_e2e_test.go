@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -15,11 +13,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/shell"
 	"github.com/sipeed/picoclaw/app/internal/ui/stage"
-	"github.com/sipeed/picoclaw/pkg/channels/pico"
 	"github.com/sipeed/picoclaw/pkg/genui"
-	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
-	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type genScript struct {
@@ -234,57 +229,5 @@ func (p *genScript) input(t *testing.T) string {
 	default:
 		t.Fatal("missing provider input")
 		return ""
-	}
-}
-
-func TestGenUIE2ELegacyJournal(t *testing.T) {
-	f, _, al := newFullStackChat(t, &messageProvider{})
-	key, scope, err := al.SessionFor(pico.SessionMessage("main", ""))
-	if err != nil {
-		t.Fatal(err)
-	}
-	dir := filepath.Join(al.GetRegistry().GetDefaultAgent().Workspace, "sessions")
-	db, err := memory.NewJSONLStore(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	ctx := t.Context()
-	path := filepath.Join(dir, memory.SessionFileBase(key)+".jsonl")
-	for _, role := range []string{"user", "assistant"} {
-		if err := db.AddMessage(ctx, key, role, "kept-"+role); err != nil {
-			t.Fatal(err)
-		}
-		file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = fmt.Fprintln(file, `{"role":"assistant","delivery":{"epoch":"old"},"content":"discarded"}`)
-		if e := file.Close(); e != nil || err != nil {
-			t.Fatal(e, err)
-		}
-	}
-	card := &genui.CardDoc{Root: genui.Node{Type: "Text", Props: map[string]any{"text": "Restored card"}}}
-	if _, err = db.Present(ctx, key, scope, &transcript.Output{Text: "fallback", CreatedAt: time.Now(), Operations: []genui.Op{{ID: "restored", Kind: genui.OpUpsertCard, Card: card}}}); err != nil {
-		t.Fatal(err)
-	}
-	reopenTurn(t, f)
-	committedDemo(t, f, 1)
-	for _, want := range []string{"kept-user", "kept-assistant", "Restored card"} {
-		if !f.HasText(want) || f.HasText("discarded") {
-			t.Fatal(f.Texts())
-		}
-	}
-	if err = db.Compact(ctx, key); err != nil {
-		t.Fatal(err)
-	}
-	raw, err := os.ReadFile(path)
-	if err != nil || strings.Contains(string(raw), `"delivery"`) {
-		t.Fatal(err, string(raw))
-	}
-	reopenTurn(t, f)
-	committedDemo(t, f, 1)
-	if !f.HasText("kept-user") || !f.HasText("kept-assistant") || !f.HasText("Restored card") {
-		t.Fatal(f.Texts())
 	}
 }

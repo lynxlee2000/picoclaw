@@ -218,15 +218,8 @@ The agent loop depends only on the `SessionStore` interface, so it does not need
 
 ## Compatibility And Migration
 
-`pkg/agent/instance.go:initSessionStore` prefers the JSONL backend.
-
-Startup sequence:
-
-1. Create `memory.NewJSONLStore(dir)`.
-2. Run `memory.MigrateFromJSON(...)` to import legacy `.json` sessions.
-3. Wrap the store with `session.NewJSONLBackend(store)`.
-
-There is no fallback backend. If JSONL initialization or migration fails, agent startup aborts: continuing with a partial or legacy store would risk silently losing history.
+`initSessionStore` in `pkg/agent/instance.go` creates the JSONL store with `memory.NewJSONLStore` and wraps it with `session.NewJSONLBackend`.
+If the store fails to initialize, agent startup stops.
 
 ### Alias promotion
 
@@ -251,7 +244,7 @@ That lets SubTurn reuse the same session-facing APIs without writing child-sessi
 
 The session system is consumed by more than the agent loop:
 
-- `web/backend/api/session.go` reads JSONL metadata and legacy JSON sessions to expose session history in the launcher UI.
+- `web/backend/api/session.go` reads session metadata and JSONL transcripts for the launcher's history view.
 - `pkg/agent/steering.go` can recover scope metadata for active steering flows.
 - tooling and tests can still refer to legacy aliases because alias resolution is handled below the agent loop.
 

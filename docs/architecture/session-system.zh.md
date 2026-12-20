@@ -210,15 +210,8 @@ agent loop 只依赖 `SessionStore` 接口，因此不需要写任何存储后�
 
 ## 兼容与迁移
 
-`pkg/agent/instance.go:initSessionStore` 会优先初始化 JSONL 后端。
-
-启动过程如下：
-
-1. 创建 `memory.NewJSONLStore(dir)`。
-2. 执行 `memory.MigrateFromJSON(...)`，把旧 `.json` session 迁入新格式。
-3. 用 `session.NewJSONLBackend(store)` 包装。
-
-没有后备存储：如果 JSONL 初始化或迁移失败，agent 启动会直接中止，避免在部分迁移或旧存储上静默丢失历史。
+`pkg/agent/instance.go` 中的 `initSessionStore` 调用 `memory.NewJSONLStore` 创建 JSONL 存储，再用 `session.NewJSONLBackend` 包装。
+如果存储初始化失败，agent 会中止启动。
 
 ### Alias 提升
 
@@ -241,7 +234,7 @@ agent loop 只依赖 `SessionStore` 接口，因此不需要写任何存储后�
 
 Session 系统不只被 agent loop 使用：
 
-- `web/backend/api/session.go` 会读取 JSONL metadata 和旧 JSON session，并把历史暴露给 launcher UI。
+- `web/backend/api/session.go` 读取会话元数据和 JSONL 消息记录，供启动器展示会话历史。
 - `pkg/agent/steering.go` 可以在 steering 场景下恢复 scope metadata。
 - 因为 alias 解析发生在 agent loop 之下，测试和工具仍然可以继续使用 legacy alias。
 
