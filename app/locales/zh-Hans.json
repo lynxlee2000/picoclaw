@@ -158,6 +158,7 @@
   "messageRemoveQuote": "移除引用",
   "messageSources": "来源（{count}）",
   "messageCopyLink": "复制链接",
+  "chatWaitingForReply": "等待回复…",
   "chatWorkingFor": "已工作 {duration}",
   "chatWorkedFor": "工作了 {duration}",
   "chatWorked": "已工作",

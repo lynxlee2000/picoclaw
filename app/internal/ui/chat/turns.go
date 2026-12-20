@@ -1,6 +1,7 @@
 package chat
 
 import (
+	"slices"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ type timelineRow struct {
 	header  *turnHeader
 	footer  *replyFooter
 	active  bool
+	waiting bool
 }
 
 type replyFooter struct {
@@ -85,15 +87,42 @@ func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 				attachReplyFooter(rows[i:i+1], store.Turn{})
 			}
 		}
-		if latest {
+		if latest && pendingClock {
+			// Follow the work log, even when a queued prompt comes after it.
+			rows[len(rows)-1].waiting = !slices.ContainsFunc(group.entries, hasReplyContent)
 			pendingClock = false
 		}
 	}
 	// A socket can replay a start before its prompt arrives in the HTTP page.
 	if pendingClock {
-		rows = append(rows, timelineRow{header: &turnHeader{key: turnKey(s.CurrentTurnID), status: protocol.TurnRunning}})
+		rows = append(rows, timelineRow{
+			header:  &turnHeader{key: turnKey(s.CurrentTurnID), status: protocol.TurnRunning},
+			waiting: true,
+		})
+	} else if !s.Typing && !s.Usage.Compacting && s.ChatConnected && len(rows) > 0 {
+		// Cover the gap between sending a local prompt and RUN_STARTED.
+		last := &rows[len(rows)-1]
+		if m := last.message; m != nil && m.PendingInput() && s.Turns[m.TurnID].StartedAt.IsZero() {
+			last.waiting = true
+		}
 	}
 	return rows
+}
+
+func isReply(m *store.ChatMessage) bool {
+	if m == nil || m.Tag == "tool_feedback" {
+		return false
+	}
+	switch m.Kind {
+	case "assistant", "normal", "voice", "artifact", "genui":
+		return true
+	}
+	return false
+}
+
+func hasReplyContent(m *store.ChatMessage) bool {
+	return isReply(m) && (strings.TrimSpace(m.Text) != "" || len(m.Media) > 0 ||
+		m.ArtifactCard != nil || m.GenUIItem != nil)
 }
 
 // Keep each delivery's position and selection, but put the actions after
@@ -104,15 +133,10 @@ func attachReplyFooter(rows []timelineRow, turn store.Turn) {
 	var footer replyFooter
 	for i := range rows {
 		m := rows[i].message
-		if m == nil || m.Tag == "tool_feedback" {
+		if !isReply(m) {
 			continue
 		}
-		switch m.Kind {
-		case "assistant", "normal", "voice", "artifact", "genui":
-			last = &rows[i]
-		default:
-			continue
-		}
+		last = &rows[i]
 		if !m.Done || m.GenUIStreaming {
 			return
 		}

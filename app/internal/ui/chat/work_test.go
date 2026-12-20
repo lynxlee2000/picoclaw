@@ -13,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (f *harness) openWork(t *testing.T) string {
@@ -87,6 +88,115 @@ func TestWorkingClockFollowsViewTimeAndStops(t *testing.T) {
 	tt.Advance(time.Minute)
 	if tt.FramePending() || frames != settled {
 		t.Fatalf("hidden timer still scheduling frames: %d -> %d", settled, frames)
+	}
+}
+
+func TestReplyLoadingUntilFirstContent(t *testing.T) {
+	for _, phone := range []bool{false, true} {
+		t.Run(fmt.Sprintf("phone=%t", phone), func(t *testing.T) {
+			f := testGateway(t)
+			// Hold the socket's automatic response until the test reads the input.
+			f.sent = make(chan protocol.StreamFrame)
+			if phone {
+				f.startOn(t, 375, 812, true, true, nil)
+				f.UsePointer(ui.PointerTouch, 1)
+				f.SetInsets(44, 0, 330, 0)
+				f.SetDark(true)
+			} else {
+				f.start(t, 760, 530, true, nil)
+			}
+			f.ready(t)
+			f.click(t, "消息")
+			f.Type("查看文档")
+			if phone {
+				f.click(t, "发送")
+			} else {
+				f.Key(0, ui.KeyEnter)
+			}
+			f.wait(t, func() bool { return len(f.pane.snapshot.Messages) == 1 })
+			defer f.checkFrame(t, "查看文档")
+			id := f.pane.snapshot.Messages[0].ID
+			dots := func() ui.Rect { return f.bounds(t, ui.RoleProgress, "等待回复…") }
+			dots()
+			f.receive(teststream.InputAck(id, ""))
+			dots()
+			f.beginTurn(id)
+			r := dots()
+			editor := f.bounds(t, ui.RoleTextField, "消息")
+			if !f.HasText("已工作 ") || r.W <= 0 || r.H <= 0 || r.Y+r.H > editor.Y {
+				t.Fatalf("waiting dots outside reply area: %+v editor=%+v %q", r, editor, f.Texts())
+			}
+			f.snapshot(t, fmt.Sprintf("reply-loading-%t", phone))
+			before := f.Image()
+			f.Advance(300 * time.Millisecond)
+			after := f.Image()
+			changed := false
+			for y := int(r.Y); y < int(r.Y+r.H) && !changed; y++ {
+				for x := int(r.X); x < int(r.X+r.W); x++ {
+					if before.At(x, y) != after.At(x, y) {
+						changed = true
+						break
+					}
+				}
+			}
+			if !changed || dots() != r {
+				t.Fatal("dots should animate without moving the reply")
+			}
+			f.receive(teststream.Thought(id, "step", "核对文档", true)...)
+			dots()
+			f.receive(teststream.ToolCall(id, "tool", 0, "call", "read_file", "", "")...)
+			dots()
+			f.receive(teststream.ToolResult(id, "result", "tool", "call", "ok", "", ""))
+			tool := f.bounds(t, ui.RoleDisclosure, "read_file · 已完成")
+			if dots().Y < tool.Y+tool.H {
+				t.Fatal("waiting dots should follow the last tool")
+			}
+			f.snapshot(t, fmt.Sprintf("reply-after-tool-%t", phone))
+			f.receive(teststream.AssistantText(id, "reply", "  \n", false)...)
+			dots()
+			f.receive(teststream.TextContent(id, "reply", "第一段", true))
+			if _, ok := f.AccessByRole(ui.RoleProgress, "等待回复…"); ok || !f.HasText("第一段") || !f.HasText("已工作 ") {
+				t.Fatalf("first visible content should replace only the dots: %q", f.Texts())
+			}
+		})
+	}
+}
+
+func TestReplyLoadingFollowsActiveTurn(t *testing.T) {
+	p := new(Pane)
+	s := store.Snapshot{
+		CurrentTurnID: "q", Typing: true, Turns: map[string]store.Turn{"q": {Status: protocol.TurnRunning}},
+		Messages: []*store.ChatMessage{
+			{ID: "q", TurnID: "q", Kind: "user"},
+			{ID: "next", TurnID: "next", Kind: "user", Queued: true},
+			{ID: "feedback", TurnID: "q", Kind: "assistant", Tag: "tool_feedback", Text: "Checking…"},
+		},
+	}
+	rows := p.timelineRows(s)
+	if len(rows) != 4 || !rows[2].waiting || rows[3].waiting {
+		t.Fatalf("dots should follow the tool feedback, before the queued prompt: %+v", rows)
+	}
+	s.Messages = append(s.Messages, &store.ChatMessage{
+		ID: "audio", TurnID: "q", Kind: "voice", Media: []protocol.Attachment{{Type: "audio"}},
+	})
+	for _, row := range p.timelineRows(s) {
+		if row.waiting {
+			t.Fatal("an audio reply should replace the dots without text")
+		}
+	}
+}
+
+func TestReplyLoadingEndsWithoutContent(t *testing.T) {
+	f := newHarness(t, 760, 530, true)
+	f.ready(t)
+	for _, status := range []protocol.TurnStatus{protocol.TurnCompleted, protocol.TurnStopped, protocol.TurnFailed} {
+		id := string(status)
+		f.beginTurn(id) // A replay can start before its prompt arrives.
+		f.bounds(t, ui.RoleProgress, "等待回复…")
+		f.receive(teststream.RunFinished(id, status, 1200))
+		if _, ok := f.AccessByRole(ui.RoleProgress, "等待回复…"); ok {
+			t.Fatalf("dots still visible after %s", status)
+		}
 	}
 }
 
@@ -471,7 +581,7 @@ func TestSteeringClockUsesServerInjectionTime(t *testing.T) {
 
 func TestCompletedCardKeepsHeadingWithoutAnExtraTextRow(t *testing.T) {
 	p := new(Pane)
-	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "genui", Done: true}
+	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "genui", GenUIItem: &genui.Item{}, Done: true}
 	s := store.Snapshot{
 		Messages:      []*store.ChatMessage{{ID: "q", TurnID: "q", Kind: "user", Done: true}, card},
 		CurrentTurnID: "q", Typing: true,
@@ -479,7 +589,7 @@ func TestCompletedCardKeepsHeadingWithoutAnExtraTextRow(t *testing.T) {
 	}
 	for _, status := range []protocol.TurnStatus{protocol.TurnRunning, protocol.TurnCompleted} {
 		rows := p.timelineRows(s)
-		if len(rows) != 3 || rows[1].header == nil || rows[1].header.status != status || rows[1].header.expandable || rows[2].message != card {
+		if len(rows) != 3 || rows[1].header == nil || rows[1].header.status != status || rows[1].header.expandable || rows[2].message != card || rows[2].waiting {
 			t.Fatalf("card-only turn %s lost its heading or row: %+v", status, rows)
 		}
 		if status == protocol.TurnCompleted && rows[1].header.elapsedMS != 3210 {

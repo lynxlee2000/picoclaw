@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
@@ -655,10 +656,14 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		item := visible[i]
 		if item.header != nil {
 			p.renderTurnHeader(c, item.header, s.WorkingSince, l)
-			return
+		} else {
+			showActions := item.message.Kind != "user" || p.phone || narrow || i == len(visible)-1
+			p.messageRow(c, item, p.ui.list.Key(i), s.Typing, showActions, l)
 		}
-		showActions := item.message.Kind != "user" || p.phone || narrow || i == len(visible)-1
-		p.messageRow(c, item, p.ui.list.Key(i), s.Typing, showActions, l)
+		if item.waiting {
+			loading.LinearDots(c.Key("reply-loading"), loading.Options{Size: t.Space(7), Color: t.TextMuted}).
+				Label(l.ChatWaitingForReply()).MarginStart(t.Space(1)).MarginTop(t.Space(1.5))
+		}
 	}
 	list := ui.List(c, &p.ui.list, rows, func(i int) {
 		col := chatColumn(c, narrow)

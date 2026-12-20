@@ -158,6 +158,7 @@
   "messageRemoveQuote": "Remove quote",
   "messageSources": "Sources ({count})",
   "messageCopyLink": "Copy link",
+  "chatWaitingForReply": "Waiting for a reply…",
   "chatWorkingFor": "Working for {duration}",
   "chatWorkedFor": "Worked for {duration}",
   "chatWorked": "Worked",

@@ -1620,6 +1620,16 @@ func (msgs Messages) MessageCopyLink() string {
 	return Catalog.Format(msgs.locale, "messageCopyLink", nil)
 }
 
+// ChatWaitingForReply says "Waiting for a reply…"
+// in the language the app shows.
+func ChatWaitingForReply() string { return In(i18n.Locale()).ChatWaitingForReply() }
+
+// ChatWaitingForReply says "Waiting for a reply…"
+// in the language of msgs.
+func (msgs Messages) ChatWaitingForReply() string {
+	return Catalog.Format(msgs.locale, "chatWaitingForReply", nil)
+}
+
 // ChatWorkingFor says "Working for {duration}"
 // in the language the app shows.
 func ChatWorkingFor(duration string) string { return In(i18n.Locale()).ChatWorkingFor(duration) }

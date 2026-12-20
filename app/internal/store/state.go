@@ -85,6 +85,11 @@ func (m ChatMessage) Unconfirmed() bool {
 	return m.delivery == deliveryUnconfirmed
 }
 
+// PendingInput reports a local prompt awaiting acknowledgement or execution.
+func (m ChatMessage) PendingInput() bool {
+	return m.Kind == "user" && !m.Steered && (m.delivery == deliveryPending || m.delivery == deliveryAccepted)
+}
+
 func (m ChatMessage) awaitingReceipt() bool {
 	return m.delivery == deliveryPending || m.delivery == deliveryUnconfirmed
 }
