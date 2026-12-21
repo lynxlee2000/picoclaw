@@ -39,7 +39,7 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 	var slots message.Slots
 	switch m.Kind {
 	case "approval":
-		slots.Activity = func(c *ui.Context) { p.approvalRow(c, m, l) }
+		slots.Activity = func(c *ui.Context) { p.approvalRow(c, key, m, l) }
 	case "user":
 		return p.userParts(m, l)
 	case "thought":

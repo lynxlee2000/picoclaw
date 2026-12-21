@@ -494,12 +494,12 @@ func TestTurnFoldKeepsIndividualDisclosures(t *testing.T) {
 	f.snapshot(t, "reply-and-sources")
 }
 
-func TestTurnFoldKeepsFailuresVisible(t *testing.T) {
+func TestTurnFoldByToolState(t *testing.T) {
 	p := new(Pane)
-	for _, state := range []string{"run", "denied", "stopped", "failed", "recorded"} {
+	for _, state := range []string{"run", "denied", "stopped", "failed", "recorded", "skipped", "done"} {
 		calls := []*store.ChatMessage{
 			{ID: "one", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
-			{ID: "other", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: state}},
+			{ID: "other", Kind: "tool", Tag: "tool_result", Stopped: state == "stopped", ToolCard: &store.ToolCard{State: state}},
 			{ID: "two", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
 			{ID: "answer", Kind: "assistant", Text: "done", Done: true},
 		}
@@ -508,7 +508,7 @@ func TestTurnFoldKeepsFailuresVisible(t *testing.T) {
 			if len(rows) != 4 || rows[0].header != nil {
 				t.Fatal("collapsed an active turn")
 			}
-		} else if len(rows) != 3 || rows[0].header == nil || rows[1].message != calls[1] || rows[2].message != calls[3] {
+		} else if len(rows) != 2 || rows[0].header == nil || !rows[0].header.expandable || rows[1].message != calls[3] {
 			t.Errorf("unexpected rows for %s: %+v", state, rows)
 		}
 	}

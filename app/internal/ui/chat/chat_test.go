@@ -1248,6 +1248,38 @@ func TestCommandApproval(t *testing.T) {
 	}
 }
 
+func TestExpiredApprovalDisclosure(t *testing.T) {
+	for _, size := range [][2]int{{760, 530}, {375, 720}} {
+		f := newHarness(t, size[0], size[1], true)
+		if size[0] == 375 {
+			f.pane.phone = true
+			f.UsePointer(ui.PointerTouch, 1)
+		}
+		f.ready(t)
+		command := "echo " + strings.Repeat("long-command", 20)
+		f.receive(teststream.Approval("", "old", protocol.ApprovalActivityContent{
+			Token: "old", Command: command, Reason: "approval reason", ExpiresAt: protocol.EventTime{Time: time.Now().Add(-time.Minute)},
+		}))
+		row := f.bounds(t, ui.RoleDisclosure, command+" · 审批已过期")
+		status, ok := f.Find("审批已过期")
+		if !ok || row.X+row.W > float32(size[0]) || status.X+status.W+16 > row.X+row.W || f.HasText("approval reason") || f.HasText("允许一次") {
+			t.Fatalf("expired approval row %+v status %+v: %q", row, status, f.Texts())
+		}
+		if size[0] == 760 {
+			f.Move(row.X+row.W/2, row.Y+row.H/2)
+			f.Advance(time.Second)
+			if _, ok := f.AccessByRole(ui.RoleTooltip, command); !ok {
+				t.Fatalf("missing command tooltip: %q", f.Texts())
+			}
+		}
+		f.click(t, "审批已过期")
+		f.Advance(time.Second)
+		if !f.HasText("approval reason") || !f.HasText("复制命令") {
+			t.Fatalf("missing command details: %q", f.Texts())
+		}
+	}
+}
+
 func TestApprovalCardsAndRemoteResolution(t *testing.T) {
 	f := newHarness(t, 1160, 760, true)
 	f.ready(t)

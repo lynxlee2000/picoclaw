@@ -87,10 +87,10 @@ func (p *Pane) approvalSlots(c *ui.Context, l locales.Messages) composer.Slots {
 	return composer.Slots{
 		Key: "approval:" + first.Token, Label: label,
 		AboveInput: func(c *ui.Context, collapse func()) {
-			approvalPanel(c, func() { p.approvalContent(c, first, l, false, collapse, count) })
+			approvalPanel(c, func() { p.approvalContent(c, first, l, collapse, count) })
 		},
 		BottomSheet: func(c *ui.Context, collapse func()) {
-			p.approvalContent(c, first, l, false, collapse, count)
+			p.approvalContent(c, first, l, collapse, count)
 		},
 		Collapsed: func(c *ui.Context, expand func()) {
 			t := c.Theme()
@@ -112,13 +112,47 @@ func approvalPanel(c *ui.Context, content func()) {
 		Padding(t.Space(2), t.Space(3), t.Space(3)).Gap(t.Space(2)).Children(content)
 }
 
-func (p *Pane) approvalRow(c *ui.Context, m store.ChatMessage, l locales.Messages) {
+func (p *Pane) approvalRow(c *ui.Context, key any, m store.ChatMessage, l locales.Messages) {
 	a := m.ApprovalCard
 	if a == nil || a.Token == "" || strings.TrimSpace(a.Command) == "" {
 		ui.Text(c, m.Text).Selectable()
 		return
 	}
-	approvalPanel(c.Key(a.Token), func() { p.approvalContent(c, a, l, false, nil, 0) })
+	t := c.Theme()
+	title, glyph, color, _ := p.approvalStatus(c, a, l)
+	p.toolDisclosure(c, key, a.Command+" · "+title, func() {
+		workIcon(c, icons.Tool("exec"), t.TextMuted)
+		hint := ui.Text(c, a.Command).FontSize(t.Rem(.85)).TextColor(t.TextMuted).SingleLine().Shrink(1).MinWidth(0).MaxWidth(t.Rem(30))
+		if hint.Truncated() {
+			hint.Tooltip(a.Command)
+		}
+		icons.Draw(c, glyph, t.Rem(.95), color).Shrink(0)
+		ui.Text(c, title).TextColor(color).FontSize(t.Rem(.82)).SingleLine().Shrink(0)
+	}, func() {
+		if a.Reason != "" {
+			ui.Text(c, a.Reason).FillWidth().Selectable().TextColor(t.TextMuted).FontSize(t.Rem(.92))
+		}
+		toolBlock(c, l.MessageToolArgs(), l.ApprovalCopy(), a.Command)
+	})
+}
+
+func (p *Pane) approvalStatus(c *ui.Context, a *store.ApprovalCard, l locales.Messages) (string, string, ui.Color, bool) {
+	t := c.Theme()
+	title, glyph, color := l.ApprovalTitle(), "shield-clock", t.Text
+	pending := false
+	switch {
+	case a.Status == "denied":
+		title, glyph, color = l.ApprovalDenied(), "x", t.Danger
+	case a.Status == "cancelled":
+		title, glyph, color = l.ApprovalCancelled(), "x", t.TextMuted
+	case a.Status == "expired" || !a.ExpiresAt.IsZero() && !c.Now().Before(a.ExpiresAt):
+		title, glyph, color = l.ApprovalExpired(), "clock", t.TextMuted
+	case p.approvals[a.Token] == nil || a.Status != "pending":
+		title, color = l.ApprovalUnavailable(), t.TextMuted
+	default:
+		pending = true
+	}
+	return title, glyph, color, pending
 }
 
 func (p *Pane) approvalDialog(c *ui.Context, l locales.Messages) {
@@ -136,7 +170,7 @@ func (p *Pane) approvalDialog(c *ui.Context, l locales.Messages) {
 		open := true
 		ui.Modal(c.Key(a.Token), &open, func() {
 			ui.Column(c).Width(min(t.Rem(44), w-t.Space(20))).Gap(t.Space(3)).Children(func() {
-				p.approvalContent(c, a, l, true, nil, 0)
+				p.approvalContent(c, a, l, nil, 0)
 			})
 		}).Margin(top, 0, bottom, 0)
 		if !open {
@@ -147,23 +181,11 @@ func (p *Pane) approvalDialog(c *ui.Context, l locales.Messages) {
 	p.reviewToken = ""
 }
 
-func (p *Pane) approvalContent(c *ui.Context, a *store.ApprovalCard, l locales.Messages, expanded bool, collapse func(), count int) {
+func (p *Pane) approvalContent(c *ui.Context, a *store.ApprovalCard, l locales.Messages, collapse func(), count int) {
+	expanded := collapse == nil
 	t := c.Theme()
 	state := p.approvals[a.Token]
-	title, glyph, color := l.ApprovalTitle(), "shield-clock", t.Text
-	pending := false
-	switch {
-	case a.Status == "denied":
-		title, glyph, color = l.ApprovalDenied(), "x", t.Danger
-	case a.Status == "cancelled":
-		title, glyph, color = l.ApprovalCancelled(), "x", t.TextMuted
-	case a.Status == "expired" || !a.ExpiresAt.IsZero() && !c.Now().Before(a.ExpiresAt):
-		title, glyph, color = l.ApprovalExpired(), "clock", t.TextMuted
-	case state == nil || a.Status != "pending":
-		title, color = l.ApprovalUnavailable(), t.TextMuted
-	default:
-		pending = true
-	}
+	title, glyph, color, pending := p.approvalStatus(c, a, l)
 	ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(1)).Children(func() {
 		icons.Draw(c, glyph, t.Rem(1.25), color).MarginRight(t.Space(1))
 		ui.Text(c, title).Bold().Grow(1).MinWidth(0)
@@ -179,22 +201,18 @@ func (p *Pane) approvalContent(c *ui.Context, a *store.ApprovalCard, l locales.M
 				p.reviewToken = ""
 			}
 		} else {
-			if (collapse == nil || !p.phone) && message.Action(c, "expand", l.ApprovalReview(), false) {
+			if !p.phone && message.Action(c, "expand", l.ApprovalReview(), false) {
 				p.reviewToken = a.Token
 			}
-			if collapse != nil && message.Action(c, "collapse", l.CollapsePanel(), false) {
+			if message.Action(c, "collapse", l.CollapsePanel(), false) {
 				collapse()
 			}
 		}
 	})
-	if !pending && !expanded {
-		ui.Text(c, a.Command).Font("monospace").FontSize(t.Rem(.88)).TextColor(t.TextMuted).SingleLine().FillWidth().Selectable()
-		return
-	}
 	_, h := c.Size()
 	top, _, bottom, _ := c.SafeArea()
 	limit := (h - top - bottom) * .42
-	sheet := collapse != nil && p.phone
+	sheet := !expanded && p.phone
 	if !expanded {
 		limit = min(t.Rem(11), (h-top-bottom)*.24)
 	}

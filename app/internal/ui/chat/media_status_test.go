@@ -534,6 +534,10 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 			},
 		}),
 	)
+	if f.HasText("命令已批准并继续执行。") || f.HasText("已切换至 GPT-5") || !f.HasText("完成了。") {
+		t.Fatalf("expected only the reply outside the work log: %q", f.Texts())
+	}
+	f.openWork(t)
 	if !f.HasText("命令已批准并继续执行。") {
 		t.Fatalf("missing approval notice: %q", f.Texts())
 	}

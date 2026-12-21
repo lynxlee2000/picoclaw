@@ -93,7 +93,7 @@ func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.Co
 				active = s.chat != nil && s.chat.gateway == node && approval.SessionKey == s.chat.session.Key
 			}
 			if active {
-				s.chat.applyApprovalCard(approval, status, "", "", event.Time)
+				s.chat.applyApprovalCard(approvalUpdate{approval: approval, status: status}, event.Time)
 			}
 		}
 	case "agent.approval.resolved":

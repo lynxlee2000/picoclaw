@@ -138,6 +138,7 @@ const (
 	messageKindModelFailover   = bus.KindModelFailover
 	outboundKindFinal          = "final"
 	metadataKeyApprovalToken   = "approval_token"
+	metadataKeyApprovalStatus  = "approval_status"
 	metadataKeyApprovalCommand = "approval_command"
 	metadataKeyApprovalReason  = "approval_reason"
 	metadataKeyApprovalExpires = "approval_expires_at"

@@ -200,6 +200,80 @@ func TestReplyLoadingEndsWithoutContent(t *testing.T) {
 	}
 }
 
+func TestFailedToolFoldsOnlyAfterTurnEnds(t *testing.T) {
+	for _, width := range []int{760, 375} {
+		f := newHarness(t, width, 530, true)
+		if width == 375 {
+			f.pane.phone = true
+			f.UsePointer(ui.PointerTouch, 1)
+		}
+		f.ready(t)
+		f.beginTurn("q")
+		f.receive(teststream.ToolCall("q", "tools", 0, "call", "exec", "", "")...)
+		f.receive(teststream.ToolResult("q", "result", "tools", "call", "permission denied", "failed", ""))
+		if !f.HasText("exec · 执行失败") {
+			t.Fatalf("failure hidden during work: %q", f.Texts())
+		}
+		f.receive(teststream.RunFinished("q", protocol.TurnCompleted, 1200))
+		if f.HasText("exec") {
+			t.Fatalf("failed step outside completed work: %q", f.Texts())
+		}
+		f.openWork(t)
+		f.click(t, "exec")
+		f.Advance(time.Second)
+		if !f.HasText("permission denied") {
+			t.Fatalf("missing error details: %q", f.Texts())
+		}
+	}
+}
+
+func TestUnscopedNoticeAfterReplyStaysVisible(t *testing.T) {
+	for _, kind := range []string{"approval", "approval_notice", "failover"} {
+		reply := &store.ChatMessage{ID: "reply", Kind: "assistant", Done: true}
+		notice := &store.ChatMessage{ID: "notice", Kind: kind, Done: true}
+		rows := new(Pane).timelineRows(store.Snapshot{Messages: []*store.ChatMessage{reply, notice}})
+		if len(rows) != 2 || rows[0].message != reply || rows[1].message != notice {
+			t.Errorf("%s folded into unrelated reply: %+v", kind, rows)
+		}
+	}
+}
+
+func TestApprovalWorkSpacing(t *testing.T) {
+	rows := []timelineRow{
+		{message: &store.ChatMessage{Kind: "tool"}},
+		{message: &store.ChatMessage{Kind: "approval"}},
+		{message: &store.ChatMessage{Kind: "thought"}},
+	}
+	for i := 0; i < 2; i++ {
+		if gap := timelineGap(&ui.Theme{Spacing: 4}, rows, i); gap != 0 {
+			t.Errorf("unexpected gap after %s: %v", rows[i].message.Kind, gap)
+		}
+	}
+}
+
+func TestLateApprovalFoldsWithOriginalTurn(t *testing.T) {
+	for _, width := range []int{760, 375} {
+		f := newHarness(t, width, 530, true)
+		if width == 375 {
+			f.pane.phone = true
+			f.UsePointer(ui.PointerTouch, 1)
+		}
+		f.ready(t)
+		f.beginTurn("q")
+		f.receive(teststream.RunFinished("q", protocol.TurnCompleted, 1200))
+		f.receive(teststream.Approval("q", "old", protocol.ApprovalActivityContent{
+			Token: "old", Command: "echo old", ExpiresAt: protocol.EventTime{Time: time.Now().Add(-time.Minute)},
+		}))
+		if f.HasText("审批已过期") {
+			t.Fatalf("late approval outside work: %q", f.Texts())
+		}
+		f.openWork(t)
+		if !f.HasText("审批已过期") {
+			t.Fatalf("missing late approval: %q", f.Texts())
+		}
+	}
+}
+
 func TestTurnFoldDeliveryOrder(t *testing.T) {
 	for _, stopFirst := range []bool{false, true} {
 		t.Run(fmt.Sprintf("stop-first=%t", stopFirst), func(t *testing.T) {
@@ -333,7 +407,7 @@ func TestTurnFoldSteerAndInterruption(t *testing.T) {
 	messages := []*store.ChatMessage{
 		{TurnID: "q", ID: "q", Kind: "user", CreatedAt: start},
 		{TurnID: "q", ID: "work", Kind: "thought", Done: true},
-		{TurnID: "q", ID: "question", Kind: "approval"},
+		{TurnID: "q", ID: "question", Kind: "approval", ApprovalCard: &store.ApprovalCard{Status: "denied"}},
 		{TurnID: "q", ID: "instruction", Kind: "user", Steered: true, CreatedAt: start.Add(8 * time.Second)},
 		{TurnID: "q", ID: "tool", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
 		{TurnID: "q", ID: "card", Kind: "genui"},
@@ -343,15 +417,15 @@ func TestTurnFoldSteerAndInterruption(t *testing.T) {
 	turn := store.Turn{Status: protocol.TurnCompleted, StartedAt: start, CompletedAt: start.Add(12 * time.Second)}
 	s := store.Snapshot{Messages: messages, CurrentTurnID: "q", Turns: map[string]store.Turn{"q": turn}}
 	rows := p.timelineRows(s)
-	if len(rows) != 7 || rows[1].header == nil || rows[1].header.elapsedMS != 12000 ||
-		rows[2].message != messages[2] || rows[3].message != messages[3] ||
-		rows[4].header == nil || rows[4].header.label(locales.In("en")) != "Continued for 4s" ||
-		rows[5].message != messages[5] || rows[6].message != messages[6] {
+	if len(rows) != 6 || rows[1].header == nil || rows[1].header.elapsedMS != 12000 ||
+		rows[2].message != messages[3] ||
+		rows[3].header == nil || rows[3].header.label(locales.In("en")) != "Continued for 4s" ||
+		rows[4].message != messages[5] || rows[5].message != messages[6] {
 		t.Fatalf("wrong turn segments: %+v", rows)
 	}
-	p.ui.expandedTurns = map[turnKey]bool{rows[4].header.key: true}
+	p.ui.expandedTurns = map[turnKey]bool{rows[3].header.key: true}
 	rows = p.timelineRows(s)
-	if len(rows) != 8 || rows[1].header.expanded || rows[5].message != messages[4] {
+	if len(rows) != 7 || rows[1].header.expanded || rows[4].message != messages[4] {
 		t.Fatalf("steer expansion changed the previous segment: %+v", rows)
 	}
 	turn.Status = protocol.TurnStopped
@@ -404,10 +478,14 @@ func TestQueuedPromptDoesNotSplitRunningTurn(t *testing.T) {
 		}),
 	)
 	rows := f.pane.ui.rows
-	if len(rows) != 6 || rows[1].header == nil || !rows[1].header.expandable || rows[1].header.key != live[1].header.key ||
-		rows[1].header.elapsedMS != 2375 || rows[3].message.ID != "switch" ||
-		rows[4].message.ID != "reply" || rows[5].message.ID != "next" || !f.HasText("retrying") || f.HasText("read_file") {
+	if len(rows) != 5 || rows[1].header == nil || !rows[1].header.expandable || rows[1].header.key != live[1].header.key ||
+		rows[1].header.elapsedMS != 2375 || rows[2].message.ID != "partial" ||
+		rows[3].message.ID != "reply" || rows[4].message.ID != "next" || f.HasText("retrying") || f.HasText("read_file") {
 		t.Fatalf("wrong queued reply or fold: %q", f.Texts())
+	}
+	f.openWork(t)
+	if !f.HasText("retrying") || !f.HasText("read_file") {
+		t.Fatalf("missing steps after expansion: %q", f.Texts())
 	}
 }
 
@@ -447,9 +525,15 @@ func TestTurnOutcomesAndUnknownDuration(t *testing.T) {
 		f.receive(teststream.ToolCall("", "batch", 0, "read", "read_file", "", "")...)
 		f.completeTurn("q")
 		f.receive(teststream.AssistantText("q", "reply", "answer", true)...)
-		if !f.HasText("read_file") || f.HasText("read_file · 已完成") || f.HasText("工作了 ") {
+		if f.HasText("read_file") {
+			t.Fatalf("unconfirmed call outside work: %q", f.Texts())
+		}
+		label := f.openWork(t)
+		if !f.HasText("read_file · 没有返回内容") || f.HasText("read_file · 已完成") {
 			t.Fatalf("unconfirmed call counted as success: %q", f.Texts())
 		}
+		f.click(t, label)
+		f.Advance(time.Second)
 		f.receive(teststream.ToolResult("q", "result", "batch", "read", "ok", "", ""))
 		if f.HasText("read_file") {
 			t.Fatalf("confirmed tool not folded: %q", f.Texts())

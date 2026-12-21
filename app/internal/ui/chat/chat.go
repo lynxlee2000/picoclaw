@@ -706,8 +706,8 @@ func timelineGap(t *ui.Theme, rows []timelineRow, i int) float32 {
 	}
 	m := rows[i].message
 	switch m.Kind {
-	case "thought", "tool":
-		if next == "thought" || next == "tool" {
+	case "thought", "tool", "approval":
+		if next == "thought" || next == "tool" || next == "approval" {
 			return 0
 		}
 	case "user":

@@ -428,11 +428,22 @@ func TestExecUnknownApprovalUsesExecTimeout(t *testing.T) {
 
 	al.cfg.Tools.Exec.ApprovalTimeoutSeconds = 1
 	go func() { done <- al.hooks.ApproveTool(ctx, execApprovalRequest(origin, "docker ps")) }()
-	if prompt := waitExecApprovalPrompt(t, mgr); !strings.Contains(prompt, "expires in 1s") {
+	prompt = waitExecApprovalPrompt(t, mgr)
+	if !strings.Contains(prompt, "expires in 1s") {
 		t.Fatalf("prompt ignores approval_timeout_seconds: %q", prompt)
 	}
 	if decision := <-done; decision.Approved {
 		t.Fatal("unanswered request was approved")
+	}
+	token := execApprovalToken(t, prompt)
+	select {
+	case notice := <-mgr.sent:
+		raw := notice.Context.Raw
+		if raw[metadataKeyApprovalToken] != token || raw[metadataKeyApprovalStatus] != "expired" || !strings.Contains(notice.Content, "expired") {
+			t.Fatalf("unexpected expiry notice: %+v", notice)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("missing expiry notice")
 	}
 }
 

@@ -50,9 +50,20 @@ func TestFullStackFailedToolAfterReopen(t *testing.T) {
 			return s.ChatConnected && !s.ChatLoading && !s.Typing && f.HasText("来源（1）")
 		})
 		ids := make(map[string]string)
-		if !f.HasText("read_file · 执行失败") || f.HasText("思考过程") {
-			t.Fatalf("failed call should remain outside the fold: %q", f.Texts())
+		if f.HasText("read_file") || f.HasText("思考过程") {
+			t.Fatalf("failed call should fold with the other steps: %q", f.Texts())
 		}
+		label := f.openWork(t)
+		if !f.HasText("read_file · 执行失败") {
+			t.Fatalf("missing failed call after expanding work: %q", f.Texts())
+		}
+		f.click(t, "read_file")
+		f.Advance(time.Second)
+		if !f.HasText("复制结果") {
+			t.Fatalf("missing error details: %q", f.Texts())
+		}
+		f.click(t, label)
+		f.Advance(time.Second)
 		for _, row := range f.pane.snapshot.Messages {
 			if row.ToolCard != nil && row.ToolCard.State != "failed" {
 				t.Fatalf("tool state = %q", row.ToolCard.State)

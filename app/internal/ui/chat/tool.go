@@ -60,14 +60,6 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 	if card == nil {
 		return
 	}
-	if p.ui.tools == nil {
-		p.ui.tools = make(map[any]*toolView)
-	}
-	state := p.ui.tools[key]
-	if state == nil {
-		state = &toolView{}
-		p.ui.tools[key] = state
-	}
 	summary := card.Description()
 	name := card.Name
 	if name == "" {
@@ -100,36 +92,64 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 		})
 		return
 	}
+	p.toolDisclosure(c, key, name+" · "+status, func() {
+		workIcon(c, icon, t.TextMuted)
+		// Only the description yields space to the state and the chevron.
+		// Cap long commands so the controls stay near the name on wide panes.
+		label := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(1.5)).Shrink(1).MinWidth(0).MaxWidth(t.Rem(30))
+		if running {
+			toolSweep(label, ink)
+		}
+		label.Children(func() {
+			ui.Text(c, name).TextColor(ink).FontSize(t.Rem(.92)).SingleLine().Shrink(0).MaxWidthPercent(100)
+			if summary != "" {
+				hint := ui.Text(c, summary).FontSize(t.Rem(.85)).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
+				if card.FilePath != "" {
+					hint.TruncateMiddle()
+				}
+				if hint.Truncated() {
+					hint.Tooltip(summary)
+				}
+			}
+		})
+		if mark != "" {
+			icons.Draw(c, mark, t.Rem(.95), color).Shrink(0)
+		}
+		if !running && card.State != "done" {
+			ui.Text(c, status).TextColor(color).FontSize(t.Rem(.82)).SingleLine().Shrink(0)
+		}
+	}, func() {
+		if card.Args != "" {
+			toolBlock(c, l.MessageToolArgs(), l.MessageToolCopyArgs(), card.Args)
+		}
+		if card.Output != "" {
+			toolBlock(c, l.MessageToolResult(), l.MessageToolCopyResult(), card.Output)
+		} else if !running {
+			label := status
+			if card.State == "done" {
+				label = l.MessageToolNoResult()
+			}
+			ui.Text(c, label).TextColor(t.TextMuted).FontSize(t.Rem(.88))
+		}
+	})
+}
+
+func (p *Pane) toolDisclosure(c *ui.Context, key any, label string, header, details func()) {
+	t := c.Theme()
+	if p.ui.tools == nil {
+		p.ui.tools = make(map[any]*toolView)
+	}
+	state := p.ui.tools[key]
+	if state == nil {
+		state = &toolView{}
+		p.ui.tools[key] = state
+	}
 	group := ui.Column(c).FillWidth()
 	group.Children(func() {
 		fold := p.workEntry(c, &state.open)
-		trigger := fold.Trigger.Label(name + " · " + status)
+		trigger := fold.Trigger.Label(label)
 		trigger.Children(func() {
-			workIcon(c, icon, t.TextMuted)
-			// Only the description yields space to the state and the chevron.
-			// Cap long commands so the controls stay near the name on wide panes.
-			label := ui.Row(c).AlignItems(ui.Center).Gap(t.Space(1.5)).Shrink(1).MinWidth(0).MaxWidth(t.Rem(30))
-			if running {
-				toolSweep(label, ink)
-			}
-			label.Children(func() {
-				ui.Text(c, name).TextColor(ink).FontSize(t.Rem(.92)).SingleLine().Shrink(0).MaxWidthPercent(100)
-				if summary != "" {
-					hint := ui.Text(c, summary).FontSize(t.Rem(.85)).TextColor(ink).SingleLine().Shrink(1).MinWidth(0)
-					if card.FilePath != "" {
-						hint.TruncateMiddle()
-					}
-					if hint.Truncated() {
-						hint.Tooltip(summary)
-					}
-				}
-			})
-			if mark != "" {
-				icons.Draw(c, mark, t.Rem(.95), color).Shrink(0)
-			}
-			if !running && card.State != "done" {
-				ui.Text(c, status).TextColor(color).FontSize(t.Rem(.82)).SingleLine().Shrink(0)
-			}
+			header()
 			icons.Draw(c, "chev-r", t.Rem(.95), t.TextMuted).Shrink(0).Rotate(90 * fold.Progress())
 		})
 		if trigger.Changed() {
@@ -142,20 +162,7 @@ func (p *Pane) tool(c *ui.Context, key any, m store.ChatMessage, l locales.Messa
 			state.revealing = fold.Progress() < 1
 		}
 		fold.Panel(func() {
-			workDetails(c).PaddingBottom(t.Space(3.5)).Gap(t.Space(2)).Children(func() {
-				if card.Args != "" {
-					toolBlock(c, l.MessageToolArgs(), l.MessageToolCopyArgs(), card.Args)
-				}
-				if card.Output != "" {
-					toolBlock(c, l.MessageToolResult(), l.MessageToolCopyResult(), card.Output)
-				} else if !running {
-					label := status
-					if card.State == "done" {
-						label = l.MessageToolNoResult()
-					}
-					ui.Text(c, label).TextColor(t.TextMuted).FontSize(t.Rem(.88))
-				}
-			})
+			workDetails(c).PaddingBottom(t.Space(3.5)).Gap(t.Space(2)).Children(details)
 		})
 	})
 }

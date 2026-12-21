@@ -348,9 +348,10 @@ func (h *execUnknownCommandApprovalHook) requestUserApproval(ctx context.Context
 		if status == approvalCanceled {
 			return ApprovalDecision{Reason: "approval cancelled"}, nil
 		}
-		al.sendExecApprovalReply(
+		al.sendApprovalNotice(
 			ctx,
 			origin,
+			token, status,
 			fmt.Sprintf("Approval request %s expired; the %s was denied.", token, spec.subject),
 		)
 		return ApprovalDecision{Reason: "approval expired or was canceled"}, nil
@@ -507,6 +508,10 @@ func (al *AgentLoop) soleExecApprovalToken(requester bus.InboundContext) (string
 // sendExecApprovalReply delivers a short operational reply to the requester
 // without letting it enter the LLM conversation.
 func (al *AgentLoop) sendExecApprovalReply(ctx context.Context, origin bus.InboundContext, content string) {
+	al.sendApprovalNotice(ctx, origin, "", "", content)
+}
+
+func (al *AgentLoop) sendApprovalNotice(ctx context.Context, origin bus.InboundContext, token, status, content string) {
 	if strings.TrimSpace(content) == "" {
 		return
 	}
@@ -522,6 +527,10 @@ func (al *AgentLoop) sendExecApprovalReply(ctx context.Context, origin bus.Inbou
 		outboundCtx.Raw = make(map[string]string, 1)
 	}
 	outboundCtx.Raw[metadataKeyMessageKind] = messageKindApprovalNotice
+	if token != "" {
+		outboundCtx.Raw[metadataKeyApprovalToken] = token
+		outboundCtx.Raw[metadataKeyApprovalStatus] = status
+	}
 
 	msg := bus.OutboundMessage{Context: outboundCtx, Content: content}
 	if manager := al.getChannelManager(); manager != nil {

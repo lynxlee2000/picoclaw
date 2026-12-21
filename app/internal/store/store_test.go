@@ -393,6 +393,18 @@ func TestIncrementalControlEvents(t *testing.T) {
 	}
 }
 
+func TestLegacyExpiryNoticeMatchesOnlyExpiredRequest(t *testing.T) {
+	chat := conversation{messages: []*ChatMessage{{ApprovalCard: &ApprovalCard{Approval: protocol.Approval{Token: "old", Command: "ls", ExpiresAt: time.Unix(1, 0)}, Status: "pending"}}}}
+	if !chat.duplicateExpiryNotice("Approval request old expired; the MCP App tool call was denied.") {
+		t.Fatal("duplicate legacy receipt")
+	}
+	for _, notice := range []string{"Approval response received.", "Approval request other expired; the unknown command was denied.", "Approval request old expired; the command needs review."} {
+		if chat.duplicateExpiryNotice(notice) {
+			t.Fatalf("suppressed unrelated notice %q", notice)
+		}
+	}
+}
+
 func TestApplyStreamFrame(t *testing.T) {
 	app := NewAppStore(t.Context(), nil, nil)
 	defer app.Close()
@@ -445,7 +457,8 @@ func TestApplyStreamFrame(t *testing.T) {
 			Command:   "ls -la",
 			ExpiresAt: protocol.EventTime{Time: time.UnixMilli(1000)},
 		}),
-		teststream.ApprovalDelta("", "", protocol.ApprovalActivityContent{Token: "token", Status: "expired"}),
+		teststream.ApprovalDelta("", "expiry", protocol.ApprovalActivityContent{Token: "token", Status: "expired", Notice: "Approval request token expired; the unknown command was denied."}),
+		teststream.ApprovalDelta("", "legacy", protocol.ApprovalActivityContent{Notice: "Approval request token expired; the unknown command was denied."}),
 		teststream.ContextUsage(protocol.ChatContextUsage{UsedTokens: 1200, TotalTokens: 8000, Percent: 15}),
 		teststream.Compaction("compact", "running"),
 	)

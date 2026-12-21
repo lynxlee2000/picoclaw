@@ -207,6 +207,11 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 			// A native card can be the only visible delivery. It may also
 			// arrive mid-turn, so wait for the execution's own receipt.
 			answered = answered || m.Done && state.Status == protocol.TurnCompleted
+		case "approval", "approval_notice", "failover":
+			// An unscoped notice after a reply may be a separate interaction.
+			if group.id == "" {
+				answered = false
+			}
 		case "thought":
 			answered = false
 		case "tool":
@@ -237,7 +242,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		}
 		first := i
 		for i < len(turn) && turn[i].Kind != "user" {
-			if collapse && foldableWork(turn[i]) {
+			if collapse && !h.expandable && foldableWork(turn[i]) && !p.pendingApproval(turn[i].ApprovalCard) {
 				h.expandable = true
 			}
 			i++
@@ -274,15 +279,14 @@ func elapsedBetween(start, end time.Time) int64 {
 	return max(1, end.Sub(start).Milliseconds())
 }
 
-// A tool row with no result is unknown, even after a successful turn.
+// Once the turn settles, group its work by message kind so new tool
+// outcomes inherit the same behavior. Pending approvals live in the composer.
 func foldableWork(m *store.ChatMessage) bool {
 	switch m.Kind {
-	case "thought":
+	case "thought", "tool", "approval", "approval_notice", "failover":
 		return true
-	case "tool":
-		return m.ToolCard != nil && m.ToolCard.State == "done" && !m.Stopped && (m.Tag == "tool_result" || m.Tag == "tool_feedback")
 	case "assistant", "normal":
-		return m.Tag == "tool_feedback" && len(m.Media) == 0 && !m.Stopped
+		return m.Tag == "tool_feedback" && len(m.Media) == 0
 	}
 	return false
 }

@@ -107,12 +107,18 @@ func (chat *conversation) hasApproval(token string) bool {
 func (chat *conversation) showPendingApprovals() {
 	for _, approval := range chat.gateway.Approvals {
 		if approval.SessionKey != "" && approval.SessionKey == chat.session.Key {
-			chat.applyApprovalCard(approval, "", "", "", time.Now())
+			chat.applyApprovalCard(approvalUpdate{approval: approval}, time.Now())
 		}
 	}
 }
 
-func (chat *conversation) applyApprovalCard(approval protocol.Approval, status, id, content string, created time.Time) {
+type approvalUpdate struct {
+	approval                    protocol.Approval
+	status, id, turnID, content string
+}
+
+func (chat *conversation) applyApprovalCard(update approvalUpdate, created time.Time) {
+	approval, id := update.approval, update.id
 	i := slices.IndexFunc(chat.messages, func(m *ChatMessage) bool {
 		return m.ApprovalCard != nil && approval.Token != "" && m.ApprovalCard.Token == approval.Token
 	})
@@ -122,7 +128,7 @@ func (chat *conversation) applyApprovalCard(approval protocol.Approval, status, 
 		}
 		i = chat.index(id)
 	}
-	m := chat.editOutput(i, id, "approval", "", created)
+	m := chat.editOutput(i, id, "approval", update.turnID, created)
 	card := m.ApprovalCard
 	if card == nil {
 		card = &ApprovalCard{}
@@ -136,8 +142,8 @@ func (chat *conversation) applyApprovalCard(approval protocol.Approval, status, 
 	if !approval.ExpiresAt.IsZero() {
 		card.Approval.ExpiresAt = approval.ExpiresAt
 	}
-	card.Status = firstText(status, card.Status, "pending")
-	m.Text = firstText(content, m.Text, card.Command)
+	card.Status = firstText(update.status, card.Status, "pending")
+	m.Text = firstText(update.content, m.Text, card.Command)
 	m.Done = card.Status != "pending"
 	if m.Done {
 		m.delivery = deliveryLive

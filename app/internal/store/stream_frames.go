@@ -309,7 +309,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 				if p.Token != "" && p.Status != "" {
 					s.resolveApprovalLocked(chat.gateway, p.Token, p.Status)
 				}
-				if p.Notice != "" && p.Token == "" {
+				if p.Notice != "" && p.Token == "" && !chat.duplicateExpiryNotice(p.Notice) {
 					m := chat.editOutput(chat.index(a.MessageID), a.MessageID, "approval_notice", turn, created)
 					m.Text, m.Done = p.Notice, true
 				}
@@ -327,7 +327,9 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			if p.Token != "" {
 				status = chat.gateway.trackApproval(approval)
 			}
-			chat.applyApprovalCard(approval, status, a.MessageID, p.Text, created)
+			chat.applyApprovalCard(approvalUpdate{
+				approval: approval, status: status, id: a.MessageID, turnID: turn, content: p.Text,
+			}, created)
 		}
 	case protocol.EventCustom:
 		a, e := protocol.DecodePayload[protocol.CustomEventPayload](frame)
@@ -457,4 +459,23 @@ func (s *AppStore) dispatchAppReply(instanceID string, revision uint64, response
 	case ch <- appReplyItem{instanceID: instanceID, revision: revision, response: response}:
 	default:
 	}
+}
+
+// Older gateways sent a separate English receipt without structured metadata.
+// Only suppress a receipt for a known request. Never change a decision from text.
+func (chat *conversation) duplicateExpiryNotice(notice string) bool {
+	rest, ok := strings.CutPrefix(notice, "Approval request ")
+	if !ok {
+		return false
+	}
+	token, subject, ok := strings.Cut(rest, " expired; the ")
+	if !ok || token == "" || (subject != "unknown command was denied." && subject != "MCP App tool call was denied.") {
+		return false
+	}
+	for _, m := range chat.messages {
+		if a := m.ApprovalCard; a != nil && a.Token == token && a.Command != "" {
+			return a.Status == "expired" || (a.Status == "pending" && !a.ExpiresAt.IsZero() && !time.Now().Before(a.ExpiresAt))
+		}
+	}
+	return false
 }
