@@ -88,12 +88,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			return
 		}
 		chat.err = errors.New(firstText(p.Message, p.Code, "Gateway chat error"))
-		chat.endTurn(protocol.RunFinishedPayload{
-			RunID:     firstText(turn, p.RunID),
-			Status:    protocol.TurnFailed,
-			ElapsedMS: p.ElapsedMS,
-			Usage:     p.Usage,
-		}, created)
+		chat.completeRun(firstText(turn, chat.turnID), protocol.TurnFailed, p.RunMetadata, created)
 	case protocol.FrameInputCancelled:
 		p, _ := protocol.DecodePayload[protocol.InputCancelledPayload](frame)
 		chat.cancelInputs(p.CancelledInputIDs)
@@ -161,6 +156,12 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			return
 		}
 		i := chat.index(p.MessageID)
+		// A history read may complete at any point during replay. The
+		// journal already has the entire body. Only explicit edits can
+		// replace it, but the end event can still supply usage and sources.
+		if i >= 0 && chat.messages[i].delivery == deliveryStored {
+			return
+		}
 		if i >= 0 && chat.messages[i].Tag == "tool_feedback" {
 			chat.setToolState(i, "done")
 			chat.renameMessage(i, "feedback:"+p.MessageID)
@@ -168,6 +169,10 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			i = -1
 		}
 		m := chat.editOutput(i, p.MessageID, firstText(p.Role, "assistant"), turn, created)
+		// A new start on a rejoined socket replays this open message
+		// from the beginning. Subsequent content frames are append-only.
+		m.Text = ""
+		m.contentSet = false
 		if p.Tag != "" {
 			m.Tag = p.Tag
 		}
@@ -180,16 +185,17 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 				m.TurnID = firstText(turn, m.ID)
 			}
 		}
-		chat.applyUsage(protocol.TextMessageEndPayload{ModelName: p.ModelName})
+		chat.applyUsage(protocol.TextEndMetadata{ModelName: p.ModelName})
 	case protocol.EventTextMessageContent:
 		p, e := protocol.DecodePayload[protocol.TextMessageContentPayload](frame)
 		if e != nil || p.MessageID == "" {
 			return
 		}
-		m := chat.editOutput(chat.index(p.MessageID), p.MessageID, "assistant", turn, created)
-		if p.Snapshot {
-			m.Text = ""
+		i := chat.index(p.MessageID)
+		if i >= 0 && chat.messages[i].delivery == deliveryStored {
+			return
 		}
+		m := chat.editOutput(i, p.MessageID, "assistant", turn, created)
 		m.Text += p.Delta
 		m.contentSet = true
 		m.Done = m.Done || chat.settled(m.TurnID)
@@ -199,8 +205,8 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		if e != nil || p.MessageID == "" {
 			return
 		}
-		chat.applyUsage(p)
-		if p.Final && turn != "" {
+		chat.applyUsage(p.TextEndMetadata)
+		if turn != "" && !chat.running() {
 			chat.confirmInput(turn)
 		}
 		m := chat.editOutput(chat.index(p.MessageID), p.MessageID, "assistant", turn, created)
@@ -217,7 +223,11 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		chat.noteUsage(m.TurnID, p.Usage)
 	case protocol.EventReasoningMessageStart:
 		p, _ := protocol.DecodePayload[protocol.ReasoningMessageStartPayload](frame)
-		chat.applyUsage(protocol.TextMessageEndPayload{ModelName: p.ModelName})
+		if i := chat.index(p.MessageID); i >= 0 && chat.messages[i].Kind == "thought" &&
+			chat.messages[i].delivery != deliveryStored {
+			chat.edit(i).Text = ""
+		}
+		chat.applyUsage(protocol.TextEndMetadata{ModelName: p.ModelName})
 	case protocol.EventReasoningMessageContent, protocol.EventReasoningMessageEnd:
 		p, e := protocol.DecodePayload[protocol.ReasoningMessageContentPayload](frame)
 		if e != nil || p.MessageID == "" {
@@ -226,17 +236,13 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		id := p.MessageID
 		i := chat.index(id)
 		done := frame.Type == protocol.EventReasoningMessageEnd
-		if done && i < 0 {
+		if i >= 0 && !done && chat.messages[i].delivery == deliveryStored {
 			return
 		}
-		if !done && p.Snapshot && strings.TrimSpace(p.Delta) == "" {
-			chat.deleteMessage(id)
+		if i < 0 && (done || strings.TrimSpace(p.Delta) == "") {
 			return
 		}
 		m := chat.editOutput(i, id, "thought", turn, created)
-		if p.Snapshot {
-			m.Text = ""
-		}
 		m.Text += p.Delta
 		if done {
 			end, _ := protocol.DecodePayload[protocol.ReasoningMessageEndPayload](frame)
@@ -256,21 +262,44 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		if e != nil {
 			return
 		}
-		batch := firstText(p.BatchID, p.ParentMessageID)
+		if p.ToolCallID == "" {
+			return
+		}
+		if i := chat.index(p.ToolCallID); i >= 0 {
+			if card := chat.messages[i].ToolCard; card != nil && !card.argsOpen && card.Args != "" {
+				return
+			}
+		}
 		card := chat.applyToolCard(toolUpdate{
-			kind: "tool_calls", rowID: protocol.ToolRowID(batch, p.ToolCallID, p.Position), turnID: turn, wireID: batch, callID: p.ToolCallID, name: p.ToolCallName, state: "run",
+			kind: "tool_calls", rowID: p.ToolCallID, turnID: turn, wireID: p.ParentMessageID,
+			callID: firstText(p.ProviderCallID, p.ToolCallID), name: p.ToolCallName, state: "run",
 		}, created)
-		card.Explanation = p.Explanation
+		card.ParentMessageID = p.ParentMessageID
+		card.Explanation = firstText(p.Explanation, card.Explanation)
+		card.argsOpen = true
+		card.Args = ""
 	case protocol.EventToolCallArgs:
 		p, e := protocol.DecodePayload[protocol.ToolCallArgsPayload](frame)
 		if e != nil {
 			return
 		}
-		id := protocol.ToolRowID(p.BatchID, p.ToolCallID, p.Position)
-		if i := chat.index(id); i >= 0 && chat.messages[i].ToolCard != nil {
+		if i := chat.index(p.ToolCallID); i >= 0 && chat.messages[i].ToolCard != nil {
+			card := chat.messages[i].ToolCard
+			if !card.argsOpen {
+				return
+			}
 			chat.applyToolCard(toolUpdate{
-				kind: "tool_calls", rowID: id, turnID: turn, wireID: p.BatchID, callID: p.ToolCallID, args: chat.messages[i].ToolCard.Args + p.Delta, state: "run",
+				kind: "tool_calls", rowID: p.ToolCallID, turnID: turn,
+				args: card.Args + p.Delta, state: "run",
 			}, created)
+		}
+	case protocol.EventToolCallEnd:
+		p, err := protocol.DecodePayload[protocol.ToolCallEndPayload](frame)
+		if err != nil {
+			return
+		}
+		if i := chat.index(p.ToolCallID); i >= 0 && chat.messages[i].ToolCard != nil && chat.messages[i].ToolCard.argsOpen {
+			chat.edit(i).ToolCard.argsOpen = false
 		}
 	case protocol.EventToolCallResult:
 		p, e := protocol.DecodePayload[protocol.ToolCallResultPayload](frame)
@@ -286,11 +315,10 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			var p protocol.ToolOutputActivityContent
 			if json.Unmarshal(a.Content, &p) == nil {
 				chat.toolResult(protocol.ToolCallResultPayload{
-					MessageID:  a.MessageID,
-					BatchID:    p.BatchID,
+					MessageID: a.MessageID,
+
 					ToolCallID: p.ToolCallID,
-					Content:    p.Content,
-					State:      "run",
+					Content:    p.Content, ToolResultMetadata: protocol.ToolResultMetadata{State: "run"},
 				}, turn, created)
 			}
 		case protocol.ActivityToolFeedback:
@@ -305,11 +333,11 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			if json.Unmarshal(a.Content, &p) != nil {
 				return
 			}
-			if frame.Type == protocol.EventActivityDelta {
+			if frame.Type == protocol.EventActivityDelta || p.Notice != "" || p.Status != "" && p.Status != "pending" {
 				if p.Token != "" && p.Status != "" {
 					s.resolveApprovalLocked(chat.gateway, p.Token, p.Status)
 				}
-				if p.Notice != "" && p.Token == "" && !chat.duplicateExpiryNotice(p.Notice) {
+				if p.Notice != "" && p.Token == "" {
 					m := chat.editOutput(chat.index(a.MessageID), a.MessageID, "approval_notice", turn, created)
 					m.Text, m.Done = p.Notice, true
 				}
@@ -349,7 +377,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		case protocol.CustomContextUsage:
 			var p protocol.ChatContextUsage
 			if json.Unmarshal(a.Value, &p) == nil {
-				chat.applyUsage(protocol.TextMessageEndPayload{ContextUsage: &p})
+				chat.applyUsage(protocol.TextEndMetadata{ContextUsage: &p})
 			}
 		case protocol.CustomSessionCompaction:
 			var p protocol.SessionCompactionEventValue
@@ -375,6 +403,32 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 			}
 			m.Done = true
 			chat.applyMedia(m, p)
+		case protocol.CustomMessageReplace:
+			var p protocol.MessageReplaceEventValue
+			if json.Unmarshal(a.Value, &p) != nil || p.MessageID == "" {
+				return
+			}
+			kind := "assistant"
+			if p.Role == "reasoning" {
+				kind = "thought"
+				if strings.TrimSpace(p.Content) == "" {
+					chat.deleteMessage(p.MessageID)
+					return
+				}
+			}
+			i := chat.index(p.MessageID)
+			m := chat.editOutput(i, p.MessageID, kind, turn, created)
+			m.Text, m.contentSet = p.Content, true
+			if i < 0 {
+				m.Done = true
+			}
+			if kind == "thought" {
+				state := "run"
+				if m.Done {
+					state = "done"
+				}
+				chat.upsertActivity(ActivityStep{ID: m.ID, Kind: kind, Time: created, State: state, Output: m.Text})
+			}
 		case protocol.CustomMessageRetract:
 			var p protocol.MessageRetractEventValue
 			if json.Unmarshal(a.Value, &p) == nil {
@@ -459,23 +513,4 @@ func (s *AppStore) dispatchAppReply(instanceID string, revision uint64, response
 	case ch <- appReplyItem{instanceID: instanceID, revision: revision, response: response}:
 	default:
 	}
-}
-
-// Older gateways sent a separate English receipt without structured metadata.
-// Only suppress a receipt for a known request. Never change a decision from text.
-func (chat *conversation) duplicateExpiryNotice(notice string) bool {
-	rest, ok := strings.CutPrefix(notice, "Approval request ")
-	if !ok {
-		return false
-	}
-	token, subject, ok := strings.Cut(rest, " expired; the ")
-	if !ok || token == "" || (subject != "unknown command was denied." && subject != "MCP App tool call was denied.") {
-		return false
-	}
-	for _, m := range chat.messages {
-		if a := m.ApprovalCard; a != nil && a.Token == token && a.Command != "" {
-			return a.Status == "expired" || (a.Status == "pending" && !a.ExpiresAt.IsZero() && !time.Now().Before(a.ExpiresAt))
-		}
-	}
-	return false
 }

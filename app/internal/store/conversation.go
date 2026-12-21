@@ -309,7 +309,14 @@ func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest, r
 	if strings.TrimSpace(req.Content) == "" && len(req.Attachments) == 0 {
 		return "", errors.New("message is empty")
 	}
-	message, err := client.PrepareChatRequest(req)
+	s.mu.Lock()
+	if chat == nil || chat.stream == nil || s.chat != chat {
+		s.mu.Unlock()
+		return "", errors.New("conversation is unavailable for sending")
+	}
+	stream := chat.stream
+	s.mu.Unlock()
+	message, err := stream.PrepareChatRequest(req)
 	if err != nil {
 		return "", err
 	}

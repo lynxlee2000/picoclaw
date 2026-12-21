@@ -3,7 +3,6 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -15,6 +14,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -366,7 +367,7 @@ func TestIncrementalControlEvents(t *testing.T) {
 	}))...)
 	snapshot = app.Snapshot()
 	if len(snapshot.Approvals) != 1 || snapshot.Approvals[0].ToolCallID != "exec-1" || snapshot.Messages[0].ApprovalCard.ToolCallID != "exec-1" {
-		t.Fatal("a legacy frame without tool_call_id erased the control event's call identity")
+		t.Fatal("an activity without toolCallId erased the control event's call identity")
 	}
 	event.ID, event.Kind = "resolved", "agent.approval.resolved"
 	event.Payload = json.RawMessage(`{"token":"approval-token","status":"denied"}`)
@@ -393,18 +394,6 @@ func TestIncrementalControlEvents(t *testing.T) {
 	}
 }
 
-func TestLegacyExpiryNoticeMatchesOnlyExpiredRequest(t *testing.T) {
-	chat := conversation{messages: []*ChatMessage{{ApprovalCard: &ApprovalCard{Approval: protocol.Approval{Token: "old", Command: "ls", ExpiresAt: time.Unix(1, 0)}, Status: "pending"}}}}
-	if !chat.duplicateExpiryNotice("Approval request old expired; the MCP App tool call was denied.") {
-		t.Fatal("duplicate legacy receipt")
-	}
-	for _, notice := range []string{"Approval response received.", "Approval request other expired; the unknown command was denied.", "Approval request old expired; the command needs review."} {
-		if chat.duplicateExpiryNotice(notice) {
-			t.Fatalf("suppressed unrelated notice %q", notice)
-		}
-	}
-}
-
 func TestApplyStreamFrame(t *testing.T) {
 	app := NewAppStore(t.Context(), nil, nil)
 	defer app.Close()
@@ -416,17 +405,17 @@ func TestApplyStreamFrame(t *testing.T) {
 	apply(teststream.RunStarted("q", time.Time{}))
 	apply(teststream.AssistantText("", "answer", "hel", false)...)
 	apply(
-		teststream.TextContent("", "answer", "hello", true),
+		teststream.TextContent("", "answer", "lo"),
 		teststream.TextEnd("", protocol.TextMessageEndPayload{
-			MessageID: "answer",
-			Final:     true,
-			ModelName: "primary",
-			Usage: &protocol.UsageMeta{
-				UsageTotals: protocol.UsageTotals{
-					InputTokens:     100,
-					OutputTokens:    32,
-					CacheReadTokens: 50,
-					CostUSD:         0.25,
+			MessageID: "answer", TextEndMetadata: protocol.TextEndMetadata{
+				ModelName: "primary",
+				Usage: &protocol.UsageMeta{
+					UsageTotals: protocol.UsageTotals{
+						InputTokens:     100,
+						OutputTokens:    32,
+						CacheReadTokens: 50,
+						CostUSD:         0.25,
+					},
 				},
 			},
 		}),
@@ -458,7 +447,7 @@ func TestApplyStreamFrame(t *testing.T) {
 			ExpiresAt: protocol.EventTime{Time: time.UnixMilli(1000)},
 		}),
 		teststream.ApprovalDelta("", "expiry", protocol.ApprovalActivityContent{Token: "token", Status: "expired", Notice: "Approval request token expired; the unknown command was denied."}),
-		teststream.ApprovalDelta("", "legacy", protocol.ApprovalActivityContent{Notice: "Approval request token expired; the unknown command was denied."}),
+		teststream.Approval("", "notice", protocol.ApprovalActivityContent{Notice: "Approval request token expired; the unknown command was denied."}),
 		teststream.ContextUsage(protocol.ChatContextUsage{UsedTokens: 1200, TotalTokens: 8000, Percent: 15}),
 		teststream.Compaction("compact", "running"),
 	)
@@ -471,7 +460,7 @@ func TestApplyStreamFrame(t *testing.T) {
 	)
 
 	snapshot := app.Snapshot()
-	wantKinds := []string{"assistant", "tool", "tool", "tool", "thought", "failover", "approval"}
+	wantKinds := []string{"assistant", "tool", "tool", "tool", "thought", "failover", "approval", "approval_notice"}
 	if len(snapshot.Messages) != len(wantKinds) {
 		t.Fatalf("message cardinality: %+v", snapshot.Messages)
 	}
@@ -481,6 +470,9 @@ func TestApplyStreamFrame(t *testing.T) {
 		}
 	}
 	m := snapshot.Messages
+	if m[7].Text != "Approval request token expired; the unknown command was denied." {
+		t.Fatal("a standalone notice must not be deduplicated by its display text")
+	}
 	if m[0].Text != "hello" || !m[0].Done || len(m[0].Media) != 1 || m[0].UsageMeta.OutputTokens != 32 {
 		t.Fatalf("streamed reply was lost: %+v", m[0])
 	}
@@ -508,9 +500,33 @@ func TestHistoryMessagesProjectsAssistantAttachments(t *testing.T) {
 	detail := protocol.SessionDetail{
 		SessionSummary: protocol.SessionSummary{Channel: "pico"},
 		Messages: []protocol.Message{
-			{ID: "m1", Role: "assistant", Attachments: []protocol.Attachment{{Type: "image", Filename: "cat.png", URL: "/pico/media/img-1", ContentType: "image/png"}}},
-			{ID: "m2", Role: "assistant", Attachments: []protocol.Attachment{{Type: "file", Filename: "report.txt", URL: "/pico/media/file-1", ContentType: "text/plain"}}},
-			{ID: "m3", Role: "assistant", Attachments: []protocol.Attachment{{Type: "audio", Filename: "voice.mp3", URL: "/pico/media/aud-1", ContentType: "audio/mpeg"}}},
+			{
+				ID:   "m1",
+				Role: "assistant",
+				MessageMetadata: protocol.MessageMetadata{
+					Attachments: []protocol.Attachment{
+						{Type: "image", Filename: "cat.png", URL: "/pico/media/img-1", ContentType: "image/png"},
+					},
+				},
+			},
+			{
+				ID:   "m2",
+				Role: "assistant",
+				MessageMetadata: protocol.MessageMetadata{
+					Attachments: []protocol.Attachment{
+						{Type: "file", Filename: "report.txt", URL: "/pico/media/file-1", ContentType: "text/plain"},
+					},
+				},
+			},
+			{
+				ID:   "m3",
+				Role: "assistant",
+				MessageMetadata: protocol.MessageMetadata{
+					Attachments: []protocol.Attachment{
+						{Type: "audio", Filename: "voice.mp3", URL: "/pico/media/aud-1", ContentType: "audio/mpeg"},
+					},
+				},
+			},
 		},
 	}
 	rows, _ := historyMessages(detail, "pico")

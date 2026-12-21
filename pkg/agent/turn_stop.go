@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"fmt"
 	"strings"
 	"time"
@@ -86,7 +87,7 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 	// append a second reply with the same ID.
 	last := entries[len(entries)-1]
 	if last.Role != "assistant" || len(last.ToolCalls) > 0 {
-		reply := transcript.StoppedReply(ts.opts.Dispatch.ReplyRecordID(), partial, cards)
+		reply := transcript.StoppedReply(ts.replyRecordID(), partial, cards)
 		reply.Split = al.GetConfig().Agents.Defaults.SplitOnMarker
 		reply.ReasoningContent = thought
 		reply.Usage = ts.terminalUsage()
@@ -167,11 +168,20 @@ func (al *AgentLoop) closeStoppedCalls(ctx context.Context, ts *turnState, batch
 			continue
 		}
 		msg := toolResultPromptMessage(skippedByStop, call.ID, nil)
-		if err := ts.appendEntry(ctx, al, transcript.Entry{Message: msg, ToolState: "skipped"}); err != nil {
+		resultID := rand.Text()
+		if err := ts.appendEntry(
+			ctx,
+			al,
+			transcript.Entry{ID: resultID, Message: msg, ToolState: "skipped"},
+		); err != nil {
 			return err
 		}
-		if name, _ := transcript.VisibleToolCallNameAndArguments(call); batchID != "" && transcript.ToolVisible(name) {
-			al.publishToolResult(ctx, ts, batchID, call.ID, msg.Content, "skipped")
+		if batchID != "" {
+			output := msg.Content
+			if name, _ := transcript.VisibleToolCallNameAndArguments(call); !transcript.ToolDetailsVisible(name) {
+				output = ""
+			}
+			al.publishToolResult(ctx, ts, batchID, call.ID, resultID, output, "skipped")
 		}
 		answered[call.ID] = true
 	}

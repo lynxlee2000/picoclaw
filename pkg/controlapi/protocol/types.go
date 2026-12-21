@@ -4,8 +4,6 @@ package protocol
 import (
 	"encoding/json"
 	"time"
-
-	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
 type GatewayInfo struct {
@@ -82,30 +80,44 @@ type SessionSummary struct {
 	ForkIndex  int       `json:"fork_index,omitempty"`
 }
 
-// SessionToolCall is the public portion of an assistant's recorded invocation.
-// Provider-specific metadata stays with the stored model message.
-type SessionToolCall = transcript.Call
+// SessionToolCall carries the same ID, name and arguments as the live call.
+type SessionToolCall struct {
+	ID               string `json:"id"`
+	Type             string `json:"type"`
+	ToolFunction     `json:"function"`
+	ToolCallMetadata `json:"metadata,omitzero"`
+}
+
+type ToolFunction struct {
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+}
 
 type Message struct {
-	ID                string            `json:"id,omitempty"`
-	TurnID            string            `json:"turn_id,omitempty"`
-	TurnStatus        TurnStatus        `json:"turn_status,omitempty"`
-	Steered           bool              `json:"steered,omitempty"`
-	CancelledInputIDs []string          `json:"cancelled_input_ids,omitempty"`
-	Index             int               `json:"index"`
-	CardID            string            `json:"card_id,omitempty"`
-	Split             bool              `json:"split_on_marker,omitempty"`
-	Media             []string          `json:"media,omitempty"`
-	CreatedAt         *time.Time        `json:"created_at,omitempty"`
-	ElapsedMS         int64             `json:"elapsed_ms,omitempty"`
-	Usage             *UsageMeta        `json:"usage,omitempty"`
-	Attachments       []Attachment      `json:"attachments,omitzero"`
-	Role              string            `json:"role"`
-	Content           string            `json:"content"`
-	ReasoningContent  string            `json:"reasoning_content,omitempty"`
-	ToolCalls         []SessionToolCall `json:"tool_calls,omitempty"`
-	ToolCallID        string            `json:"tool_call_id,omitempty"`
-	ToolState         string            `json:"tool_state,omitempty"`
+	ID              string            `json:"id"`
+	Role            string            `json:"role"`
+	Content         string            `json:"content"`
+	ToolCalls       []SessionToolCall `json:"toolCalls,omitempty"`
+	ToolCallID      string            `json:"toolCallId,omitempty"`
+	MessageMetadata `json:"metadata"`
+	// Original position in a window, for server-side fork resolution only.
+	Source int `json:"-"`
+}
+
+type MessageMetadata struct {
+	TurnID            string       `json:"turnId,omitempty"`
+	TurnStatus        TurnStatus   `json:"turnStatus,omitempty"`
+	Steered           bool         `json:"steered,omitempty"`
+	CancelledInputIDs []string     `json:"cancelledInputIds,omitempty"`
+	Index             int          `json:"index"`
+	CardID            string       `json:"cardId,omitempty"`
+	Media             []string     `json:"media,omitempty"`
+	CreatedAt         *time.Time   `json:"createdAt,omitempty"`
+	ElapsedMS         int64        `json:"elapsedMs,omitempty"`
+	Usage             *UsageMeta   `json:"metrics,omitempty"`
+	ModelName         string       `json:"modelName,omitempty"`
+	Attachments       []Attachment `json:"attachments,omitzero"`
+	State             string       `json:"state,omitempty"`
 }
 
 type SessionDetail struct {

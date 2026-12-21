@@ -464,10 +464,6 @@ func archiveMessage(r transcript.Record) (transcript.Record, bool) {
 		return transcript.Record{}, false
 	}
 	r.Message = row.Message
-	if row.Role == "assistant" && len(row.VisibleCalls(false)) > 0 &&
-		transcript.ToolCallExplanationDuplicatesContent(row.Content, row.ToolCalls) {
-		r.Content = ""
-	}
 	r.ToolCalls, r.ReasoningContent = nil, ""
 	r.Presentation = &genui.Delta{}
 	return r, r.VisibleDelta() > 0

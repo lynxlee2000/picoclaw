@@ -16,19 +16,14 @@ export function parseToolCallsValue(raw: unknown): ChatToolCall[] | undefined {
       toolCall.function && typeof toolCall.function === "object"
         ? (toolCall.function as Record<string, unknown>)
         : null
-    const rawExtraContent =
-      toolCall.extra_content && typeof toolCall.extra_content === "object"
-        ? (toolCall.extra_content as Record<string, unknown>)
+    const metadata =
+      toolCall.metadata && typeof toolCall.metadata === "object"
+        ? (toolCall.metadata as Record<string, unknown>)
         : null
 
     const nextToolCall: ChatToolCall = {
       ...(typeof toolCall.id === "string" ? { id: toolCall.id } : {}),
       ...(typeof toolCall.type === "string" ? { type: toolCall.type } : {}),
-      ...(typeof toolCall.input === "string" ? { input: toolCall.input } : {}),
-      ...(typeof toolCall.state === "string" ? { state: toolCall.state } : {}),
-      ...(typeof toolCall.output === "string"
-        ? { output: toolCall.output }
-        : {}),
     }
 
     if (rawFunction) {
@@ -47,10 +42,10 @@ export function parseToolCallsValue(raw: unknown): ChatToolCall[] | undefined {
       }
     }
 
-    if (rawExtraContent) {
+    if (metadata) {
       const toolFeedbackExplanation =
-        typeof rawExtraContent.tool_feedback_explanation === "string"
-          ? rawExtraContent.tool_feedback_explanation
+        typeof metadata.explanation === "string"
+          ? metadata.explanation
           : undefined
 
       if (toolFeedbackExplanation) {
@@ -83,7 +78,6 @@ export function getToolCallRawInput(toolCall: ChatToolCall): string {
 }
 
 export interface ToolResultPayload {
-  batchId: string
   state?: string
   toolCallId: string
   output: string
@@ -115,7 +109,9 @@ export function mergeToolResult(
   messages: ChatMessage[],
   result: ToolResultPayload,
 ): ChatMessage[] {
-  const index = messages.findIndex((m) => m.id === result.batchId)
+  const index = messages.findIndex((m) =>
+    m.toolCalls?.some((c) => c.id === result.toolCallId),
+  )
   if (index < 0) return messages
   const updated = applyToolResult(messages[index], result)
   if (updated === messages[index]) return messages

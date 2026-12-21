@@ -187,18 +187,15 @@ func (b *toolBatch) skipRemainingForLoop(start int) {
 // A receipt is independent of the code that produced it. Retrying a journal
 // write cannot invoke a tool, run hooks again or deliver its media twice.
 type toolReceipt struct {
-	entry   transcript.Entry
-	output  string
-	visible bool
+	entry  transcript.Entry
+	output string
 }
 
 func (r toolReceipt) commit(ctx context.Context, al *AgentLoop, ts *turnState, batchID string) error {
 	if err := ts.appendEntry(ctx, al, r.entry); err != nil {
 		return err
 	}
-	if r.visible {
-		al.publishToolResult(ctx, ts, batchID, r.entry.ToolCallID, r.output, r.entry.ToolState)
-	}
+	al.publishToolResult(ctx, ts, batchID, r.entry.ToolCallID, r.entry.ID, r.output, r.entry.ToolState)
 	return nil
 }
 
@@ -212,14 +209,17 @@ func (b *toolBatch) appendToolMessage(msg providers.Message, name, state string)
 		ctx = context.WithoutCancel(ctx)
 	}
 	output := msg.Content
+	if !transcript.ToolDetailsVisible(name) {
+		output = ""
+	}
 	b.toolMessages++
 	if b.toolMessages == len(b.calls) {
 		msg.Content += b.budgetNotice() + b.runBudgetNotice()
 	}
 	b.messages = append(b.messages, msg)
 	receipt := toolReceipt{
-		entry:  transcript.Entry{Message: msg, ToolState: state},
-		output: output, visible: transcript.ToolVisible(name),
+		entry:  transcript.Entry{ID: rand.Text(), Message: msg, ToolState: state},
+		output: output,
 	}
 	if b.writeErr == nil {
 		b.writeErr = receipt.commit(ctx, b.al, b.ts, b.id)
@@ -423,13 +423,14 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 		(*bus.OutboundScope)(ts.opts.Dispatch.SessionScope),
 	)
 	pc.execCtx = toolshared.WithToolResultBudget(pc.execCtx, b.exec.toolResultBudgetRunes)
-	if al.supportsActivity(ts.channel) && ts.opts.AllowInterimPublish && strings.TrimSpace(pc.tc.ID) != "" {
+	if al.supportsActivity(ts.channel) && ts.opts.AllowInterimPublish &&
+		transcript.ToolDetailsVisible(pc.name) && strings.TrimSpace(pc.tc.ID) != "" {
 		toolCallID, batchID := pc.tc.ID, b.id
 		pc.outputRelay = newToolOutputStreamRelay(func(text string) {
 			if al.GetConfig().Tools.IsFilterSensitiveDataEnabled() {
 				text = al.GetConfig().FilterSensitiveData(text)
 			}
-			al.publishToolResult(context.Background(), ts, batchID, toolCallID, text, "run")
+			al.publishToolResult(context.Background(), ts, batchID, toolCallID, "", text, "run")
 		}, toolOutputStreamInterval)
 		pc.execCtx = toolshared.WithToolOutputStreamer(pc.execCtx, pc.outputRelay.attach)
 	}
@@ -489,7 +490,7 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 		if !result.Silent && result.ForUser != "" {
 			outCtx, outCancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer outCancel()
-			_ = al.bus.PublishOutbound(outCtx, outboundMessageForTurn(ts, result.ForUser))
+			_ = al.publishOutbound(outCtx, outboundMessageForTurn(ts, result.ForUser))
 		}
 
 		content := result.ContentForLLM()
@@ -498,7 +499,7 @@ func (b *toolBatch) asyncCallback(toolName, toolCallID string) toolshared.AsyncC
 		}
 
 		content = al.GetConfig().FilterSensitiveData(content)
-		al.publishToolResult(context.Background(), ts, batchID, toolCallID, content, toolOutcome(result.IsError))
+		al.publishToolResult(context.Background(), ts, batchID, toolCallID, "", content, toolOutcome(result.IsError))
 
 		logger.InfoCF("agent", "Async tool completed, publishing result",
 			map[string]any{
@@ -973,7 +974,7 @@ func (b *toolBatch) finishRespond(pc *preparedCall) bool {
 	shouldSendForUser := !hookResult.Silent && hookResult.ForUser != "" &&
 		(ts.opts.SendResponse || hookResult.ResponseHandled)
 	if shouldSendForUser {
-		al.bus.PublishOutbound(b.ctx, bus.OutboundMessage{
+		al.publishOutbound(b.ctx, bus.OutboundMessage{
 			Context: bus.InboundContext{
 				Channel: ts.channel,
 				ChatID:  ts.chatID,
@@ -1146,7 +1147,7 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 		toolResult.ForUser != "" &&
 		(ts.opts.SendResponse || toolResult.ResponseHandled)
 	if shouldSendForUser {
-		al.bus.PublishOutbound(b.ctx, outboundMessageForTurn(ts, toolResult.ForUser))
+		al.publishOutbound(b.ctx, outboundMessageForTurn(ts, toolResult.ForUser))
 		logger.DebugCF("agent", "Sent tool result to user",
 			map[string]any{
 				"tool":        toolName,

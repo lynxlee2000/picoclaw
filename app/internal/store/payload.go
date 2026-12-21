@@ -52,7 +52,7 @@ func classifyMediaMessage(m *ChatMessage, title, filePath string) {
 	}
 }
 
-func (chat *conversation) applyUsage(p protocol.TextMessageEndPayload) {
+func (chat *conversation) applyUsage(p protocol.TextEndMetadata) {
 	u := &chat.usage
 	if data := p.ContextUsage; data != nil {
 		u.Percent, u.UsedTokens, u.TotalTokens = data.Percent, data.UsedTokens, data.TotalTokens

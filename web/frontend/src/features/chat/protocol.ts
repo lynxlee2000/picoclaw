@@ -2,7 +2,6 @@ import { toast } from "sonner"
 
 import type { TurnReceipt } from "@/api/sessions"
 import {
-  applyText,
   normalizeApprovalStatus,
   parseApproval,
   parseModelFailover,
@@ -39,11 +38,10 @@ import {
 } from "@/store/chat"
 
 import { project } from "../genui/projection"
-import type {
-  Attachment,
-  StreamFrame,
-  ToolCallResultPayload,
-  ToolOutputActivityContent,
+import {
+  type Attachment,
+  type StreamFrame,
+  activityUpdate,
 } from "./agui-protocol"
 
 let compactionMarkerSeq = 0
@@ -119,7 +117,7 @@ export function handlePicoActivityMessage(message: StreamFrame) {
 
   const event =
     typeof message.payload?.event === "string" ? message.payload.event : ""
-  const isFinal = message.payload?.final === true
+  const completed = message.payload?.status === "completed"
   const startedAt = parseStartedAt(
     message.payload?.started_at,
     message.timestamp,
@@ -138,20 +136,11 @@ export function handlePicoActivityMessage(message: StreamFrame) {
       if (!ownsClock) setSessionRunning(sessionId, true, startedAt)
       break
     case "RUN_FINISHED":
-    case "RUN_ERROR":
+      if (completed) markSessionUnread(sessionId)
       if (!ownsClock) setSessionRunning(sessionId, false)
       break
-    case "TEXT_MESSAGE_END":
-      if (!ownsClock && isFinal) setSessionRunning(sessionId, false)
-      if (isFinal) {
-        markSessionUnread(sessionId)
-      }
-      break
-    case "picoclaw.media":
-      if (isFinal) {
-        if (!ownsClock) setSessionRunning(sessionId, false)
-        markSessionUnread(sessionId)
-      }
+    case "RUN_ERROR":
+      if (!ownsClock) setSessionRunning(sessionId, false)
       break
     default:
       break
@@ -190,19 +179,22 @@ export function handleStreamFrame(
   message: StreamFrame,
   expectedSessionId: string,
 ) {
-  if (message.session_id && message.session_id !== expectedSessionId) {
+  const routing = message.metadata
+  const lifecycle =
+    message.type === "RUN_STARTED" || message.type === "RUN_FINISHED"
+  const sessionId =
+    "session_id" in message ? message.session_id : routing?.sessionId
+  if (
+    (sessionId && sessionId !== expectedSessionId) ||
+    (lifecycle && message.threadId !== expectedSessionId)
+  )
     return
-  }
-
-  const turnId =
-    message.turn_id ||
-    (message.type === "RUN_STARTED" ||
-    message.type === "RUN_FINISHED" ||
-    message.type === "RUN_ERROR"
-      ? message.payload?.runId
-      : "") ||
-    ""
   const active = getSessionState(expectedSessionId)?.activeTurnId
+  const turnId = lifecycle
+    ? (routing?.turnId ?? message.runId)
+    : "turn_id" in message
+      ? (message.turn_id ?? "")
+      : (routing?.turnId ?? active ?? "")
   const current = !turnId || !active || turnId === active
   const timestamp = message.timestamp
     ? normalizeUnixTimestamp(Number(message.timestamp))
@@ -211,17 +203,19 @@ export function handleStreamFrame(
     updateSessionState(expectedSessionId, patch)
   function upsert(
     id: string | undefined,
-    patch: (row: ChatMessage) => Partial<ChatMessage>,
-    final = false,
+    patch: (row: ChatMessage) => Partial<ChatMessage> | null,
+    commandReply = false,
   ) {
     if (!id) return
-    if (final && current) {
+    if (commandReply && current) {
       markSessionUnread(expectedSessionId)
       setSessionRunning(expectedSessionId, false)
     }
     updateSession((prev) => {
       const messages = (
-        final && turnId ? confirmInput(prev.messages, turnId) : prev.messages
+        commandReply && turnId
+          ? confirmInput(prev.messages, turnId)
+          : prev.messages
       ).slice()
       const index = messages.findIndex((row) => row.id === id)
       const row: ChatMessage = messages[index] ?? {
@@ -231,24 +225,23 @@ export function handleStreamFrame(
         content: "",
         kind: "normal",
       }
-      const next = { ...row, ...patch(row), ...(turnId ? { turnId } : {}) }
-      next.delivery = deliveryFor(next.kind)
+      const changes = patch(row)
+      if (!changes) return {}
+      const next = { ...row, ...changes, ...(turnId ? { turnId } : {}) }
+      next.delivery = changes.delivery ?? deliveryFor(next.kind)
       if (index < 0) messages.push(next)
       else messages[index] = next
       return {
         messages,
-        ...(final && current ? { isTyping: false, isCompacting: false } : {}),
+        ...(commandReply && current
+          ? { isTyping: false, isCompacting: false }
+          : {}),
       }
     })
   }
-  function result(p: ToolCallResultPayload | ToolOutputActivityContent) {
-    if (!p.batchId || !p.toolCallId) return
-    const value: ToolResultPayload = {
-      batchId: p.batchId,
-      toolCallId: p.toolCallId,
-      state: p.state || "done",
-      output: p.content,
-    }
+  function result(toolCallId: string, output: string, state = "done") {
+    if (!toolCallId) return
+    const value: ToolResultPayload = { toolCallId, state, output }
     recordHistoryToolResult(expectedSessionId, value)
     updateSession((prev) => ({
       messages: mergeToolResult(prev.messages, value),
@@ -323,112 +316,116 @@ export function handleStreamFrame(
       updateSession({ messages, ...(idle ? { isTyping: false } : {}) })
       break
     }
-    case "TEXT_MESSAGE_START": {
-      const p = message.payload
-      upsert(p.messageId, () => ({
-        kind: "normal",
-        role: p.role === "user" ? "user" : "assistant",
-        ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
-        toolCalls: undefined,
-      }))
+    case "TEXT_MESSAGE_START":
+    case "REASONING_MESSAGE_START": {
+      const modelName = message.metadata?.modelName?.trim()
+      upsert(message.messageId, (row) => {
+        // Committed content can arrive over HTTP at any point in the
+        // replay. Edits have their own events and are still applied by ID.
+        if (row.delivery === "stored") return null
+        return {
+          kind:
+            message.type === "REASONING_MESSAGE_START" ? "thought" : "normal",
+          role: message.role === "user" ? "user" : "assistant",
+          delivery: "streaming",
+          content: "",
+          ...(modelName ? { modelName } : {}),
+        }
+      })
       break
     }
     case "TEXT_MESSAGE_CONTENT":
     case "REASONING_MESSAGE_CONTENT": {
-      const p = message.payload
-      if (typeof p.delta !== "string") break
-      if (
-        message.type === "REASONING_MESSAGE_CONTENT" &&
-        p.snapshot &&
-        !p.delta.trim()
-      ) {
-        if (!p.messageId) break
-        recordHistoryDeletion(expectedSessionId, p.messageId)
-        updateSession((prev) => ({
-          messages: prev.messages.filter((row) => row.id !== p.messageId),
-        }))
-        break
-      }
-      upsert(p.messageId, (row) => ({
-        content: applyText(row.content, p),
-        kind:
-          message.type === "REASONING_MESSAGE_CONTENT"
-            ? "thought"
-            : (row.kind ?? "normal"),
-      }))
+      if (typeof message.delta !== "string") break
+      upsert(message.messageId, (row) => {
+        if (row.delivery === "stored") return null
+        return {
+          delivery: "streaming",
+          content: row.content + message.delta,
+          kind:
+            message.type === "REASONING_MESSAGE_CONTENT"
+              ? "thought"
+              : (row.kind ?? "normal"),
+        }
+      })
       break
     }
-    case "REASONING_MESSAGE_START": {
-      const p = message.payload
-      upsert(p.messageId, () => ({
-        kind: "thought",
-        modelName: p.modelName?.trim(),
-      }))
+    case "REASONING_MESSAGE_END":
+      upsert(message.messageId, (row) =>
+        row.delivery === "streaming" ? { delivery: "live" } : null,
+      )
       break
-    }
     case "TEXT_MESSAGE_END": {
-      const p = message.payload
-      const usage = parseTokenUsage({ usage: p.usage })
-      const contextUsage = parseContextUsage(p.contextUsage)
+      const usage = parseTokenUsage({ usage: routing?.metrics })
+      const contextUsage = parseContextUsage(routing?.contextUsage)
       if (contextUsage) updateSession({ contextUsage })
+      const modelName = routing?.modelName?.trim()
       upsert(
-        p.messageId,
-        () => ({
+        message.messageId,
+        (row) => ({
+          delivery: row.delivery === "stored" ? "stored" : "live",
           ...(usage ? { usage } : {}),
-          ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
+          ...(modelName ? { modelName } : {}),
         }),
-        p.final,
+        !!turnId && turnId !== active,
       )
       break
     }
     case "TOOL_CALL_START": {
-      const p = message.payload
-      const callKey =
-        p.toolCallId || (p.position !== undefined ? `item:${p.position}` : "")
-      upsert(p.batchId || p.parentMessageId, (row) => {
+      const { toolCallId, toolCallName } = message
+      if (!toolCallId) break
+      const parent = message.parentMessageId || toolCallId
+      upsert(parent + ":tools", (row) => {
         const toolCalls = [...(row.toolCalls ?? [])]
-        const i = callKey ? toolCalls.findIndex((c) => c.id === callKey) : -1
+        const i = toolCalls.findIndex((c) => c.id === toolCallId)
+        // A replay may restart an open stream, never a journaled call
+        // or one whose arguments have already ended.
+        if (toolCalls[i]?.state) return null
         const call = {
-          ...toolCalls[i],
-          id: callKey,
+          id: toolCallId,
           type: "function",
-          function: { name: p.toolCallName },
-          ...(p.explanation
-            ? { extraContent: { toolFeedbackExplanation: p.explanation } }
+          function: { name: toolCallName, arguments: "" },
+          ...(routing?.explanation
+            ? { extraContent: { toolFeedbackExplanation: routing.explanation } }
             : {}),
         }
-        if (i < 0) toolCalls.splice(p.position ?? toolCalls.length, 0, call)
+        if (i < 0) toolCalls.push(call)
         else toolCalls[i] = call
-        return { kind: "tool_calls", toolCalls }
+        return { kind: "tool_calls", parentMessageId: parent, toolCalls }
       })
       break
     }
-    case "TOOL_CALL_ARGS": {
-      const p = message.payload
-      const callKey =
-        p.toolCallId || (p.position !== undefined ? `item:${p.position}` : "")
-      upsert(p.batchId, (row) => ({
-        toolCalls: row.toolCalls?.map((c, idx) =>
-          (callKey && c.id === callKey) ||
-          (!callKey && p.position !== undefined && idx === p.position)
-            ? {
-                ...c,
-                function: {
-                  ...c.function,
-                  arguments: (c.function?.arguments ?? "") + p.delta,
-                },
-              }
-            : c,
-        ),
+    case "TOOL_CALL_ARGS":
+    case "TOOL_CALL_END": {
+      const owner = getSessionState(expectedSessionId)?.messages.find((row) =>
+        row.toolCalls?.some((c) => c.id === message.toolCallId && !c.state),
+      )
+      if (!owner) break
+      upsert(owner.id, (row) => ({
+        toolCalls: row.toolCalls?.map((c) => {
+          if (c.id !== message.toolCallId) return c
+          if (message.type === "TOOL_CALL_END")
+            return { ...c, state: "recorded" }
+          return {
+            ...c,
+            function: {
+              ...c.function,
+              arguments: (c.function?.arguments ?? "") + message.delta,
+            },
+          }
+        }),
       }))
       break
     }
     case "TOOL_CALL_RESULT":
-      result(message.payload)
+      if (typeof message.content === "string")
+        result(message.toolCallId, message.content, routing?.state)
       break
     case "ACTIVITY_SNAPSHOT":
     case "ACTIVITY_DELTA": {
-      const a = message.payload
+      const a =
+        message.type === "ACTIVITY_SNAPSHOT" ? message : activityUpdate(message)
+      if (!a) break
       if (
         a.activityType === "genui-preview" ||
         a.activityType === "genui-snapshot" ||
@@ -442,7 +439,7 @@ export function handleStreamFrame(
         break
       }
       if (a.activityType === "tool_output") {
-        result(a.content)
+        result(a.content.toolCallId, a.content.content, a.content.state)
         break
       }
       if (a.activityType === "tool_feedback") {
@@ -454,7 +451,11 @@ export function handleStreamFrame(
       }
       if (a.activityType !== "approval") break
       const payload = a.content
-      if (message.type === "ACTIVITY_SNAPSHOT") {
+      if (
+        message.type === "ACTIVITY_SNAPSHOT" &&
+        !payload.notice &&
+        (!payload.status || payload.status === "pending")
+      ) {
         upsert(a.messageId, () => ({
           kind: "approval",
           content: payload.text ?? "",
@@ -500,8 +501,14 @@ export function handleStreamFrame(
       break
     }
     case "CUSTOM": {
-      const a = message.payload
+      const a = message
       switch (a.name) {
+        case "picoclaw.message.replace":
+          upsert(a.value.messageId, () => ({
+            content: a.value.content,
+            kind: a.value.role === "reasoning" ? "thought" : "normal",
+          }))
+          break
         case "picoclaw.mcp_rpc":
           window.dispatchEvent(
             new CustomEvent("pico-mcp-response", {
@@ -512,15 +519,11 @@ export function handleStreamFrame(
         case "picoclaw.media": {
           const p = a.value
           const attachments = parseAttachments(p.attachments)
-          upsert(
-            p.messageId,
-            (row) => ({
-              content: p.content ?? row.content,
-              ...(attachments ? { attachments } : {}),
-              ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
-            }),
-            p.final,
-          )
+          upsert(p.messageId, (row) => ({
+            content: p.content ?? row.content,
+            ...(attachments ? { attachments } : {}),
+            ...(p.modelName ? { modelName: p.modelName.trim() } : {}),
+          }))
           break
         }
         case "picoclaw.model_failover": {
@@ -583,9 +586,7 @@ export function handleStreamFrame(
           }
           if (phase === "completed") {
             const markerId =
-              payload.id ||
-              message.id ||
-              `compaction-${Date.now()}-${++compactionMarkerSeq}`
+              payload.id || `compaction-${Date.now()}-${++compactionMarkerSeq}`
             updateSession((prev) => {
               if (
                 prev.compactionMarkers.some((marker) => marker.id === markerId)
@@ -619,7 +620,7 @@ export function handleStreamFrame(
       setSessionRunning(
         expectedSessionId,
         true,
-        parseStartedAt(message.payload.startedAt, message.timestamp),
+        parseStartedAt(routing?.startedAt, message.timestamp),
       )
       updateSession((prev) => ({
         activeTurnId: turnId,
@@ -634,26 +635,30 @@ export function handleStreamFrame(
 
     case "RUN_ERROR":
     case "RUN_FINISHED": {
-      const payload = message.payload
-      if (message.type === "RUN_ERROR" && message.payload.message)
-        toast.error(message.payload.message)
-      const status =
-        message.type === "RUN_ERROR" ? "failed" : message.payload.status
+      if (message.type === "RUN_ERROR" && message.message)
+        toast.error(message.message)
       if (
-        !turnId ||
-        (status !== "completed" && status !== "failed" && status !== "stopped")
+        message.type === "RUN_FINISHED" &&
+        message.outcome &&
+        message.outcome.type !== "cancelled" &&
+        message.outcome.type !== "success"
       )
         break
+      const status =
+        message.type === "RUN_ERROR"
+          ? "failed"
+          : message.outcome?.type === "cancelled"
+            ? "stopped"
+            : "completed"
+      if (!turnId) break
       const receipt: TurnReceipt = {
         turn_id: turnId,
         turn_status: status,
-        elapsed_ms:
-          typeof payload.elapsedMs === "number" ? payload.elapsedMs : undefined,
-        cancelled_input_ids:
-          message.type === "RUN_FINISHED"
-            ? message.payload.cancelledInputIds
-            : [],
+        elapsed_ms: routing?.elapsedMs,
+        cancelled_input_ids: routing?.cancelledInputIds ?? [],
       }
+      if (current && status === "completed")
+        markSessionUnread(expectedSessionId)
       if (current) setSessionRunning(expectedSessionId, false)
       updateSession((prev) => ({
         messages: reconcileDelivery(prev.messages, [receipt]),

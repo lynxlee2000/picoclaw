@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
@@ -398,8 +399,8 @@ func TestHandleSearchSessions_MessageIndexMatchesHistory(t *testing.T) {
 		t.Fatalf("history status = %d, body=%s", rec.Code, rec.Body.String())
 	}
 	var detail struct {
-		Messages []sessionChatMessage `json:"messages"`
-		Start    int                  `json:"start"`
+		Messages []protocol.Message `json:"messages"`
+		Start    int                `json:"start"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("Unmarshal(history) error = %v", err)

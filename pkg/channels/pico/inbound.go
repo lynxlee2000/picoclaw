@@ -1,7 +1,6 @@
 package pico
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"os"
@@ -28,20 +27,18 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg protocol.StreamFrame) 
 	}
 	// Read only the receipt identity before deduplication. A retry need not
 	// resubmit a still-valid attachment or action.
-	identity, err := protocol.DecodePayload[struct {
-		ClientMessageID string `json:"client_msg_id"`
-	}](msg)
-	if err != nil {
-		reject("invalid_message", "invalid input payload")
-		return
-	}
-	clientID := identity.ClientMessageID
-	explicitID := clientID != ""
-	if !explicitID {
-		clientID = msg.ID
-	}
-	if msg.Type == protocol.FrameInteractionSubmit && clientID == "" {
-		reject(protocol.ErrInvalidCard, "Card actions require a request ID")
+	clientID := msg.ID
+	var err error
+	var action protocol.InteractionSubmitPayload
+	if msg.Type == protocol.FrameInteractionSubmit {
+		action, err = protocol.DecodePayload[protocol.InteractionSubmitPayload](msg)
+		if err != nil || action.ClientMessageID == "" {
+			reject(protocol.ErrInvalidCard, "Card actions require a request ID")
+			return
+		}
+		clientID = action.ClientMessageID
+	} else if msg.Run == nil || clientID == "" {
+		reject("invalid_message", "RunAgentInput requires a message ID")
 		return
 	}
 	msg.ID = clientID
@@ -69,55 +66,50 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg protocol.StreamFrame) 
 		frame.ID, frame.SessionID = msg.ID, sessionID
 		pc.writeJSON(frame)
 	}
-	var receipt *messageReceipt
-	if clientID != "" {
-		entry, duplicate := c.messageIDs.reserve(sessionID, clientID, msg.Type == protocol.FrameInteractionSubmit)
-		if entry == nil {
-			reject("busy", "too many outstanding messages")
+	receipt, duplicate := c.messageIDs.reserve(sessionID, clientID, msg.Type == protocol.FrameInteractionSubmit)
+	if receipt == nil {
+		reject("busy", "too many outstanding messages")
+		return
+	}
+	if duplicate {
+		select {
+		case <-receipt.done:
+			if receipt.accepted {
+				ack(receipt, true)
+				if msg.Type == protocol.FrameInteractionSubmit &&
+					!slices.Contains(c.messageIDs.pendingActions(sessionID), clientID) {
+					pc.writeJSON(actionDoneFrame(sessionID, clientID))
+				}
+			} else {
+				reject("delivery_failed", "message was not accepted")
+			}
+		case <-c.ctx.Done():
+		}
+		return
+	}
+	defer c.finishReceipt(sessionID, clientID, receipt)
+
+	if c.requestLookup != nil {
+		seen, lookupErr := c.requestLookup(c.ctx, SessionMessageFor(c.Name(), sessionID, clientID))
+		if lookupErr != nil {
+			reject("receipt_unavailable", "could not verify the previous delivery")
 			return
 		}
-		if duplicate {
-			select {
-			case <-entry.done:
-				if entry.accepted {
-					ack(entry, true)
-					if msg.Type == protocol.FrameInteractionSubmit &&
-						!slices.Contains(c.messageIDs.pendingActions(sessionID), clientID) {
-						pc.writeJSON(actionDoneFrame(sessionID, clientID))
-					}
-				} else {
-					reject("delivery_failed", "message was not accepted")
-				}
-			case <-c.ctx.Done():
+		if seen {
+			receipt.accepted = true
+			ack(receipt, true)
+			if msg.Type == protocol.FrameInteractionSubmit {
+				c.finishAction(sessionID, clientID, receipt)
 			}
 			return
-		}
-		defer c.finishReceipt(sessionID, clientID, entry)
-		receipt = entry
-		if c.requestLookup != nil {
-			seen, err := c.requestLookup(c.ctx, SessionMessageFor(c.Name(), sessionID, clientID))
-			if err != nil {
-				reject("receipt_unavailable", "could not verify the previous delivery")
-				return
-			}
-			if seen {
-				entry.accepted = true
-				ack(entry, true)
-				if msg.Type == protocol.FrameInteractionSubmit {
-					c.finishAction(sessionID, clientID, entry)
-				}
-				return
-			}
 		}
 	}
 
-	var input protocol.InputSendPayload
-	var action protocol.InteractionSubmitPayload
+	var input protocol.UserInput
 	if msg.Type == protocol.FrameInteractionSubmit {
-		action, err = protocol.DecodePayload[protocol.InteractionSubmitPayload](msg)
 		input.Stream = action.Stream
 	} else {
-		input, err = protocol.DecodePayload[protocol.InputSendPayload](msg)
+		input, err = msg.Run.Input()
 	}
 	if err != nil {
 		reject("invalid_message", "invalid input payload")
@@ -127,13 +119,8 @@ func (c *PicoChannel) handleMessageSend(pc *picoConn, msg protocol.StreamFrame) 
 		reject(code, detail)
 		return
 	}
-	if receipt != nil {
-		receipt.accepted = true
-	}
-	if explicitID || msg.Type == protocol.FrameInteractionSubmit {
-		ack(receipt, false)
-	}
-
+	receipt.accepted = true
+	ack(receipt, false)
 }
 
 // SessionMessage supplies the same identity for incoming messages, saved
@@ -182,16 +169,22 @@ func recordIDs(id string) (string, string) {
 	return "input:" + id, "reply:" + id
 }
 
-func (c *PicoChannel) publishRequest(pc *picoConn, msg protocol.StreamFrame, sessionID string, receipt *messageReceipt, input protocol.InputSendPayload, action protocol.InteractionSubmitPayload) (code, detail string) {
-	// Anonymous sends still need one identity for the journal and live turn.
-	if msg.ID == "" {
-		msg.ID = rand.Text()
-	}
+func (c *PicoChannel) publishRequest(
+	pc *picoConn,
+	msg protocol.StreamFrame,
+	sessionID string,
+	receipt *messageReceipt,
+	input protocol.UserInput,
+	action protocol.InteractionSubmitPayload,
+) (code, detail string) {
 	inbound := SessionMessageFor(c.Name(), sessionID, msg.ID)
 	if receipt != nil {
 		inbound.Receipt = &receipt.admission
 	}
 	inbound.Context.Raw = map[string]string{"platform": "pico", "session_id": sessionID, "conn_id": pc.id}
+	if msg.Run != nil {
+		inbound.Context.RunID = msg.Run.RunID
+	}
 	// An explicit empty list distinguishes new plain text from pre-attachment history.
 	inbound.Attachments = []protocoltypes.Attachment{}
 	inbound.Context.Capabilities = pc.caps.Clone()
@@ -279,7 +272,7 @@ func isControlReply(content string, interaction *bus.Interaction) bool {
 	return false
 }
 
-func (c *PicoChannel) prepareChat(input protocol.InputSendPayload, inbound *bus.InboundMessage) (code, detail string) {
+func (c *PicoChannel) prepareChat(input protocol.UserInput, inbound *bus.InboundMessage) (code, detail string) {
 	content := input.Content
 	media, audio, uploads, err := parseAttachments(input.Attachments)
 	if err != nil {

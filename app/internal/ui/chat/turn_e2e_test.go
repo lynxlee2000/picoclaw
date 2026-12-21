@@ -215,12 +215,20 @@ func TestFullStackSplitTurn(t *testing.T) {
 		if stage == "history" {
 			reopenTurn(t, f)
 		}
-		// RUN_FINISHED and the final text delta can both precede the
-		// TEXT_MESSAGE_END carrying the last segment's own usage.
+		// A completed message may still be animating. The headless clock
+		// needs to advance even after the store stops emitting updates.
 		f.wait(t, func() bool {
 			s := f.pane.snapshot
-			return !s.Typing && f.HasText("第二部分") && len(s.Messages) > 0 && s.Messages[len(s.Messages)-1].UsageMeta != nil
+			if s.Typing || len(s.Messages) == 0 {
+				return false
+			}
+			last := s.Messages[len(s.Messages)-1]
+			return last.Done && last.Text == "第二部分" && last.UsageMeta != nil
 		})
+		f.Advance(time.Second)
+		if !f.HasText("第二部分") {
+			t.Fatalf("%s: incomplete rendered segment: %q", stage, f.Texts())
+		}
 		snap := f.pane.snapshot
 		for _, m := range snap.Messages {
 			if m.TurnID != id || !m.Done {
@@ -267,7 +275,7 @@ func TestFullStackFailedTurnAfterSuccessfulTool(t *testing.T) {
 
 func TestFullStackCanvasTurnID(t *testing.T) {
 	p := &genScript{
-		tool: "render_canvas", inputs: make(chan string, 1), release: make(chan struct{}),
+		tool: "render_canvas", narration: "I will render the forecast.", inputs: make(chan string, 1), release: make(chan struct{}),
 		first: `{"id":"weather","title":"Weather","kind":"html","fallback_text":"Forecast","source":"<h1>Rain</h1>"}`,
 	}
 	close(p.release)
@@ -277,8 +285,19 @@ func TestFullStackCanvasTurnID(t *testing.T) {
 		t.Fatal(err)
 	}
 	item := committedDemo(t, f, 1)
-	// Inspect the journal response directly, before the client's fallback
-	// for old cards can recover an omitted ID from adjacent records.
+	for _, stage := range []string{"live", "history"} {
+		if stage == "history" {
+			reopenTurn(t, f)
+		}
+		if f.HasText(p.narration) {
+			t.Fatalf("%s: narration outside work", stage)
+		}
+		f.openWork(t)
+		if !f.HasText(p.narration) || !f.HasText("render_canvas") {
+			t.Fatalf("%s: missing renderer step: %q", stage, f.Texts())
+		}
+	}
+	// Inspect the durable owner independently of the UI projection.
 	c, err := local.ConnectLocal(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
@@ -342,6 +361,13 @@ func TestFullStackSteerSharesTurnAcrossReopen(t *testing.T) {
 			if m.TurnID != id {
 				t.Fatalf("%s: %s belongs to %q, want %q", stage, m.Kind, m.TurnID, id)
 			}
+		}
+		if f.HasText("我会读取项目指南。") {
+			t.Fatalf("%s: tool narration escaped the fold: %q", stage, f.Texts())
+		}
+		f.click(t, "复制消息")
+		if got := f.Clipboard(); got != "已收到引用。" {
+			t.Fatalf("%s: work mixed into copied answer: %q", stage, got)
 		}
 		if !found {
 			t.Fatalf("%s: lost the injected input", stage)

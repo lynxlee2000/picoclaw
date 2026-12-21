@@ -67,14 +67,6 @@ type sessionUsage struct {
 	Turns int `json:"turns,omitempty"`
 }
 
-func sessionMessageUsage(usage *providers.UsageInfo) *sessionUsage {
-	tokens := usage.TokenUsage()
-	if tokens == nil {
-		return nil
-	}
-	return &sessionUsage{TokenUsage: *tokens}
-}
-
 // sessionUsageTotals converts a cumulative usage summary into the shape the
 // session API exposes. Cache counters are a subset of the input tokens.
 func sessionUsageTotals(summary usage.Summary) sessionUsage {
@@ -178,11 +170,6 @@ const (
 	sessionHistoryPageSize    = 50
 	maxSessionHistoryPageSize = 200
 )
-
-func defaultToolFeedbackMaxArgsLength() int {
-	defaults := config.AgentDefaults{}
-	return defaults.GetToolFeedbackMaxArgsLength()
-}
 
 // extractLegacyPicoSessionID extracts the session UUID from an old Pico key.
 // Returns the UUID and true if the key matches the Pico session pattern.
@@ -690,7 +677,7 @@ func (h *Handler) handleGetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	h.hydrateForkDisplay(r.Context(), dir, &sess)
 	history := projectHistory(sess.Rows, true)
-	page := history.render(cfg.Agents.Defaults.GetToolFeedbackMaxArgsLength())
+	page := history.messages
 
 	w.Header().Set("Content-Type", "application/json")
 	response := map[string]any{

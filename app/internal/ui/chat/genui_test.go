@@ -18,7 +18,21 @@ func TestGenUIEntry(t *testing.T) {
 			f.SetInsets(24, 0, 170, 0)
 		}
 		f.ready(t)
-		pv, err := p.NewActivityFrame(p.EventActivityDelta, "", "turn", "pv", p.ActivityGenUIPreview, p.GenUIPreviewContent{PreviewID: "one", Kind: "canvas", CanvasKind: "svg", Title: "Flow", Revision: 1, State: "streaming"})
+		pv, err := p.NewActivityFrame(
+			p.EventActivitySnapshot,
+			"",
+			"turn",
+			"pv",
+			p.ActivityGenUIPreview,
+			p.GenUIPreviewContent{
+				PreviewID:  "one",
+				Kind:       "canvas",
+				CanvasKind: "svg",
+				Title:      "Flow",
+				Revision:   1,
+				State:      "streaming",
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -27,7 +41,14 @@ func TestGenUIEntry(t *testing.T) {
 			t.Fatal(f.Texts())
 		}
 		send := func(seq uint64, op string) {
-			frame, err := p.NewActivityFrame(p.EventActivityDelta, "", "turn", "item", p.ActivityGenUIDelta, p.GenUIDeltaContent{Epoch: "e", Sequence: seq, PreviewID: "one", Operations: json.RawMessage(op)})
+			frame, err := p.NewActivityFrame(
+				p.EventActivitySnapshot,
+				"",
+				"turn",
+				"item",
+				p.ActivityGenUIDelta,
+				p.GenUIDeltaContent{Epoch: "e", Sequence: seq, PreviewID: "one", Operations: json.RawMessage(op)},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}

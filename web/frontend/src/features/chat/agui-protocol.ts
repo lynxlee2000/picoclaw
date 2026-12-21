@@ -1,9 +1,10 @@
+import type { AGUIEventByType, AgentCapabilities } from "@ag-ui/core"
+
 import type { ClientEvent, Delta, Preview, Snapshot } from "../genui/types"
 
-// Wire types follow pkg/controlapi/protocol. The event name discriminates the payload.
-export const protocolVersion = "2.0"
+// Pico session control version. Run events use AG-UI 1.0.
+export const protocolVersion = "3.0"
 type ApprovalMode = "none" | "text" | "interactive"
-type TurnStatus = "running" | "completed" | "failed" | "stopped"
 type EventTime = number | string
 
 interface UsageTotals {
@@ -48,7 +49,6 @@ interface ApprovalActivityContent {
 
 export interface ToolOutputActivityContent {
   toolCallId: string
-  batchId: string
   content: string
   state: string
 }
@@ -71,7 +71,6 @@ interface MediaEventValue {
   content?: string
   attachments: Attachment[]
   modelName?: string
-  final?: boolean
   title?: string
   filePath?: string
 }
@@ -152,77 +151,11 @@ interface ClientHelloPayload {
   capabilities: ClientCapabilities
 }
 
-interface InputSendPayload {
-  client_msg_id?: string
-  content?: string
-  attachments?: Attachment[]
-  stream?: boolean
-}
-
 interface InteractionSubmitPayload {
   client_msg_id: string
   kind: "genui" | "mcp_app"
   event: ClientEvent
   stream?: boolean
-}
-
-interface AgentIdentityCap {
-  name?: string
-  version?: string
-}
-
-interface AgentTransportCap {
-  websocket: boolean
-  resumable: boolean
-  steering: boolean
-  idempotent_send: boolean
-}
-
-interface AgentToolsCap {
-  supported: boolean
-  live_output?: boolean
-  feedback?: boolean
-}
-
-interface AgentStateCap {
-  persistent_sessions: boolean
-  history_pagination: boolean
-  fork: boolean
-}
-
-interface AgentReasoningCap {
-  supported: boolean
-  streaming: boolean
-}
-
-interface AgentMultimodalCap {
-  input?: string[]
-  output?: string[]
-}
-
-interface AgentMultiAgentCap {
-  subagents: boolean
-}
-
-interface AgentHITLCap {
-  approvals: boolean
-  interrupts: boolean
-  exact_turn_stop: boolean
-}
-
-type AgentGenUICap = GenUIClientCap
-
-interface AgentCapabilities {
-  protocol_version: string
-  identity?: AgentIdentityCap
-  transport?: AgentTransportCap
-  tools?: AgentToolsCap
-  state?: AgentStateCap
-  reasoning?: AgentReasoningCap
-  multimodal?: AgentMultimodalCap
-  multi_agent?: AgentMultiAgentCap
-  human_in_the_loop?: AgentHITLCap
-  genui?: AgentGenUICap
 }
 
 interface ServerHelloPayload {
@@ -259,55 +192,8 @@ interface SessionClearedPayload {
 
 interface SessionActivityPayload {
   event: string
-  final?: boolean
+  status?: "completed" | "stopped" | "failed"
   started_at?: EventTime
-}
-
-interface RunStartedPayload {
-  threadId: string
-  runId: string
-  startedAt?: EventTime
-  resumed?: boolean
-}
-
-interface RunFinishedPayload {
-  threadId: string
-  runId: string
-  status: TurnStatus
-  elapsedMs?: number
-  cancelledInputIds?: string[]
-  usage?: UsageMeta
-}
-
-interface RunErrorPayload {
-  threadId?: string
-  runId?: string
-  code?: string
-  message: string
-  elapsedMs?: number
-  usage?: UsageMeta
-}
-
-interface StepPayload {
-  stepName: string
-  iteration?: number
-  modelName?: string
-}
-
-interface TextMessageStartPayload {
-  messageId: string
-  role: string
-  modelName?: string
-  placeholder?: boolean
-  tag?: string
-  queued?: boolean
-  steered?: boolean
-}
-
-interface TextMessageContentPayload {
-  messageId: string
-  delta: string
-  snapshot?: boolean
 }
 
 interface ChatContextUsage {
@@ -325,69 +211,41 @@ interface Source {
   snippet: string
 }
 
-interface TextMessageEndPayload {
-  messageId: string
-  final?: boolean
-  modelName?: string
-  usage?: UsageMeta
-  contextUsage?: ChatContextUsage
+// AG-UI owns the event fields. Pico-specific data is carried in metadata
+// or in typed CUSTOM and ACTIVITY documents.
+interface PicoMetadata {
+  sessionId?: string
+  turnId?: string
+  startedAt?: EventTime
+  resumed?: boolean
+  elapsedMs?: number
+  cancelledInputIds?: string[]
+  metrics?: UsageMeta
   sources?: Source[]
-  tag?: string
-}
-
-interface ReasoningLifecyclePayload {
-  messageId: string
-}
-
-interface ReasoningMessageStartPayload {
-  messageId: string
-  role: string
+  contextUsage?: ChatContextUsage
   modelName?: string
-}
-
-interface ReasoningMessageContentPayload {
-  messageId: string
-  delta: string
-  snapshot?: boolean
-}
-
-interface ReasoningMessageEndPayload {
-  messageId: string
+  placeholder?: boolean
+  tag?: string
+  queued?: boolean
+  steered?: boolean
+  iteration?: number
   state?: string
-}
-
-interface ToolCallStartPayload {
-  toolCallId: string
-  toolCallName: string
-  parentMessageId?: string
-  batchId?: string
-  position?: number
   explanation?: string
-}
-
-interface ToolCallArgsPayload {
-  toolCallId: string
-  batchId?: string
-  position?: number
-  delta: string
-}
-
-interface ToolCallEndPayload {
-  toolCallId: string
-  batchId?: string
-  position?: number
-}
-
-export interface ToolCallResultPayload {
-  messageId: string
-  toolCallId: string
-  batchId?: string
-  content: string
-  state?: string
+  providerCallId?: string
   filePath?: string
 }
 
-type Activity = { messageId?: string } & (
+type Events = {
+  [K in keyof AGUIEventByType as `${K}`]: Omit<
+    AGUIEventByType[K],
+    "type" | "metadata"
+  > & {
+    type: `${K}`
+    metadata?: PicoMetadata
+  }
+}
+
+type Activity = { messageId: string } & (
   | { activityType: "approval"; content: ApprovalActivityContent }
   | { activityType: "tool_feedback"; content: ToolFeedbackActivityContent }
   | { activityType: "tool_output"; content: ToolOutputActivityContent }
@@ -413,10 +271,17 @@ type Custom =
   | { name: "picoclaw.session_compaction"; value: SessionCompactionEventValue }
   | { name: "picoclaw.steering_injected"; value: SteeringInjected }
   | { name: "picoclaw.message.retract"; value: MessageRetractEventValue }
+  | {
+      name: "picoclaw.message.replace"
+      value: {
+        messageId: string
+        role: "assistant" | "reasoning"
+        content: string
+      }
+    }
 
 interface Payloads {
   "client.hello": ClientHelloPayload
-  "input.send": InputSendPayload
   "interaction.submit": InteractionSubmitPayload
   ping: undefined
   "server.hello": ServerHelloPayload
@@ -427,39 +292,96 @@ interface Payloads {
   "session.cleared": SessionClearedPayload
   "session.activity": SessionActivityPayload
   pong: undefined
-  RUN_STARTED: RunStartedPayload
-  RUN_FINISHED: RunFinishedPayload
-  RUN_ERROR: RunErrorPayload
-  STEP_STARTED: StepPayload
-  STEP_FINISHED: StepPayload
-  TEXT_MESSAGE_START: TextMessageStartPayload
-  TEXT_MESSAGE_CONTENT: TextMessageContentPayload
-  TEXT_MESSAGE_END: TextMessageEndPayload
-  REASONING_START: ReasoningLifecyclePayload
-  REASONING_MESSAGE_START: ReasoningMessageStartPayload
-  REASONING_MESSAGE_CONTENT: ReasoningMessageContentPayload
-  REASONING_MESSAGE_END: ReasoningMessageEndPayload
-  REASONING_END: ReasoningLifecyclePayload
-  TOOL_CALL_START: ToolCallStartPayload
-  TOOL_CALL_ARGS: ToolCallArgsPayload
-  TOOL_CALL_END: ToolCallEndPayload
-  TOOL_CALL_RESULT: ToolCallResultPayload
-  ACTIVITY_SNAPSHOT: Activity & { replace?: boolean }
-  ACTIVITY_DELTA: Activity
-  CUSTOM: Custom
 }
 
-export type StreamFrame = {
+type SessionControl = {
   [K in keyof Payloads]: {
     type: K
     id?: string
     turn_id?: string
     session_id?: string
     timestamp?: number
+    metadata?: never
   } & (Payloads[K] extends undefined
     ? { payload?: never }
     : { payload: Payloads[K] })
 }[keyof Payloads]
+
+type ExecutionEvent =
+  | Events[
+      | "RUN_STARTED"
+      | "RUN_FINISHED"
+      | "RUN_ERROR"
+      | "STEP_STARTED"
+      | "STEP_FINISHED"
+      | "TEXT_MESSAGE_START"
+      | "TEXT_MESSAGE_CONTENT"
+      | "TEXT_MESSAGE_END"
+      | "REASONING_START"
+      | "REASONING_MESSAGE_START"
+      | "REASONING_MESSAGE_CONTENT"
+      | "REASONING_MESSAGE_END"
+      | "REASONING_END"
+      | "TOOL_CALL_START"
+      | "TOOL_CALL_ARGS"
+      | "TOOL_CALL_END"
+      | "TOOL_CALL_RESULT"
+      | "ACTIVITY_DELTA"]
+  | (Omit<Events["ACTIVITY_SNAPSHOT"], "content" | "activityType"> & Activity)
+  | (Omit<Events["CUSTOM"], "name" | "value"> & Custom)
+
+export type StreamFrame = SessionControl | ExecutionEvent
+
+// The Gateway patches top-level fields of existing approvals and tool
+// feedback only. Decode those operations without traversing arbitrary JSON
+// pointers or modifying the document supplied by the socket.
+export function activityUpdate(
+  event: Events["ACTIVITY_DELTA"],
+): Activity | undefined {
+  if (!Array.isArray(event.patch)) return
+  const fields = new Map<string, unknown>()
+  for (const op of event.patch) {
+    if (
+      (op.op !== "add" && op.op !== "replace") ||
+      typeof op.path !== "string" ||
+      !/^\/(?:[^~/]|~[01])*$/.test(op.path)
+    )
+      return
+    const key = op.path.slice(1).replaceAll("~1", "/").replaceAll("~0", "~")
+    fields.set(key, op.value)
+  }
+  const text = (key: string) => {
+    const value = fields.get(key)
+    return typeof value === "string" ? value : undefined
+  }
+  const { activityType, messageId } = event
+  const feedback = text("text")
+  if (activityType === "tool_feedback" && feedback !== undefined) {
+    return {
+      activityType,
+      messageId,
+      content: {
+        text: feedback,
+        state: text("state") ?? "run",
+      },
+    }
+  }
+  if (activityType === "approval") {
+    const expiresAt = fields.get("expiresAt")
+    return {
+      activityType,
+      messageId,
+      content: {
+        token: text("token") ?? "",
+        status: text("status") ?? "",
+        notice: text("notice"),
+        ...(typeof expiresAt === "number" || typeof expiresAt === "string"
+          ? { expiresAt }
+          : {}),
+      },
+    }
+  }
+}
 
 export function clientHello(observer: boolean): StreamFrame {
   const capabilities: ClientCapabilities = observer

@@ -2,11 +2,11 @@ package store
 
 import (
 	"context"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"reflect"
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -17,24 +17,58 @@ func TestTimelineAppliesLiveChangesOnEitherSideOfHistory(t *testing.T) {
 			chat.edits = make(map[string]rowEdit)
 			store := &AppStore{chat: chat}
 			created := time.Unix(123, 0).UTC()
-			history, _ := historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
-				{ID: "question", Index: 0, Role: "user", Content: "question"},
-				{ID: "deleted", Index: 1, Role: "assistant", Content: "old"},
-				{ID: "reply", Index: 2, Role: "assistant", Content: "old", CreatedAt: &created, Attachments: []protocol.Attachment{{Type: "image", URL: "/pico/media/1"}}},
-				{ID: "status", Index: 3, Role: "assistant", Content: "kept"},
-				{ID: "empty", Index: 4, Role: "assistant", Content: "cleared"},
-			}}, "pico")
+			history, _ := historyMessages(
+				protocol.SessionDetail{
+					Messages: []protocol.Message{
+						{
+							ID:              "question",
+							Role:            "user",
+							Content:         "question",
+							MessageMetadata: protocol.MessageMetadata{Index: 0},
+						},
+						{
+							ID:              "deleted",
+							Role:            "assistant",
+							Content:         "old",
+							MessageMetadata: protocol.MessageMetadata{Index: 1},
+						},
+						{
+							ID:      "reply",
+							Role:    "assistant",
+							Content: "old",
+							MessageMetadata: protocol.MessageMetadata{
+								Index:       2,
+								CreatedAt:   &created,
+								Attachments: []protocol.Attachment{{Type: "image", URL: "/pico/media/1"}},
+							},
+						},
+						{
+							ID:              "status",
+							Role:            "assistant",
+							Content:         "kept",
+							MessageMetadata: protocol.MessageMetadata{Index: 3},
+						},
+						{
+							ID:              "empty",
+							Role:            "assistant",
+							Content:         "cleared",
+							MessageMetadata: protocol.MessageMetadata{Index: 4},
+						},
+					},
+				},
+				"pico",
+			)
 			install := func() { chat.mergeHistory(history, nil, historyInitial); chat.history.mode = historyIdle }
 			if order == "history first" {
 				install()
 			}
 			teststream.Apply(store,
 				teststream.Retract("deleted"),
-				teststream.TextContent("", "reply", "revised", true),
-				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "reply", Final: true}),
-				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "status", Final: true}),
-				teststream.TextContent("", "empty", "", true),
-				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "empty", Final: true}),
+				teststream.ReplaceText("", "reply", "revised"),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "reply"}),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "status"}),
+				teststream.ReplaceText("", "empty", ""),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "empty"}),
 			)
 			teststream.Apply(store, teststream.AssistantText("", "new", "following", false)...)
 			if order == "socket first" {
@@ -56,7 +90,7 @@ func TestTimelineAppliesLiveChangesOnEitherSideOfHistory(t *testing.T) {
 			}
 			teststream.Apply(store,
 				teststream.Retract("reply"),
-				teststream.TextContent("", "new", "last", true),
+				teststream.ReplaceText("", "new", "last"),
 			)
 			rows = store.Snapshot().Messages
 			if len(rows) != 4 || rows[3].Text != "last" || chat.index("reply") != -1 || len(chat.positions) != 4 {
@@ -79,18 +113,47 @@ func TestTimelineLocalKeysSurviveDeletion(t *testing.T) {
 
 func TestRecordedToolBatchSharesLiveIdentity(t *testing.T) {
 	chat := &conversation{ctx: t.Context()}
-	history, _ := historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
-		{ID: "a", Role: "assistant", ToolCalls: []protocol.SessionToolCall{{ID: "call", Name: "read_file", Arguments: `{"path":"one"}`}}},
-		{ID: "b", Role: "tool", ToolCallID: "call", Content: "first", ToolState: "done"},
-	}}, "pico")
+	history, _ := historyMessages(
+		protocol.SessionDetail{
+			Messages: []protocol.Message{
+				{
+					ID:   "a",
+					Role: "assistant",
+					ToolCalls: []protocol.SessionToolCall{
+						{
+							ID:           protocol.ToolCallID("a", "call", 0),
+							ToolFunction: protocol.ToolFunction{Name: "read_file", Arguments: `{"path":"one"}`},
+						},
+					},
+				},
+				{
+					ID:              "b",
+					Role:            "tool",
+					ToolCallID:      protocol.ToolCallID("a", "call", 0),
+					Content:         "first",
+					MessageMetadata: protocol.MessageMetadata{State: "done"},
+				},
+			},
+		},
+		"pico",
+	)
 	chat.mergeHistory(history, nil, historyInitial)
-	chat.applyToolCard(toolUpdate{kind: "tool_calls", rowID: protocol.ToolRowID("next:tools", "call", 0), callID: "call", wireID: "next:tools", state: "run"}, time.Now())
+	chat.applyToolCard(
+		toolUpdate{
+			kind:   "tool_calls",
+			rowID:  protocol.ToolCallID("next", "call", 0),
+			callID: "call",
+			wireID: "next:tools",
+			state:  "run",
+		},
+		time.Now(),
+	)
 	store := &AppStore{chat: chat}
 	teststream.Apply(store, teststream.ToolResult("", "unscoped", "", "call", "ambiguous", "done", ""))
 	if len(chat.messages) != 2 || chat.messages[0].ToolCard.Output != "first" || chat.messages[1].ToolCard.Output != "" {
 		t.Fatal("result without a batch ID was assigned to an unrelated call")
 	}
-	teststream.Apply(store, teststream.ToolResult("", "result", "a:tools", "call", "revised", "done", ""))
+	teststream.Apply(store, teststream.ToolResult("", "result", "a", "call", "revised", "done", ""))
 	if len(chat.messages) != 2 || chat.messages[1].ToolCard.Output != "" || chat.messages[0].ToolCard.Output != "revised" || chat.messages[0].ToolCard.FilePath != "one" {
 		t.Fatalf("replayed same call as a new row: %+v", chat.messages)
 	}
@@ -104,8 +167,8 @@ func TestSnapshotSharesOnlyUnchangedRows(t *testing.T) {
 	s.chat.addMessage(ChatMessage{ID: "reply", Kind: "assistant", Text: "a"})
 	before := s.Snapshot()
 	teststream.Apply(s,
-		teststream.TextContent("", "reply", "ab", true),
-		teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "reply", Final: true}),
+		teststream.ReplaceText("", "reply", "ab"),
+		teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "reply"}),
 	)
 	after := s.Snapshot()
 	if before.Messages[0] != after.Messages[0] || before.Messages[1] == after.Messages[1] || before.Messages[1].Text != "a" || after.Messages[1].Text != "ab" {
@@ -145,7 +208,12 @@ func BenchmarkUpdateLongConversation(b *testing.B) {
 		s.chat.addMessage(ChatMessage{Kind: "assistant", Text: "message", Done: true})
 	}
 	s.chat.addMessage(ChatMessage{ID: "answer", Kind: "assistant"})
-	event := protocol.MustStreamFrame(protocol.EventTextMessageContent, "", "", protocol.TextMessageContentPayload{MessageID: "answer", Delta: "next chunk", Snapshot: true})
+	event := protocol.MustStreamFrame(
+		protocol.EventTextMessageContent,
+		"",
+		"",
+		protocol.TextMessageContentPayload{MessageID: "answer", Delta: "next chunk"},
+	)
 	b.ReportAllocs()
 	for b.Loop() {
 		s.receiveStreamFrame(s.chat, nil, event)
@@ -196,7 +264,16 @@ func TestTurnTimingResumesOnGatewayClock(t *testing.T) {
 	if rows[0].TurnID != id || rows[1].TurnID != id || s.Snapshot().Turns[id] != end {
 		t.Fatalf("reply lost its turn: %+v", rows)
 	}
-	page := protocol.SessionDetail{Messages: []protocol.Message{{ID: "answer", TurnID: id, Role: "assistant", Content: "done", ElapsedMS: 12345}}}
+	page := protocol.SessionDetail{
+		Messages: []protocol.Message{
+			{
+				ID:              "answer",
+				Role:            "assistant",
+				Content:         "done",
+				MessageMetadata: protocol.MessageMetadata{TurnID: id, ElapsedMS: 12345},
+			},
+		},
+	}
 	history, turns := historyMessages(page, "pico")
 	s.chat.mergeHistory(history, turns, historyRefresh)
 	updated := s.Snapshot().Turns[id]
@@ -206,10 +283,28 @@ func TestTurnTimingResumesOnGatewayClock(t *testing.T) {
 }
 
 func TestHistoryDurationSharedAcrossSegments(t *testing.T) {
-	page := protocol.SessionDetail{Messages: []protocol.Message{{
-		ID: "reply", TurnID: "input", Role: "assistant", ReasoningContent: "checking", Content: "one<|[SPLIT]|>two",
-		Split: true, ElapsedMS: 12800,
-	}}}
+	page := protocol.SessionDetail{
+		Messages: []protocol.Message{
+			{
+				ID:              "reply:thought",
+				Role:            "reasoning",
+				Content:         "checking",
+				MessageMetadata: protocol.MessageMetadata{TurnID: "input"},
+			},
+			{
+				ID:              "reply",
+				Role:            "assistant",
+				Content:         "one",
+				MessageMetadata: protocol.MessageMetadata{TurnID: "input"},
+			},
+			{
+				ID:              "reply:part:1",
+				Role:            "assistant",
+				Content:         "two",
+				MessageMetadata: protocol.MessageMetadata{TurnID: "input", ElapsedMS: 12800},
+			},
+		},
+	}
 	rows, turns := historyMessages(page, "pico")
 	if len(rows) != 3 || len(turns) != 1 || turns["input"].ElapsedMS != 12800 {
 		t.Fatalf("expected a single turn: %+v %+v", rows, turns)
@@ -221,23 +316,28 @@ func TestHistoryDurationSharedAcrossSegments(t *testing.T) {
 	}
 }
 
-func TestHistoryRestoresOnlyCardsInsideOneTurn(t *testing.T) {
-	page := protocol.SessionDetail{Messages: []protocol.Message{
-		{Role: "assistant", CardID: "before"},
-		{Role: "user", TurnID: "one", Content: "first"},
-		{Role: "assistant", CardID: "canvas"},
-		{Role: "assistant", CardID: "card"},
-		{Role: "assistant", TurnID: "one", TurnStatus: protocol.TurnCompleted},
-		{Role: "assistant", CardID: "between"},
-		{Role: "user", TurnID: "two", Content: "second"},
-		{Role: "assistant", CardID: "after"},
-	}}
+func TestHistoryUsesCardTurnIDsWithoutInferringOwnership(t *testing.T) {
+	page := protocol.SessionDetail{
+		Messages: []protocol.Message{
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "before"}},
+			{Role: "user", Content: "first", MessageMetadata: protocol.MessageMetadata{TurnID: "one"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "canvas"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "card"}},
+			{
+				Role:            "assistant",
+				MessageMetadata: protocol.MessageMetadata{TurnID: "one", TurnStatus: protocol.TurnCompleted},
+			},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "between"}},
+			{Role: "user", Content: "second", MessageMetadata: protocol.MessageMetadata{TurnID: "two"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "after"}},
+		},
+	}
 	rows, _ := historyMessages(page, "pico")
 	var got []string
 	for _, row := range rows {
 		got = append(got, row.TurnID)
 	}
-	if !reflect.DeepEqual(got, []string{"", "one", "one", "one", "", "two", ""}) {
+	if !reflect.DeepEqual(got, []string{"", "one", "", "", "", "two", ""}) {
 		t.Fatalf("incorrect card owners: %q", got)
 	}
 }
@@ -250,27 +350,55 @@ func TestTurnUsageSurvivesRefreshAndLateDelivery(t *testing.T) {
 	teststream.Apply(s,
 		teststream.RunStarted("q", time.Time{}),
 		protocol.MustStreamFrame(protocol.EventRunFinished, "", "q", protocol.RunFinishedPayload{
-			RunID: "q", Status: protocol.TurnCompleted, ElapsedMS: 3000, Usage: report,
+			RunID:       "q",
+			Outcome:     protocol.OutcomeFor(protocol.TurnCompleted),
+			RunMetadata: protocol.RunMetadata{ElapsedMS: 3000, Usage: report},
 		}),
 	)
 	before := s.Snapshot()
 	teststream.Apply(s,
-		teststream.TextContent("q", "a", "reply", true),
-		teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "a", ModelName: "demo", Usage: report}),
+		teststream.TextContent("q", "a", "reply"),
+		teststream.TextEnd(
+			"q",
+			protocol.TextMessageEndPayload{
+				MessageID:       "a",
+				TextEndMetadata: protocol.TextEndMetadata{ModelName: "demo", Usage: report},
+			},
+		),
 	)
 	// An older server may omit usage on refresh even after a live report.
-	history, turns := historyMessages(protocol.SessionDetail{Messages: []protocol.Message{
-		{ID: "a", TurnID: "q", Role: "assistant", Content: "reply", TurnStatus: protocol.TurnCompleted},
-	}}, "pico")
+	history, turns := historyMessages(
+		protocol.SessionDetail{
+			Messages: []protocol.Message{
+				{
+					ID:              "a",
+					Role:            "assistant",
+					Content:         "reply",
+					MessageMetadata: protocol.MessageMetadata{TurnID: "q", TurnStatus: protocol.TurnCompleted},
+				},
+			},
+		},
+		"pico",
+	)
 	s.chat.mergeHistory(history, turns, historyRefresh)
 	if got := s.Snapshot().Turns["q"].Usage; got.InputTokens != 70 || got.OutputTokens != 35 || got.Model != "demo" ||
 		before.Turns["q"].Usage.Model != "" {
 		t.Fatalf("live usage changed on refresh: %+v, before: %+v", got, before.Turns["q"].Usage)
 	}
-	teststream.Apply(s, teststream.RunStarted("next", time.Time{}),
-		protocol.MustStreamFrame(protocol.EventRunError, "", "next", protocol.RunErrorPayload{
-			RunID: "next", Usage: &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{TotalTokens: 9}},
-		}))
+	teststream.Apply(
+		s,
+		teststream.RunStarted("next", time.Time{}),
+		protocol.MustStreamFrame(
+			protocol.EventRunError,
+			"",
+			"next",
+			protocol.RunErrorPayload{
+				RunMetadata: protocol.RunMetadata{
+					Usage: &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{TotalTokens: 9}},
+				},
+			},
+		),
+	)
 	if turns := s.Snapshot().Turns; turns["next"].Usage.TotalTokens != 9 || turns["q"].Usage.InputTokens != 70 {
 		t.Fatalf("usage crossed turns: %+v", turns)
 	}
@@ -292,11 +420,9 @@ func TestTurnIdentityIgnoresStaleFrames(t *testing.T) {
 	send(2400, teststream.ToolResult("a", "late", "batch-a", "same", "first", "", ""))
 	send(2500,
 		teststream.TextStart("a", protocol.TextMessageStartPayload{MessageID: "reply-a", Role: "assistant"}),
-		teststream.TextContent("a", "reply-a", "late A", true),
+		teststream.TextContent("a", "reply-a", "late A"),
 		teststream.TextEnd("a", protocol.TextMessageEndPayload{
-			MessageID: "reply-a",
-			Final:     true,
-			Usage:     &protocol.UsageMeta{ElapsedMS: 900},
+			MessageID: "reply-a", TextEndMetadata: protocol.TextEndMetadata{Usage: &protocol.UsageMeta{ElapsedMS: 900}},
 		}),
 	)
 	snap := s.Snapshot()
@@ -323,9 +449,8 @@ func TestInvalidTurnEventsDoNotAffectActiveTurn(t *testing.T) {
 	chat.addMessage(ChatMessage{ID: "pending", Kind: "user", Queued: true, delivery: deliveryPending})
 	chat.beginTurn(protocol.RunStartedPayload{}, start.Add(time.Second))
 	for _, p := range []protocol.RunFinishedPayload{
-		{Status: protocol.TurnStopped, CancelledInputIDs: []string{"pending"}},
-		{RunID: "active"},
-		{RunID: "active", Status: "unknown"},
+		{Outcome: protocol.OutcomeFor(protocol.TurnStopped), RunMetadata: protocol.RunMetadata{CancelledInputIDs: []string{"pending"}}},
+		{RunID: "active", Outcome: protocol.RunOutcome{Type: "unknown"}},
 	} {
 		chat.endTurn(p, start.Add(time.Second))
 		if !chat.running() || chat.turnID != "active" || len(chat.turns) != 1 || chat.messages[0].Cancelled() {
@@ -333,7 +458,10 @@ func TestInvalidTurnEventsDoNotAffectActiveTurn(t *testing.T) {
 		}
 	}
 	chat.addMessage(ChatMessage{ID: "tool", Kind: "tool", TurnID: "active", Stopped: true})
-	chat.endTurn(protocol.RunFinishedPayload{RunID: "active", Status: protocol.TurnCompleted}, start.Add(2*time.Second))
+	chat.endTurn(
+		protocol.RunFinishedPayload{RunID: "active", Outcome: protocol.OutcomeFor(protocol.TurnCompleted)},
+		start.Add(2*time.Second),
+	)
 	if chat.turns["active"].Status != protocol.TurnCompleted {
 		t.Fatal("a single interrupted tool overrode the turn outcome")
 	}
@@ -354,10 +482,28 @@ func TestReplayBeforeHistoryBindsActiveRows(t *testing.T) {
 			if replayFirst {
 				replay()
 			}
-			page := protocol.SessionDetail{Messages: []protocol.Message{
-				{ID: "q", TurnID: id, Role: "user", Content: "question", CreatedAt: &at},
-				{ID: "step", TurnID: id, Role: "assistant", Content: "intermediate", ReasoningContent: "thinking", CreatedAt: &later},
-			}}
+			page := protocol.SessionDetail{
+				Messages: []protocol.Message{
+					{
+						ID:              "q",
+						Role:            "user",
+						Content:         "question",
+						MessageMetadata: protocol.MessageMetadata{TurnID: id, CreatedAt: &at},
+					},
+					{
+						ID:              "step:thought",
+						Role:            "reasoning",
+						Content:         "thinking",
+						MessageMetadata: protocol.MessageMetadata{TurnID: id, CreatedAt: &later},
+					},
+					{
+						ID:              "step",
+						Role:            "assistant",
+						Content:         "intermediate",
+						MessageMetadata: protocol.MessageMetadata{TurnID: id, CreatedAt: &later},
+					},
+				},
+			}
 			rows, turns := historyMessages(page, "pico")
 			s.chat.mergeHistory(rows, turns, historyInitial)
 			if !replayFirst {

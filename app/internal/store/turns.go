@@ -105,24 +105,28 @@ func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.T
 }
 
 func (chat *conversation) endTurn(p protocol.RunFinishedPayload, created time.Time) {
-	if p.RunID == "" {
+	chat.completeRun(p.RunID, p.Outcome.Status(), p.RunMetadata, created)
+}
+
+func (chat *conversation) completeRun(
+	id string,
+	status protocol.TurnStatus,
+	meta protocol.RunMetadata,
+	created time.Time,
+) {
+	if id == "" || status == "" {
 		return
 	}
-	switch p.Status {
-	case protocol.TurnStopped, protocol.TurnCompleted, protocol.TurnFailed:
-		chat.cancelInputs(p.CancelledInputIDs)
-	default:
-		return
-	}
-	if p.Usage != nil {
-		turn := chat.turns[p.RunID]
-		turn.setUsage(*p.Usage)
-		chat.putTurn(p.RunID, turn)
-		if chat.turnID == p.RunID {
-			chat.applyUsage(protocol.TextMessageEndPayload{Usage: p.Usage})
+	chat.cancelInputs(meta.CancelledInputIDs)
+	if meta.Usage != nil {
+		turn := chat.turns[id]
+		turn.setUsage(*meta.Usage)
+		chat.putTurn(id, turn)
+		if chat.turnID == id {
+			chat.applyUsage(protocol.TextEndMetadata{Usage: meta.Usage})
 		}
 	}
-	chat.finishTurn(p.RunID, p.Status, created, p.ElapsedMS)
+	chat.finishTurn(id, status, created, meta.ElapsedMS)
 }
 
 // Text, the terminal event and history can all report the same aggregate.

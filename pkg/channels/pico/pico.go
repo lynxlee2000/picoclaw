@@ -139,8 +139,17 @@ func (c *PicoChannel) WebhookPath() string { return "/pico/" }
 
 func (c *PicoChannel) SetPicoAccess(access channels.PicoAccess) { c.access = access }
 
+func approvalID(token string) string { return "approval:" + token }
+
 func (c *PicoChannel) ApprovalResolved(chatID, token, status string) {
-	f, err := protocol.NewActivityFrame(protocol.EventActivityDelta, SessionID(chatID), "", token, protocol.ActivityApproval, protocol.ApprovalActivityContent{Token: token, Status: status})
+	f, err := protocol.NewActivityFrame(
+		protocol.EventActivityDelta,
+		SessionID(chatID),
+		"",
+		approvalID(token),
+		protocol.ActivityApproval,
+		protocol.ApprovalActivityContent{Token: token, Status: status},
+	)
 	if err == nil {
 		_ = c.broadcast(chatID, f)
 	}

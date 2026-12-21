@@ -77,7 +77,21 @@ func (al *AgentLoop) runTurn(
 		ch := al.channel(ts.channel)
 		progress, _ = ch.(channels.TurnProgress)
 		if reporter, ok := ch.(channels.TurnLifecycle); ok {
-			finish := reporter.BeginTurn(ts.chatID, id, ts.startedAt)
+			finish := reporter.BeginTurn(
+				channels.TurnStart{
+					ChatID:    ts.chatID,
+					TurnID:    id,
+					RunID:     ts.opts.Dispatch.InboundContext.RunID,
+					StartedAt: ts.startedAt,
+				},
+			)
+			if delivery, _ := ctx.Value(turnDeliveryKey{}).(*turnDelivery); delivery != nil {
+				end := finish
+				finish = func(outcome channels.TurnResult) {
+					delivery.replyID = ts.replyRecordID()
+					delivery.finish = func() { end(outcome) }
+				}
+			}
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					finish(channels.TurnResult{Status: transcript.TurnFailed})
@@ -235,6 +249,22 @@ func (al *AgentLoop) runTurn(
 	mediaOpts := mediaResolveOptionsFor(pipeline.Cfg)
 	finalContent := exec.finalContent
 
+	// Model calls (including wrap-up) and tool execution are separate steps.
+	// A tool can finish the run itself, without another model invocation.
+	callModel := func(iteration int) (Control, error) {
+		ts.setPhase(TurnPhaseRunning)
+		if progress != nil {
+			defer progress.BeginStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), channels.StepModel, iteration)()
+		}
+		return pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration)
+	}
+	executeTools := func(iteration int) (ToolControl, error) {
+		if progress != nil {
+			defer progress.BeginStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), channels.StepTools, iteration)()
+		}
+		return pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
+	}
+
 	// The graceful terminal iteration runs without tools and only once, so it
 	// may use the iteration at the cap itself.
 	for ts.currentIteration() < ts.agent.MaxIterations ||
@@ -358,15 +388,7 @@ func (al *AgentLoop) runTurn(
 				"max":       ts.agent.MaxIterations,
 			})
 
-		// Execute LLM call via Pipeline
-		ts.setPhase(TurnPhaseRunning)
-		if progress != nil {
-			progress.ModelStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), iteration, true)
-		}
-		ctrl, callErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration)
-		if progress != nil {
-			progress.ModelStep(ts.chatID, ts.opts.Dispatch.UserRecordID(), iteration, false)
-		}
+		ctrl, callErr := callModel(iteration)
 		if callErr != nil {
 			turnStatus = TurnEndStatusError
 			return turnResult{}, callErr
@@ -401,7 +423,7 @@ func (al *AgentLoop) runTurn(
 			return result, finalizeErr
 		case ControlToolLoop:
 			// Execute tools via Pipeline
-			toolCtrl, toolErr := pipeline.ExecuteTools(ctx, turnCtx, ts, exec, iteration)
+			toolCtrl, toolErr := executeTools(iteration)
 			if toolErr != nil {
 				return turnResult{}, toolErr
 			}
@@ -457,7 +479,7 @@ func (al *AgentLoop) runTurn(
 		})
 		iteration := ts.currentIteration() + 1
 		ts.setIteration(iteration)
-		if _, graceErr := pipeline.CallLLM(ctx, turnCtx, ts, exec, iteration); graceErr != nil {
+		if _, graceErr := callModel(iteration); graceErr != nil {
 			logger.WarnCF("agent", "Wrap-up summary call failed", map[string]any{
 				"agent_id": ts.agent.ID,
 				"error":    graceErr.Error(),

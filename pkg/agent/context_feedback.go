@@ -37,7 +37,7 @@ func (al *AgentLoop) notifyContextFeedback(ts *turnState, content string) {
 	// The notice is published after the turn's final reply, so no later message
 	// will consume a tracked progress card. Mark it terminal so channels deliver
 	// it as a plain one-shot message instead of tracking it for reuse.
-	_ = al.bus.PublishOutbound(pubCtx, outboundMessageForTurnWithOptions(
+	_ = al.publishOutbound(pubCtx, outboundMessageForTurnWithOptions(
 		ts,
 		content,
 		outboundTurnMessageOptions{

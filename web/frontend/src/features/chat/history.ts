@@ -38,10 +38,10 @@ export function cancelHistoryLoads(sessionId?: string) {
 
 function beginHistoryLoad(key: string, sessionId: string): PendingHistory {
   pendingHistoryLoads.get(key)?.controller.abort()
-  const load = {
+  const load: PendingHistory = {
     sessionId,
     controller: new AbortController(),
-    changes: new Map(),
+    changes: { deleted: new Set(), results: new Map() },
   }
   pendingHistoryLoads.set(key, load)
   return load
@@ -54,11 +54,14 @@ function finishHistoryLoad(key: string, load: PendingHistory) {
 // Only in-flight windows need to remember events for rows that are not
 // visible yet. A deletion supersedes every update to that row. Repeated
 // tool snapshots retain just the latest output per call.
-type HistoryChanges = Map<string, Map<string, ToolResultPayload> | null>
+type HistoryChanges = {
+  deleted: Set<string>
+  results: Map<string, ToolResultPayload>
+}
 
 export function recordHistoryDeletion(sessionId: string, id: string) {
   for (const load of pendingHistoryLoads.values()) {
-    if (load.sessionId === sessionId) load.changes.set(id, null)
+    if (load.sessionId === sessionId) load.changes.deleted.add(id)
   }
 }
 
@@ -66,14 +69,9 @@ export function recordHistoryToolResult(
   sessionId: string,
   update: ToolResultPayload,
 ) {
-  const id = update.batchId
   for (const load of pendingHistoryLoads.values()) {
     if (load.sessionId !== sessionId) continue
-    const batch = load.changes.get(id)
-    if (batch === null) continue
-    // A delayed preview must never replace a completed result while the
-    // history page is still loading.
-    const prior = batch?.get(update.toolCallId)?.state
+    const prior = load.changes.results.get(update.toolCallId)?.state
     if (
       update.state === "run" &&
       prior &&
@@ -81,24 +79,23 @@ export function recordHistoryToolResult(
       prior !== "recorded"
     )
       continue
-    if (batch) batch.set(update.toolCallId, update)
-    else load.changes.set(id, new Map([[update.toolCallId, update]]))
+    load.changes.results.set(update.toolCallId, update)
   }
 }
 
 function applyHistoryChanges(
   page: SessionHistoryPage,
-  changes: HistoryChanges,
+  { deleted, results }: HistoryChanges,
 ) {
-  if (changes.size === 0) return page
+  if (!deleted.size && !results.size) return page
   const messages: ChatMessage[] = []
   for (const row of page.messages) {
-    const batch = changes.get(row.id)
-    if (batch === null) continue
+    if (deleted.has(row.id)) continue
     let current = row
-    if (batch)
-      for (const result of batch.values())
-        current = applyToolResult(current, result)
+    for (const call of row.toolCalls ?? []) {
+      const result = call.id && results.get(call.id)
+      if (result) current = applyToolResult(current, result)
+    }
     messages.push(current)
   }
   return { ...page, messages }
@@ -151,6 +148,90 @@ function toChatAttachments({
   return merged.length > 0 ? merged : undefined
 }
 
+// One assistant message may have both text and calls. Keep the text in
+// its own row so that collapsing work never destroys a delivered answer.
+// Tool results are separate messages and are joined only by toolCallId.
+function historyRows(detail: SessionDetail): ChatMessage[] {
+  const rows: ChatMessage[] = []
+  const results = new Map(
+    detail.messages
+      .filter((m) => m.role === "tool" && m.toolCallId)
+      .map((m) => [m.toolCallId, m]),
+  )
+  for (const m of detail.messages) {
+    if (m.role === "tool") continue
+    const meta = m.metadata
+    const base = {
+      turnId: meta.turnId,
+      timestamp: meta.createdAt ?? detail.updated,
+      delivery: "stored" as const,
+      modelName: meta.modelName,
+      role: m.role === "user" ? ("user" as const) : ("assistant" as const),
+    }
+    const attachments = toChatAttachments(meta)
+    if (m.content.trim() || attachments?.length || meta.cardId) {
+      const usage = parseTokenUsage({ usage: meta.metrics })
+      rows.push({
+        ...base,
+        id: m.id,
+        historyIndex: detail.start + rows.length,
+        kind:
+          m.role === "reasoning"
+            ? "thought"
+            : m.role === "assistant"
+              ? "normal"
+              : undefined,
+        content: m.content,
+        attachments,
+        steered: meta.steered,
+        ...(usage ? { usage } : {}),
+      })
+    }
+    const calls = parseToolCallsValue(m.toolCalls)
+    if (m.role !== "assistant" || !calls?.length) continue
+    const toolCalls = calls.map((call) => {
+      const result = call.id ? results.get(call.id) : undefined
+      // A journaled call has its complete arguments even before the
+      // separate tool result is written. Treat it like TOOL_CALL_END.
+      return {
+        ...call,
+        state: result?.metadata.state ?? "recorded",
+        ...(result ? { output: result.content } : {}),
+      }
+    })
+    rows.push({
+      ...base,
+      id: m.id + ":tools",
+      parentMessageId: m.id,
+      historyIndex: detail.start + rows.length,
+      kind: "tool_calls",
+      content: "",
+      toolCalls,
+    })
+    let feedback = 0
+    for (const call of calls) {
+      if (call.function?.name !== "message") continue
+      try {
+        const text: unknown = JSON.parse(
+          call.function.arguments ?? "{}",
+        )?.content
+        if (typeof text === "string" && text.trim()) {
+          rows.push({
+            ...base,
+            id: m.id + ":feedback:" + feedback++,
+            historyIndex: detail.start + rows.length,
+            kind: "tool_feedback",
+            content: text,
+          })
+        }
+      } catch {
+        // A malformed provider argument cannot supply a feedback row.
+      }
+    }
+  }
+  return rows
+}
+
 function toHistoryPage(
   detail: SessionDetail,
   limit: number,
@@ -158,32 +239,7 @@ function toHistoryPage(
   const contextUsage = parseContextUsage(detail.context_usage)
 
   return {
-    messages: detail.messages.map((message, index) => {
-      const attachments = toChatAttachments({
-        media: message.media,
-        attachments: message.attachments,
-      })
-      const usage = parseTokenUsage({ usage: message.usage })
-
-      return {
-        id: message.id,
-        ...(message.turn_id ? { turnId: message.turn_id } : {}),
-        delivery: "stored" as const,
-        historyIndex: detail.start + index,
-        role: message.role,
-        content: message.content,
-        kind:
-          message.role === "assistant" ? (message.kind ?? "normal") : undefined,
-        modelName: message.model_name,
-        toolCalls:
-          message.role === "assistant"
-            ? parseToolCallsValue(message.tool_calls)
-            : undefined,
-        attachments,
-        ...(usage ? { usage } : {}),
-        timestamp: message.created_at ?? detail.updated,
-      }
-    }),
+    messages: historyRows(detail),
     ...(detail.turns?.length ? { turns: detail.turns } : {}),
     history: {
       start: detail.start,
@@ -341,19 +397,16 @@ export function mergeHistoryMessages(
     const prior = baseline.get(row.id)
     if (prior && !live) continue
     remaining.delete(row.id)
-    // A running batch is journaled before its individual tool results.
-    // Preserve progress only for calls still missing a terminal result.
-    if (
-      activeTurnId &&
-      live?.turnId === activeTurnId &&
-      live.toolCalls &&
-      row.toolCalls
-    ) {
+    // The journal owns complete arguments and terminal results, even if
+    // the run finished while the socket was still streaming arguments.
+    if (live?.toolCalls && row.toolCalls) {
+      const active = activeTurnId && live.turnId === activeTurnId
       const progress = new Map(live.toolCalls.map((call) => [call.id, call]))
       const toolCalls = row.toolCalls.map((call) => {
         if (!call.id || (call.state && call.state !== "recorded")) return call
         const current = progress.get(call.id)
-        if (!current?.state) return call
+        if (!current?.state || current.state === "recorded") return call
+        if (!active && (current.state === "run" || live === prior)) return call
         return { ...call, output: current.output, state: current.state }
       })
       merged.push({ ...row, toolCalls })
@@ -365,7 +418,13 @@ export function mergeHistoryMessages(
         historyIndex: row.historyIndex,
         autoExpand: false,
       })
-    else if (!live || live === prior || live.role === "user") merged.push(row)
+    else if (
+      !live ||
+      live === prior ||
+      live.role === "user" ||
+      live.delivery === "streaming"
+    )
+      merged.push(row)
     else
       merged.push(
         row.historyIndex === undefined

@@ -18,7 +18,7 @@ function page(start: number, before: number, ids: string[]): SessionDetail {
     updated: "",
     messages: ids.map((id, i) => ({
       id,
-      index: before + i,
+      metadata: { index: before + i },
       role: "assistant",
       content: id,
     })),
@@ -72,10 +72,8 @@ describe("record history windows", () => {
     const second = loadSessionMessages("other", { before: 91 })
     deliver("thread", {
       type: "CUSTOM",
-      payload: {
-        name: "picoclaw.message.retract",
-        value: { messageId: "card:old" },
-      },
+      name: "picoclaw.message.retract",
+      value: { messageId: "card:old" },
     })
     expect((await request).messages.map((row) => row.id)).toEqual(["reply"])
     expect((await second).messages).toHaveLength(2)
@@ -85,10 +83,19 @@ describe("record history windows", () => {
   })
   it("preserves the latest tool output received before the batch is visible", async () => {
     const detail = page(0, 0, ["batch:tools"])
-    detail.messages[0].kind = "tool_calls"
-    detail.messages[0].tool_calls = [
-      { id: "a", function: { name: "read_file" } },
-      { id: "b", function: { name: "exec" } },
+    detail.messages[0].id = "batch"
+    detail.messages[0].content = ""
+    detail.messages[0].toolCalls = [
+      {
+        id: "a",
+        type: "function",
+        function: { name: "read_file", arguments: "{}" },
+      },
+      {
+        id: "b",
+        type: "function",
+        function: { name: "exec", arguments: "{}" },
+      },
     ]
     vi.mocked(getSessionHistory).mockResolvedValueOnce(detail)
     const pending = loadSessionMessages("thread")
@@ -99,26 +106,20 @@ describe("record history windows", () => {
     ]) {
       deliver("thread", {
         type: "TOOL_CALL_RESULT",
-        payload: {
-          messageId: "",
-          batchId: "batch:tools",
-          toolCallId: id,
-          state: "done",
-          content: output,
-        },
+        metadata: { state: "done" },
+        messageId: "",
+        toolCallId: id,
+        content: output,
       })
     }
     deliver("thread", {
-      type: "ACTIVITY_DELTA",
-      payload: {
-        activityType: "tool_output",
-        messageId: "late",
-        content: {
-          batchId: "batch:tools",
-          toolCallId: "a",
-          state: "run",
-          content: "stale",
-        },
+      type: "ACTIVITY_SNAPSHOT",
+      activityType: "tool_output",
+      messageId: "late",
+      content: {
+        toolCallId: "a",
+        state: "run",
+        content: "stale",
       },
     })
     expect(
@@ -135,7 +136,7 @@ describe("record history windows", () => {
       Array.from({ length: 150 }, (_, i) => "part-" + i),
     )
     detail.messages.forEach((m, i) => {
-      m.index = 6 + Math.floor(i / 3)
+      m.metadata.index = 6 + Math.floor(i / 3)
     })
     api.mockResolvedValue(detail)
     const first = await loadSessionMessages("expanded")
@@ -153,6 +154,130 @@ describe("record history windows", () => {
 })
 
 describe("live message delivery and the journal", () => {
+  it.each(["before", "during"])(
+    "keeps text and reasoning once when the history request starts %s replay",
+    async (timing) => {
+      const id = "stream-overlap"
+      const detail = page(0, 0, ["r", "a"])
+      detail.messages[0].role = "reasoning"
+      const frames = ["REASONING_MESSAGE", "TEXT_MESSAGE"].flatMap(
+        (kind, i) => {
+          const row = detail.messages[i]
+          row.metadata.turnId = "q"
+          row.content = row.id.repeat(2)
+          const messageId = row.id
+          return [
+            { type: kind + "_START", messageId, role: row.role },
+            { type: kind + "_CONTENT", messageId, delta: row.id },
+            { type: kind + "_CONTENT", messageId, delta: row.id },
+            { type: kind + "_END", messageId },
+          ]
+        },
+      )
+      vi.mocked(getSessionHistory).mockResolvedValueOnce(detail)
+      const stored = await loadSessionMessages(id)
+      for (let i = 0; i <= frames.length; i++) {
+        updateChatStore({
+          activeSessionId: id,
+          activeTurnId: "q",
+          messages: [],
+          history: emptyHistory,
+        })
+        deliver(id, ...frames.slice(0, i))
+        const current = getChatState()
+        const baseline = timing === "before" ? [] : current.messages
+        updateChatStore(mergeHistoryPage(stored, current, baseline))
+        deliver(id, ...frames.slice(i))
+        expect(
+          getChatState().messages.map((m) => m.content),
+          "history after frame " + i,
+        ).toEqual(["rr", "aa"])
+      }
+      updateChatStore({ activeTurnId: undefined })
+    },
+  )
+
+  it("does not append replayed arguments to a journaled call awaiting its result", async () => {
+    const id = "batch-overlap"
+    const detail = page(0, 0, ["batch"])
+    const args = '{"path":"guide.txt"}'
+    detail.messages[0].content = ""
+    detail.messages[0].toolCalls = [
+      {
+        id: "a",
+        type: "function",
+        function: { name: "read_file", arguments: args },
+      },
+    ]
+    vi.mocked(getSessionHistory).mockResolvedValueOnce(detail)
+    const { messages } = await loadSessionMessages(id)
+    updateChatStore({ activeSessionId: id, messages })
+    const start = {
+      type: "TOOL_CALL_START",
+      toolCallId: "a",
+      toolCallName: "read_file",
+      parentMessageId: "batch",
+    }
+    const delta = { type: "TOOL_CALL_ARGS", toolCallId: "a", delta: args }
+    const call = () => getChatState().messages[0].toolCalls?.[0]
+    deliver(id, start, delta)
+    expect(call()?.function?.arguments).toBe(args)
+    expect(call()?.state).toBe("recorded")
+    deliver(
+      id,
+      {
+        type: "TOOL_CALL_RESULT",
+        messageId: "result",
+        toolCallId: "a",
+        content: "hello",
+      },
+      start,
+      delta,
+    )
+    expect(call()).toMatchObject({
+      state: "done",
+      output: "hello",
+      function: { arguments: args },
+    })
+  })
+
+  it("keeps a journaled result if the socket stops midway through the arguments", () => {
+    const row = {
+      id: "batch:tools",
+      turnId: "q",
+      role: "assistant" as const,
+      kind: "tool_calls" as const,
+      content: "",
+      timestamp: 1,
+    }
+    const call = {
+      id: "a",
+      function: { name: "read_file", arguments: '{"path":"file"}' },
+      output: "ok",
+      state: "done",
+    }
+    const journal = {
+      messages: [{ ...row, toolCalls: [call] }],
+      turns: [{ turn_id: "q", turn_status: "completed" as const }],
+      history: emptyHistory,
+    }
+    const live = {
+      messages: [
+        {
+          ...row,
+          toolCalls: [
+            { id: "a", function: { name: "read_file", arguments: '{"path":' } },
+          ],
+        },
+      ],
+      activeTurnId: "q",
+      history: emptyHistory,
+    }
+    const merged = mergeHistoryPage(journal, live, [])
+    expect(merged.activeTurnId).toBeUndefined()
+    expect(merged.messages[0].toolCalls).toEqual([call])
+  })
+
   it("preserves partial output in an active batch until the journal has a result", () => {
     const row = {
       id: "batch",
@@ -196,18 +321,14 @@ describe("live message delivery and the journal", () => {
         id,
         {
           type: "TEXT_MESSAGE_CONTENT",
-          session_id: id,
-          payload: { messageId: message_id, delta: message_id, snapshot: true },
+          metadata: { sessionId: id },
+          messageId: message_id,
+          delta: message_id,
         },
         {
           type: "TEXT_MESSAGE_END",
-          session_id: id,
-          payload: {
-            messageId: message_id,
-            final: true,
-            contextUsage: undefined,
-            usage: undefined,
-          },
+          metadata: { sessionId: id },
+          messageId: message_id,
         },
       )
     }
@@ -267,13 +388,10 @@ describe("live message delivery and the journal", () => {
     expect(refresh()[0].delivery).toBe("accepted")
     deliver(sessionId, {
       type: "RUN_FINISHED",
-      turn_id: "msg-a",
-      payload: {
-        runId: "msg-a",
-        threadId: sessionId,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: sessionId,
+      outcome: { type: "success" },
     })
     expect(refresh()).toHaveLength(0)
   })
@@ -372,7 +490,7 @@ it("retains in-flight text on reconnect, then reconciles a terminal record witho
     live.messages,
   )
   const detail = page(0, 0, ["file"])
-  detail.messages[0].turn_id = "turn"
+  detail.messages[0].metadata.turnId = "turn"
   detail.turns = [
     {
       turn_id: "turn",

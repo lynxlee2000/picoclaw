@@ -16,18 +16,20 @@ describe("loadSessionMessages usage", () => {
       messages: [
         {
           id: "reply",
-          index: 0,
           role: "assistant",
           content: "hello",
-          created_at: "2026-11-27T12:00:00Z",
-          usage: {
-            input_tokens: 100,
-            output_tokens: 50,
-            total_tokens: 150,
-            duration_ms: 48_300,
-            elapsed_ms: 85_000,
-            tool_duration_ms: 36_000,
-            average_ttft_ms: 2000,
+          metadata: {
+            index: 0,
+            createdAt: "2026-11-27T12:00:00Z",
+            metrics: {
+              input_tokens: 100,
+              output_tokens: 50,
+              total_tokens: 150,
+              duration_ms: 48_300,
+              elapsed_ms: 85_000,
+              tool_duration_ms: 36_000,
+              average_ttft_ms: 2000,
+            },
           },
         },
       ],
@@ -58,10 +60,9 @@ describe("loadSessionMessages usage", () => {
       messages: [
         {
           id: "reply",
-          index: 0,
           role: "assistant",
           content: "hello",
-          created_at: "2026-11-27T12:00:00Z",
+          metadata: { index: 0, createdAt: "2026-11-27T12:00:00Z" },
         },
       ],
       summary: "",

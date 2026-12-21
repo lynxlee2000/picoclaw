@@ -52,9 +52,12 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	}
 	ch.ctx = context.Background()
 
-	ch.handleMessageSend(&picoConn{id: "conn-1", sessionID: "sess-1"}, testInput(protocol.FrameInputSend, "msg-1", "sess-1", map[string]any{
-		"content": "hello",
-	}))
+	ch.handleMessageSend(
+		&picoConn{id: "conn-1", sessionID: "sess-1"},
+		testInput(protocol.FrameRun, "msg-1", "sess-1", map[string]any{
+			"content": "hello",
+		}),
+	)
 
 	select {
 	case inbound := <-msgBus.InboundChan():
@@ -72,15 +75,18 @@ func TestHandleMessageSend_ForwardsMessageMetadata(t *testing.T) {
 	}
 }
 
-func TestAnonymousSendsHaveDistinctTurnIdentities(t *testing.T) {
+func TestRunsHaveDistinctTurnIdentities(t *testing.T) {
 	mb := bus.NewMessageBus()
 	defer mb.Close()
 	ch := newPicoChannel(&config.Channel{Enabled: true, Type: config.ChannelPico}, &config.PicoSettings{}, mb)
 	ch.ctx = t.Context()
 	pc := &picoConn{id: "conn", sessionID: "room"}
 	var previous string
-	for range 2 {
-		ch.handleMessageSend(pc, protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{Content: "hello"}))
+	for i := range 2 {
+		ch.handleMessageSend(
+			pc,
+			testInput(protocol.FrameRun, fmt.Sprint(i), "room", protocol.UserInput{Content: "hello"}),
+		)
 		select {
 		case received := <-mb.InboundChan():
 			ctx := received.Context
@@ -104,8 +110,7 @@ func TestPicoWorkspaceUploadKeepsBodySeparate(t *testing.T) {
 	payload := map[string]any{"attachments": []any{map[string]any{
 		"type": "file", "filename": "report.txt", "url": "data:text/plain;base64,SGVsbG8=",
 	}}}
-	msg := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", payload)
-	msg.ID = "upload"
+	msg := testInput(protocol.FrameRun, "upload", "uploads", payload)
 	ch.handleMessageSend(pc, msg)
 	ch.handleMessageSend(pc, msg)
 	select {
@@ -142,7 +147,7 @@ func TestHandleMessageSend_StreamIsPerRequest(t *testing.T) {
 	pc := &picoConn{id: "connection", conn: conn, sessionID: "room"}
 	ch.addConnForTest(pc)
 	for _, bad := range []any{"false", 0} {
-		ch.handleMessageSend(pc, testInput(protocol.FrameInputSend, "bad", "", map[string]any{
+		ch.handleMessageSend(pc, testInput(protocol.FrameRun, "bad", "", map[string]any{
 			"content": "invalid", "stream": bad,
 		}))
 		frame := receiveFrame(t, received)
@@ -162,7 +167,7 @@ func TestHandleMessageSend_StreamIsPerRequest(t *testing.T) {
 		if want != nil {
 			payload["stream"] = *want
 		}
-		ch.handleMessageSend(pc, protocol.MustStreamFrame(protocol.FrameInputSend, "", "", payload))
+		ch.handleMessageSend(pc, testInput(protocol.FrameRun, id, "room", payload))
 		select {
 		case m := <-msgBus.InboundChan():
 			if m.Context.MessageID != id {
@@ -195,17 +200,20 @@ func TestHandleMessageSend_StoresAudioAttachmentWithMediaStore(t *testing.T) {
 	audioBytes := []byte("fake webm audio")
 	dataURL := "data:audio/webm;base64," + base64.StdEncoding.EncodeToString(audioBytes)
 
-	ch.handleMessageSend(&picoConn{id: "conn-audio", sessionID: "sess-audio"}, testInput(protocol.FrameInputSend, "msg-audio", "sess-audio", map[string]any{
-		"content": "",
-		"attachments": []any{
-			map[string]any{
-				"type":         "audio",
-				"filename":     "voice.webm",
-				"content_type": "audio/webm",
-				"url":          dataURL,
+	ch.handleMessageSend(
+		&picoConn{id: "conn-audio", sessionID: "sess-audio"},
+		testInput(protocol.FrameRun, "msg-audio", "sess-audio", map[string]any{
+			"content": "",
+			"attachments": []any{
+				map[string]any{
+					"type":         "audio",
+					"filename":     "voice.webm",
+					"content_type": "audio/webm",
+					"url":          dataURL,
+				},
 			},
-		},
-	}))
+		}),
+	)
 
 	select {
 	case inbound := <-msgBus.InboundChan():
@@ -306,7 +314,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 		go func() {
 			defer wg.Done()
 
-			pc, err := ch.createAndAddConnection(nil, sessionID, maxConns, protocol.ClientCapabilities{})
+			pc, err := ch.createAndAddConnection(nil, sessionID, maxConns, protocol.ClientCapabilities{}, eventStream{})
 			mu.Lock()
 			defer mu.Unlock()
 
@@ -343,7 +351,7 @@ func TestCreateAndAddConnection_RespectsMaxConnectionsConcurrently(t *testing.T)
 func TestRemoveConnection_CleansBothIndexes(t *testing.T) {
 	ch := newTestPicoChannel(t)
 
-	pc, err := ch.createAndAddConnection(nil, "session-cleanup", 10, protocol.ClientCapabilities{})
+	pc, err := ch.createAndAddConnection(nil, "session-cleanup", 10, protocol.ClientCapabilities{}, eventStream{})
 	if err != nil {
 		t.Fatalf("createAndAddConnection: %v", err)
 	}
@@ -754,12 +762,16 @@ func TestRejectedUploadOnlyRollsBackItsOwnAttempt(t *testing.T) {
 	pc := &picoConn{id: "desktop", sessionID: "room"}
 	audio := map[string]any{"type": "audio", "url": "data:audio/wav;base64,UklGRg=="}
 	send := func(name string) string {
-		msg := testInput(protocol.FrameInputSend, "msg-retry", "", map[string]any{
+		msg := testInput(protocol.FrameRun, "msg-retry", "", map[string]any{
 			"attachments": []any{
 				audio,
 				map[string]any{"type": "image", "url": "data:image/png;base64,AQ==", "filename": name},
 			}})
-		code, _ := c.publishRequest(pc, msg, "room", nil, decode[protocol.InputSendPayload](t, msg), protocol.InteractionSubmitPayload{})
+		input, decodeErr := msg.Run.Input()
+		if decodeErr != nil {
+			t.Fatal(decodeErr)
+		}
+		code, _ := c.publishRequest(pc, msg, "room", nil, input, protocol.InteractionSubmitPayload{})
 		return code
 	}
 	if code := send("original.png"); code != "" {
@@ -806,7 +818,7 @@ func TestRecoveredReceiptPrecedesUploadAndActionValidation(t *testing.T) {
 	defer cleanup()
 	pc := &picoConn{id: "connection", conn: conn, sessionID: "room", caps: protocol.NativeClientCapabilities()}
 	c.addConnForTest(pc)
-	for _, kind := range []string{protocol.FrameInputSend, protocol.FrameInteractionSubmit} {
+	for _, kind := range []string{protocol.FrameRun, protocol.FrameInteractionSubmit} {
 		c.handleMessageSend(pc, testInput(kind, "", "", map[string]any{
 			"client_msg_id": "id-" + kind, "attachments": []any{map[string]any{"url": "invalid"}},
 		}))
@@ -838,7 +850,7 @@ func TestAckIdentifiesTheSameInputAcrossRetriesAndWithdrawals(t *testing.T) {
 	c.addConnForTest(pc)
 	defer pc.close()
 	for _, id := range []string{"msg-normal", "external-uuid", "app:local:1"} {
-		msg := testInput(protocol.FrameInputSend, id, "", map[string]any{
+		msg := testInput(protocol.FrameRun, id, "", map[string]any{
 			"client_msg_id": id, "content": "test",
 		})
 		c.handleMessageSend(pc, msg)
@@ -880,6 +892,32 @@ func TestCancellationBeforeAcknowledgementSurvivesReceiptCompletion(t *testing.T
 }
 
 func testInput(kind, id, session string, v any) protocol.StreamFrame {
+	if kind == protocol.FrameRun {
+		if session == "" {
+			session = "room"
+		}
+		input, _ := v.(protocol.UserInput)
+		values, _ := v.(map[string]any)
+		if values != nil {
+			if id == "" {
+				id, _ = values["client_msg_id"].(string)
+			}
+			input.Content, _ = values["content"].(string)
+			raw, _ := json.Marshal(values["attachments"])
+			if err := json.Unmarshal(raw, &input.Attachments); err != nil {
+				panic(err)
+			}
+		}
+		input.ClientMessageID = id
+		req, err := protocol.NewRunInput(session, id, input)
+		if err != nil {
+			panic(err)
+		}
+		if stream, ok := values["stream"]; ok {
+			req.ForwardedProps, _ = json.Marshal(map[string]any{"stream": stream})
+		}
+		return req.Frame()
+	}
 	f := protocol.MustStreamFrame(kind, session, "", v)
 	f.ID = id
 	return f

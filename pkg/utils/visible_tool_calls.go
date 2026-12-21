@@ -38,19 +38,13 @@ func BuildVisibleToolCalls(
 
 	visible := make([]VisibleToolCall, 0, len(toolCalls))
 	for _, tc := range toolCalls {
-		name, args := transcript.VisibleToolCallNameAndArguments(tc)
-		if !transcript.ToolVisible(name) {
+		call := transcript.PublicCall(tc, true)
+		if call.Name == "" {
 			continue
 		}
-		explanation := ""
-		if tc.ExtraContent != nil {
-			explanation = strings.TrimSpace(tc.ExtraContent.ToolFeedbackExplanation)
-		}
-		if name == "" && explanation == "" && args == "" {
-			continue
-		}
-
-		visible = append(visible, FormatToolCall(tc.ID, tc.Type, name, args, explanation, maxArgsLen))
+		visible = append(visible,
+			FormatToolCall(call.ID, call.Type, call.Name, call.Arguments, call.Explanation, maxArgsLen),
+		)
 	}
 
 	if len(visible) == 0 {
@@ -62,12 +56,12 @@ func BuildVisibleToolCalls(
 // FormatToolCall uses the same input and preview formatting for live and
 // recorded tool calls. Format the full input only once.
 func FormatToolCall(id, kind, name, args, explanation string, maxLen int) VisibleToolCall {
-	call := VisibleToolCall{ID: strings.TrimSpace(id), Type: strings.TrimSpace(kind), Input: formatToolInput(args)}
+	call := VisibleToolCall{ID: strings.TrimSpace(id), Type: strings.TrimSpace(kind), Input: args}
 	if call.Type == "" {
 		call.Type = "function"
 	}
 	if name != "" || call.Input != "" {
-		preview := call.Input
+		preview := formatToolInput(args)
 		if maxLen > 0 {
 			preview = Truncate(preview, maxLen)
 		}

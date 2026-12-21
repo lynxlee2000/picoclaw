@@ -56,7 +56,7 @@ func TestSend_NotRunning(t *testing.T) {
 	}
 }
 
-// testServer starts a WS server that echoes input.send back as text events.
+// testServer starts a WS server that echoes RunAgentInput back as text events.
 func testServer(t *testing.T, token string) *httptest.Server {
 	t.Helper()
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -93,10 +93,17 @@ func testServer(t *testing.T, token string) *httptest.Server {
 				if h.Capabilities.Streaming || h.Capabilities.Reasoning {
 					t.Error("expected text only")
 				}
-				_ = conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameServerHello, "", "", protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion}))
-			case protocol.FrameInputSend:
-				input, _ := protocol.DecodePayload[protocol.InputSendPayload](f)
-				for _, part := range messageFrames("", input.ClientMessageID, "", input.Content, false, true, true, true, protocol.TextMessageEndPayload{Final: true}) {
+				_ = conn.WriteJSON(
+					protocol.MustStreamFrame(
+						protocol.FrameServerHello,
+						"",
+						"",
+						protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion},
+					),
+				)
+			case protocol.FrameRun:
+				input, _ := f.Run.Input()
+				for _, part := range messageFrames("", input.ClientMessageID, "", input.Content, false, true, true, true, protocol.TextMessageEndPayload{}) {
 					part.SessionID = f.SessionID
 					_ = conn.WriteJSON(part)
 				}
@@ -194,7 +201,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 	defer ch.Stop(ctx)
 
 	// A presentation event would return as a plain user prompt if the bridge
-	// serialized its fallback into input.send.
+	// serialized its fallback into RunAgentInput.
 	_, err = ch.Send(ctx, bus.OutboundMessage{
 		ChatID:  "pico_client:sess-echo",
 		Content: "card fallback",
@@ -281,7 +288,7 @@ func newTestPicoClientChannel(t *testing.T) (*PicoClientChannel, *bus.MessageBus
 func TestBridgeAssemblesOnlyPublicText(t *testing.T) {
 	ch, mb := newTestPicoClientChannel(t)
 	pc := &picoConn{sessionID: "one"}
-	messages := make(map[string]string)
+	messages := newBridgeReply()
 	for _, f := range messageFrames("", "hidden", "", "private", true, true, true, true, protocol.TextMessageEndPayload{}) {
 		ch.handleInbound(pc, messages, f)
 	}
@@ -304,5 +311,174 @@ func TestBridgeAssemblesOnlyPublicText(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("missing answer")
+	}
+}
+
+func TestBridgeDoesNotStartATurnForProgressText(t *testing.T) {
+	ch, mb := newTestPicoClientChannel(t)
+	defer mb.Close()
+	pc := &picoConn{sessionID: "room"}
+	reply := newBridgeReply()
+	send := func(event string, body any) {
+		ch.handleInbound(pc, reply, protocol.MustStreamFrame(event, "room", "q", body))
+	}
+	text := func(id, body string) {
+		for _, f := range messageFrames("q", id, "", body, false, true, false, true, protocol.TextMessageEndPayload{}) {
+			ch.handleInbound(pc, reply, f)
+		}
+	}
+	step := protocol.StepPayload{StepName: "model"}
+	send(protocol.EventRunStarted, protocol.RunStartedPayload{ThreadID: "room", RunID: "q"})
+	send(protocol.EventStepStarted, step)
+	text("p", "checking")
+	send(protocol.EventStepFinished, step)
+	send(protocol.EventStepStarted, step)
+	text("a", "one")
+	text("b", "two")
+	send(protocol.EventStepFinished, step)
+	if len(mb.InboundChan()) != 0 {
+		t.Fatal("forwarded a model step as user input")
+	}
+	send(protocol.EventRunFinished, protocol.RunFinishedPayload{
+		ThreadID: "room", RunID: "q", Outcome: protocol.OutcomeFor(protocol.TurnCompleted),
+	})
+	select {
+	case in := <-mb.InboundChan():
+		if in.Content != "one\n\ntwo" || len(mb.InboundChan()) != 0 {
+			t.Fatalf("unexpected response %q", in.Content)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no answer")
+	}
+}
+
+func TestBridgeForwardsApprovalBeforeRunEnds(t *testing.T) {
+	ch, mb := newTestPicoClientChannel(t)
+	defer mb.Close()
+	pc := &picoConn{sessionID: "room"}
+	r := newBridgeReply()
+	ch.handleInbound(
+		pc,
+		r,
+		protocol.MustStreamFrame(
+			protocol.EventRunStarted,
+			"room",
+			"q",
+			protocol.RunStartedPayload{ThreadID: "room", RunID: "q"},
+		),
+	)
+	prompt, err := protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		"room",
+		"q",
+		"ask",
+		protocol.ActivityApproval,
+		protocol.ApprovalActivityContent{Token: "t", Status: "pending", Text: "Approve this action?"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, frame := range channels.ProjectFrame(prompt, bus.TextOnlyCapabilities()) {
+		ch.handleInbound(pc, r, frame)
+	}
+	select {
+	case msg := <-mb.InboundChan():
+		if msg.Content != "Approve this action?" {
+			t.Fatal(msg.Content)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("approval prompt blocked behind the run waiting for it")
+	}
+	ch.handleInbound(
+		pc,
+		r,
+		protocol.MustStreamFrame(
+			protocol.EventRunFinished,
+			"room",
+			"q",
+			protocol.RunFinishedPayload{
+				ThreadID: "room",
+				RunID:    "q",
+				Outcome:  protocol.OutcomeFor(protocol.TurnCompleted),
+			},
+		),
+	)
+	if len(mb.InboundChan()) != 0 {
+		t.Fatal("approval forwarded twice")
+	}
+}
+
+func TestBridgePreservesIndependentDeliveriesAcrossModelSteps(t *testing.T) {
+	ch, mb := newTestPicoClientChannel(t)
+	defer mb.Close()
+	pc := &picoConn{sessionID: "room"}
+	r := newBridgeReply()
+	send := func(frame protocol.StreamFrame) {
+		for _, f := range channels.ProjectFrame(frame, bus.TextOnlyCapabilities()) {
+			ch.handleInbound(pc, r, f)
+		}
+	}
+	step := protocol.StepPayload{StepName: "model"}
+	send(
+		protocol.MustStreamFrame(
+			protocol.EventRunStarted,
+			"room",
+			"q",
+			protocol.RunStartedPayload{ThreadID: "room", RunID: "q"},
+		),
+	)
+	send(protocol.MustStreamFrame(protocol.EventStepStarted, "room", "q", step))
+	for _, f := range messageFrames("q", "intro", "", "preparing", false, true, false, true, protocol.TextMessageEndPayload{}) {
+		send(f)
+	}
+	send(protocol.MustStreamFrame(protocol.EventStepFinished, "room", "q", step))
+	send(
+		custom(
+			"q",
+			protocol.CustomMedia,
+			protocol.MediaEventValue{
+				MessageID:   "file",
+				Attachments: []protocol.Attachment{{Type: "file", Filename: "report", URL: "/pico/media/report"}},
+			},
+		),
+	)
+	for _, caption := range []string{"old", "updated"} {
+		card, err := protocol.NewActivityFrame(
+			protocol.EventActivitySnapshot,
+			"room",
+			"q",
+			"card",
+			protocol.ActivityGenUIDelta,
+			protocol.GenUIDeltaContent{Fallback: caption},
+		)
+		if err != nil {
+			t.Fatal(err)
+		}
+		send(card)
+	}
+	send(protocol.MustStreamFrame(protocol.EventStepStarted, "room", "q", step))
+	for _, f := range messageFrames("q", "answer", "", "done", false, true, false, true, protocol.TextMessageEndPayload{}) {
+		send(f)
+	}
+	send(protocol.MustStreamFrame(protocol.EventStepFinished, "room", "q", step))
+	send(
+		protocol.MustStreamFrame(
+			protocol.EventRunFinished,
+			"room",
+			"q",
+			protocol.RunFinishedPayload{
+				ThreadID: "room",
+				RunID:    "q",
+				Outcome:  protocol.OutcomeFor(protocol.TurnCompleted),
+			},
+		),
+	)
+	select {
+	case msg := <-mb.InboundChan():
+		if msg.Content != "[report] /pico/media/report\n\nupdated\n\ndone" || len(mb.InboundChan()) != 0 {
+			t.Fatalf("delivered %q", msg.Content)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("no delivery")
 	}
 }

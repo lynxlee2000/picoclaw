@@ -57,25 +57,15 @@ func TestStreamProjections(t *testing.T) {
 	}
 }
 
-func TestKeylessToolCallPositionZeroSerializesExplicitly(t *testing.T) {
-	frames := []protocol.StreamFrame{
-		protocol.MustStreamFrame(protocol.EventToolCallStart, "room", "q", protocol.ToolCallStartPayload{
-			BatchID: "batch", ToolCallName: "read_file", Position: 0,
-		}),
-		protocol.MustStreamFrame(protocol.EventToolCallArgs, "room", "q", protocol.ToolCallArgsPayload{
-			BatchID: "batch", Position: 0, Delta: `{"path":"a.md"}`,
-		}),
-		protocol.MustStreamFrame(protocol.EventToolCallEnd, "room", "q", protocol.ToolCallEndPayload{
-			BatchID: "batch", Position: 0,
-		}),
-	}
-	for _, f := range frames {
-		var raw map[string]any
-		if err := json.Unmarshal(f.Payload, &raw); err != nil {
-			t.Fatal(err)
+func TestToolCallIDsAreOpaqueAndScoped(t *testing.T) {
+	seen := map[string]bool{}
+	for _, id := range []string{
+		protocol.ToolCallID("a", "", 0), protocol.ToolCallID("a", "", 1),
+		protocol.ToolCallID("a", "item:0", 0), protocol.ToolCallID("b", "item:0", 0),
+	} {
+		if id == "" || seen[id] {
+			t.Fatalf("missing or duplicate call ID: %q", id)
 		}
-		if pos, ok := raw["position"]; !ok || pos != float64(0) {
-			t.Fatalf("%s omitted or altered position=0: %s", f.Type, string(f.Payload))
-		}
+		seen[id] = true
 	}
 }

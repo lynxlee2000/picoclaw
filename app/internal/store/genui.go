@@ -77,14 +77,14 @@ func streamActivity(f protocol.StreamFrame) protocol.ActivitySnapshotPayload {
 	if f.Type != protocol.EventActivitySnapshot && f.Type != protocol.EventActivityDelta {
 		return protocol.ActivitySnapshotPayload{}
 	}
-	p, _ := protocol.DecodePayload[protocol.ActivitySnapshotPayload](f)
+	p, _ := protocol.ActivityUpdate(f)
 	return p
 }
 
 func projectCardFrame(current genui.Snapshot, frame protocol.StreamFrame, created time.Time) cardChange {
 	change := cardChange{next: current, turnID: frame.TurnID}
 	a := streamActivity(frame)
-	if frame.Type == protocol.EventActivitySnapshot {
+	if a.ActivityType == protocol.ActivityGenUISnapshot {
 		var p protocol.GenUISnapshotContent
 		if json.Unmarshal(a.Content, &p) != nil {
 			return cardChange{err: errCardsUnavailable}

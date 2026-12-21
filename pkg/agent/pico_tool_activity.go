@@ -57,5 +57,5 @@ func publishOutboundToolActivity(
 	}
 	pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer pubCancel()
-	return al.bus.PublishOutbound(pubCtx, msg)
+	return al.publishOutbound(pubCtx, msg)
 }

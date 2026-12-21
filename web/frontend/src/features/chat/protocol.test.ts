@@ -40,9 +40,9 @@ describe("handleStreamFrame session filtering", () => {
   it("ignores messages addressed to another session", () => {
     deliver(SESSION, {
       type: "RUN_STARTED",
-      session_id: "another-session",
-      turn_id: "msg-a",
-      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+      metadata: { sessionId: "another-session", turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
     })
 
     expect(getChatState().isTyping).toBe(false)
@@ -51,8 +51,9 @@ describe("handleStreamFrame session filtering", () => {
   it("accepts messages without a session id", () => {
     deliver(SESSION, {
       type: "RUN_STARTED",
-      turn_id: "msg-a",
-      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+      metadata: { turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
     })
 
     expect(getChatState().isTyping).toBe(true)
@@ -85,18 +86,13 @@ describe("text projection of native cards", () => {
         type === "retract"
           ? {
               type: "CUSTOM",
-              payload: {
-                name: "picoclaw.message.retract",
-                value: { messageId: "card:trip" },
-              },
+              name: "picoclaw.message.retract",
+              value: { messageId: "card:trip" },
             }
           : {
-              type: "TEXT_MESSAGE_CONTENT",
-              payload: {
-                messageId: "card:trip",
-                snapshot: true,
-                delta: content,
-              },
+              type: "CUSTOM",
+              name: "picoclaw.message.replace",
+              value: { messageId: "card:trip", role: "assistant", content },
             },
         SESSION,
       )
@@ -117,13 +113,10 @@ describe("text projection of native cards", () => {
     expect(getChatState().messages.map((m) => m.id)).toEqual(["next"])
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      turn_id: "msg-a",
-      payload: {
-        runId: "msg-a",
-        threadId: SESSION,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
+      outcome: { type: "success" },
     })
     expect(getChatState().isTyping).toBe(false)
   })
@@ -135,34 +128,29 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "CUSTOM",
-        session_id: SESSION,
         timestamp: 1_700_000_000,
-        payload: {
-          name: "picoclaw.media",
-          value: {
-            messageId: "m1",
-            content: "hello",
-            attachments: [
-              {
-                type: "image",
-                url: "https://example.test/a.png",
-                filename: "a.png",
-                content_type: "image/png",
-              },
-              { type: "image", url: "" },
-            ],
-            modelName: "  gpt-4  ",
-            final: false,
-          },
+        metadata: { sessionId: SESSION },
+        name: "picoclaw.media",
+        value: {
+          messageId: "m1",
+          content: "hello",
+          attachments: [
+            {
+              type: "image",
+              url: "https://example.test/a.png",
+              filename: "a.png",
+              content_type: "image/png",
+            },
+            { type: "image", url: "" },
+          ],
+          modelName: "  gpt-4  ",
         },
       },
       {
         type: "TEXT_MESSAGE_END",
-        session_id: SESSION,
         timestamp: 1_700_000_000,
-        payload: {
-          messageId: "m1",
-          final: undefined,
+        metadata: {
+          sessionId: SESSION,
           contextUsage: {
             used_tokens: 10,
             total_tokens: 100,
@@ -171,8 +159,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
             summarize_at_tokens: 60,
             used_percent: 10,
           },
-          usage: undefined,
         },
+        messageId: "m1",
       },
     )
 
@@ -212,17 +200,15 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "TEXT_MESSAGE_CONTENT",
-        session_id: SESSION,
-        payload: { messageId: "m1", delta: "hello", snapshot: true },
+        metadata: { sessionId: SESSION },
+        messageId: "m1",
+        delta: "hello",
       },
       {
         type: "TEXT_MESSAGE_END",
-        session_id: SESSION,
-        payload: {
-          messageId: "m1",
-          final: undefined,
-          contextUsage: undefined,
-          usage: {
+        metadata: {
+          sessionId: SESSION,
+          metrics: {
             input_tokens: 100,
             output_tokens: 50,
             total_tokens: 150,
@@ -232,6 +218,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
             average_ttft_ms: 2000,
           },
         },
+        messageId: "m1",
       },
     )
 
@@ -251,15 +238,18 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "TOOL_CALL_START",
-        session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: { batchId: "m1", toolCallId: "call-1", toolCallName: "exec" },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-1",
+        toolCallName: "exec",
+        parentMessageId: "m1",
       },
       {
         type: "TOOL_CALL_ARGS",
-        session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: { batchId: "m1", toolCallId: "call-1", delta: "{}" },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-1",
+        delta: "{}",
       },
     )
 
@@ -275,49 +265,87 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
+  it("restarts a partial argument stream on a duplicate tool start", () => {
+    const start = {
+      type: "TOOL_CALL_START",
+      toolCallId: "a",
+      toolCallName: "read_file",
+      parentMessageId: "batch",
+    }
+    const args = (delta: string) => ({
+      type: "TOOL_CALL_ARGS",
+      toolCallId: "a",
+      delta,
+    })
+    deliver(
+      SESSION,
+      start,
+      args('{"path":'),
+      start,
+      args('{"path":'),
+      args('"guide.txt"}'),
+      {
+        type: "TOOL_CALL_END",
+        toolCallId: "a",
+      },
+    )
+    const call = () => getChatState().messages[0].toolCalls?.[0]
+    expect(call()?.function?.arguments).toBe('{"path":"guide.txt"}')
+    deliver(
+      SESSION,
+      {
+        type: "ACTIVITY_SNAPSHOT",
+        messageId: "out",
+        activityType: "tool_output",
+        content: { toolCallId: "a", state: "run", content: "partial" },
+      },
+      start,
+      args('{"path":"guide.txt"}'),
+    )
+    expect(call()).toMatchObject({
+      function: { arguments: '{"path":"guide.txt"}' },
+      output: "partial",
+      state: "run",
+    })
+  })
+
   it("merges live tool output into the matching call", () => {
     deliver(
       SESSION,
       {
         type: "TOOL_CALL_START",
-        session_id: SESSION,
-        payload: {
-          batchId: "tools-1",
-          toolCallId: "call-1",
-          toolCallName: "exec",
-        },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-1",
+        toolCallName: "exec",
+        parentMessageId: "tools-1",
       },
       {
         type: "TOOL_CALL_ARGS",
-        session_id: SESSION,
-        payload: { batchId: "tools-1", toolCallId: "call-1", delta: "{}" },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-1",
+        delta: "{}",
       },
       {
         type: "TOOL_CALL_START",
-        session_id: SESSION,
-        payload: {
-          batchId: "tools-1",
-          toolCallId: "call-2",
-          toolCallName: "read_file",
-        },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-2",
+        toolCallName: "read_file",
+        parentMessageId: "tools-1",
       },
       {
         type: "TOOL_CALL_ARGS",
-        session_id: SESSION,
-        payload: { batchId: "tools-1", toolCallId: "call-2", delta: "{}" },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-2",
+        delta: "{}",
       },
     )
 
     deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
-      session_id: SESSION,
-      payload: {
-        messageId: "result-1",
-        batchId: "tools-1",
-        toolCallId: "call-2",
-        state: "failed",
-        content: "file result",
-      },
+      metadata: { sessionId: SESSION, state: "failed" },
+      messageId: "result-1",
+      toolCallId: "call-2",
+      content: "file result",
     })
 
     expect(getChatState().messages).toHaveLength(1)
@@ -334,27 +362,19 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
         SESSION,
         {
           type: "TOOL_CALL_START",
-          payload: {
-            batchId: id,
-            toolCallId: "call",
-            toolCallName: "read_file",
-          },
+          toolCallId: id + "-call",
+          toolCallName: "read_file",
+          parentMessageId: id,
         },
-        {
-          type: "TOOL_CALL_ARGS",
-          payload: { batchId: id, toolCallId: "call", delta: "{}" },
-        },
+        { type: "TOOL_CALL_ARGS", toolCallId: id + "-call", delta: "{}" },
       )
     }
     deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
-      payload: {
-        messageId: "result",
-        batchId: "old:tools",
-        toolCallId: "call",
-        state: "done",
-        content: "late",
-      },
+      metadata: { state: "done" },
+      messageId: "result",
+      toolCallId: "old:tools-call",
+      content: "late",
     })
     const rows = getChatState().messages
     expect(rows[0].toolCalls?.[0].output).toBe("late")
@@ -366,35 +386,26 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "TOOL_CALL_START",
-        session_id: SESSION,
-        payload: {
-          batchId: "tools-live",
-          toolCallId: "call-live",
-          toolCallName: "exec",
-        },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-live",
+        toolCallName: "exec",
+        parentMessageId: "tools-live",
       },
       {
         type: "TOOL_CALL_ARGS",
-        session_id: SESSION,
-        payload: {
-          batchId: "tools-live",
-          toolCallId: "call-live",
-          delta: "{}",
-        },
+        metadata: { sessionId: SESSION },
+        toolCallId: "call-live",
+        delta: "{}",
       },
     )
 
     for (const content of ["partial one", "partial two"]) {
       deliver(SESSION, {
         type: "TOOL_CALL_RESULT",
-        session_id: SESSION,
-        payload: {
-          messageId: `result-live-${content}`,
-          batchId: "tools-live",
-          toolCallId: "call-live",
-          state: "run",
-          content: content,
-        },
+        metadata: { sessionId: SESSION, state: "run" },
+        messageId: `result-live-${content}`,
+        toolCallId: "call-live",
+        content: content,
       })
     }
 
@@ -409,18 +420,15 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "TEXT_MESSAGE_START",
-        session_id: SESSION,
-        payload: {
-          messageId: "m1",
-          role: "assistant",
-          modelName: undefined,
-          placeholder: true,
-        },
+        metadata: { sessionId: SESSION, placeholder: true },
+        messageId: "m1",
+        role: "assistant",
       },
       {
         type: "TEXT_MESSAGE_CONTENT",
-        session_id: SESSION,
-        payload: { messageId: "m1", delta: "", snapshot: true },
+        metadata: { sessionId: SESSION },
+        messageId: "m1",
+        delta: "",
       },
     )
 
@@ -432,13 +440,11 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     updateChatStore({ isTyping: true })
 
     deliver(SESSION, {
-      type: "ACTIVITY_DELTA",
-      session_id: SESSION,
-      payload: {
-        activityType: "approval",
-        messageId: "notice-1",
-        content: { notice: "Approval response received." },
-      },
+      type: "ACTIVITY_SNAPSHOT",
+      metadata: { sessionId: SESSION },
+      activityType: "approval",
+      messageId: "notice-1",
+      content: { notice: "Approval response received." },
     })
 
     expect(getChatState().messages[0]).toMatchObject({
@@ -448,33 +454,35 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().isTyping).toBe(true)
   })
 
-  it("stops typing for picoclaw.media", () => {
-    updateChatStore({ isTyping: true })
-
+  it("keeps the run active across an intermediate media delivery", () => {
+    deliver(SESSION, {
+      type: "RUN_STARTED",
+      threadId: SESSION,
+      runId: "media-run",
+    })
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.media",
-        value: {
-          messageId: "m1",
-          content: "",
-          attachments: [],
-          modelName: undefined,
-          final: true,
-        },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.media",
+      value: { messageId: "m1", content: "Attachment", attachments: [] },
     })
-
+    expect(getChatState().isTyping).toBe(true)
+    deliver(SESSION, {
+      type: "RUN_FINISHED",
+      threadId: SESSION,
+      runId: "media-run",
+      outcome: { type: "success" },
+    })
     expect(getChatState().isTyping).toBe(false)
   })
 
   it("normalizes string second timestamps", () => {
     deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
-      session_id: SESSION,
       timestamp: "1700000000",
-      payload: { messageId: "m1", delta: "hi", snapshot: true },
+      metadata: { sessionId: SESSION },
+      messageId: "m1",
+      delta: "hi",
     })
 
     expect(getChatState().messages[0].timestamp).toBe(1_700_000_000_000)
@@ -485,18 +493,17 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       SESSION,
       {
         type: "TEXT_MESSAGE_CONTENT",
-        session_id: SESSION,
-        payload: { messageId: "m1", delta: "hi", snapshot: true },
+        metadata: { sessionId: SESSION },
+        messageId: "m1",
+        delta: "hi",
       },
       {
         type: "TEXT_MESSAGE_END",
-        session_id: SESSION,
-        payload: {
-          messageId: "m1",
-          final: undefined,
+        metadata: {
+          sessionId: SESSION,
           contextUsage: { used_tokens: 10, total_tokens: 0 },
-          usage: undefined,
         },
+        messageId: "m1",
       },
     )
 
@@ -510,36 +517,34 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
       SESSION,
       {
         type: "TEXT_MESSAGE_START",
-        session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: {
-          messageId: "m1",
-          role: "assistant",
-          modelName: "gpt-4",
-          placeholder: undefined,
-        },
+        metadata: { sessionId: SESSION, modelName: "gpt-4" },
+        messageId: "m1",
+        role: "assistant",
       },
       {
         type: "TEXT_MESSAGE_CONTENT",
-        session_id: SESSION,
         timestamp: 1_700_000_000_000,
-        payload: { messageId: "m1", delta: "a", snapshot: true },
+        metadata: { sessionId: SESSION },
+        messageId: "m1",
+        delta: "a",
       },
     )
 
     deliver(SESSION, {
-      type: "REASONING_MESSAGE_CONTENT",
-      session_id: SESSION,
-      payload: { messageId: "m1", delta: "b", snapshot: true },
+      type: "TEXT_MESSAGE_CONTENT",
+      metadata: { sessionId: SESSION },
+      messageId: "m1",
+      delta: " b",
     })
 
     expect(getChatState().messages).toEqual([
       {
         id: "m1",
-        delivery: "live",
+        delivery: "streaming",
         role: "assistant",
-        content: "b",
-        kind: "thought",
+        content: "a b",
+        kind: "normal",
         modelName: "gpt-4",
         timestamp: 1_700_000_000_000,
       },
@@ -549,15 +554,16 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
   it("appends the message when the id is unknown", () => {
     deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
-      session_id: SESSION,
       timestamp: 1_700_000_000_000,
-      payload: { messageId: "m9", delta: "late", snapshot: true },
+      metadata: { sessionId: SESSION },
+      messageId: "m9",
+      delta: "late",
     })
 
     expect(getChatState().messages).toEqual([
       {
         id: "m9",
-        delivery: "live",
+        delivery: "streaming",
         role: "assistant",
         content: "late",
         kind: "normal",
@@ -570,8 +576,9 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
   it("ignores updates without a message id", () => {
     deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
-      session_id: SESSION,
-      payload: { messageId: "", delta: "x", snapshot: true },
+      metadata: { sessionId: SESSION },
+      messageId: "",
+      delta: "x",
     })
 
     expect(getChatState().messages).toEqual([])
@@ -599,8 +606,9 @@ describe("handleStreamFrame retraction", () => {
 
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: { name: "picoclaw.message.retract", value: { messageId: "m1" } },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.message.retract",
+      value: { messageId: "m1" },
     })
 
     expect(getChatState().messages.map((message) => message.id)).toEqual(["m2"])
@@ -613,8 +621,9 @@ describe("handleStreamFrame retraction", () => {
 
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: { name: "picoclaw.message.retract", value: { messageId: "" } },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.message.retract",
+      value: { messageId: "" },
     })
 
     expect(getChatState().messages).toHaveLength(1)
@@ -625,21 +634,17 @@ describe("session compaction activity", () => {
   it("toggles the running state from the phase", () => {
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: { phase: "running" },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { phase: "running" },
     })
     expect(getChatState().isCompacting).toBe(true)
 
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: { phase: "idle" },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { phase: "idle" },
     })
     expect(getChatState().isCompacting).toBe(false)
     expect(getChatState().compactionMarkers).toEqual([])
@@ -655,12 +660,9 @@ describe("session compaction activity", () => {
 
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      id: "compaction-1",
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: { phase: "completed" },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { id: "compaction-1", phase: "completed" },
     })
 
     expect(getChatState().isCompacting).toBe(false)
@@ -672,26 +674,11 @@ describe("session compaction activity", () => {
   it("does not duplicate a completed marker with the same event id", () => {
     const completed = {
       type: "CUSTOM",
-      id: "compaction-1",
-      session_id: SESSION,
-      payload: { phase: "completed" },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { id: "compaction-1", phase: "completed" },
     }
-    deliver(SESSION, {
-      ...completed,
-      type: "CUSTOM",
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: completed.payload,
-      },
-    })
-    deliver(SESSION, {
-      ...completed,
-      type: "CUSTOM",
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: completed.payload,
-      },
-    })
+    deliver(SESSION, completed, completed)
 
     expect(getChatState().compactionMarkers).toHaveLength(1)
   })
@@ -699,8 +686,9 @@ describe("session compaction activity", () => {
   it("ignores unknown compaction flags without a phase", () => {
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: { name: "picoclaw.session_compaction", value: { active: true } },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { active: true },
     })
     expect(getChatState().isCompacting).toBe(false)
   })
@@ -708,22 +696,16 @@ describe("session compaction activity", () => {
   it("clears the running state when the turn ends", () => {
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.session_compaction",
-        value: { phase: "running" },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.session_compaction",
+      value: { phase: "running" },
     })
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      session_id: SESSION,
-      turn_id: "msg-a",
-      payload: {
-        runId: "msg-a",
-        threadId: SESSION,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { sessionId: SESSION, turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
+      outcome: { type: "success" },
     })
 
     expect(getChatState().isCompacting).toBe(false)
@@ -734,17 +716,15 @@ describe("context usage events", () => {
   it("updates the context usage without adding a message", () => {
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.context_usage",
-        value: {
-          used_tokens: 4000,
-          total_tokens: 16000,
-          history_tokens: 3000,
-          compress_at_tokens: 12000,
-          summarize_at_tokens: 9000,
-          used_percent: 33,
-        },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.context_usage",
+      value: {
+        used_tokens: 4000,
+        total_tokens: 16000,
+        history_tokens: 3000,
+        compress_at_tokens: 12000,
+        summarize_at_tokens: 9000,
+        used_percent: 33,
       },
     })
 
@@ -771,11 +751,9 @@ describe("context usage events", () => {
 
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.context_usage",
-        value: { used_tokens: 10, total_tokens: 0 },
-      },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.context_usage",
+      value: { used_tokens: 10, total_tokens: 0 },
     })
 
     expect(getChatState().contextUsage?.total_tokens).toBe(100)
@@ -786,22 +764,18 @@ describe("handleStreamFrame typing and error events", () => {
   it("toggles the typing flag", () => {
     deliver(SESSION, {
       type: "RUN_STARTED",
-      session_id: SESSION,
-      turn_id: "msg-a",
-      payload: { runId: "msg-a", threadId: SESSION, startedAt: undefined },
+      metadata: { sessionId: SESSION, turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
     })
     expect(getChatState().isTyping).toBe(true)
 
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      session_id: SESSION,
-      turn_id: "msg-a",
-      payload: {
-        runId: "msg-a",
-        threadId: SESSION,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { sessionId: SESSION, turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
+      outcome: { type: "success" },
     })
     expect(getChatState().isTyping).toBe(false)
   })
@@ -811,10 +785,10 @@ describe("handleStreamFrame typing and error events", () => {
 
     deliver(SESSION, {
       type: "RUN_STARTED",
-      session_id: SESSION,
-      turn_id: "msg-a",
       timestamp: startedAt,
-      payload: { runId: "msg-a", threadId: SESSION, startedAt: startedAt },
+      metadata: { sessionId: SESSION, turnId: "msg-a", startedAt: startedAt },
+      runId: "msg-a",
+      threadId: SESSION,
     })
 
     expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({
@@ -823,14 +797,10 @@ describe("handleStreamFrame typing and error events", () => {
 
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      session_id: SESSION,
-      turn_id: "msg-a",
-      payload: {
-        runId: "msg-a",
-        threadId: SESSION,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { sessionId: SESSION, turnId: "msg-a" },
+      runId: "msg-a",
+      threadId: SESSION,
+      outcome: { type: "success" },
     })
 
     expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({})
@@ -902,22 +872,28 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
 
     deliver(SESSION, {
       type: "ACTIVITY_DELTA",
-      session_id: SESSION,
-      payload: {
-        activityType: "approval",
-        content: { token: "tok-1", status: "approved" },
-      },
+      metadata: { sessionId: SESSION },
+      activityType: "approval",
+      messageId: "activity",
+      patch: [
+        { op: "add", path: "/expiresAt", value: 1790000000000 },
+        { op: "add", path: "/extra~1foo~0bar", value: { other: true } },
+        { op: "add", path: "/token", value: "tok-1" },
+        { op: "add", path: "/status", value: "approved" },
+      ],
     })
     expect(getChatState().messages[0].approval?.status).toBe("approved")
     expect(SESSION in getSplitSessionStates()).toBe(false)
 
     deliver("split-1", {
       type: "ACTIVITY_DELTA",
-      session_id: "split-1",
-      payload: {
-        activityType: "approval",
-        content: { token: "tok-2", status: "denied" },
-      },
+      metadata: { sessionId: "split-1" },
+      activityType: "approval",
+      messageId: "activity",
+      patch: [
+        { op: "add", path: "/token", value: "tok-2" },
+        { op: "add", path: "/status", value: "denied" },
+      ],
     })
     expect(
       getSplitSessionStates()["split-1"]?.messages[0].approval?.status,
@@ -942,30 +918,32 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
   it("preserves existing attachments on duplicate-ID TEXT_MESSAGE_START without attachments", () => {
     deliver(SESSION, {
       type: "CUSTOM",
-      session_id: SESSION,
-      payload: {
-        name: "picoclaw.media",
-        value: {
-          messageId: "m-att",
-          content: "initial",
-          attachments: [
-            {
-              type: "image",
-              url: "https://example.test/pic.png",
-              filename: "pic.png",
-            },
-          ],
-          modelName: undefined,
-          final: false,
-        },
+      metadata: { sessionId: SESSION },
+      name: "picoclaw.media",
+      value: {
+        messageId: "m-att",
+        content: "initial",
+        attachments: [
+          {
+            type: "image",
+            url: "https://example.test/pic.png",
+            filename: "pic.png",
+          },
+        ],
+        modelName: undefined,
       },
     })
 
-    deliver(SESSION, {
-      type: "TEXT_MESSAGE_CONTENT",
-      session_id: SESSION,
-      payload: { messageId: "m-att", delta: "updated", snapshot: true },
-    })
+    deliver(
+      SESSION,
+      { type: "TEXT_MESSAGE_START", messageId: "m-att", role: "assistant" },
+      {
+        type: "TEXT_MESSAGE_CONTENT",
+        metadata: { sessionId: SESSION },
+        messageId: "m-att",
+        delta: "updated",
+      },
+    )
 
     expect(getChatState().messages).toHaveLength(1)
     expect(getChatState().messages[0].content).toBe("updated")
@@ -978,11 +956,11 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     ])
   })
 
-  it("does not flip a non-typing session into running state on non-final picoclaw.media activity", () => {
+  it("marks a background conversation unread only at completion", () => {
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
-      payload: { event: "picoclaw.media", final: false },
+      payload: { event: "picoclaw.media" },
     })
 
     expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
@@ -999,7 +977,7 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
-      payload: { event: "picoclaw.media", final: true },
+      payload: { event: "RUN_FINISHED", status: "completed" },
     })
     expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
     expect(
@@ -1013,8 +991,9 @@ describe("input cancellation receipts", () => {
     const startedAt = 1_700_000_000_000
     deliver(SESSION, {
       type: "RUN_STARTED",
-      turn_id: "current",
-      payload: { runId: "current", threadId: SESSION, startedAt: startedAt },
+      metadata: { turnId: "current", startedAt: startedAt },
+      runId: "current",
+      threadId: SESSION,
     })
     for (const event of ["RUN_FINISHED", "TEXT_MESSAGE_END", "RUN_STARTED"]) {
       handlePicoActivityMessage({
@@ -1022,7 +1001,7 @@ describe("input cancellation receipts", () => {
         session_id: SESSION,
         payload: {
           event,
-          final: event === "TEXT_MESSAGE_END",
+          status: event === "RUN_FINISHED" ? "completed" : undefined,
           started_at: startedAt - 5000,
         },
       })
@@ -1032,13 +1011,10 @@ describe("input cancellation receipts", () => {
     }
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      turn_id: "current",
-      payload: {
-        runId: "current",
-        threadId: SESSION,
-        status: "completed",
-        cancelledInputIds: undefined,
-      },
+      metadata: { turnId: "current" },
+      runId: "current",
+      threadId: SESSION,
+      outcome: { type: "success" },
     })
     expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBeUndefined()
   })
@@ -1067,21 +1043,20 @@ describe("input cancellation receipts", () => {
       }
       deliver(SESSION, {
         type: "RUN_STARTED",
-        turn_id: "next",
-        payload: { runId: "next", threadId: SESSION, startedAt: undefined },
+        metadata: { turnId: "next" },
+        runId: "next",
+        threadId: SESSION,
       })
       handleStreamFrame(
         type === "input.cancelled"
           ? { type, payload }
           : {
-              type: "RUN_FINISHED",
-              turn_id: "old",
-              payload: {
-                threadId: SESSION,
-                runId: "old",
-                status: "failed",
+              type: "RUN_ERROR",
+              metadata: {
+                turnId: "old",
                 cancelledInputIds: payload.cancelled_input_ids,
               },
+              message: "Run failed",
             },
         SESSION,
       )
@@ -1094,14 +1069,12 @@ describe("input cancellation receipts", () => {
         type === "input.cancelled"
           ? { type, payload }
           : {
-              type: "RUN_FINISHED",
-              turn_id: "old",
-              payload: {
-                threadId: SESSION,
-                runId: "old",
-                status: "failed",
+              type: "RUN_ERROR",
+              metadata: {
+                turnId: "old",
                 cancelledInputIds: payload.cancelled_input_ids,
               },
+              message: "Run failed",
             },
         SESSION,
       )
@@ -1109,18 +1082,14 @@ describe("input cancellation receipts", () => {
         SESSION,
         {
           type: "TEXT_MESSAGE_CONTENT",
-          turn_id: "old",
-          payload: { messageId: "old-answer", delta: "late", snapshot: true },
+          metadata: { turnId: "old" },
+          messageId: "old-answer",
+          delta: "late",
         },
         {
           type: "TEXT_MESSAGE_END",
-          turn_id: "old",
-          payload: {
-            messageId: "old-answer",
-            final: true,
-            contextUsage: undefined,
-            usage: undefined,
-          },
+          metadata: { turnId: "old" },
+          messageId: "old-answer",
         },
       )
       const state = getChatState()
@@ -1158,37 +1127,29 @@ describe("input cancellation receipts", () => {
   it("ignores incomplete turn events and results without a batch", () => {
     deliver(SESSION, {
       type: "RUN_STARTED",
-      turn_id: "valid",
-      payload: { runId: "valid", threadId: SESSION, startedAt: undefined },
+      metadata: { turnId: "valid" },
+      runId: "valid",
+      threadId: SESSION,
     })
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      payload: {
-        runId: "",
-        threadId: SESSION,
-        status: "stopped",
-        cancelledInputIds: undefined,
-      },
+      runId: "",
+      threadId: SESSION,
+      outcome: { type: "cancelled" },
     })
     deliver(SESSION, {
       type: "RUN_FINISHED",
-      turn_id: "valid",
-      payload: {
-        runId: "valid",
-        threadId: SESSION,
-        status: undefined,
-        cancelledInputIds: undefined,
-      },
+      metadata: { turnId: "valid" },
+      runId: "valid",
+      threadId: SESSION,
+      outcome: { type: "unknown" },
     })
     deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
-      payload: {
-        messageId: "",
-        batchId: undefined,
-        toolCallId: "call",
-        state: "done",
-        content: "orphan",
-      },
+      metadata: { state: "done" },
+      messageId: "",
+      toolCallId: "call",
+      content: "orphan",
     })
     expect(getChatState().messages).toEqual([])
     expect(getChatState().isTyping).toBe(true)

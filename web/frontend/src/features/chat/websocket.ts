@@ -98,7 +98,13 @@ export function createPicoSocket(
       if (socket !== ws) return
       let message: StreamFrame
       try {
-        message = JSON.parse(event.data)
+        const packet = JSON.parse(event.data)
+        message = packet?.type === "session.update" ? packet.event : packet
+        if (
+          packet?.type === "session.update" &&
+          (!/^[A-Z]/.test(message?.type) || message.type.startsWith("RUN_"))
+        )
+          return
       } catch {
         console.warn("Non-JSON message from pico:", event.data)
         return
@@ -118,9 +124,13 @@ export function createPicoSocket(
         setState("connected")
         return
       }
-      if (
+      if (/^[A-Z]/.test(message.type)) {
+        if ("payload" in message) return
+      } else if (
         message.type !== "pong" &&
-        (!message.payload || typeof message.payload !== "object")
+        (!("payload" in message) ||
+          !message.payload ||
+          typeof message.payload !== "object")
       )
         return
       onMessage(message)

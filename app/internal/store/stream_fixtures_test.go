@@ -14,8 +14,8 @@ func TestStreamScenarios(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
-		Name, Answer string
-		Frames       []protocol.StreamFrame
+		Name, Answer            string
+		Frames, BeforeReconnect []protocol.StreamFrame
 	}
 	if err = json.Unmarshal(data, &cases); err != nil {
 		t.Fatal(err)
@@ -31,9 +31,16 @@ func TestStreamScenarios(t *testing.T) {
 					chat.addMessage(ChatMessage{ID: id, Kind: "user", Queued: true, delivery: deliveryPending})
 				}
 			}
+			for _, frame := range tc.BeforeReconnect {
+				s.ApplyStreamFrame(frame)
+			}
+			if len(tc.BeforeReconnect) > 0 {
+				chat.pauseTurn()
+			}
 			for _, frame := range tc.Frames {
 				s.ApplyStreamFrame(frame)
-				if tc.Name == "tool" && frame.Type == protocol.EventActivityDelta && chat.messages[0].ToolCard.Output != "live" {
+				if tc.Name == "tool" && frame.Type == protocol.EventActivitySnapshot &&
+					chat.messages[0].ToolCard.Output != "live" {
 					t.Fatal("missing live output")
 				}
 			}

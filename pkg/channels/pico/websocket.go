@@ -241,7 +241,7 @@ func (c *PicoChannel) handleMessage(pc *picoConn, msg protocol.StreamFrame) {
 		pong.ID = msg.ID
 		pc.writeJSON(pong)
 
-	case protocol.FrameInputSend, protocol.FrameInteractionSubmit:
+	case protocol.FrameRun, protocol.FrameInteractionSubmit:
 		c.handleMessageSend(pc, msg)
 
 	default:

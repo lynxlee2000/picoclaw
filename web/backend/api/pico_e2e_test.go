@@ -20,7 +20,7 @@ import (
 
 // TestPicoWebSocketProxy_E2E verifies the real browser -> web/backend WS proxy ->
 // Gateway PicoChannel round-trip using the exact v2.0 StreamFrame handshake,
-// input.send, incremental streaming, and all_sessions observer activity.
+// RunAgentInput, incremental streaming, and all_sessions observer activity.
 func TestPicoWebSocketProxy_E2E(t *testing.T) {
 	const picoToken = "e2e-secret-token"
 	msgBus := bus.NewMessageBus()
@@ -106,16 +106,18 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 		t.Fatalf("unexpected server.hello payload: %+v, err=%v", welcome, err)
 	}
 
-	// 3. Send input.send (exact shape produced by web/frontend controller.ts).
+	// 3. Send RunAgentInput (exact shape produced by web/frontend controller.ts).
 	streamOn := true
-	sendFrame := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{
+	sendFrame, err := protocol.NewRunInput("e2e-web", "msg-e2e-1", protocol.UserInput{
 		ClientMessageID: "msg-e2e-1",
 		Content:         "hello gateway",
 		Stream:          &streamOn,
 	})
-	sendFrame.ID = "msg-e2e-1"
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := sessConn.WriteJSON(sendFrame); err != nil {
-		t.Fatalf("input.send write: %v", err)
+		t.Fatalf("RunAgentInput write: %v", err)
 	}
 
 	select {
@@ -134,7 +136,7 @@ func TestPicoWebSocketProxy_E2E(t *testing.T) {
 	}
 
 	// 4. Drive a real turn + incremental stream back through the proxy.
-	finish := ch.BeginTurn("pico:e2e-web", "msg-e2e-1", time.Now())
+	finish := ch.BeginTurn(channels.TurnStart{ChatID: "pico:e2e-web", TurnID: "msg-e2e-1", StartedAt: time.Now()})
 	streamer, err := ch.BeginStream(ctx, "pico:e2e-web")
 	if err != nil {
 		t.Fatalf("BeginStream: %v", err)

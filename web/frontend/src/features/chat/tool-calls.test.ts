@@ -24,7 +24,7 @@ describe("parseToolCallsValue", () => {
         id: "call-1",
         type: "function",
         function: { name: "exec", arguments: '{"command":"ls"}' },
-        extra_content: { tool_feedback_explanation: "listing files" },
+        metadata: { explanation: "listing files" },
       },
     ])
 
@@ -38,28 +38,23 @@ describe("parseToolCallsValue", () => {
     ])
   })
 
-  it("keeps full tool input and output", () => {
+  it("keeps complete function arguments without trusting inline tool results", () => {
     expect(
       parseToolCallsValue([
         {
           id: "call-1",
           function: { name: "exec", arguments: '{"command":"ls"}' },
-          input: '{\n  "command": "ls"\n}',
-          output: "file.txt",
           state: "failed",
+          output: "inline",
         },
       ]),
     ).toEqual([
       {
         id: "call-1",
         function: { name: "exec", arguments: '{"command":"ls"}' },
-        input: '{\n  "command": "ls"\n}',
-        output: "file.txt",
-        state: "failed",
       },
     ])
   })
-
   it("keeps a function that only carries arguments", () => {
     expect(parseToolCallsValue([{ function: { arguments: "{}" } }])).toEqual([
       { function: { arguments: "{}" } },
@@ -68,9 +63,7 @@ describe("parseToolCallsValue", () => {
 
   it("ignores non-string extra content explanations", () => {
     expect(
-      parseToolCallsValue([
-        { id: "call-1", extra_content: { tool_feedback_explanation: 7 } },
-      ]),
+      parseToolCallsValue([{ id: "call-1", metadata: { explanation: 7 } }]),
     ).toEqual([{ id: "call-1" }])
   })
 })
@@ -123,7 +116,7 @@ describe("mergeToolResult", () => {
           timestamp: 3,
         },
       ],
-      { batchId: "tools-1", toolCallId: "call-1", output: "ok", state: "done" },
+      { toolCallId: "call-1", output: "ok", state: "done" },
     )
 
     expect(updated[0].toolCalls?.[0]).toMatchObject({
@@ -132,7 +125,7 @@ describe("mergeToolResult", () => {
     })
   })
 
-  it("does not attach an unknown batch to a matching call ID", () => {
+  it("does not attach an unknown call to an existing batch", () => {
     const initial = [
       {
         id: "tools-1",
@@ -151,8 +144,7 @@ describe("mergeToolResult", () => {
     ]
 
     const updated = mergeToolResult(initial, {
-      batchId: "unknown",
-      toolCallId: "call-1",
+      toolCallId: "unknown",
       output: "late",
     })
     expect(updated).toBe(initial)

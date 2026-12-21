@@ -190,7 +190,14 @@ func TestPairingEventsConfigAndRevocation(t *testing.T) {
 	if err := picoConn.ReadJSON(&pong); err != nil || pong.Type != "pong" {
 		t.Fatalf("Pico rejected the device: %+v, %v", pong, err)
 	}
-	message := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{Content: "one message", ClientMessageID: "retry-id"})
+	message, err := protocol.NewRunInput(
+		"test",
+		"retry-run",
+		protocol.UserInput{Content: "one message", ClientMessageID: "retry-id"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, duplicate := range []bool{false, true} {
 		if err := picoConn.WriteJSON(message); err != nil {
 			t.Fatal(err)
@@ -705,7 +712,7 @@ func TestSessionDetailThoughtsAreOptInAndPicoOnly(t *testing.T) {
 		path := "/v1/sessions/" + key
 		reader := http.Header{"Authorization": {"Bearer " + readToken}}
 		res := controlRequest(t, cp, "GET", path+"?include_thoughts=1", "", reader, 200)
-		if strings.Contains(res.Body.String(), "reasoning_content") {
+		if strings.Contains(res.Body.String(), "first step") || strings.Contains(res.Body.String(), "next step") {
 			t.Fatal("read-only device received chat-only content")
 		}
 		for _, query := range []string{"", "?include_thoughts=1"} {
@@ -716,18 +723,20 @@ func TestSessionDetailThoughtsAreOptInAndPicoOnly(t *testing.T) {
 			if err := json.Unmarshal(resp.Body.Bytes(), &detail); err != nil {
 				t.Fatal(err)
 			}
-			if len(detail.Messages) != len(history) {
-				t.Fatalf("thoughts changed pagination: %s", resp.Body)
+			var thoughts, bodies []string
+			for _, msg := range detail.Messages {
+				if msg["role"] == "reasoning" {
+					thoughts = append(thoughts, msg["content"].(string))
+				} else {
+					bodies = append(bodies, msg["content"].(string))
+				}
 			}
-			for i, msg := range detail.Messages {
-				want := ""
-				if channel == "pico" && query != "" {
-					want = map[int]string{1: "first step", 3: "next step"}[i]
-				}
-				got, present := msg["reasoning_content"].(string)
-				if got != want || present != (want != "") || msg["content"] != history[i].Content {
-					t.Fatalf("%s%s message %d = %v, want reasoning %q", path, query, i, msg, want)
-				}
+			want := ""
+			if channel == "pico" && query != "" {
+				want = "first step|next step"
+			}
+			if strings.Join(thoughts, "|") != want || strings.Join(bodies, "|") != "question|answer|same" {
+				t.Fatalf("unexpected message projection: %s", resp.Body)
 			}
 		}
 	}
@@ -1121,7 +1130,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 	for _, channel := range []string{"pico", "other"} {
 		key := "tool-history-" + channel
 		history := []providers.Message{
-			{Role: "assistant", ModelName: "chat-model", Usage: &providers.UsageInfo{
+			{Role: "assistant", Content: "Checking", ModelName: "chat-model", Usage: &providers.UsageInfo{
 				ElapsedMS: 12345, PromptTokens: 4321, CompletionTokens: 123, CacheReadTokens: 500,
 				ByModel: []providers.ModelUsage{{Model: "private routing"}},
 			}, ToolCalls: []providers.ToolCall{
@@ -1171,10 +1180,14 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 			if err := json.Unmarshal(res.Body.Bytes(), &page); err != nil {
 				t.Fatal(err)
 			}
-			if len(page.Messages) != 2 || strings.Contains(res.Body.String(), "private") {
+			if len(page.Messages) < 1 || len(page.Messages) > 2 || strings.Contains(res.Body.String(), "private") {
 				t.Fatalf("unexpected history: %s", res.Body)
 			}
-			a, b := page.Messages[0], page.Messages[1]
+			a := page.Messages[0]
+			var b protocol.Message
+			if len(page.Messages) > 1 {
+				b = page.Messages[1]
+			}
 			wantElapsed, wantID := int64(0), ""
 			if tc.tools || tc.usage || picoChat && tc.query == "?include_thoughts=1" {
 				wantElapsed, wantID = 12345, "turn-input"
@@ -1188,18 +1201,22 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 			} else if a.Usage != nil || strings.Contains(res.Body.String(), "chat-model") {
 				t.Fatalf("unexpected usage: %s", res.Body)
 			}
-			if b.TurnID != wantID || a.ElapsedMS != wantElapsed || b.ElapsedMS != 0 || strings.Contains(res.Body.String(), "prompt_tokens") {
+			if tc.tools && b.TurnID != wantID || a.ElapsedMS != wantElapsed || b.ElapsedMS != 0 ||
+				strings.Contains(res.Body.String(), "prompt_tokens") {
 				t.Fatalf("unexpected activity timing: %s", res.Body)
 			}
 			if tc.tools {
-				if len(a.ToolCalls) != 1 || a.ToolCalls[0].ID != "call" || a.ToolCalls[0].Name != "read_file" ||
+				if len(a.ToolCalls) != 2 ||
+					a.ToolCalls[1].Name != "render_card" || a.ToolCalls[1].Arguments != "{}" ||
+					a.ToolCalls[0].ID != protocol.ToolCallID(a.ID, "call", 0) ||
+					a.ToolCalls[0].Name != "read_file" ||
 					a.ToolCalls[0].Arguments != `{"path":"docs.md"}` ||
-					b.ToolCallID != "call" ||
+					b.ToolCallID != a.ToolCalls[0].ID ||
 					b.Content != "hello" ||
-					b.ToolState != "failed" {
+					b.State != "failed" {
 					t.Fatalf("tool call missing: %s", res.Body)
 				}
-			} else if len(a.ToolCalls) > 0 || b.ToolCallID != "" || b.ToolState != "" {
+			} else if len(a.ToolCalls) > 0 || b.ToolCallID != "" || b.State != "" {
 				t.Fatalf("unexpected tool metadata: %s", res.Body)
 			}
 		}

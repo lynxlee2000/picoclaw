@@ -46,12 +46,6 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	trackedMsgID, hasTrackedMsg := c.CurrentToolFeedbackMessage(msg.ChatID)
 	// A tool result belongs to its original call. Editing a progress message
 	// instead would drop the call ID and turn tool output into ordinary text.
-	if outboundMessageFinalizesTrackedToolFeedback(msg) && kind != MessageKindToolResult {
-		if msgIDs, handled := c.FinalizeToolFeedbackMessage(ctx, msg); handled {
-			return msgIDs, nil
-		}
-	}
-
 	content := msg.Content
 	if isToolFeedback {
 		content = channels.InitialAnimatedToolFeedbackContent(msg.Content)
@@ -87,8 +81,13 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 			a.ExpiresAt = protocol.EventTime{Time: time.UnixMilli(ms)}
 		}
 		event := protocol.EventActivitySnapshot
+		if a.Token != "" {
+			msgID = approvalID(a.Token)
+		}
 		if kind == MessageKindApprovalNotice {
-			event = protocol.EventActivityDelta
+			if a.Token != "" {
+				event = protocol.EventActivityDelta
+			}
 			a.Notice = content
 			a.Status = raw["approval_status"]
 		}
@@ -104,11 +103,12 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		if err := json.Unmarshal([]byte(raw["tool_calls"]), &calls); err != nil {
 			return nil, err
 		}
-		if batch == "" {
-			batch = msgID
-		}
 		for i, call := range calls {
-			v := protocol.ToolCallStartPayload{ToolCallID: call.ID, ParentMessageID: msgID, BatchID: batch, Position: i}
+			v := protocol.ToolCallStartPayload{
+				ParentMessageID:  msgID,
+				ToolCallID:       protocol.ToolCallID(msgID, call.ID, i),
+				ToolCallMetadata: protocol.ToolCallMetadata{ProviderCallID: call.ID},
+			}
 			args := call.Input
 			if call.Function != nil {
 				v.ToolCallName = call.Function.Name
@@ -120,27 +120,32 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 				v.Explanation = call.ExtraContent.ToolFeedbackExplanation
 			}
 			add(protocol.EventToolCallStart, v)
-			add(protocol.EventToolCallArgs, protocol.ToolCallArgsPayload{ToolCallID: call.ID, BatchID: batch, Position: i, Delta: args})
-			add(protocol.EventToolCallEnd, protocol.ToolCallEndPayload{ToolCallID: call.ID, BatchID: batch, Position: i})
+			add(protocol.EventToolCallArgs, protocol.ToolCallArgsPayload{ToolCallID: v.ToolCallID, Delta: args})
+			add(protocol.EventToolCallEnd, protocol.ToolCallEndPayload{ToolCallID: v.ToolCallID})
 		}
 	case MessageKindToolResult:
 		state := raw[bus.ToolResultStateKey]
+		id := protocol.ToolCallID(batch, callID, 0)
+		if id == "" || callID == "" {
+			return nil, fmt.Errorf("tool result without a call identity")
+		}
 		if state == "run" {
-			if err := activity(protocol.EventActivityDelta, protocol.ActivityToolOutput, protocol.ToolOutputActivityContent{
-				ToolCallID: callID,
-				BatchID:    batch,
-				Content:    content,
-				State:      state,
-			}); err != nil {
+			msgID = "output:" + id
+			if err := activity(
+				protocol.EventActivitySnapshot,
+				protocol.ActivityToolOutput,
+				protocol.ToolOutputActivityContent{
+					ToolCallID: id, Content: content, State: state,
+				},
+			); err != nil {
 				return nil, err
 			}
 		} else {
 			add(protocol.EventToolCallResult, protocol.ToolCallResultPayload{
-				MessageID:  msgID,
-				ToolCallID: callID,
-				BatchID:    batch,
-				Content:    content,
-				State:      state,
+				MessageID:          msgID,
+				ToolCallID:         id,
+				Content:            content,
+				ToolResultMetadata: protocol.ToolResultMetadata{State: state},
 			})
 		}
 	case MessageKindModelFailover:
@@ -150,11 +155,22 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 		}
 		frames = append(frames, custom(turn, protocol.CustomModelFailover, protocol.ModelFailoverEventValue{MessageID: msgID, Summary: content, Failover: &info}))
 	default:
-		frames = messageFrames(turn, msgID, model, content, kind == MessageKindThought, true, true, true, protocol.TextMessageEndPayload{
-			Final:        msg.IsFinal(),
-			Usage:        protocol.NewUsageMeta(msg.Usage),
-			ContextUsage: contextUsage(msg.ContextUsage),
-		})
+		frames = messageFrames(
+			turn,
+			msgID,
+			model,
+			content,
+			kind == MessageKindThought,
+			true,
+			true,
+			true,
+			protocol.TextMessageEndPayload{
+				TextEndMetadata: protocol.TextEndMetadata{
+					Usage:        protocol.NewUsageMeta(msg.Usage),
+					ContextUsage: contextUsage(msg.ContextUsage),
+				},
+			},
+		)
 	}
 	if err := c.sendFrames(msg.ChatID, frames); err != nil {
 		return nil, err
@@ -184,9 +200,9 @@ func (c *PicoChannel) EditMessage(ctx context.Context, chatID, messageID, conten
 
 func (c *PicoChannel) EditMessageWithPayload(ctx context.Context, chatID, messageID string, p map[string]any) error {
 	text, _ := p["content"].(string)
-	model, _ := p["model_name"].(string)
-	final, _ := p["final"].(bool)
-	return c.sendFrames(chatID, messageFrames("", messageID, model, text, false, true, true, true, protocol.TextMessageEndPayload{Final: final}))
+	return c.broadcast(chatID, custom("", protocol.CustomMessageReplace, protocol.MessageReplaceEventValue{
+		MessageID: messageID, Role: "assistant", Content: text,
+	}))
 }
 
 func (c *PicoChannel) DeleteMessage(ctx context.Context, chatID, messageID string) error {
@@ -211,24 +227,4 @@ func (c *PicoChannel) dismissTrackedToolFeedbackMessage(ctx context.Context, cha
 		deleteFn = c.DeleteMessage
 	}
 	_ = deleteFn(ctx, chatID, messageID)
-}
-
-func (c *PicoChannel) FinalizeToolFeedbackMessage(ctx context.Context, msg bus.OutboundMessage) ([]string, bool) {
-	if msg.HistoryID != "" || !outboundMessageFinalizesTrackedToolFeedback(msg) {
-		return nil, false
-	}
-	id, base, ok := c.TakeToolFeedbackMessage(msg.ChatID)
-	if !ok {
-		return nil, false
-	}
-	frames := messageFrames(msg.Context.UserRecordID, id, msg.Context.Raw["model_name"], msg.Content, false, true, true, true, protocol.TextMessageEndPayload{
-		Final:        msg.IsFinal(),
-		Usage:        protocol.NewUsageMeta(msg.Usage),
-		ContextUsage: contextUsage(msg.ContextUsage),
-	})
-	if c.sendFrames(msg.ChatID, frames) != nil {
-		c.RecordToolFeedbackMessage(msg.ChatID, id, base)
-		return nil, false
-	}
-	return []string{id}, true
 }

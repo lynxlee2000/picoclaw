@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"reflect"
@@ -50,7 +51,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		return nil, false, nil
 	}
 
-	if id := ts.opts.Dispatch.ReplyRecordID(); id != "" {
+	if id := ts.replyRecordID(); id != "" {
 		if identified, ok := streamer.(bus.RecordStreamer); ok {
 			identified.SetRecordID(id)
 		}
@@ -89,7 +90,7 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 	var previewTracker *genuiPreviewTracker
 	if ts.depth == 0 {
-		previewTracker = newGenUIPreviewTracker(streamer, ts.opts.Dispatch.ReplyRecordID())
+		previewTracker = newGenUIPreviewTracker(streamer, ts.replyRecordID())
 	}
 
 	var response *providers.LLMResponse
@@ -202,6 +203,20 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		return nil, true, configuredStreamingVisibleError{err: streamErr}
 	}
 
+	// Some providers finish a successful stream with only usage or tool
+	// calls. Restore the accumulated output before hooks, retries, history
+	// and delivery inspect the response, including on the final step.
+	if publisher.Published() || publisher.ReasoningPublished() {
+		if response == nil {
+			response = &providers.LLMResponse{}
+		}
+		if publisher.Published() && strings.TrimSpace(response.Content) == "" {
+			response.Content = publisher.partial
+		}
+		if publisher.ReasoningPublished() && responseReasoningContent(response) == "" {
+			response.ReasoningContent = publisher.reasoning
+		}
+	}
 	if response != nil {
 		if !firstTokenAt.IsZero() {
 			ts.recordTTFT(firstTokenAt.Sub(streamStart))
@@ -545,12 +560,15 @@ func (p *streamingChunkPublisher) Finalize(ctx context.Context, content string, 
 }
 
 func (p *streamingChunkPublisher) FinalizeReasoning(ctx context.Context, content string) error {
-	if p == nil || p.streamer == nil || !p.reasoningPublished || strings.TrimSpace(content) == "" {
+	if p == nil || p.streamer == nil || !p.reasoningPublished {
 		return nil
 	}
 	reasoningStreamer, ok := p.streamer.(bus.ReasoningStreamer)
 	if !ok {
 		return nil
+	}
+	if strings.TrimSpace(content) == "" {
+		content = p.reasoning
 	}
 	if err := reasoningStreamer.FinalizeReasoning(ctx, content); err != nil {
 		return fmt.Errorf("stream reasoning finalize: %w", err)
@@ -573,5 +591,12 @@ func (p *streamingChunkPublisher) Cancel(ctx context.Context) {
 		return
 	}
 	p.streamer.Cancel(ctx)
+	// A generic AG-UI reducer appends to an existing message ID, including
+	// when it does not understand Pico's custom retraction event.
+	if (p.published || p.reasoningPublished) && p.ts != nil &&
+		p.ts.committedStatus == "" && p.ts.replyRecordID() != "" {
+		p.ts.nextReplyID = rand.Text()
+	}
+	p.published, p.reasoningPublished = false, false
 	p.partial, p.reasoning = "", ""
 }

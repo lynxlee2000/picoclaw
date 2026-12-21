@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,9 +19,11 @@ import (
 )
 
 type typingTurn struct {
+	runID     string
 	id        string
 	startedAt int64
-	// Only the current answer and thought, in first publication order.
+	step      *protocol.StepPayload
+	// All messages in the current model step, in first publication order.
 	// Protected by typingMu and discarded with the turn.
 	parts []streamSnapshot
 }
@@ -41,7 +44,15 @@ func (p streamSnapshot) frames(sid, turn string) []protocol.StreamFrame {
 }
 
 func (t *typingTurn) start(id string, resumed bool) protocol.StreamFrame {
-	return protocol.MustStreamFrame(protocol.EventRunStarted, id, t.id, protocol.RunStartedPayload{ThreadID: id, RunID: t.id, StartedAt: protocol.EventTime{Time: time.UnixMilli(t.startedAt)}, Resumed: resumed})
+	return protocol.MustStreamFrame(protocol.EventRunStarted, id, t.id, protocol.RunStartedPayload{
+		ThreadID:        id,
+		RunID:           t.runID,
+		ProtocolVersion: protocol.AGUIProtocolVersion,
+		RunStartMetadata: protocol.RunStartMetadata{
+			StartedAt: protocol.EventTime{Time: time.UnixMilli(t.startedAt)},
+			Resumed:   resumed,
+		},
+	})
 }
 
 func cancelledFrame(id string, ids []string) protocol.StreamFrame {
@@ -57,12 +68,16 @@ func (c *PicoChannel) InputsCancelled(chatID string, ids []string) {
 }
 
 // BeginTurn pairs the start, any reconnect snapshots and the terminal event.
-func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(channels.TurnResult) {
+func (c *PicoChannel) BeginTurn(start channels.TurnStart) func(channels.TurnResult) {
+	chatID, id := start.ChatID, start.TurnID
+	if start.RunID == "" {
+		start.RunID = id
+	}
 	sessionID := SessionID(chatID)
 	if id == "" || sessionID == "" || sessionID == allSessionsSessionID {
 		return func(channels.TurnResult) {}
 	}
-	turn := &typingTurn{id: id, startedAt: started.UnixMilli()}
+	turn := &typingTurn{id: id, runID: start.RunID, startedAt: start.StartedAt.UnixMilli()}
 	c.typingMu.Lock()
 	if c.activeTurns == nil {
 		c.activeTurns = make(map[string]*typingTurn)
@@ -77,7 +92,22 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 		if c.activeTurns[sessionID] != turn {
 			return
 		}
+		// A provider can fail or be canceled before it closes its last
+		// message. Never terminate a run with an outstanding span.
+		for _, part := range turn.parts {
+			if !part.finished {
+				c.closeStreamPart(chatID, turn.id, part.id, part.thought)
+			}
+		}
+		if turn.step != nil {
+			_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventStepFinished, sessionID, id, *turn.step))
+		}
 		delete(c.activeTurns, sessionID)
+		meta := protocol.RunMetadata{
+			Usage:             protocol.NewUsageMeta(result.Usage),
+			ElapsedMS:         result.ElapsedMS,
+			CancelledInputIDs: result.CancelledInputIDs,
+		}
 		if len(result.CancelledInputIDs) > 0 {
 			c.messageIDs.markCancelled(sessionID, result.CancelledInputIDs)
 		}
@@ -85,23 +115,21 @@ func (c *PicoChannel) BeginTurn(chatID, id string, started time.Time) func(chann
 			if len(result.CancelledInputIDs) > 0 {
 				_ = c.broadcast(chatID, cancelledFrame(sessionID, result.CancelledInputIDs))
 			}
-			_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventRunError, sessionID, id, protocol.RunErrorPayload{
-				ThreadID:  sessionID,
-				RunID:     id,
-				Message:   "Turn failed",
-				Usage:     protocol.NewUsageMeta(result.Usage),
-				ElapsedMS: result.ElapsedMS,
-			}))
+			_ = c.broadcast(
+				chatID,
+				protocol.MustStreamFrame(protocol.EventRunError, sessionID, id, protocol.RunErrorPayload{
+					Message: "Turn failed", RunMetadata: meta, TokenUsage: protocol.RunUsage(meta.Usage),
+				}),
+			)
 			return
 		}
-		_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventRunFinished, sessionID, id, protocol.RunFinishedPayload{
-			ThreadID:          sessionID,
-			RunID:             id,
-			Status:            result.Status,
-			Usage:             protocol.NewUsageMeta(result.Usage),
-			ElapsedMS:         result.ElapsedMS,
-			CancelledInputIDs: result.CancelledInputIDs,
-		}))
+		_ = c.broadcast(
+			chatID,
+			protocol.MustStreamFrame(protocol.EventRunFinished, sessionID, id, protocol.RunFinishedPayload{
+				ThreadID: sessionID, RunID: turn.runID, Outcome: protocol.OutcomeFor(result.Status),
+				RunMetadata: meta, TokenUsage: protocol.RunUsage(meta.Usage),
+			}),
+		)
 	}
 }
 
@@ -124,6 +152,9 @@ func (c *PicoChannel) replay(id string, streaming bool) (out []protocol.StreamFr
 	}
 	if t := c.activeTurns[id]; t != nil {
 		out = append(out, t.start(id, true))
+		if t.step != nil {
+			out = append(out, protocol.MustStreamFrame(protocol.EventStepStarted, id, t.id, *t.step))
+		}
 		for _, part := range t.parts {
 			if !streaming && !part.finished {
 				continue
@@ -154,7 +185,16 @@ func (c *PicoChannel) SendPlaceholder(ctx context.Context, chatID string) (strin
 
 	msgID := uuid.New().String()
 	frames := messageFrames("", msgID, "", text, false, true, true, true, protocol.TextMessageEndPayload{})
-	frames[0] = protocol.MustStreamFrame(protocol.EventTextMessageStart, "", "", protocol.TextMessageStartPayload{MessageID: msgID, Role: "assistant", Placeholder: true})
+	frames[0] = protocol.MustStreamFrame(
+		protocol.EventTextMessageStart,
+		"",
+		"",
+		protocol.TextMessageStartPayload{
+			MessageID:         msgID,
+			Role:              "assistant",
+			TextStartMetadata: protocol.TextStartMetadata{Placeholder: true},
+		},
+	)
 	if err := c.sendFrames(chatID, frames); err != nil {
 		return "", err
 	}
@@ -199,6 +239,7 @@ type picoStreamer struct {
 // The answer and reasoning advance independently, even when interleaved.
 type streamPart struct {
 	id, content string
+	finished    bool
 	length      int
 	sentAt      time.Time
 }
@@ -274,7 +315,7 @@ func (s *picoStreamer) UpdateGenUIPreview(_ context.Context, event bus.GenUIPrev
 		turnID = s.turn.id
 	}
 	frame, err := protocol.NewActivityFrame(
-		protocol.EventActivityDelta,
+		protocol.EventActivitySnapshot,
 		sid,
 		turnID,
 		"genui-preview-"+event.PreviewID,
@@ -295,7 +336,7 @@ func (s *picoStreamer) UpdateGenUIPreview(_ context.Context, event bus.GenUIPrev
 		return err
 	}
 	if c.broadcastFn != nil {
-		return c.sendFrames(s.chatID, []protocol.StreamFrame{frame})
+		return c.sendFramesLocked(s.chatID, []protocol.StreamFrame{frame})
 	}
 	for _, pc := range c.sessionConnectionsSnapshot(sid) {
 		if pc.closed.Load() || !pc.caps.HasGenUI() {
@@ -306,22 +347,56 @@ func (s *picoStreamer) UpdateGenUIPreview(_ context.Context, event bus.GenUIPrev
 	return nil
 }
 
+// A peer which opted out of streaming has not seen the corresponding
+// start event. Sending just an END to that peer would be invalid.
+func (c *PicoChannel) closeStreamPart(chatID, turnID, id string, thought bool) {
+	frames := messageFrames(turnID, id, "", "", thought, false, false, true, protocol.TextMessageEndPayload{})
+	if c.broadcastFn != nil {
+		_ = c.sendFramesLocked(chatID, frames)
+		return
+	}
+	sid := SessionID(chatID)
+	for _, pc := range c.sessionConnectionsSnapshot(sid) {
+		if !pc.caps.Streaming {
+			continue
+		}
+		for _, f := range frames {
+			f.SessionID = sid
+			_ = pc.project(f)
+		}
+	}
+}
+
 func (s *picoStreamer) Cancel(ctx context.Context) {
 	if s == nil || s.channel == nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.channel.typingMu.Lock()
+	defer s.channel.typingMu.Unlock()
+	turnID := ""
 	if s.turn != nil {
-		s.channel.typingMu.Lock()
-		s.turn.parts = nil
-		s.channel.typingMu.Unlock()
+		if s.channel.activeTurns[SessionID(s.chatID)] != s.turn {
+			return
+		}
+		turnID = s.turn.id
+		s.turn.parts = slices.DeleteFunc(s.turn.parts, func(p streamSnapshot) bool {
+			return p.id == s.answer.id || p.id == s.thought.id
+		})
 	}
 	for _, part := range []*streamPart{&s.answer, &s.thought} {
-		if part.id != "" {
-			_ = s.channel.DeleteMessage(ctx, s.chatID, part.id)
-			*part = streamPart{}
+		if part.id == "" {
+			continue
 		}
+		if !part.finished {
+			s.channel.closeStreamPart(s.chatID, turnID, part.id, part == &s.thought)
+		}
+		_ = s.channel.broadcast(
+			s.chatID,
+			custom(turnID, protocol.CustomMessageRetract, protocol.MessageRetractEventValue{MessageID: part.id}),
+		)
+		*part = streamPart{}
 	}
 }
 
@@ -339,6 +414,9 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 	}
 
 	now := time.Now()
+	if part.finished {
+		return nil
+	}
 	id := part.id
 	if id == "" {
 		if strings.TrimSpace(content) == "" {
@@ -373,14 +451,19 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 		turnID = s.turn.id
 	}
 	thought := kind == MessageKindThought
-	end := protocol.TextMessageEndPayload{Final: flush, Usage: protocol.NewUsageMeta(s.turnUsage), ContextUsage: contextUsage(usage)}
+	end := protocol.TextMessageEndPayload{
+		TextEndMetadata: protocol.TextEndMetadata{
+			Usage:        protocol.NewUsageMeta(s.turnUsage),
+			ContextUsage: contextUsage(usage),
+		},
+	}
 	delta, prefix := strings.CutPrefix(content, part.content)
 	live := messageFrames(turnID, id, s.modelName, delta, thought, part.id == "", !prefix, flush, end)
 	snap := streamSnapshot{id: id, model: s.modelName, text: content, thought: thought, finished: flush, end: end}
 	if s.turn != nil {
 		replaced := false
 		for i, p := range s.turn.parts {
-			if p.thought == thought {
+			if p.id == id {
 				s.turn.parts[i] = snap
 				replaced = true
 				break
@@ -391,7 +474,7 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 		}
 	}
 	if c.broadcastFn != nil {
-		if err := c.sendFrames(s.chatID, live); err != nil {
+		if err := c.sendFramesLocked(s.chatID, live); err != nil {
 			return err
 		}
 	} else {
@@ -430,11 +513,19 @@ func (s *picoStreamer) publish(kind, content string, flush bool, usage *bus.Cont
 			return channels.ErrSendFailed
 		}
 	}
-	*part = streamPart{id: id, content: content, length: length, sentAt: now}
+	*part = streamPart{id: id, content: content, finished: flush, length: length, sentAt: now}
 	return nil
 }
 
+// Keep an entire non-streaming delivery on one side of a subscription
+// so a newly joined socket never sees a delta without its start.
 func (c *PicoChannel) sendFrames(chatID string, frames []protocol.StreamFrame) error {
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	return c.sendFramesLocked(chatID, frames)
+}
+
+func (c *PicoChannel) sendFramesLocked(chatID string, frames []protocol.StreamFrame) error {
 	for _, f := range frames {
 		if err := c.broadcast(chatID, f); err != nil {
 			return err
@@ -443,28 +534,65 @@ func (c *PicoChannel) sendFrames(chatID string, frames []protocol.StreamFrame) e
 	return nil
 }
 
-func messageFrames(turn, id, model, delta string, thought, start, snapshot, finish bool, end protocol.TextMessageEndPayload) (frames []protocol.StreamFrame) {
+func messageFrames(
+	turn, id, model, delta string,
+	thought, start, replace, finish bool,
+	end protocol.TextMessageEndPayload,
+) (frames []protocol.StreamFrame) {
 	add := func(kind string, p any) { frames = append(frames, protocol.MustStreamFrame(kind, "", turn, p)) }
+	if replace && !start {
+		role := "assistant"
+		if thought {
+			role = "reasoning"
+		}
+		frames = append(frames, custom(turn, protocol.CustomMessageReplace, protocol.MessageReplaceEventValue{
+			MessageID: id, Role: role, Content: delta,
+		}))
+		delta = ""
+	}
 	if thought {
 		life := protocol.ReasoningLifecyclePayload{MessageID: id}
 		if start {
 			add(protocol.EventReasoningStart, life)
-			add(protocol.EventReasoningMessageStart, protocol.ReasoningMessageStartPayload{MessageID: id, Role: "reasoning", ModelName: model})
+			add(
+				protocol.EventReasoningMessageStart,
+				protocol.ReasoningMessageStartPayload{
+					MessageID:         id,
+					Role:              "reasoning",
+					ReasoningMetadata: protocol.ReasoningMetadata{ModelName: model},
+				},
+			)
 		}
-		if delta != "" || snapshot {
-			add(protocol.EventReasoningMessageContent, protocol.ReasoningMessageContentPayload{MessageID: id, Delta: delta, Snapshot: snapshot})
+		if delta != "" {
+			add(
+				protocol.EventReasoningMessageContent,
+				protocol.ReasoningMessageContentPayload{MessageID: id, Delta: delta},
+			)
 		}
 		if finish {
-			add(protocol.EventReasoningMessageEnd, protocol.ReasoningMessageEndPayload{MessageID: id, State: "done"})
+			add(
+				protocol.EventReasoningMessageEnd,
+				protocol.ReasoningMessageEndPayload{
+					MessageID:         id,
+					ReasoningMetadata: protocol.ReasoningMetadata{State: "done"},
+				},
+			)
 			add(protocol.EventReasoningEnd, life)
 		}
 		return
 	}
 	if start {
-		add(protocol.EventTextMessageStart, protocol.TextMessageStartPayload{MessageID: id, Role: "assistant", ModelName: model})
+		add(
+			protocol.EventTextMessageStart,
+			protocol.TextMessageStartPayload{
+				MessageID:         id,
+				Role:              "assistant",
+				TextStartMetadata: protocol.TextStartMetadata{ModelName: model},
+			},
+		)
 	}
-	if delta != "" || snapshot {
-		add(protocol.EventTextMessageContent, protocol.TextMessageContentPayload{MessageID: id, Delta: delta, Snapshot: snapshot})
+	if delta != "" {
+		add(protocol.EventTextMessageContent, protocol.TextMessageContentPayload{MessageID: id, Delta: delta})
 	}
 	if finish {
 		end.MessageID = id
@@ -474,12 +602,35 @@ func messageFrames(turn, id, model, delta string, thought, start, snapshot, fini
 	return
 }
 
-func (c *PicoChannel) ModelStep(chatID, turnID string, iteration int, started bool) {
-	event := protocol.EventStepStarted
-	if !started {
-		event = protocol.EventStepFinished
+func (c *PicoChannel) BeginStep(chatID, turnID, name string, iteration int) func() {
+	sid := SessionID(chatID)
+	c.typingMu.Lock()
+	defer c.typingMu.Unlock()
+	turn := c.activeTurns[sid]
+	if turn == nil || turn.id != turnID {
+		return func() {}
 	}
-	_ = c.broadcast(chatID, protocol.MustStreamFrame(event, SessionID(chatID), turnID, protocol.StepPayload{StepName: "model", Iteration: iteration}))
+	// The previous model messages are now in history. Drop their replay
+	// buffer so a peer joining during tool execution won't replay them as
+	// the answer. Close any span a provider left open.
+	for _, part := range turn.parts {
+		if !part.finished {
+			c.closeStreamPart(chatID, turnID, part.id, part.thought)
+		}
+	}
+	turn.parts = nil
+	step := protocol.StepPayload{StepName: name, StepMetadata: protocol.StepMetadata{Iteration: iteration}}
+	turn.step = &step
+	_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventStepStarted, sid, turnID, step))
+	return func() {
+		c.typingMu.Lock()
+		defer c.typingMu.Unlock()
+		if c.activeTurns[sid] != turn || turn.step != &step {
+			return
+		}
+		turn.step = nil
+		_ = c.broadcast(chatID, protocol.MustStreamFrame(protocol.EventStepFinished, sid, turnID, step))
+	}
 }
 
 func (c *PicoChannel) SteeringInjected(chatID, turnID string, initial, count, length int, ids []string) {

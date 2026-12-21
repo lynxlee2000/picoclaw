@@ -4,14 +4,15 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 
 	"github.com/gorilla/websocket"
+
 	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -213,7 +214,15 @@ func TestContinuationBatchHasNoSteeringBadgeUntilAnotherInputJoins(t *testing.T)
 	for i, id := range []string{"first", "last", "follow"} {
 		created := first.Add(time.Duration(i) * time.Second)
 		chat.addMessage(ChatMessage{ID: id, Kind: "user", TurnID: id, CreatedAt: created})
-		detail.Messages = append(detail.Messages, protocol.Message{ID: id, Role: "user", TurnID: "last", Steered: i == 2, Content: id, CreatedAt: &created})
+		detail.Messages = append(
+			detail.Messages,
+			protocol.Message{
+				ID:              id,
+				Role:            "user",
+				Content:         id,
+				MessageMetadata: protocol.MessageMetadata{TurnID: "last", Steered: i == 2, CreatedAt: &created},
+			},
+		)
 	}
 	s.applyControlEventLocked(node, protocol.ControlEvent{
 		Kind: protocol.SteeringInjectedEvent, Time: first.Add(10 * time.Second), Scope: json.RawMessage(`{"session_key":"room"}`),

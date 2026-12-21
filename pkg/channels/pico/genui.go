@@ -140,12 +140,19 @@ func (c *PicoChannel) snapshotFrameWithVisible(id string, s genui.Snapshot, load
 	if loadErr != nil || err != nil {
 		return rejected("", protocol.ErrCardsUnavailable, "Could not load saved presentations"), nil
 	}
-	f, _ := protocol.NewActivityFrame(protocol.EventActivitySnapshot, id, "", "", protocol.ActivityGenUISnapshot, protocol.GenUISnapshotContent{
-		Epoch:          s.Epoch,
-		Sequence:       s.Sequence,
-		PendingActions: c.messageIDs.pendingActions(id),
-		Items:          raw,
-	})
+	f, _ := protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		id,
+		"",
+		"genui:session",
+		protocol.ActivityGenUISnapshot,
+		protocol.GenUISnapshotContent{
+			Epoch:          s.Epoch,
+			Sequence:       s.Sequence,
+			PendingActions: c.messageIDs.pendingActions(id),
+			Items:          raw,
+		},
+	)
 	return f, itemIDSet(delivered)
 }
 
@@ -174,16 +181,17 @@ func (c *PicoChannel) connectChat(conn *websocket.Conn, id string, limit int, cl
 	c.typingMu.Lock()
 	defer c.typingMu.Unlock()
 	var first [][]byte
+	var output eventStream
 	for _, f := range append(frames, c.replay(id, caps.Streaming)...) {
 		for _, out := range channels.ProjectFrame(f, caps) {
-			raw, err := json.Marshal(out)
+			raw, err := json.Marshal(output.route(out))
 			if err != nil {
 				return nil, err
 			}
 			first = append(first, raw)
 		}
 	}
-	pc, err := c.createAndAddConnection(conn, id, limit, caps, first...)
+	pc, err := c.createAndAddConnection(conn, id, limit, caps, output, first...)
 	if err == nil {
 		if visible != nil {
 			pc.visibleGenUI = visible
@@ -262,7 +270,10 @@ func (c *PicoChannel) sendGenUI(ctx context.Context, msg bus.OutboundMessage) ([
 		return nil, fmt.Errorf("%w: commit presentation: %w", channels.ErrSendFailed, err)
 	}
 	if len(out.Operations) == 0 {
-		err = c.sendFrames(id, messageFrames(out.TurnID, out.ID, "", out.Text, false, true, true, true, protocol.TextMessageEndPayload{Final: true}))
+		err = c.sendFrames(
+			id,
+			messageFrames(out.TurnID, out.ID, "", out.Text, false, true, true, true, protocol.TextMessageEndPayload{}),
+		)
 	} else {
 		deleted := 0
 		for j, op := range out.Operations {
@@ -283,13 +294,20 @@ func (c *PicoChannel) sendGenUI(ctx context.Context, msg bus.OutboundMessage) ([
 		if e != nil {
 			return nil, e
 		}
-		frame, e := protocol.NewActivityFrame(protocol.EventActivityDelta, id, out.TurnID, out.ID, protocol.ActivityGenUIDelta, protocol.GenUIDeltaContent{
-			Epoch:      next.Epoch,
-			Sequence:   next.Sequence,
-			Operations: raw,
-			Fallback:   out.Text,
-			PreviewID:  batch.PreviewID,
-		})
+		frame, e := protocol.NewActivityFrame(
+			protocol.EventActivitySnapshot,
+			id,
+			out.TurnID,
+			out.ID,
+			protocol.ActivityGenUIDelta,
+			protocol.GenUIDeltaContent{
+				Epoch:      next.Epoch,
+				Sequence:   next.Sequence,
+				Operations: raw,
+				Fallback:   out.Text,
+				PreviewID:  batch.PreviewID,
+			},
+		)
 		if e != nil {
 			return nil, e
 		}
@@ -417,8 +435,16 @@ func (pc *picoConn) retractCard(id string) error {
 }
 
 func (pc *picoConn) textCard(turn string, card genui.Item) error {
-	for _, f := range messageFrames(turn, genui.CardMessageID(card.InstanceID), "", card.Fallback, false, true, true, true, protocol.TextMessageEndPayload{Final: true}) {
-		f.SessionID = pc.sessionID
+	id := genui.CardMessageID(card.InstanceID)
+	if _, exists := pc.textCards[card.InstanceID]; exists {
+		edit := custom(turn, protocol.CustomMessageReplace, protocol.MessageReplaceEventValue{
+			MessageID: id, Role: "assistant", Content: card.Fallback, Tag: protocol.ActivityGenUIDelta,
+		})
+		edit.SessionID = pc.sessionID
+		return pc.project(edit)
+	}
+	origin := protocol.StreamFrame{SessionID: pc.sessionID, TurnID: turn, Timestamp: time.Now().UnixMilli()}
+	for _, f := range channels.TextFallbackFrames(origin, id, card.Fallback, protocol.ActivityGenUIDelta) {
 		if err := pc.project(f); err != nil {
 			return err
 		}
@@ -698,7 +724,7 @@ func a2Delta(frame protocol.StreamFrame, s genui.Snapshot, delta *genui.Delta, o
 			break
 		}
 	}
-	payload, e := protocol.DecodePayload[protocol.ActivityDeltaPayload](frame)
+	payload, e := protocol.DecodePayload[protocol.ActivitySnapshotPayload](frame)
 	if e != nil {
 		return frame, e
 	}
@@ -710,5 +736,12 @@ func a2Delta(frame protocol.StreamFrame, s genui.Snapshot, delta *genui.Delta, o
 	if e != nil {
 		return frame, e
 	}
-	return protocol.NewActivityFrame(protocol.EventActivityDelta, frame.SessionID, frame.TurnID, payload.MessageID, protocol.ActivityGenUIDelta, content)
+	return protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		frame.SessionID,
+		frame.TurnID,
+		payload.MessageID,
+		protocol.ActivityGenUIDelta,
+		content,
+	)
 }

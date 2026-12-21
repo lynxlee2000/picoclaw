@@ -127,8 +127,9 @@ func (r Record) ForModel() (protocoltypes.Message, bool) {
 	return r.Message, true
 }
 
-// ToolVisible reports whether the call has its own row in addition to its delivery.
-func ToolVisible(name string) bool { return name != "render_card" && name != "render_canvas" }
+// ToolDetailsVisible protects card and canvas source code. Their public
+// invocation and outcome still belong to the run, like other tools.
+func ToolDetailsVisible(name string) bool { return name != "render_card" && name != "render_canvas" }
 
 // Row keeps the stored record position, including invisible records. Thus a
 // page cursor or fork position is independent of formatting and client type.

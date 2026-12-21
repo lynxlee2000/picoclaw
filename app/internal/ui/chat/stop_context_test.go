@@ -478,7 +478,7 @@ func TestBackgroundGenerationCommitsOneSuccessfulAnswer(t *testing.T) {
 }
 
 func TestSteeringUsesOriginatingJournalID(t *testing.T) {
-	for _, wireID := range []string{"external-client", "msg-standard", ""} {
+	for _, wireID := range []string{"external-client", "msg-standard", "external:client"} {
 		t.Run("source="+wireID, func(t *testing.T) {
 			p := &redirectProvider{afterRead: make(chan struct{}, 1), release: make(chan struct{}), injected: make(chan struct{}, 1), next: make(chan []providers.Message, 1)}
 			f, local, al := newFullStackChat(t, p)
@@ -497,7 +497,15 @@ func TestSteeringUsesOriginatingJournalID(t *testing.T) {
 			if err := ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameClientHello, "", "", protocol.ClientHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion, Capabilities: protocol.WebClientCapabilities()})); err != nil {
 				t.Fatal(err)
 			}
-			if err := ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{ClientMessageID: wireID, Content: "帮我查文档"})); err != nil {
+			input, err := protocol.NewRunInput(
+				"main",
+				"run-"+wireID,
+				protocol.UserInput{ClientMessageID: wireID, Content: "帮我查文档"},
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := ws.WriteJSON(input); err != nil {
 				t.Fatal(err)
 			}
 			select {

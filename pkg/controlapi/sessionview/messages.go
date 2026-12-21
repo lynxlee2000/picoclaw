@@ -3,6 +3,7 @@
 package sessionview
 
 import (
+	"strconv"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
@@ -21,23 +22,107 @@ type Options struct {
 	PublicURLs bool
 }
 
+// Messages projects each source record once. Reasoning is a separate AG-UI
+// role. Tool results refer to their owner's scoped call ID, even when a
+// provider reuses its native ID on the next model step.
 func (v Options) Messages(rows []transcript.Row) []protocol.Message {
-	out := make([]protocol.Message, len(rows))
+	out := make([]protocol.Message, 0, len(rows))
+	type target struct {
+		id      string
+		details bool
+	}
+	pending := make(map[string]target)
 	for i, row := range rows {
-		out[i] = v.Message(row)
+		if row.ID == "" {
+			row.ID = "record:" + strconv.Itoa(row.Index)
+		}
+		m := v.message(row)
+		m.Source = i
+		switch row.Role {
+		case "tool":
+			call, ok := pending[row.ToolCallID]
+			if !v.Tools || !ok {
+				continue
+			}
+			m.ToolCallID = call.id
+			if !call.details {
+				m.Content = ""
+			}
+			delete(pending, row.ToolCallID)
+		case "user":
+			clear(pending)
+		case "assistant":
+			if v.Thoughts {
+				if thought := transcript.Reasoning(row.Content, row.ReasoningContent); thought != "" {
+					state := "done"
+					if row.TurnStatus == protocol.TurnStopped {
+						state = "stopped"
+					}
+					out = append(out, protocol.Message{
+						ID: transcript.PartID(row.ID, "thought"), Role: "reasoning", Content: thought, Source: i,
+						MessageMetadata: protocol.MessageMetadata{
+							Index:     m.Index,
+							TurnID:    m.TurnID,
+							CreatedAt: m.CreatedAt,
+							ModelName: m.ModelName,
+							State:     state,
+						},
+					})
+				}
+			}
+			if row.Split {
+				segments := transcript.SplitByMarker(m.Content)
+				for j, text := range segments {
+					id := transcript.SegmentID(row.ID, j)
+					if j == len(segments)-1 {
+						m.ID, m.Content = id, text
+						break
+					}
+					out = append(out, protocol.Message{
+						ID: id, Role: m.Role, Content: text, Source: i,
+						MessageMetadata: protocol.MessageMetadata{
+							Index: m.Index, TurnID: m.TurnID, CreatedAt: m.CreatedAt, ModelName: m.ModelName,
+						},
+					})
+				}
+			}
+			if v.Tools && len(row.ToolCalls) > 0 {
+				clear(pending)
+				for pos, call := range row.VisibleCalls(v.ToolExplanations) {
+					id := protocol.ToolCallID(m.ID, call.ID, pos)
+					if call.ID != "" {
+						pending[call.ID] = target{id: id, details: transcript.ToolDetailsVisible(call.Name)}
+					}
+					m.ToolCalls = append(m.ToolCalls, protocol.SessionToolCall{
+						ID: id, Type: "function",
+						ToolFunction: protocol.ToolFunction{Name: call.Name, Arguments: call.Arguments},
+						ToolCallMetadata: protocol.ToolCallMetadata{
+							ProviderCallID: call.ID,
+							Explanation:    transcript.DistinctToolExplanation(row.Content, call.Explanation),
+						},
+					})
+				}
+			}
+		default:
+			continue
+		}
+		if m.Role == "assistant" && m.Content == "" && len(m.ToolCalls) == 0 && len(m.Attachments) == 0 &&
+			len(m.Media) == 0 &&
+			m.CardID == "" &&
+			m.TurnStatus == "" &&
+			m.Usage == nil &&
+			m.ElapsedMS == 0 {
+			continue
+		}
+		out = append(out, m)
 	}
 	return out
 }
 
-func (v Options) Message(row transcript.Row) protocol.Message {
+func (v Options) message(row transcript.Row) protocol.Message {
 	msg := protocol.Message{
-		ID:        row.ID,
-		Index:     row.Index,
-		CardID:    row.CardID,
-		Split:     row.Split,
-		Role:      row.Role,
-		Content:   row.Content,
-		CreatedAt: row.CreatedAt,
+		ID: row.ID, Role: row.Role, Content: row.Content,
+		MessageMetadata: protocol.MessageMetadata{Index: row.Index, CardID: row.CardID, CreatedAt: row.CreatedAt},
 	}
 	if v.Thoughts || v.Tools || v.Usage {
 		msg.TurnID = row.TurnID
@@ -85,26 +170,16 @@ func (v Options) Message(row transcript.Row) protocol.Message {
 	switch row.Role {
 	case "assistant":
 		if v.Usage {
+			msg.ModelName = row.ModelName
 			// Keep provider-specific details and per-model breakdowns private.
 			msg.Usage = protocol.NewUsageMeta(row.Usage.TokenUsage())
 			if msg.Usage != nil {
 				msg.Usage.Model = row.ModelName
 			}
 		}
-		if v.Thoughts {
-			msg.ReasoningContent = transcript.Reasoning(row.Content, row.ReasoningContent)
-		}
-		if v.Tools {
-			msg.ToolCalls = row.VisibleCalls(v.ToolExplanations)
-			if len(msg.ToolCalls) > 0 && transcript.ToolCallExplanationDuplicatesContent(row.Content, row.ToolCalls) {
-				msg.Content = ""
-			}
-		}
 	case "tool":
 		if v.Tools {
-			msg.ToolCallID, msg.ToolState = row.ToolCallID, row.ToolState
-		} else {
-			msg.Content = ""
+			msg.State = row.ToolState
 		}
 	}
 	return msg

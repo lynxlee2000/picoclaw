@@ -1202,26 +1202,37 @@ func TestConfiguredStreamingAfterLLMAbortCancelsPublishedStream(t *testing.T) {
 	}
 }
 
-func TestConfiguredStreamingFinalizesWithDefaultResponseWhenContentEmpty(t *testing.T) {
-	cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
-	streamer := &recordingStreamer{}
-	msgBus := bus.NewMessageBus()
-	msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: streamer})
-	provider := &configuredStreamingProvider{
-		streamPlan: []configuredStreamingCall{{
-			chunks:   []string{"partial response"},
-			response: &providers.LLMResponse{},
-		}},
-	}
-	al := NewAgentLoop(cfg, msgBus, provider)
-
-	got := runConfiguredStreamingTurn(t, al, "pico")
-
-	if got != defaultResponse {
-		t.Fatalf("response = %q, want default response", got)
-	}
-	if len(streamer.finalized) != 1 || streamer.finalized[0] != defaultResponse {
-		t.Fatalf("stream finalized = %v, want [%q]", streamer.finalized, defaultResponse)
+func TestConfiguredStreamingFinalizesEmptyClosingFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		chunks []string
+		want   string
+	}{
+		{"published", []string{"partial", "partial response"}, "partial response"},
+		{"empty", nil, defaultResponse},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := newConfiguredStreamingTestConfig(t, true, true, nil)
+			streamer := &recordingStreamer{}
+			msgBus := bus.NewMessageBus()
+			defer msgBus.Close()
+			msgBus.SetStreamDelegate(configuredStreamingDelegate{streamer: streamer})
+			provider := &configuredStreamingProvider{
+				streamPlan: []configuredStreamingCall{{
+					chunks:   tc.chunks,
+					response: &providers.LLMResponse{},
+				}},
+			}
+			al := NewAgentLoop(cfg, msgBus, provider)
+			defer al.Close()
+			got := runConfiguredStreamingTurn(t, al, "pico")
+			if got != tc.want {
+				t.Fatalf("response = %q, want %q", got, tc.want)
+			}
+			if len(streamer.finalized) != 1 || streamer.finalized[0] != tc.want {
+				t.Fatalf("stream finalized = %v, want [%q]", streamer.finalized, tc.want)
+			}
+		})
 	}
 }
 

@@ -3920,3 +3920,29 @@ func TestOutboundToolFeedbackIsTerminal(t *testing.T) {
 		t.Fatal("regular tool feedback must stay reusable")
 	}
 }
+
+func TestSplitMarkerCancelOwnsEveryProvisionalPart(t *testing.T) {
+	for _, tail := range []string{"", "third"} {
+		t.Run("tail="+tail, func(t *testing.T) {
+			first := new(recordingStreamSegment)
+			parts := []*recordingStreamSegment{first}
+			split := &splitMarkerStreamer{current: first, begin: func(context.Context) (bus.Streamer, error) {
+				next := new(recordingStreamSegment)
+				parts = append(parts, next)
+				return next, nil
+			}}
+			split.SetRecordID("answer")
+			text := "first" + MessageSplitMarker + "second" + MessageSplitMarker + tail
+			if err := split.Update(t.Context(), text); err != nil {
+				t.Fatal(err)
+			}
+			split.Cancel(t.Context())
+			split.Cancel(t.Context())
+			for i, part := range parts {
+				if part.canceledCount != 1 {
+					t.Fatalf("segment %d canceled %d times", i, part.canceledCount)
+				}
+			}
+		})
+	}
+}

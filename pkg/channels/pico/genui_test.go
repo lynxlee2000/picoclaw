@@ -76,7 +76,8 @@ func TestPicoChannel_GenUIWebSocketRoundTrip(t *testing.T) {
 	if readErr := conn.ReadJSON(&gotMsg); readErr != nil {
 		t.Fatalf("ReadJSON outbound: %v", readErr)
 	}
-	if gotMsg.Type != protocol.EventActivityDelta || decode[protocol.ActivityDeltaPayload](t, gotMsg).ActivityType != protocol.ActivityGenUIDelta {
+	if gotMsg.Type != protocol.EventActivitySnapshot ||
+		decode[protocol.ActivitySnapshotPayload](t, gotMsg).ActivityType != protocol.ActivityGenUIDelta {
 		t.Fatalf("unexpected outbound frame: %+v", gotMsg)
 	}
 	rawPayload := surface[protocol.GenUIDeltaContent](t, gotMsg).Operations
@@ -347,15 +348,14 @@ func TestPicoPresentationCapabilityFollowsSendingConnection(t *testing.T) {
 	ch.ctx = t.Context()
 	native := &picoConn{id: "native", sessionID: "room", caps: protocol.NativeClientCapabilities()}
 	plain := &picoConn{id: "plain", sessionID: "room"}
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		from   *picoConn
 		target string
 		want   bool
 	}{
 		{native, "room", true}, {plain, "room", false}, {native, "other", false}, {native, "room", true},
 	} {
-		msg := protocol.MustStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{Content: "hello"})
-		msg.SessionID = tc.target
+		msg := testInput(protocol.FrameRun, fmt.Sprintf("hello-%d", i), tc.target, protocol.UserInput{Content: "hello"})
 		ch.handleMessageSend(tc.from, msg)
 		select {
 		case inbound := <-mb.InboundChan():
@@ -530,7 +530,7 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 			t.Fatal(err)
 		}
 		card, plain := read(native), read(web)
-		if plain.Type == protocol.EventActivityDelta {
+		if plain.Type == protocol.EventActivitySnapshot {
 			t.Fatal("client received a tree it did not request")
 		}
 		return card, plain
@@ -548,7 +548,7 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 		`{"kind":"upsert_card","id":"trip","card":{"root":{"type":"Divider"}}}`,
 	)
 	id := textID(t, plain)
-	if id == "" || plain.Type != protocol.EventTextMessageContent || card.Type != protocol.EventActivityDelta {
+	if id == "" || plain.Type != protocol.EventTextMessageContent || card.Type != protocol.EventActivitySnapshot {
 		t.Fatalf("creation: %v %v", card, plain)
 	}
 	history, readErr := store.GetHistory(ctx, "shared")
@@ -566,7 +566,7 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 		"latest",
 		`{"kind":"upsert_card","id":"trip","card":{"root":{"type":"Divider"}}}`,
 	)
-	if plain.Type != protocol.EventTextMessageContent || textID(t, plain) != id {
+	if plain.Type != protocol.EventCustom || textID(t, plain) != id {
 		t.Fatal("plain client appended update")
 	}
 	rows, ok, err := memory.ReadTranscript(dir, "shared", 0)
@@ -578,8 +578,10 @@ func TestCardDeliveryUsesOneJournalForNativeAndTextClients(t *testing.T) {
 	}
 	ch.RefreshSessionView(ctx, "pico:shared")
 	restored, caption := read(native), read(web)
-	if restored.Type != protocol.EventActivitySnapshot || caption.Type != protocol.EventTextMessageContent ||
-		textID(t, caption) != id || decode[protocol.TextMessageContentPayload](t, caption).Delta != "first" {
+	change := decode[protocol.CustomEventPayload](t, caption)
+	body := decode[protocol.MessageReplaceEventValue](t, protocol.StreamFrame{Payload: change.Value})
+	if restored.Type != protocol.EventActivitySnapshot || change.Name != protocol.CustomMessageReplace ||
+		body.MessageID != id || body.Content != "first" {
 		t.Fatalf("rollback out of sync: %v %v", restored, caption)
 	}
 	_, plain = send("removed", `{"kind":"delete","id":"trip"}`)
@@ -681,14 +683,17 @@ func handshake(t *testing.T, conn *websocket.Conn, caps protocol.ClientCapabilit
 }
 
 func surface[T any](t *testing.T, f protocol.StreamFrame) T {
-	a := decode[protocol.ActivitySnapshotPayload](t, f)
+	a, err := protocol.ActivityUpdate(f)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return decode[T](t, protocol.StreamFrame{Payload: a.Content})
 }
 
 func textID(t *testing.T, f protocol.StreamFrame) string {
 	if f.Type == protocol.EventCustom {
 		c := decode[protocol.CustomEventPayload](t, f)
-		if c.Name != protocol.CustomMessageRetract {
+		if c.Name != protocol.CustomMessageRetract && c.Name != protocol.CustomMessageReplace {
 			t.Fatal(c.Name)
 		}
 		return decode[protocol.MessageRetractEventValue](t, protocol.StreamFrame{Payload: c.Value}).MessageID
@@ -795,7 +800,14 @@ func TestA2UIDeltaAndVerifiedAction(t *testing.T) {
 			t.Fatal(code)
 		}
 	}
-	frame, err := protocol.NewActivityFrame(protocol.EventActivityDelta, "room", "turn", "msg", protocol.ActivityGenUIDelta, protocol.GenUIDeltaContent{Epoch: s.Epoch, Sequence: s.Sequence, Operations: rawJSON(ops)})
+	frame, err := protocol.NewActivityFrame(
+		protocol.EventActivitySnapshot,
+		"room",
+		"turn",
+		"msg",
+		protocol.ActivityGenUIDelta,
+		protocol.GenUIDeltaContent{Epoch: s.Epoch, Sequence: s.Sequence, Operations: rawJSON(ops)},
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -855,10 +867,13 @@ func TestAppReplyOnlyReachesCaller(t *testing.T) {
 		t.Fatal(e)
 	}
 	var ops []genui.Op
-	if e := json.Unmarshal(surface[protocol.GenUIDeltaContent](t, read(first, protocol.EventActivityDelta)).Operations, &ops); e != nil {
+	if e := json.Unmarshal(
+		surface[protocol.GenUIDeltaContent](t, read(first, protocol.EventActivitySnapshot)).Operations,
+		&ops,
+	); e != nil {
 		t.Fatal(e)
 	}
-	read(other, protocol.EventActivityDelta)
+	read(other, protocol.EventActivitySnapshot)
 	ev := genui.ClientEvent{ID: "app", Kind: genui.KindCanvas, InstanceID: ops[0].InstanceID, Revision: ops[0].Revision, Name: "tools/call", Payload: map[string]any{"jsonrpc": "2.0", "method": "tools/call", "id": "rpc-1", "params": map[string]any{"name": "read"}}}
 	update := ev
 	update.Name = "ui/update-model-context"
@@ -871,7 +886,14 @@ func TestAppReplyOnlyReachesCaller(t *testing.T) {
 	read(other, protocol.FrameInteractionDone)
 	// Control replies must NOT consume or attach the pending app model context.
 	for _, command := range []string{"approve", "deny", "/stop"} {
-		if err := first.WriteJSON(testInput(protocol.FrameInputSend, command, "demo", protocol.InputSendPayload{ClientMessageID: command, Content: command})); err != nil {
+		if err := first.WriteJSON(
+			testInput(
+				protocol.FrameRun,
+				command,
+				"demo",
+				protocol.UserInput{ClientMessageID: command, Content: command},
+			),
+		); err != nil {
 			t.Fatal(err)
 		}
 		read(first, protocol.FrameInputAck)
@@ -885,7 +907,9 @@ func TestAppReplyOnlyReachesCaller(t *testing.T) {
 		}
 	}
 	// The next real user turn receives and consumes the preserved app model context.
-	if err := first.WriteJSON(testInput(protocol.FrameInputSend, "hello", "demo", protocol.InputSendPayload{ClientMessageID: "hello", Content: "hello"})); err != nil {
+	if err := first.WriteJSON(
+		testInput(protocol.FrameRun, "hello", "demo", protocol.UserInput{ClientMessageID: "hello", Content: "hello"}),
+	); err != nil {
 		t.Fatal(err)
 	}
 	read(first, protocol.FrameInputAck)
@@ -951,7 +975,7 @@ func TestUnchangedPeerPollPreservesRevision(t *testing.T) {
 
 func TestAppContextLifetime(t *testing.T) {
 	ch := newTestPicoChannel(t)
-	pc, err := ch.createAndAddConnection(nil, "pico:room", 1, protocol.NativeClientCapabilities())
+	pc, err := ch.createAndAddConnection(nil, "pico:room", 1, protocol.NativeClientCapabilities(), eventStream{})
 	if err != nil {
 		t.Fatal(err)
 	}

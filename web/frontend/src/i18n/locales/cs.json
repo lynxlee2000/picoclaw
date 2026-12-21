@@ -84,6 +84,7 @@
     },
     "compacting": "Komprimuji...",
     "contextCompacted": "Kontext zkomprimován",
+    "workLabel": "Průběh práce",
     "reasoningLabel": "Uvažování",
     "toolCallsLabel": "Volání nástrojů",
     "modelFailoverLabel": "Přepnutí modelu",

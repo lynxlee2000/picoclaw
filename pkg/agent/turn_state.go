@@ -114,8 +114,10 @@ type turnExecution struct {
 	summary          string
 	currentTurnStart int
 
-	// Turn output
-	finalContent string
+	// Only a direct answer carries its reasoning into the final record.
+	// A tool request already owns its reasoning in the journal.
+	finalContent   string
+	finalReasoning string
 
 	// Iteration tracking
 	iteration       int
@@ -223,7 +225,18 @@ type turnTiming struct {
 // turnState - the full state for a turn, constructed once per turn
 // =============================================================================
 
+// The first streamed assistant message uses the request's reply ID. Once
+// that message invokes a tool it owns the ID in the journal; the next model
+// invocation needs a new one even though it belongs to the same run.
+func (ts *turnState) replyRecordID() string {
+	if ts.nextReplyID != "" {
+		return ts.nextReplyID
+	}
+	return ts.opts.Dispatch.ReplyRecordID()
+}
+
 type turnState struct {
+	nextReplyID                            string
 	cardAuditFailures, canvasAuditFailures atomic.Int32
 	mu                                     sync.RWMutex
 

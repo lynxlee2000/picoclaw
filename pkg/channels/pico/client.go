@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -189,7 +190,7 @@ func (c *PicoClientChannel) reconnectLoop() {
 
 func (c *PicoClientChannel) readLoop(pc *picoConn, readTimeout time.Duration) {
 	defer pc.close()
-	messages := make(map[string]string)
+	messages := newBridgeReply()
 
 	for {
 		select {
@@ -223,38 +224,127 @@ func (c *PicoClientChannel) readLoop(pc *picoConn, readTimeout time.Duration) {
 	}
 }
 
-// handleInbound processes messages from the remote server.
-// In client mode the server sends text events (responses) and the client
-// sends input.send (user input). We treat text events from the server
-// as inbound user messages to feed into the agent loop.
-func (c *PicoClientChannel) handleInbound(pc *picoConn, messages map[string]string, msg protocol.StreamFrame) {
+// A text-only peer sees model and tool steps without tool arguments.
+// A new step supersedes the last model draft, never an independent delivery.
+type bridgePart struct {
+	text, source string
+	done         bool
+}
+
+type bridgeReply struct {
+	run      string
+	messages map[string]*bridgePart
+	order    []string
+}
+
+func newBridgeReply() *bridgeReply { return &bridgeReply{messages: make(map[string]*bridgePart)} }
+
+func (r *bridgeReply) reset(run string) {
+	r.run = run
+	clear(r.messages)
+	r.order = nil
+}
+
+func (r *bridgeReply) startStep() {
+	r.order = slices.DeleteFunc(r.order, func(id string) bool {
+		part := r.messages[id]
+		if part != nil && (part.source == protocol.CustomMedia || part.source == protocol.ActivityGenUIDelta) {
+			return false
+		}
+		delete(r.messages, id)
+		return true
+	})
+}
+
+func (r *bridgeReply) start(id, source string) *bridgePart {
+	if r.run != "" && source != protocol.ActivityApproval && !slices.Contains(r.order, id) {
+		r.order = append(r.order, id)
+	}
+	m := &bridgePart{source: source}
+	r.messages[id] = m
+	return m
+}
+
+func (c *PicoClientChannel) handleInbound(pc *picoConn, reply *bridgeReply, msg protocol.StreamFrame) {
+	deliver := func(id, text string) {
+		if strings.TrimSpace(text) != "" {
+			msg.ID = id
+			c.handleServerMessage(pc, msg, text)
+		}
+	}
 	switch msg.Type {
+	case protocol.EventRunStarted:
+		started, _ := protocol.DecodePayload[protocol.RunStartedPayload](msg)
+		reply.reset(started.RunID)
+	case protocol.EventStepStarted:
+		step, _ := protocol.DecodePayload[protocol.StepPayload](msg)
+		if step.StepName == channels.StepModel || step.StepName == channels.StepTools {
+			reply.startStep()
+		}
 	case protocol.EventTextMessageStart:
-		v, e := protocol.DecodePayload[protocol.TextMessageStartPayload](msg)
-		if e == nil && v.Role == "assistant" && !v.Placeholder {
-			messages[v.MessageID] = ""
+		v, err := protocol.DecodePayload[protocol.TextMessageStartPayload](msg)
+		if err == nil && (v.Role == "" || v.Role == "assistant") && !v.Placeholder {
+			reply.start(v.MessageID, v.Tag)
 		}
 	case protocol.EventTextMessageContent:
-		v, e := protocol.DecodePayload[protocol.TextMessageContentPayload](msg)
-		if prev, ok := messages[v.MessageID]; ok && e == nil {
-			if v.Snapshot {
-				prev = ""
-			}
-			messages[v.MessageID] = prev + v.Delta
+		v, err := protocol.DecodePayload[protocol.TextMessageContentPayload](msg)
+		if part := reply.messages[v.MessageID]; err == nil && part != nil {
+			part.text += v.Delta
 		}
 	case protocol.EventTextMessageEnd:
-		v, e := protocol.DecodePayload[protocol.TextMessageEndPayload](msg)
-		if e != nil {
+		v, err := protocol.DecodePayload[protocol.TextMessageEndPayload](msg)
+		part := reply.messages[v.MessageID]
+		if err != nil || part == nil {
 			return
 		}
-		content := messages[v.MessageID]
-		delete(messages, v.MessageID)
-		if strings.TrimSpace(content) != "" {
-			msg.ID = v.MessageID
-			c.handleServerMessage(pc, msg, content)
+		part.done = true
+		// The remote run is blocked on a decision. Waiting for its terminal
+		// event here would strand the approval until it expires.
+		if part.source == protocol.ActivityApproval || reply.run == "" || msg.SessionOnly {
+			deliver(v.MessageID, part.text)
+			delete(reply.messages, v.MessageID)
 		}
-	case protocol.EventRunError, protocol.EventRunFinished, protocol.FrameSessionCleared:
-		clear(messages)
+	case protocol.EventCustom:
+		event, _ := protocol.DecodePayload[protocol.CustomEventPayload](msg)
+		var update protocol.MessageReplaceEventValue
+		if json.Unmarshal(event.Value, &update) != nil {
+			return
+		}
+		switch event.Name {
+		case protocol.CustomMessageReplace:
+			if part := reply.messages[update.MessageID]; part != nil {
+				part.text = update.Content
+			} else if update.Tag == protocol.ActivityGenUIDelta {
+				if reply.run == "" || msg.SessionOnly {
+					deliver(update.MessageID, update.Content)
+					return
+				}
+				part := reply.start(update.MessageID, update.Tag)
+				part.text, part.done = update.Content, true
+			}
+		case protocol.CustomMessageRetract:
+			delete(reply.messages, update.MessageID)
+		}
+	case protocol.EventRunFinished:
+		end, err := protocol.DecodePayload[protocol.RunFinishedPayload](msg)
+		if err != nil || reply.run != end.RunID {
+			return
+		}
+		defer reply.reset("")
+		if end.Outcome.Status() != protocol.TurnCompleted {
+			return
+		}
+		var parts []string
+		var last string
+		for _, id := range reply.order {
+			if m := reply.messages[id]; m != nil && m.done && strings.TrimSpace(m.text) != "" {
+				parts = append(parts, m.text)
+				last = id
+			}
+		}
+		deliver(last, strings.Join(parts, "\n\n"))
+	case protocol.EventRunError, protocol.FrameSessionCleared:
+		reply.reset("")
 	}
 }
 
@@ -296,7 +386,7 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	if !c.IsRunning() {
 		return nil, channels.ErrNotRunning
 	}
-	// input.send starts a peer turn. Apply the same presentation boundary
+	// RunAgentInput starts a peer turn. Apply the same presentation boundary
 	// in both directions, before dropping the original kind from the frame.
 	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindGenUI {
 		return nil, nil
@@ -312,6 +402,10 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	if session == "" {
 		session = pc.sessionID
 	}
-	outMsg := protocol.MustStreamFrame(protocol.FrameInputSend, session, "", protocol.InputSendPayload{Content: msg.Content, ClientMessageID: uuid.NewString()})
-	return nil, pc.writeJSON(outMsg)
+	id := "msg-" + uuid.NewString()
+	req, err := protocol.NewRunInput(session, id, protocol.UserInput{ClientMessageID: id, Content: msg.Content})
+	if err != nil {
+		return nil, err
+	}
+	return nil, pc.writeJSON(req)
 }

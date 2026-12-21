@@ -15,7 +15,6 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
-	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"log"
 	"net/http"
 	"os"
@@ -24,6 +23,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
 var upgrader = websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
@@ -66,9 +67,8 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	caps := protocol.AgentCapabilities{
-		ProtocolVersion: protocol.StreamProtocolVersion,
-		Identity:        &protocol.AgentIdentityCap{Name: "pico-echo-server", Version: "example"},
-		Transport:       &protocol.AgentTransportCap{WebSocket: true},
+		Identity:  &protocol.AgentIdentityCap{Name: "pico-echo-server", Version: "example"},
+		Transport: &protocol.AgentTransportCap{WebSocket: true},
 	}
 	if conn.WriteJSON(protocol.MustStreamFrame(protocol.FrameServerHello, sessionID, "", protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion, AgentCapabilities: caps, NegotiatedCapabilities: protocol.NegotiateCapabilities(h.Capabilities, caps)})) != nil {
 		conn.Close()
@@ -108,8 +108,8 @@ func (s *server) handleWS(w http.ResponseWriter, r *http.Request) {
 			s.mu.Lock()
 			_ = conn.WriteJSON(protocol.StreamFrame{Type: protocol.FramePong, ID: msg.ID})
 			s.mu.Unlock()
-		case protocol.FrameInputSend:
-			input, err := protocol.DecodePayload[protocol.InputSendPayload](msg)
+		case protocol.FrameRun:
+			input, err := msg.Run.Input()
 			if err != nil {
 				continue
 			}
@@ -129,9 +129,11 @@ func (s *server) broadcast(content string) {
 	defer s.mu.Unlock()
 	for conn, sid := range s.conns {
 		for _, f := range []protocol.StreamFrame{
-			protocol.MustStreamFrame(protocol.EventTextMessageStart, sid, "", protocol.TextMessageStartPayload{MessageID: id, Role: "assistant"}),
-			protocol.MustStreamFrame(protocol.EventTextMessageContent, sid, "", protocol.TextMessageContentPayload{MessageID: id, Delta: content, Snapshot: true}),
-			protocol.MustStreamFrame(protocol.EventTextMessageEnd, sid, "", protocol.TextMessageEndPayload{MessageID: id, Final: true}),
+			protocol.MustStreamFrame(protocol.EventRunStarted, sid, id, protocol.RunStartedPayload{ThreadID: sid, RunID: id, ProtocolVersion: protocol.AGUIProtocolVersion}),
+			protocol.MustStreamFrame(protocol.EventTextMessageStart, sid, id, protocol.TextMessageStartPayload{MessageID: id, Role: "assistant"}),
+			protocol.MustStreamFrame(protocol.EventTextMessageContent, sid, id, protocol.TextMessageContentPayload{MessageID: id, Delta: content}),
+			protocol.MustStreamFrame(protocol.EventTextMessageEnd, sid, id, protocol.TextMessageEndPayload{MessageID: id}),
+			protocol.MustStreamFrame(protocol.EventRunFinished, sid, id, protocol.RunFinishedPayload{ThreadID: sid, RunID: id, Outcome: protocol.OutcomeFor(protocol.TurnCompleted)}),
 		} {
 			if err := conn.WriteJSON(f); err != nil {
 				log.Printf("write to %s failed: %v", sid, err)

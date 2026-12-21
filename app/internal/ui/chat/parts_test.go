@@ -383,11 +383,14 @@ func TestMessageSourcesAndActionsFollowStream(t *testing.T) {
 		t.Fatal("premature actions")
 	}
 	f.receive(
-		teststream.TextContent("", "answer", "A [source](https://example.org/path)", true),
+		teststream.TextContent("", "answer", "path)"),
 		teststream.TextEnd("", protocol.TextMessageEndPayload{
 			MessageID: "answer",
-			Final:     true,
-			Sources:   &[]protocol.Source{{URL: "https://example.org/path", Title: "From the server", Snippet: "A short extract."}},
+			TextEndMetadata: protocol.TextEndMetadata{
+				Sources: &[]protocol.Source{
+					{URL: "https://example.org/path", Title: "From the server", Snippet: "A short extract."},
+				},
+			},
 		}),
 	)
 	f.click(t, "Sources (1)")
@@ -409,11 +412,9 @@ func TestMessageSourcesAndActionsFollowStream(t *testing.T) {
 		t.Fatal("copy confirmation did not reset")
 	}
 	f.receive(
-		teststream.TextContent("", "answer", "Replaced.", true),
+		teststream.ReplaceText("", "answer", "Replaced."),
 		teststream.TextEnd("", protocol.TextMessageEndPayload{
-			MessageID: "answer",
-			Final:     true,
-			Sources:   &[]protocol.Source{},
+			MessageID: "answer", TextEndMetadata: protocol.TextEndMetadata{Sources: &[]protocol.Source{}},
 		}),
 	)
 	if f.HasText("Sources (1)") || f.HasText("A short extract.") {

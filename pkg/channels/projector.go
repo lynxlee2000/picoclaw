@@ -3,14 +3,13 @@ package channels
 import (
 	"encoding/json"
 	"fmt"
-
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
-// ProjectFrame filters or degrades a canonical AG-UI-aligned StreamFrame
+// ProjectFrame filters or degrades a canonical AG-UI StreamFrame
 // according to a target connection or channel's negotiated ClientCapabilities.
 // Returning nil means the target does not support this event and must not
 // receive it.
@@ -39,8 +38,15 @@ func ProjectFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities) []pro
 		return []protocol.StreamFrame{frame}
 
 	case protocol.EventStepStarted, protocol.EventStepFinished:
+		// The text-only bridge needs step boundaries to distinguish a
+		// progress message from the answer without seeing tool arguments.
 		if !caps.Reasoning && !caps.ToolActivity.Calls && !caps.ToolActivity.Results {
-			return nil
+			step, err := protocol.DecodePayload[protocol.StepPayload](frame)
+			if err != nil {
+				return nil
+			}
+			step.StepMetadata = protocol.StepMetadata{}
+			frame.Payload, _ = json.Marshal(step)
 		}
 		return []protocol.StreamFrame{frame}
 
@@ -80,21 +86,11 @@ func ProjectFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities) []pro
 }
 
 func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities) []protocol.StreamFrame {
-	var activityType, messageID string
-	var rawContent []byte
-	if frame.Type == protocol.EventActivitySnapshot {
-		p, err := protocol.DecodePayload[protocol.ActivitySnapshotPayload](frame)
-		if err != nil {
-			return nil
-		}
-		activityType, messageID, rawContent = p.ActivityType, p.MessageID, p.Content
-	} else {
-		p, err := protocol.DecodePayload[protocol.ActivityDeltaPayload](frame)
-		if err != nil {
-			return nil
-		}
-		activityType, messageID, rawContent = p.ActivityType, p.MessageID, p.Content
+	p, err := protocol.ActivityUpdate(frame)
+	if err != nil {
+		return nil
 	}
+	activityType, messageID, rawContent := p.ActivityType, p.MessageID, p.Content
 
 	switch activityType {
 	case protocol.ActivityToolOutput:
@@ -131,7 +127,10 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 			if text == "" {
 				return nil
 			}
-			return textFallbackFrames(frame, messageID, text)
+			if frame.Type == protocol.EventActivityDelta {
+				messageID += ":resolution"
+			}
+			return TextFallbackFrames(frame, messageID, text, protocol.ActivityApproval)
 		default:
 			return nil
 		}
@@ -150,14 +149,14 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 		if caps.HasGenUI() {
 			return []protocol.StreamFrame{frame}
 		}
-		if frame.Type != protocol.EventActivityDelta {
+		if activityType != protocol.ActivityGenUIDelta {
 			return nil
 		}
 		var delta protocol.GenUIDeltaContent
 		if err := json.Unmarshal(rawContent, &delta); err != nil || strings.TrimSpace(delta.Fallback) == "" {
 			return nil
 		}
-		return textFallbackFrames(frame, messageID, delta.Fallback)
+		return TextFallbackFrames(frame, messageID, delta.Fallback, protocol.ActivityGenUIDelta)
 
 	default:
 		return []protocol.StreamFrame{frame}
@@ -170,6 +169,12 @@ func projectCustomFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities)
 		return nil
 	}
 	switch custom.Name {
+	case protocol.CustomMessageReplace:
+		var edit protocol.MessageReplaceEventValue
+		if json.Unmarshal(custom.Value, &edit) != nil || edit.Role == "reasoning" && !caps.Reasoning {
+			return nil
+		}
+		return []protocol.StreamFrame{frame}
 	case protocol.CustomContextUsage:
 		if !caps.SupportsEphemeral(bus.EphemeralContextUsage) {
 			return nil
@@ -242,7 +247,7 @@ func projectCustomFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities)
 			if len(native) > 0 {
 				id += ":links"
 			}
-			out = append(out, textFallbackFrames(frame, id, strings.Join(lines, "\n"))...)
+			out = append(out, TextFallbackFrames(frame, id, strings.Join(lines, "\n"), protocol.CustomMedia)...)
 		}
 		return out
 
@@ -251,22 +256,39 @@ func projectCustomFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities)
 	}
 }
 
-func textFallbackFrames(origin protocol.StreamFrame, messageID, text string) []protocol.StreamFrame {
+// TextFallbackFrames preserves the source of a plain-text projection so
+// bridges can route approvals immediately and retain independent deliveries.
+func TextFallbackFrames(origin protocol.StreamFrame, messageID, text, source string) []protocol.StreamFrame {
 	if messageID == "" {
 		messageID = origin.ID
 	}
-	start := protocol.MustStreamFrame(protocol.EventTextMessageStart, origin.SessionID, origin.TurnID, protocol.TextMessageStartPayload{
-		MessageID: messageID,
-		Role:      "assistant",
-	})
-	content := protocol.MustStreamFrame(protocol.EventTextMessageContent, origin.SessionID, origin.TurnID, protocol.TextMessageContentPayload{
-		MessageID: messageID,
-		Delta:     text,
-		Snapshot:  true,
-	})
-	end := protocol.MustStreamFrame(protocol.EventTextMessageEnd, origin.SessionID, origin.TurnID, protocol.TextMessageEndPayload{
-		MessageID: messageID,
-	})
+	start := protocol.MustStreamFrame(
+		protocol.EventTextMessageStart,
+		origin.SessionID,
+		origin.TurnID,
+		protocol.TextMessageStartPayload{
+			MessageID:         messageID,
+			Role:              "assistant",
+			TextStartMetadata: protocol.TextStartMetadata{Tag: source},
+		},
+	)
+	content := protocol.MustStreamFrame(
+		protocol.EventTextMessageContent,
+		origin.SessionID,
+		origin.TurnID,
+		protocol.TextMessageContentPayload{
+			MessageID: messageID,
+			Delta:     text,
+		},
+	)
+	end := protocol.MustStreamFrame(
+		protocol.EventTextMessageEnd,
+		origin.SessionID,
+		origin.TurnID,
+		protocol.TextMessageEndPayload{
+			MessageID: messageID,
+		},
+	)
 	start.Timestamp, content.Timestamp, end.Timestamp = origin.Timestamp, origin.Timestamp, origin.Timestamp
 	return []protocol.StreamFrame{start, content, end}
 }

@@ -14,13 +14,13 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
 	"github.com/sipeed/picoclaw/pkg/transcript"
-	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 const handledToolResponseSummaryText = "Requested output delivered via tool attachment."
@@ -42,32 +42,32 @@ func sessionsTestDir(t *testing.T, configPath string) string {
 
 func assertVisibleToolCallMessage(
 	t *testing.T,
-	msg sessionChatMessage,
+	msg protocol.Message,
 	toolName string,
-) utils.VisibleToolCall {
+) protocol.SessionToolCall {
 	t.Helper()
 
-	if msg.Role != "assistant" || msg.Kind != "tool_calls" {
+	if msg.Role != "assistant" {
 		t.Fatalf("message = %#v, want assistant/tool_calls", msg)
 	}
 	if len(msg.ToolCalls) != 1 {
 		t.Fatalf("len(message.ToolCalls) = %d, want 1", len(msg.ToolCalls))
 	}
-	if got := msg.ToolCalls[0].Function; got == nil || got.Name != toolName {
+	if got := msg.ToolCalls[0]; got.Type != "function" || got.Name != toolName || got.ID == "" {
 		t.Fatalf("tool call = %#v, want function %q", msg.ToolCalls[0], toolName)
 	}
 	return msg.ToolCalls[0]
 }
 
-func sessionTranscriptMessages(rows []transcript.Row, maxArgs int, thoughts bool) []sessionChatMessage {
+func sessionTranscriptMessages(rows []transcript.Row, thoughts bool) []protocol.Message {
 	h := projectHistory(rows, thoughts)
-	return h.render(maxArgs)
+	return h.messages
 }
 
 func testSessionRows(messages []providers.Message) []transcript.Row {
 	rows := make([]transcript.Row, len(messages))
 	for i, m := range messages {
-		rows[i] = transcript.Row{Message: m, Index: i}
+		rows[i] = transcript.Row{ID: fmt.Sprint("m", i), Message: m, Index: i}
 	}
 	return rows
 }
@@ -108,29 +108,19 @@ func TestSessionTranscriptMessagesIncludesToolInputsAndOutputs(t *testing.T) {
 		{Role: "tool", ToolCallID: "call_exec", Content: "build result"},
 	})
 	rows[2].ToolState = "failed"
-	transcript := sessionTranscriptMessages(rows, 20, false)
+	transcript := sessionTranscriptMessages(rows, false)
 
-	if len(transcript) != 2 || len(transcript[0].ToolCalls) != 2 {
-		t.Fatalf(
-			"transcript = %#v, want two messages with the first carrying two tool calls",
-			transcript,
-		)
+	if len(transcript) != 5 || len(transcript[0].ToolCalls) != 2 || len(transcript[3].ToolCalls) != 1 {
+		t.Fatalf("missing calls: %+v", transcript)
 	}
-	execCall := transcript[0].ToolCalls[0]
-	if execCall.State != "failed" {
-		t.Fatalf("state = %q", execCall.State)
-	}
-	if execCall.Output != "test result" {
-		t.Fatalf("exec output = %q, want %q", execCall.Output, "test result")
-	}
-	if execCall.Input == "" || !strings.Contains(execCall.Input, "abcdefghijklmnopqrstuvwxyz") {
-		t.Fatalf("exec input = %q, want complete arguments", execCall.Input)
-	}
-	if got := transcript[0].ToolCalls[1].Output; got != "file result" {
-		t.Fatalf("read output = %q, want %q", got, "file result")
-	}
-	if got := transcript[1].ToolCalls[0].Output; got != "build result" {
-		t.Fatalf("reused call id output = %q, want %q", got, "build result")
+	a, b, c := transcript[0].ToolCalls[0], transcript[0].ToolCalls[1], transcript[3].ToolCalls[0]
+	if a.ID == c.ID || a.Arguments != argsJSON ||
+		transcript[1].ToolCallID != b.ID || transcript[1].Content != "file result" ||
+		transcript[2].ToolCallID != a.ID || transcript[2].Content != "test result" ||
+		transcript[2].State != "failed" ||
+		transcript[4].ToolCallID != c.ID ||
+		transcript[4].Content != "build result" {
+		t.Fatalf("incorrect tool projection: %+v", transcript)
 	}
 }
 
@@ -152,7 +142,7 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 			ToolDurationMS:      3600,
 			AverageTTFTMS:       700,
 		},
-	}}), 0, false)
+	}}), false)
 
 	if len(transcript) != 1 {
 		t.Fatalf("len(transcript) = %d, want 1", len(transcript))
@@ -177,7 +167,7 @@ func TestSessionTranscriptMessagesPreservesUsage(t *testing.T) {
 			AverageTTFTMS:       700,
 		},
 	}
-	if *usage != want {
+	if *usage != *protocol.NewUsageMeta(&want.TokenUsage) {
 		t.Fatalf("Usage = %+v, want %+v", *usage, want)
 	}
 }
@@ -187,7 +177,7 @@ func TestSessionTranscriptMessagesOmitsZeroUsage(t *testing.T) {
 		Role:    "assistant",
 		Content: "answer",
 		Usage:   &providers.UsageInfo{},
-	}}), 0, false)
+	}}), false)
 
 	if len(transcript) != 1 {
 		t.Fatalf("len(transcript) = %d, want 1", len(transcript))
@@ -640,7 +630,7 @@ func TestHandleGetSession_ProjectsHandledToolAttachmentsBackedByMediaRefs(t *tes
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -691,7 +681,7 @@ func TestHandleGetSession_ExposesHandledToolAttachmentsWithDurableURL(t *testing
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -914,7 +904,7 @@ func TestHandleGetSession_SkipsTransientThoughtMessages(t *testing.T) {
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -963,7 +953,7 @@ func TestHandleGetSession_ReconstructsThoughtFromAssistantReasoningContent(t *te
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -971,9 +961,7 @@ func TestHandleGetSession_ReconstructsThoughtFromAssistantReasoningContent(t *te
 	if len(resp.Messages) != 3 {
 		t.Fatalf("len(resp.Messages) = %d, want 3", len(resp.Messages))
 	}
-	if resp.Messages[1].Role != "assistant" ||
-		resp.Messages[1].Content != "internal chain of thought" ||
-		resp.Messages[1].Kind != "thought" {
+	if resp.Messages[1].Role != "reasoning" || resp.Messages[1].Content != "internal chain of thought" {
 		t.Fatalf("thought message = %#v, want assistant thought/internal chain of thought", resp.Messages[1])
 	}
 	if resp.Messages[1].ModelName != "gpt-5.4" {
@@ -1063,37 +1051,43 @@ func TestHandleGetSession_ReconstructsRefreshMatrixForThoughtAndToolSummary(t *t
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
 
-	if len(resp.Messages) != 13 {
-		t.Fatalf("len(resp.Messages) = %d, want 13", len(resp.Messages))
+	expected := []struct{ role, content, tool string }{
+		{"user", "turn1", ""},
+		{"reasoning", "plain thought", ""},
+		{"assistant", "plain visible", ""},
+		{"user", "turn2", ""},
+		{"reasoning", "tool thought", ""},
+		{"assistant", "", "read_file"},
+		{"tool", "file result", ""},
+		{"user", "turn3", ""},
+		{"assistant", "tool visible only", "list_dir"},
+		{"tool", "dir result", ""},
+		{"user", "turn4", ""},
+		{"reasoning", "tool mixed thought", ""},
+		{"assistant", "tool visible and thought", "exec"},
+		{"tool", "pwd result", ""},
 	}
-
-	assertMessage := func(index int, role, kind, content string) {
-		t.Helper()
-		msg := resp.Messages[index]
-		if msg.Role != role || msg.Kind != kind || msg.Content != content {
-			t.Fatalf("messages[%d] = %#v, want role=%q kind=%q content=%q", index, msg, role, kind, content)
+	if len(resp.Messages) != len(expected) {
+		t.Fatalf("messages = %+v", resp.Messages)
+	}
+	for i, want := range expected {
+		m := resp.Messages[i]
+		if m.Role != want.role || m.Content != want.content {
+			t.Fatalf("message %d: %+v", i, m)
+		}
+		if want.tool != "" {
+			call := assertVisibleToolCallMessage(t, m, want.tool)
+			if resp.Messages[i+1].ToolCallID != call.ID {
+				t.Fatalf("mismatched tool result after %s", m.ID)
+			}
 		}
 	}
-
-	assertMessage(0, "user", "", "turn1")
-	assertMessage(1, "assistant", "thought", "plain thought")
-	assertMessage(2, "assistant", "", "plain visible")
-	assertMessage(3, "user", "", "turn2")
-	assertMessage(4, "assistant", "thought", "tool thought")
-	assertVisibleToolCallMessage(t, resp.Messages[5], "read_file")
-	assertMessage(6, "user", "", "turn3")
-	assertMessage(7, "assistant", "", "tool visible only")
-	assertVisibleToolCallMessage(t, resp.Messages[8], "list_dir")
-	assertMessage(9, "user", "", "turn4")
-	assertMessage(10, "assistant", "thought", "tool mixed thought")
-	assertMessage(11, "assistant", "", "tool visible and thought")
-	assertVisibleToolCallMessage(t, resp.Messages[12], "exec")
 }
 
 func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSummary(t *testing.T) {
@@ -1142,7 +1136,7 @@ func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSu
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -1157,11 +1151,11 @@ func TestHandleGetSession_ReconstructsVisibleMessageToolOutputWithoutDuplicateSu
 	if resp.Messages[1].ModelName != "gpt-5.4-mini" {
 		t.Fatalf("tool_calls model_name = %q, want %q", resp.Messages[1].ModelName, "gpt-5.4-mini")
 	}
-	if resp.Messages[2].Role != "assistant" || resp.Messages[2].Content != "visible tool output" {
-		t.Fatalf("assistant message = %#v, want visible tool output", resp.Messages[2])
-	}
-	if resp.Messages[2].ModelName != "gpt-5.4-mini" {
-		t.Fatalf("visible tool output model_name = %q, want %q", resp.Messages[2].ModelName, "gpt-5.4-mini")
+	parts := (protocol.SessionDetail{Messages: resp.Messages}).HistoryParts(true)
+	if resp.Messages[2].Role != "tool" || resp.Messages[2].ToolCallID != resp.Messages[1].ToolCalls[0].ID ||
+		len(parts) != 3 ||
+		parts[2].Content != "visible tool output" {
+		t.Fatalf("missing message-tool delivery: %+v", resp.Messages)
 	}
 }
 
@@ -1212,7 +1206,7 @@ func TestHandleGetSession_PreservesFinalAssistantReplyAfterMessageToolOutput(t *
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -1224,8 +1218,9 @@ func TestHandleGetSession_PreservesFinalAssistantReplyAfterMessageToolOutput(t *
 		t.Fatalf("first message = %#v, want user/test", resp.Messages[0])
 	}
 	assertVisibleToolCallMessage(t, resp.Messages[1], "message")
-	if resp.Messages[2].Role != "assistant" || resp.Messages[2].Content != "visible tool output" {
-		t.Fatalf("interim assistant message = %#v, want visible tool output", resp.Messages[2])
+	parts := (protocol.SessionDetail{Messages: resp.Messages}).HistoryParts(true)
+	if resp.Messages[2].Role != "tool" || len(parts) != 4 || parts[2].Content != "visible tool output" {
+		t.Fatalf("missing tool delivery: %+v", resp.Messages)
 	}
 	if resp.Messages[3].Role != "assistant" || resp.Messages[3].Content != "final assistant reply" {
 		t.Fatalf("final assistant message = %#v, want final assistant reply", resp.Messages[3])
@@ -1287,7 +1282,7 @@ func TestHandleListSessions_MessageCountUsesVisibleTranscript(t *testing.T) {
 	}
 }
 
-func TestHandleListSessions_DeduplicatesAssistantToolCallContentFromVisibleTranscript(t *testing.T) {
+func TestHandleListSessions_CountsAssistantBodyAndToolBatch(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1343,8 +1338,8 @@ func TestHandleListSessions_DeduplicatesAssistantToolCallContentFromVisibleTrans
 	if len(items) != 1 {
 		t.Fatalf("len(items) = %d, want 1", len(items))
 	}
-	if items[0].MessageCount != 2 {
-		t.Fatalf("items[0].MessageCount = %d, want 2", items[0].MessageCount)
+	if items[0].MessageCount != 3 {
+		t.Fatalf("items[0].MessageCount = %d, want 3", items[0].MessageCount)
 	}
 }
 
@@ -1398,21 +1393,22 @@ func TestHandleGetSession_DoesNotDuplicateAssistantToolCallContent(t *testing.T)
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if len(resp.Messages) != 2 {
-		t.Fatalf("len(resp.Messages) = %d, want 2", len(resp.Messages))
+	if len(resp.Messages) != 3 {
+		t.Fatalf("len(resp.Messages) = %d, want 3", len(resp.Messages))
 	}
 	if resp.Messages[0].Role != "user" || resp.Messages[0].Content != "check file" {
 		t.Fatalf("first message = %#v, want user/check file", resp.Messages[0])
 	}
-	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
-	if toolCall.ExtraContent == nil ||
-		toolCall.ExtraContent.ToolFeedbackExplanation != "Read the file before replying." {
-		t.Fatalf("tool call = %#v, want explanation", toolCall)
+	if resp.Messages[1].Content != "Read the file before replying." {
+		t.Fatalf("missing assistant body: %+v", resp.Messages)
+	}
+	if call := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file"); call.Explanation != "" {
+		t.Fatalf("duplicate explanation: %+v", call)
 	}
 }
 
@@ -1465,19 +1461,19 @@ func TestHandleGetSession_PreservesDistinctAssistantToolCallContent(t *testing.T
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if len(resp.Messages) != 3 {
-		t.Fatalf("len(resp.Messages) = %d, want 3", len(resp.Messages))
+	if len(resp.Messages) != 2 {
+		t.Fatalf("len(resp.Messages) = %d, want 2", len(resp.Messages))
 	}
 	if resp.Messages[1].Role != "assistant" ||
 		resp.Messages[1].Content != "I will summarize the findings after reading the file." {
 		t.Fatalf("assistant content = %#v, want preserved distinct content", resp.Messages[1])
 	}
-	assertVisibleToolCallMessage(t, resp.Messages[2], "read_file")
+	assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
 }
 
 func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSummary(t *testing.T) {
@@ -1530,24 +1526,24 @@ func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSu
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if len(resp.Messages) != 3 {
-		t.Fatalf("len(resp.Messages) = %d, want 3", len(resp.Messages))
+	if len(resp.Messages) != 2 {
+		t.Fatalf("len(resp.Messages) = %d, want 2", len(resp.Messages))
 	}
 	if resp.Messages[1].Role != "assistant" {
 		t.Fatalf("assistant message role = %q, want assistant", resp.Messages[1].Role)
 	}
-	if resp.Messages[1].Content != "" {
-		t.Fatalf("assistant content = %q, want duplicate content suppressed", resp.Messages[1].Content)
+	if resp.Messages[1].Content != "Reviewing the generated screenshot." {
+		t.Fatalf("assistant content = %q, want original text", resp.Messages[1].Content)
 	}
 	if len(resp.Messages[1].Media) != 1 || resp.Messages[1].Media[0] != "data:image/png;base64,abc123" {
 		t.Fatalf("assistant media = %#v, want preserved media", resp.Messages[1].Media)
 	}
-	assertVisibleToolCallMessage(t, resp.Messages[2], "view_image")
+	assertVisibleToolCallMessage(t, resp.Messages[1], "view_image")
 }
 
 func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplicatesSummary(t *testing.T) {
@@ -1609,19 +1605,19 @@ func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplic
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if len(resp.Messages) != 3 {
-		t.Fatalf("len(resp.Messages) = %d, want 3", len(resp.Messages))
+	if len(resp.Messages) != 2 {
+		t.Fatalf("len(resp.Messages) = %d, want 2", len(resp.Messages))
 	}
 	if resp.Messages[1].Role != "assistant" {
 		t.Fatalf("assistant message role = %q, want assistant", resp.Messages[1].Role)
 	}
-	if resp.Messages[1].Content != "" {
-		t.Fatalf("assistant content = %q, want duplicate content suppressed", resp.Messages[1].Content)
+	if resp.Messages[1].Content != "Reviewing the generated report." {
+		t.Fatalf("assistant content = %q, want original text", resp.Messages[1].Content)
 	}
 	if len(resp.Messages[1].Attachments) != 1 {
 		t.Fatalf("len(assistant.Attachments) = %d, want 1", len(resp.Messages[1].Attachments))
@@ -1629,10 +1625,10 @@ func TestHandleGetSession_PreservesAttachmentsWhenAssistantToolCallContentDuplic
 	if resp.Messages[1].Attachments[0].URL != "https://example.com/report.txt" {
 		t.Fatalf("attachment url = %q, want report URL", resp.Messages[1].Attachments[0].URL)
 	}
-	assertVisibleToolCallMessage(t, resp.Messages[2], "read_file")
+	assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
 }
 
-func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) {
+func TestHandleGetSession_ReturnsCompleteArgumentsDespitePreviewLimit(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1690,7 +1686,7 @@ func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) 
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	err = json.Unmarshal(rec.Body.Bytes(), &resp)
 	if err != nil {
@@ -1700,19 +1696,13 @@ func TestHandleGetSession_UsesConfiguredToolFeedbackMaxArgsLength(t *testing.T) 
 		t.Fatalf("len(resp.Messages) = %d, want at least 2", len(resp.Messages))
 	}
 
-	wantArgsPreview := utils.VisibleToolCallArgumentsPreview(providers.ToolCall{
-		Function: &providers.FunctionCall{Arguments: argsJSON},
-	}, 20)
-	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
-	if toolCall.ExtraContent == nil || toolCall.ExtraContent.ToolFeedbackExplanation != explanation {
-		t.Fatalf("tool call = %#v, want full explanation %q", toolCall, explanation)
-	}
-	if toolCall.Function == nil || toolCall.Function.Arguments != wantArgsPreview {
-		t.Fatalf("tool call = %#v, want args preview %q", toolCall, wantArgsPreview)
+	call := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
+	if call.Explanation != explanation || call.Arguments != argsJSON {
+		t.Fatalf("AG-UI needs complete arguments and explanation, got %+v", call)
 	}
 }
 
-func TestHandleGetSession_FallsBackToLegacyToolArgumentsWhenExplanationMissing(t *testing.T) {
+func TestHandleGetSession_FullArgumentsWithoutExplanation(t *testing.T) {
 	configPath, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
 
@@ -1768,7 +1758,7 @@ func TestHandleGetSession_FallsBackToLegacyToolArgumentsWhenExplanationMissing(t
 	}
 
 	var resp struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -1777,12 +1767,9 @@ func TestHandleGetSession_FallsBackToLegacyToolArgumentsWhenExplanationMissing(t
 		t.Fatalf("len(resp.Messages) = %d, want at least 2", len(resp.Messages))
 	}
 
-	wantPreview := utils.VisibleToolCallArgumentsPreview(providers.ToolCall{
-		Function: &providers.FunctionCall{Arguments: argsJSON},
-	}, 20)
-	toolCall := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
-	if toolCall.Function == nil || toolCall.Function.Arguments != wantPreview {
-		t.Fatalf("tool call = %#v, want legacy args preview %q", toolCall, wantPreview)
+	call := assertVisibleToolCallMessage(t, resp.Messages[1], "read_file")
+	if call.Arguments != argsJSON {
+		t.Fatalf("incomplete arguments: %+v", call)
 	}
 }
 
@@ -1817,11 +1804,7 @@ func TestHandleGetSession_IncludesMediaOnlyMessages(t *testing.T) {
 	}
 
 	var resp struct {
-		Messages []struct {
-			Role    string   `json:"role"`
-			Content string   `json:"content"`
-			Media   []string `json:"media"`
-		} `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
@@ -2100,8 +2083,8 @@ func TestHandleSessions_ListsClearedSession(t *testing.T) {
 		t.Fatalf("detail status = %d, want %d, body=%s", detailRec.Code, http.StatusOK, detailRec.Body.String())
 	}
 	var detail struct {
-		Messages []sessionChatMessage `json:"messages"`
-		Total    int                  `json:"total"`
+		Messages []protocol.Message `json:"messages"`
+		Total    int                `json:"total"`
 	}
 	if err := json.Unmarshal(detailRec.Body.Bytes(), &detail); err != nil {
 		t.Fatalf("Unmarshal(detail) error = %v", err)
@@ -2198,7 +2181,7 @@ func TestPicoTranscriptPreservesTextAndProjectsWorkspaceUploads(t *testing.T) {
 		{Role: "user", Content: literal, Attachments: []providers.Attachment{}},
 		{Role: "user", Attachments: []providers.Attachment{{Type: "file", Filename: "report.txt", Ref: ref}}},
 		{Role: "user", Content: literal},
-	}), 100, true)
+	}), true)
 	if len(rows) != 3 || rows[0].Content != literal || len(rows[0].Attachments) != 0 ||
 		rows[1].Content != "" || rows[2].Content != "[GenUI Action] Example" {
 		t.Fatalf("invalid history projection: %+v", rows)
@@ -2287,7 +2270,7 @@ func TestSessionSearchAndDetailUseCommittedCards(t *testing.T) {
 		}
 	}
 	var detail struct {
-		Messages []sessionChatMessage `json:"messages"`
+		Messages []protocol.Message `json:"messages"`
 	}
 	get("/api/sessions/ui", &detail)
 	msgs := detail.Messages
@@ -2363,7 +2346,7 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 	for i := range 2 {
 		t.Run(fmt.Sprintf("card %d", i), func(t *testing.T) {
 			rec := httptest.NewRecorder()
-			body := fmt.Sprintf(`{"message_index":%d}`, 3+i)
+			body := fmt.Sprintf(`{"message_index":%d}`, 4+i)
 			mux.ServeHTTP(
 				rec,
 				httptest.NewRequest(http.MethodPost, "/api/sessions/source/fork", strings.NewReader(body)),
@@ -2387,7 +2370,7 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 			}
 			if detail.Code != http.StatusOK || json.Unmarshal(detail.Body.Bytes(), &navigation) != nil ||
 				navigation.Parent != "source" ||
-				navigation.Index != 3+i {
+				navigation.Index != 4+i {
 				t.Fatalf("fork opened at wrong parent row: %+v (status %d)", navigation, detail.Code)
 			}
 			history, cause := store.GetHistory(ctx, child)
@@ -2601,7 +2584,7 @@ func TestWebAndGatewayUseSameRecordCursors(t *testing.T) {
 		{ID: "question", Message: providers.Message{Role: "user", Content: "go"}},
 		{ModelOnly: true, Message: providers.Message{Role: "user", Content: "hidden"}},
 		{ID: "batch", Message: providers.Message{Role: "assistant", Content: "reading", ReasoningContent: "plan", ToolCalls: []providers.ToolCall{{ID: "a", Function: &providers.FunctionCall{Name: "read_file", Arguments: "{}"}}}}},
-		{ToolState: "done", Message: providers.Message{Role: "tool", ToolCallID: "a", Content: "body"}},
+		{ID: "result", ToolState: "done", Message: providers.Message{Role: "tool", ToolCallID: "a", Content: "body"}},
 		{ID: "reply", Message: providers.Message{Role: "assistant", Content: "done"}},
 	} {
 		if err = store.AppendEntry(ctx, key, record); err != nil {
@@ -2612,7 +2595,7 @@ func TestWebAndGatewayUseSameRecordCursors(t *testing.T) {
 	mux := http.NewServeMux()
 	h.RegisterRoutes(mux)
 	before := -1
-	for i, want := range [][]string{{"reply"}, {"batch:thought", "batch", "batch:tools"}, {"question"}} {
+	for i, want := range [][]string{{"reply"}, {"batch:thought", "batch", "result"}, {"question"}} {
 		_, gateway, err := store.GetSessionPage(ctx, key, before, 1)
 		if err != nil {
 			t.Fatal(err)
@@ -2624,9 +2607,9 @@ func TestWebAndGatewayUseSameRecordCursors(t *testing.T) {
 		rec := httptest.NewRecorder()
 		mux.ServeHTTP(rec, httptest.NewRequest("GET", url, nil))
 		var page struct {
-			Messages []sessionChatMessage `json:"messages"`
-			Start    int                  `json:"start"`
-			Before   int                  `json:"next_before"`
+			Messages []protocol.Message `json:"messages"`
+			Start    int                `json:"start"`
+			Before   int                `json:"next_before"`
 		}
 		if err = json.Unmarshal(rec.Body.Bytes(), &page); err != nil || rec.Code != 200 {
 			t.Fatalf("page %d: %s", i, rec.Body.String())
@@ -2635,11 +2618,12 @@ func TestWebAndGatewayUseSameRecordCursors(t *testing.T) {
 			t.Fatalf("page %d: %+v gateway %d", i, page, gateway.Start)
 		}
 		for j, id := range want {
-			if page.Messages[j].ID != id || page.Messages[j].Index != gateway.Rows[0].Index {
+			if page.Messages[j].ID != id || page.Messages[j].Index != gateway.Rows[max(0, j-1)].Index {
 				t.Fatalf("identity: %+v", page.Messages)
 			}
 		}
-		if i == 1 && (len(page.Messages[2].ToolCalls) != 1 || page.Messages[2].ToolCalls[0].Output != "body") {
+		if i == 1 &&
+			(len(page.Messages[1].ToolCalls) != 1 || page.Messages[2].Content != "body" || page.Messages[2].ToolCallID != page.Messages[1].ToolCalls[0].ID) {
 			t.Fatalf("lost result: %+v", page.Messages)
 		}
 		before = page.Before
@@ -2782,7 +2766,7 @@ func TestSplitReplyHasStableLiveAndRecordedParts(t *testing.T) {
 	if !ok || record.VisibleDelta() != 2 {
 		t.Fatal("incorrect display count")
 	}
-	rendered := projectHistory([]transcript.Row{row}, true).render(50)
+	rendered := projectHistory([]transcript.Row{row}, true).messages
 	if len(rendered) != 3 || rendered[1].ID != "reply:msg" || rendered[2].ID != "reply:msg:part:1" ||
 		rendered[1].Content != "one" ||
 		rendered[2].Content != "two" ||
@@ -2829,13 +2813,13 @@ func TestSessionWindowReturnsReceiptsWithoutPrivateBodies(t *testing.T) {
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/sessions/"+id, nil))
 	var detail struct {
-		Messages []sessionChatMessage `json:"messages"`
-		Turns    []sessionTurn        `json:"turns"`
+		Messages []protocol.Message `json:"messages"`
+		Turns    []sessionTurn      `json:"turns"`
 	}
 	if rec.Code != http.StatusOK || json.Unmarshal(rec.Body.Bytes(), &detail) != nil {
 		t.Fatalf("response %d: %s", rec.Code, rec.Body.String())
 	}
-	if len(detail.Messages) != 1 || detail.Messages[0].TurnID != "input" || len(detail.Turns) != 2 ||
+	if len(detail.Messages) != 3 || detail.Messages[1].Content != "" || detail.Messages[2].Content != "" || detail.Messages[0].TurnID != "input" || len(detail.Turns) != 2 ||
 		detail.Turns[0].ElapsedMS != 3527 || detail.Turns[1].Status != transcript.TurnStopped ||
 		strings.Join(detail.Turns[1].CancelledInputIDs, ",") != "withdrawn" ||
 		strings.Contains(rec.Body.String(), "private acknowledgement") || strings.Contains(rec.Body.String(), "The user stopped") {

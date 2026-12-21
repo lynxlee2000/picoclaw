@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +15,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -263,7 +264,7 @@ func TestReconnectCancelsStalledHandshake(t *testing.T) {
 }
 
 func enqueueChat(chat *ChatStream, req ChatRequest) (string, error) {
-	msg, err := PrepareChatRequest(req)
+	msg, err := chat.PrepareChatRequest(req)
 	if err != nil {
 		return "", err
 	}
@@ -297,7 +298,14 @@ func TestChatStreamRetryDedup(t *testing.T) {
 				return // server accepted the message but lost the acknowledgment
 			}
 			if teststream.Input(frame).Content == "/stop" {
-				_ = ws.WriteJSON(protocol.MustStreamFrame(protocol.EventTextMessageEnd, "", frame.ID, protocol.TextMessageEndPayload{MessageID: "reply:" + frame.ID, Final: true}))
+				_ = ws.WriteJSON(
+					protocol.MustStreamFrame(
+						protocol.EventTextMessageEnd,
+						"",
+						frame.ID,
+						protocol.TextMessageEndPayload{MessageID: "reply:" + frame.ID},
+					),
+				)
 				return
 			}
 			_ = ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameInputAck, "", "", protocol.InputAckPayload{ClientMessageID: frame.ID, Deduplicated: n == 2}))
@@ -362,7 +370,7 @@ func TestChatStreamRetryDedup(t *testing.T) {
 func TestChatQueueIsBoundedAndCloseIsFinal(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	chat := &ChatStream{loop: newSocketLoop(ctx)}
+	chat := &ChatStream{threadID: "test", loop: newSocketLoop(ctx)}
 	for i := range maxPendingMessages {
 		if _, err := enqueueChat(chat, ChatRequest{Content: fmt.Sprint(i)}); err != nil {
 			t.Fatal(err)
@@ -398,10 +406,15 @@ func TestChatStreamHoldSurvivesReplacement(t *testing.T) {
 		}
 	}))
 	defer srv.Close()
-	old := &ChatStream{loop: newSocketLoop(t.Context())}
+	old := &ChatStream{threadID: "one", loop: newSocketLoop(t.Context())}
 	var ids []string
 	for _, text := range []string{"first", "second"} {
-		req, err := PrepareChatRequest(ChatRequest{Content: text, Attachments: []protocol.Attachment{{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="}}})
+		req, err := old.PrepareChatRequest(
+			ChatRequest{
+				Content:     text,
+				Attachments: []protocol.Attachment{{Filename: "one.txt", URL: "data:text/plain;base64,MQ=="}},
+			},
+		)
 		if err != nil {
 			t.Fatal(err)
 		}

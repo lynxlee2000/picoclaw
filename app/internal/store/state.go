@@ -106,7 +106,9 @@ type Turn struct {
 type Source = protocol.Source
 
 type ToolCard struct {
+	argsOpen             bool // Between TOOL_CALL_START and TOOL_CALL_END on this stream.
 	CallID, MessageID    string
+	ParentMessageID      string
 	Name, Args, Output   string
 	Explanation, Summary string
 	FilePath, State      string

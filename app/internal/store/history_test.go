@@ -2,7 +2,6 @@ package store
 
 import (
 	"encoding/json"
-	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -11,6 +10,8 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+
+	"github.com/sipeed/picoclaw/app/internal/teststream"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -46,18 +47,31 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 		case 0:
 			if r.URL.Query().Get("before") == "" {
 				page.NextBefore = 12
-				page.Messages = []protocol.Message{{ID: "q", Index: 12, Role: "user", Content: "question"}}
+				page.Messages = []protocol.Message{
+					{ID: "q", Role: "user", Content: "question", MessageMetadata: protocol.MessageMetadata{Index: 12}},
+				}
 			} else {
 				if r.URL.Query().Get("before") != "12" {
 					t.Errorf("cursor: %s", r.URL)
 				}
-				page.Messages = []protocol.Message{{ID: "old", Index: 1, Role: "user", Content: "first"}}
+				page.Messages = []protocol.Message{
+					{ID: "old", Role: "user", Content: "first", MessageMetadata: protocol.MessageMetadata{Index: 1}},
+				}
 			}
 		case 1:
 			if limit := r.URL.Query().Get("limit"); limit != "200" {
 				t.Errorf("reconnect forgot older page: %s", limit)
 			}
-			page.Messages = []protocol.Message{{ID: "old", Index: 1, Role: "user", Content: "first"}, {ID: "q", Index: 12, Role: "user", Content: "question"}, {ID: "r", Index: 13, Role: "assistant", Content: "offline reply"}}
+			page.Messages = []protocol.Message{
+				{ID: "old", Role: "user", Content: "first", MessageMetadata: protocol.MessageMetadata{Index: 1}},
+				{ID: "q", Role: "user", Content: "question", MessageMetadata: protocol.MessageMetadata{Index: 12}},
+				{
+					ID:              "r",
+					Role:            "assistant",
+					Content:         "offline reply",
+					MessageMetadata: protocol.MessageMetadata{Index: 13},
+				},
+			}
 		case 2:
 			close(blocked)
 			select {
@@ -65,7 +79,15 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 			case <-r.Context().Done():
 				return
 			}
-			page.Messages = []protocol.Message{{ID: "r", Index: 13, Role: "assistant", Content: "stale"}, {ID: "removed", Index: 14, Role: "assistant", Content: "deleted while loading"}}
+			page.Messages = []protocol.Message{
+				{ID: "r", Role: "assistant", Content: "stale", MessageMetadata: protocol.MessageMetadata{Index: 13}},
+				{
+					ID:              "removed",
+					Role:            "assistant",
+					Content:         "deleted while loading",
+					MessageMetadata: protocol.MessageMetadata{Index: 14},
+				},
+			}
 		}
 		_ = json.NewEncoder(w).Encode(page)
 	})
@@ -109,7 +131,7 @@ func TestChatRevalidatesLoadedWindowAfterReconnect(t *testing.T) {
 		t.Fatal("no revalidation on reconnect")
 	}
 	teststream.Apply(app,
-		teststream.TextContent("", "r", "live", true),
+		teststream.ReplaceText("", "r", "live"),
 		teststream.Retract("removed"),
 	)
 	id, err := app.SendMessage("send during refresh")

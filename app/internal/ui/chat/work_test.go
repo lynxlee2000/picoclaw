@@ -154,7 +154,7 @@ func TestReplyLoadingUntilFirstContent(t *testing.T) {
 			f.snapshot(t, fmt.Sprintf("reply-after-tool-%t", phone))
 			f.receive(teststream.AssistantText(id, "reply", "  \n", false)...)
 			dots()
-			f.receive(teststream.TextContent(id, "reply", "第一段", true))
+			f.receive(teststream.TextContent(id, "reply", "第一段"))
 			if _, ok := f.AccessByRole(ui.RoleProgress, "等待回复…"); ok || !f.HasText("第一段") || !f.HasText("已工作 ") {
 				t.Fatalf("first visible content should replace only the dots: %q", f.Texts())
 			}
@@ -283,9 +283,11 @@ func TestTurnFoldDeliveryOrder(t *testing.T) {
 			f.receive(teststream.UserText("", "prompt", "Look up the docs")...)
 			f.beginTurn("prompt")
 			f.receive(teststream.Thought("", "reason", "Looking up the reference.", false)...)
-			f.receive(teststream.ToolCall("", "tool", 0, "call", "web_search", "", "")...)
-			f.receive(teststream.ToolResult("", "result", "tool", "call", "result", "", ""))
-			if !f.HasText("Working for ") || !f.HasText("web_search") || f.HasText("Worked for ") {
+			f.receive(teststream.AssistantText("prompt", "intro", "I will check the docs.", false)...)
+			f.receive(teststream.ToolCall("", "intro", 0, "call", "web_search", "", "")...)
+			f.receive(teststream.ToolResult("", "result", "intro", "call", "result", "", ""))
+			if !f.HasText("I will check the docs.") || !f.HasText("Working for ") || !f.HasText("web_search") ||
+				f.HasText("Worked for ") {
 				t.Fatalf("expected live activity: %q", f.Texts())
 			}
 			if stopFirst {
@@ -293,11 +295,12 @@ func TestTurnFoldDeliveryOrder(t *testing.T) {
 			}
 			f.receive(
 				teststream.TextStart("prompt", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
-				teststream.TextContent("prompt", "reply", "See the manual.", true),
+				teststream.TextContent("prompt", "reply", "See the manual."),
 				teststream.TextEnd("prompt", protocol.TextMessageEndPayload{
 					MessageID: "reply",
-					Final:     true,
-					Usage:     &protocol.UsageMeta{ElapsedMS: 83000, DurationMS: 1000},
+					TextEndMetadata: protocol.TextEndMetadata{
+						Usage: &protocol.UsageMeta{ElapsedMS: 83000, DurationMS: 1000},
+					},
 				}),
 			)
 			if !stopFirst {
@@ -307,7 +310,7 @@ func TestTurnFoldDeliveryOrder(t *testing.T) {
 				f.completeTurn("prompt")
 			}
 			f.Advance(2 * time.Minute)
-			if !f.HasText("Worked for 1m 23s") || !f.HasText("See the manual.") ||
+			if f.HasText("I will check the docs.") || !f.HasText("Worked for 1m 23s") || !f.HasText("See the manual.") ||
 				f.HasText("Working for ") || f.HasText("web_search") || f.HasText("Reasoning") {
 				t.Fatalf("wrong settled turn: %q", f.Texts())
 			}
@@ -356,21 +359,25 @@ func TestTurnFoldKeepsHeadingInPlace(t *testing.T) {
 					t.Errorf("expected adjacent tool controls, got gap %.1f between %+v and %+v", gap, a, b)
 				}
 			}
+			f.receive(teststream.AssistantText("q", "intro", "我先查阅文档。", false)...)
 			for i := range 40 {
 				id := fmt.Sprintf("search_%02d", i)
-				teststream.Apply(f.pane.store, teststream.ToolCall("q", id, 0, id, id, "", "")...)
-				teststream.Apply(f.pane.store, teststream.ToolResult("q", id+"-result", id, id, "done", "done", ""))
+				batch := id
+				if i == 0 {
+					batch = "intro"
+				}
+				teststream.Apply(f.pane.store, teststream.ToolCall("q", batch, 0, id, id, "", "")...)
+				teststream.Apply(f.pane.store, teststream.ToolResult("q", id+"-result", batch, id, "done", "done", ""))
 			}
 			f.Frame()
 			f.Advance(time.Second)
 			checkToolSpacing("search_38", "search_39")
 			f.receive(
 				teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
-				teststream.TextContent("", "reply", "文档已核对。", true),
+				teststream.TextContent("", "reply", "文档已核对。"),
 				teststream.TextEnd("", protocol.TextMessageEndPayload{
-					MessageID: "reply",
-					Final:     true,
-					Usage:     &protocol.UsageMeta{ElapsedMS: 83000},
+					MessageID:       "reply",
+					TextEndMetadata: protocol.TextEndMetadata{Usage: &protocol.UsageMeta{ElapsedMS: 83000}},
 				}),
 			)
 			f.completeTurn("q")
@@ -382,8 +389,16 @@ func TestTurnFoldKeepsHeadingInPlace(t *testing.T) {
 			after := f.bounds(t, ui.RoleDisclosure, label)
 			tool := f.bounds(t, ui.RoleDisclosure, "search_00 · 已完成")
 			editor := f.bounds(t, ui.RoleTextField, "消息")
-			if after.Y != before.Y || tool.H == 0 || tool.Y < after.Y+after.H || tool.Y+tool.H > editor.Y || f.HasText("search_39") {
-				t.Fatalf("lost fold anchor or virtualization: before=%v after=%v first=%v editor=%v", before, after, tool, editor)
+			if !f.HasText("我先查阅文档。") || after.Y != before.Y || tool.H == 0 || tool.Y < after.Y+after.H ||
+				tool.Y+tool.H > editor.Y ||
+				f.HasText("search_39") {
+				t.Fatalf(
+					"lost fold anchor or virtualization: before=%v after=%v first=%v editor=%v",
+					before,
+					after,
+					tool,
+					editor,
+				)
 			}
 			f.snapshot(t, fmt.Sprintf("worked-open-%t", phone))
 			if phone {
@@ -395,7 +410,7 @@ func TestTurnFoldKeepsHeadingInPlace(t *testing.T) {
 				f.Key(0, ui.KeyEnter)
 			}
 			f.Advance(time.Second)
-			if f.HasText("search_00") || !f.HasText("文档已核对。") {
+			if f.HasText("我先查阅文档。") || f.HasText("search_00") || !f.HasText("文档已核对。") {
 				t.Fatalf("could not close the turn: %q", f.Texts())
 			}
 		})
@@ -452,8 +467,15 @@ func TestQueuedPromptDoesNotSplitRunningTurn(t *testing.T) {
 	f.receive(teststream.Thought("first", "step", "thinking", true)...)
 	f.receive(teststream.AssistantText("first", "partial", "interim", true)...)
 	f.receive(
-		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "next", Role: "user", Queued: true}),
-		teststream.TextContent("", "next", "next", true),
+		teststream.TextStart(
+			"",
+			protocol.TextMessageStartPayload{
+				MessageID:         "next",
+				Role:              "user",
+				TextStartMetadata: protocol.TextStartMetadata{Queued: true},
+			},
+		),
+		teststream.TextContent("", "next", "next"),
 	)
 	if f.HasText("工作了 ") || !f.HasText("思考过程") || !f.HasText("已工作 ") {
 		t.Fatalf("queue ended live work: %q", f.Texts())
@@ -470,21 +492,21 @@ func TestQueuedPromptDoesNotSplitRunningTurn(t *testing.T) {
 	f.completeTurn("first")
 	f.receive(
 		teststream.TextStart("first", protocol.TextMessageStartPayload{MessageID: "reply", Role: "assistant"}),
-		teststream.TextContent("first", "reply", "first reply", true),
+		teststream.TextContent("first", "reply", "first reply"),
 		teststream.TextEnd("first", protocol.TextMessageEndPayload{
-			MessageID: "reply",
-			Final:     true,
-			Usage:     &protocol.UsageMeta{ElapsedMS: 2375},
+			MessageID: "reply", TextEndMetadata: protocol.TextEndMetadata{Usage: &protocol.UsageMeta{ElapsedMS: 2375}},
 		}),
 	)
 	rows := f.pane.ui.rows
-	if len(rows) != 5 || rows[1].header == nil || !rows[1].header.expandable || rows[1].header.key != live[1].header.key ||
-		rows[1].header.elapsedMS != 2375 || rows[2].message.ID != "partial" ||
-		rows[3].message.ID != "reply" || rows[4].message.ID != "next" || f.HasText("retrying") || f.HasText("read_file") {
+	if len(rows) != 4 || rows[1].header == nil || !rows[1].header.expandable || rows[1].header.key != live[1].header.key ||
+		rows[1].header.elapsedMS != 2375 || f.HasText("interim") ||
+		rows[2].message.ID != "reply" || rows[3].message.ID != "next" ||
+		f.HasText("retrying") ||
+		f.HasText("read_file") {
 		t.Fatalf("wrong queued reply or fold: %q", f.Texts())
 	}
 	f.openWork(t)
-	if !f.HasText("retrying") || !f.HasText("read_file") {
+	if !f.HasText("interim") || !f.HasText("retrying") || !f.HasText("read_file") {
 		t.Fatalf("missing steps after expansion: %q", f.Texts())
 	}
 }
@@ -582,8 +604,8 @@ func TestWorkHeaderFollowsPromptBeforeStreamingBody(t *testing.T) {
 			}
 			check("已工作 ")
 			f.receive(
-				teststream.TextContent("q", "a", "普通回答", true),
-				teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "a", Final: true}),
+				teststream.TextContent("q", "a", "。"),
+				teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "a"}),
 				teststream.RunFinished("q", protocol.TurnCompleted, 3250),
 			)
 			check("工作了 3.3 秒")
@@ -710,4 +732,84 @@ func TestPlainReplyKeepsSingleDurationAcrossDeliveryAndReplay(t *testing.T) {
 	s.CurrentTurnID = ""
 	s.Messages = append(s.Messages, &store.ChatMessage{ID: "a:1", TurnID: "q", Kind: "assistant", Text: "second", Done: true})
 	check(4, false)
+}
+
+// A tool message is a display row, even when its parent also supplied text.
+// Expanding the work must not change the text copied from the reply footer.
+func TestTurnWorkSeparatesNarrationAndAnswer(t *testing.T) {
+	text := func(id string) *store.ChatMessage {
+		return &store.ChatMessage{ID: id, Kind: "assistant", TurnID: "q", Done: true, Text: id}
+	}
+	call := func(id, parent string) *store.ChatMessage {
+		return &store.ChatMessage{
+			ID:       id,
+			Kind:     "tool",
+			TurnID:   "q",
+			Done:     true,
+			ToolCard: &store.ToolCard{ParentMessageID: parent, State: "done"},
+		}
+	}
+	file := text("caption")
+	file.Media = []protocol.Attachment{{Type: "file", Filename: "report.pdf"}}
+	for _, tc := range []struct {
+		name           string
+		messages       []*store.ChatMessage
+		visible, reply string
+	}{
+		{"parallel", []*store.ChatMessage{text("intro"), call("a", "intro"), call("b", "intro"), text("answer")}, "answer", "answer"},
+		{"multi-step", []*store.ChatMessage{text("plan"), call("a", "plan"), text("checking"), call("b", "checking"), text("one"), text("two")}, "one two", "one\n\ntwo"},
+		{"same-parent", []*store.ChatMessage{text("checking"), call("a", "checking")}, "", ""},
+		{"segments-before-tool", []*store.ChatMessage{text("opening"), text("checking"), call("a", "checking")}, "", ""},
+		{"steered", []*store.ChatMessage{text("intro"), call("a", "intro"), {Kind: "user", ID: "steer", TurnID: "q", Steered: true}, text("checking"), call("b", "checking"), text("final")}, "steer final", "final"},
+		{"attachment", []*store.ChatMessage{file, text("intro"), call("a", "intro"), text("answer")}, "caption answer", "caption\n\nanswer"},
+		{"no-text", []*store.ChatMessage{call("a", "parent")}, "", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := new(Pane)
+			snap := store.Snapshot{
+				Turns:    map[string]store.Turn{"q": {Status: protocol.TurnCompleted}},
+				Messages: tc.messages,
+			}
+			for _, open := range []bool{false, true} {
+				p.ui.expandedTurns = map[turnKey]bool{"q": open, "steer": open}
+				rows := p.timelineRows(snap)
+				var visible []string
+				var reply string
+				for _, row := range rows {
+					if row.message != nil {
+						visible = append(visible, row.message.ID)
+					}
+					if row.footer != nil {
+						reply = row.footer.text
+					}
+				}
+				want := tc.visible
+				if open {
+					var all []string
+					for _, m := range tc.messages {
+						all = append(all, m.ID)
+					}
+					want = strings.Join(all, " ")
+				}
+				if strings.Join(visible, " ") != want || reply != tc.reply {
+					t.Fatalf("open=%v, visible=%v, copy=%q, expected %q, %q", open, visible, reply, want, tc.reply)
+				}
+			}
+		})
+	}
+}
+
+func TestLiveToolParentHasNoReplyActionsAndStillWaits(t *testing.T) {
+	pane := new(Pane)
+	rows := pane.timelineRows(store.Snapshot{
+		Typing: true, CurrentTurnID: "q", Turns: map[string]store.Turn{"q": {Status: protocol.TurnRunning}},
+		Messages: []*store.ChatMessage{
+			{ID: "q", TurnID: "q", Kind: "user"},
+			{ID: "m", TurnID: "q", Kind: "assistant", Text: "Checking", Done: true},
+			{ID: "c", TurnID: "q", Kind: "tool", ToolCard: &store.ToolCard{ParentMessageID: "m", State: "run"}},
+		},
+	})
+	if len(rows) != 4 || !rows[2].work || rows[2].footer != nil || !rows[3].waiting {
+		t.Fatalf("the work should stay visible above the waiting indicator: %+v", rows)
+	}
 }

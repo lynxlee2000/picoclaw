@@ -21,6 +21,7 @@ type genScript struct {
 	messageProvider
 	received          *atomic.Int64
 	tool, first, next string
+	narration         string
 	release           chan struct{}
 	inputs            chan string
 }
@@ -60,7 +61,7 @@ func (p *genScript) ChatStreamEvents(ctx context.Context, m []providers.Message,
 			}
 		}
 		emit(providers.StreamChunk{ToolCallDeltas: []providers.ToolCallDelta{{ArgumentsDelta: "}"}}})
-		return &providers.LLMResponse{ToolCalls: []providers.ToolCall{{ID: id, Type: "function", Name: p.tool, Arguments: args, Function: &providers.FunctionCall{Name: p.tool, Arguments: raw}}}}, nil
+		return &providers.LLMResponse{Content: p.narration, ToolCalls: []providers.ToolCall{{ID: id, Type: "function", Name: p.tool, Arguments: args, Function: &providers.FunctionCall{Name: p.tool, Arguments: raw}}}}, nil
 	}
 	return nil, fmt.Errorf("missing tool %s", p.tool)
 }

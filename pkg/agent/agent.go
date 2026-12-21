@@ -578,8 +578,9 @@ func (al *AgentLoop) runPreparedTurn(ctx context.Context, agent *AgentInstance, 
 			}
 			msg.Context.Raw["model_name"] = modelName
 		}
+		msg.Context.ReplyRecordID = ts.replyRecordID()
 		markFinalOutbound(&msg)
-		al.bus.PublishOutbound(ctx, msg)
+		al.publishOutbound(ctx, msg)
 		if opts.Dispatch.InboundContext != nil {
 			al.sendVoiceResponseIfEnabled(ctx, agent, opts, result.finalContent)
 		}

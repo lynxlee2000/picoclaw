@@ -139,10 +139,3 @@ export function parseModelFailover(
     ...(value.exhausted === true ? { exhausted: true } : {}),
   }
 }
-
-export function applyText(
-  previous: string,
-  content: { delta: string; snapshot?: boolean },
-) {
-  return content.snapshot ? content.delta : previous + content.delta
-}

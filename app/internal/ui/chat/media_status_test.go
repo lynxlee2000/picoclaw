@@ -480,8 +480,15 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 
 	// Steered user message.
 	f.receive(
-		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "u-steer", Role: "user", Steered: true}),
-		teststream.TextContent("", "u-steer", "换一种方案", true),
+		teststream.TextStart(
+			"",
+			protocol.TextMessageStartPayload{
+				MessageID:         "u-steer",
+				Role:              "user",
+				TextStartMetadata: protocol.TextStartMetadata{Steered: true},
+			},
+		),
+		teststream.TextContent("", "u-steer", "换一种方案"),
 	)
 	if !f.HasText("已插话引导") {
 		t.Fatalf("missing steered indicator: %q", f.Texts())
@@ -517,20 +524,27 @@ func TestChatStatusCardsUsageCompactionAndErrors(t *testing.T) {
 		Notice: "命令已批准并继续执行。",
 	}))
 	f.receive(
-		teststream.TextStart("", protocol.TextMessageStartPayload{MessageID: "ans-1", Role: "assistant", ModelName: "gpt-5"}),
-		teststream.TextContent("", "ans-1", "完成了。", true),
+		teststream.TextStart(
+			"",
+			protocol.TextMessageStartPayload{
+				MessageID:         "ans-1",
+				Role:              "assistant",
+				TextStartMetadata: protocol.TextStartMetadata{ModelName: "gpt-5"},
+			},
+		),
+		teststream.TextContent("", "ans-1", "完成了。"),
 		teststream.TextEnd("", protocol.TextMessageEndPayload{
-			MessageID: "ans-1",
-			Final:     true,
-			ModelName: "gpt-5",
-			Usage: &protocol.UsageMeta{
-				UsageTotals: protocol.UsageTotals{
-					InputTokens:     1200,
-					OutputTokens:    350,
-					CacheReadTokens: 600,
-					CostUSD:         0.012,
+			MessageID: "ans-1", TextEndMetadata: protocol.TextEndMetadata{
+				ModelName: "gpt-5",
+				Usage: &protocol.UsageMeta{
+					UsageTotals: protocol.UsageTotals{
+						InputTokens:     1200,
+						OutputTokens:    350,
+						CacheReadTokens: 600,
+						CostUSD:         0.012,
+					},
+					ElapsedMS: 2400,
 				},
-				ElapsedMS: 2400,
 			},
 		}),
 	)

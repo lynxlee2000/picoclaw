@@ -201,14 +201,15 @@ func TestCompactionArchivesOnlyPublicBodies(t *testing.T) {
 	}
 	meta, page, err := s.GetSessionPage(ctx, key, -1, 20)
 	if err != nil || meta.MessageCount != 0 || meta.Preview != "question" || meta.DisplayCount == nil ||
-		*meta.DisplayCount != page.DisplayTotal || page.DisplayTotal != 5 || len(page.Rows) != 5 {
+		*meta.DisplayCount != page.DisplayTotal || page.DisplayTotal != 6 || len(page.Rows) != 6 {
 		t.Fatalf("meta=%+v page=%+v err=%v", meta, page, err)
 	}
 	rows, _, err := ReadTranscript(s.dir, key, meta.Skip)
-	if err != nil || !reflect.DeepEqual(rows, page.Rows) || rows[0].ID != "ask" || rows[1].ID != "reply" || !rows[1].Split ||
-		rows[2].Content != "" || rows[2].ModelName != "model" || rows[2].TurnStatus != transcript.TurnCompleted ||
-		len(rows[2].Attachments) != 1 || rows[3].Content != "partial" || rows[3].TurnStatus != transcript.TurnStopped ||
-		rows[4].TurnStatus != transcript.TurnFailed {
+	if err != nil || !reflect.DeepEqual(rows, page.Rows) || rows[0].ID != "ask" ||
+		rows[1].Content != " reading " || rows[2].ID != "reply" || !rows[2].Split ||
+		rows[3].Content != "" || rows[3].ModelName != "model" || rows[3].TurnStatus != transcript.TurnCompleted ||
+		len(rows[3].Attachments) != 1 || rows[4].Content != "partial" || rows[4].TurnStatus != transcript.TurnStopped ||
+		rows[5].TurnStatus != transcript.TurnFailed {
 		t.Fatalf("archived rows: %+v %v", rows, err)
 	}
 	data, err := os.ReadFile(s.jsonlPath(key))

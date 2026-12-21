@@ -533,7 +533,7 @@ func (m *Manager) preSend(ctx context.Context, name string, msg bus.OutboundMess
 				}
 				return nil, false
 			}
-			if outboundMessageBypassesPlaceholderEdit(msg) {
+			if _, ordered := ch.(TurnLifecycle); ordered || outboundMessageBypassesPlaceholderEdit(msg) {
 				if deleter, ok := ch.(MessageDeleter); ok {
 					deleter.DeleteMessage(ctx, chatID, entry.id) // best effort
 				}
@@ -731,7 +731,11 @@ func (m *Manager) GetStreamer(ctx context.Context, channelName, chatID, sessionK
 			}
 		}
 		m.streamActive.Store(streamKey, true)
-		m.streamAuxiliaryTombstones.Store(streamKey, time.Now())
+		// Lifecycle channels synchronously deliver their own activity.
+		// A tombstone here could suppress the next run's first thought.
+		if _, ordered := ch.(TurnLifecycle); !ordered {
+			m.streamAuxiliaryTombstones.Store(streamKey, time.Now())
+		}
 	}
 
 	if cfg := m.config.Load(); cfg != nil && cfg.Agents.Defaults.SplitOnMarker {
@@ -793,12 +797,15 @@ type splitMarkerStreamer struct {
 	begin          func(context.Context) (bus.Streamer, error)
 	completedParts int // includes empty marker ranges
 	sentParts      int // counts actual non-empty segments
-	recordID       string
-	finalized      bool
-	onFinalize     func(context.Context, string)
-	clearMarker    func()
-	modelName      string
-	turnUsage      bus.TokenUsage
+	// A segmented response is provisional until the model step commits.
+	// The first segment also owns the reasoning stream.
+	provisional []bus.Streamer
+	recordID    string
+	finalized   bool
+	onFinalize  func(context.Context, string)
+	clearMarker func()
+	modelName   string
+	turnUsage   bus.TokenUsage
 }
 
 func (s *splitMarkerStreamer) Update(ctx context.Context, content string) error {
@@ -809,6 +816,14 @@ func (s *splitMarkerStreamer) Update(ctx context.Context, content string) error 
 
 func (s *splitMarkerStreamer) Finalize(ctx context.Context, content string) error {
 	return s.FinalizeWithContext(ctx, content, nil)
+}
+
+// FinishInterim closes an assistant message followed by tool calls. It does
+// not arm the marker that suppresses a second copy of the terminal reply.
+func (s *splitMarkerStreamer) FinishInterim(ctx context.Context, content string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.finalizeLocked(ctx, redact.Content(content), nil)
 }
 
 func (s *splitMarkerStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
@@ -881,8 +896,13 @@ func (s *splitMarkerStreamer) SetTurnUsage(usage bus.TokenUsage) {
 func (s *splitMarkerStreamer) Cancel(ctx context.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	for _, part := range s.provisional {
+		part.Cancel(ctx)
+	}
+	s.provisional = nil
 	if s.current != nil {
 		s.current.Cancel(ctx)
+		s.current = nil
 	}
 }
 
@@ -936,6 +956,9 @@ func (s *splitMarkerStreamer) finalizeCompletedPartsLocked(
 				}
 			} else if err := s.current.Finalize(ctx, content); err != nil {
 				return err
+			}
+			if s.recordID != "" || s.sentParts == 0 && s.reasoning != nil {
+				s.provisional = append(s.provisional, s.current)
 			}
 			s.current = nil
 			s.sentParts++
@@ -1023,6 +1046,10 @@ func (s *finalizeHookStreamer) Finalize(ctx context.Context, content string) err
 	}
 	s.runFinalizeHook(ctx, content)
 	return nil
+}
+
+func (s *finalizeHookStreamer) FinishInterim(ctx context.Context, content string) error {
+	return s.Streamer.Finalize(ctx, redact.Content(content))
 }
 
 func (s *finalizeHookStreamer) FinalizeWithContext(ctx context.Context, content string, usage *bus.ContextUsage) error {
@@ -1633,34 +1660,7 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 	for {
 		select {
 		case msg := <-w.queue:
-			maxLen := 0
-			if mlp, ok := w.ch.(MessageLengthProvider); ok {
-				maxLen = mlp.MaxMessageLength()
-			}
-
-			// Collect all message chunks to send
-			var chunks []string
-
-			// Step 1: Try marker-based splitting if enabled.
-			// Tool feedback must stay a single message, so it skips marker splitting.
-			// Stream-final duplicate responses must also stay intact so preSend can
-			// consume the whole final message before any marker chunk leaks.
-			if m.finalizedStreamActiveForMessage(name, msg) {
-				chunks = []string{msg.Content}
-			} else if currentCfg := m.config.Load(); currentCfg != nil && currentCfg.Agents.Defaults.SplitOnMarker && msg.Presentation == nil && msg.Kind() == "" && strings.Contains(msg.Content, MessageSplitMarker) {
-				if markerChunks := SplitByMarker(msg.Content); len(markerChunks) > 0 {
-					for _, chunk := range markerChunks {
-						chunkMsg := msg
-						chunkMsg.Content = chunk
-						chunks = append(chunks, splitOutboundMessageContent(chunkMsg, maxLen)...)
-					}
-				}
-			}
-
-			// Step 2: Fallback to length-based splitting if no chunks from marker
-			if len(chunks) == 0 {
-				chunks = splitOutboundMessageContent(msg, maxLen)
-			}
+			chunks := m.messageChunks(name, w.ch, msg)
 
 			// Step 3: Send all chunks with a minimum gap between them so a
 			// long reply does not consume the platform's per-chat budget in
@@ -1679,6 +1679,33 @@ func (m *Manager) runWorker(ctx context.Context, name string, w *channelWorker) 
 			return
 		}
 	}
+}
+
+// The synchronous turn path and queued delivery must agree on segment
+// boundaries and identities. Never split a final frame consumed by stream
+// deduplication, tool protocol payloads, or a card's caption.
+func (m *Manager) messageChunks(name string, ch Channel, msg bus.OutboundMessage) []string {
+	if m.finalizedStreamActiveForMessage(name, msg) {
+		return []string{msg.Content}
+	}
+	maxLen := 0
+	if mlp, ok := ch.(MessageLengthProvider); ok {
+		maxLen = mlp.MaxMessageLength()
+	}
+	if cfg := m.config.Load(); cfg != nil && cfg.Agents.Defaults.SplitOnMarker && msg.Presentation == nil &&
+		msg.Kind() == "" &&
+		strings.Contains(msg.Content, MessageSplitMarker) {
+		var chunks []string
+		for _, part := range SplitByMarker(msg.Content) {
+			chunk := msg
+			chunk.Content = part
+			chunks = append(chunks, splitOutboundMessageContent(chunk, maxLen)...)
+		}
+		if len(chunks) > 0 {
+			return chunks
+		}
+	}
+	return splitOutboundMessageContent(msg, maxLen)
 }
 
 func outboundChunk(msg bus.OutboundMessage, content string, index, count int) bus.OutboundMessage {
@@ -2371,11 +2398,7 @@ func (m *Manager) SendMessage(ctx context.Context, msg bus.OutboundMessage) erro
 		return fmt.Errorf("channel %s has no active worker", channelName)
 	}
 
-	maxLen := 0
-	if mlp, ok := w.ch.(MessageLengthProvider); ok {
-		maxLen = mlp.MaxMessageLength()
-	}
-	chunks := splitOutboundMessageContent(msg, maxLen)
+	chunks := m.messageChunks(channelName, w.ch, msg)
 	if len(chunks) > 1 {
 		for i, chunk := range chunks {
 			if i > 0 && !waitChunkSpacing(ctx) {

@@ -18,7 +18,8 @@ const (
 // native chat contract, including attachments and opt-in recorded activity.
 func SupportsChatHistory(channel string) bool { return channel == "pico" }
 
-// ChatTransport falls back to the instance name for older Gateways.
+// ChatTransport also handles locally created sessions, which have a
+// channel name before the first Gateway session summary is available.
 func (s SessionSummary) ChatTransport() string {
 	if s.Transport != "" {
 		return s.Transport
@@ -33,8 +34,8 @@ func (s SessionSummary) IsPico() bool { return SupportsChatHistory(s.ChatTranspo
 // Views may render a batch as a list or as individual tool cards.
 type HistoryPart struct {
 	Source            int
-	MoreSegments      bool // Only the last body segment owns usage and media.
 	ID, Kind, Content string
+	ParentMessageID   string // Assistant record owning a tool call group.
 	Calls             []HistoryCall
 }
 
@@ -43,13 +44,16 @@ type HistoryCall struct {
 	Output, State string
 }
 
-// ToolRowID is shared by replay and live batch expansion. Older providers
-// can omit call IDs, in which case the position within the batch is stable.
-func ToolRowID(batch, call string, position int) string {
-	if call == "" {
-		call = "item:" + strconv.Itoa(position)
+// ToolCallID scopes provider IDs to the assistant that made the call. Providers
+// can reuse an ID in later steps. Consumers treat the resulting ID as opaque.
+func ToolCallID(parent, call string, position int) string {
+	if parent == "" {
+		return ""
 	}
-	return transcript.PartID(batch, call)
+	if call == "" {
+		return transcript.PartID(parent, "item:"+strconv.Itoa(position))
+	}
+	return transcript.PartID(parent, "call:"+call)
 }
 
 // HistoryParts expands a page once, after the transport's visibility policy.
@@ -62,49 +66,25 @@ func (d SessionDetail) HistoryParts(rich bool) []HistoryPart {
 	for i, m := range messages {
 		if m.Role == "tool" {
 			if call := pending[m.ToolCallID]; call != nil {
-				call.Output, call.State = m.Content, m.ToolState
+				call.Output, call.State = m.Content, m.State
 				delete(pending, m.ToolCallID)
+			}
+			continue
+		}
+		if m.Role == "reasoning" {
+			if rich && strings.TrimSpace(m.Content) != "" {
+				parts = append(parts, HistoryPart{Source: i, ID: m.ID, Kind: "thought", Content: m.Content})
 			}
 			continue
 		}
 		if m.Role != "assistant" && m.Role != "user" {
 			continue
 		}
-		if m.Role == "user" || len(m.ToolCalls) > 0 {
+		if m.Role == "user" {
 			clear(pending)
 		}
 		id := m.ID
-		if id == "" {
-			// Older Gateways omitted both id and index. Their page cursor
-			// counted messages, one position per row before expansion.
-			position := m.Index
-			if position == 0 {
-				position = d.NextBefore + i
-			}
-			id = "hist-" + strconv.Itoa(position)
-		}
-		if rich && m.Role == "assistant" {
-			if thought := transcript.Reasoning(m.Content, m.ReasoningContent); thought != "" {
-				parts = append(
-					parts,
-					HistoryPart{Source: i, ID: transcript.PartID(id, "thought"), Kind: "thought", Content: thought},
-				)
-			}
-		}
-		if m.Split && m.Role == "assistant" && strings.TrimSpace(m.Content) != "" {
-			segments := transcript.SplitByMarker(m.Content)
-			for index, text := range segments {
-				parts = append(
-					parts,
-					HistoryPart{
-						Source:       i,
-						ID:           transcript.SegmentID(id, index),
-						Content:      text,
-						MoreSegments: index+1 < len(segments),
-					},
-				)
-			}
-		} else if m.CardID != "" || strings.TrimSpace(m.Content) != "" ||
+		if m.CardID != "" || strings.TrimSpace(m.Content) != "" ||
 			rich && (len(m.Attachments) > 0 || len(m.Media) > 0) {
 			parts = append(parts, HistoryPart{Source: i, ID: id, Content: m.Content})
 		}
@@ -117,7 +97,13 @@ func (d SessionDetail) HistoryParts(rich bool) []HistoryPart {
 		calls := make([]HistoryCall, len(m.ToolCalls))
 		parts = append(
 			parts,
-			HistoryPart{Source: i, ID: transcript.PartID(id, "tools"), Kind: "tool_calls", Calls: calls},
+			HistoryPart{
+				Source:          i,
+				ID:              transcript.PartID(id, "tools"),
+				Kind:            "tool_calls",
+				ParentMessageID: id,
+				Calls:           calls,
+			},
 		)
 		feedback := 0
 		for j, c := range m.ToolCalls {
@@ -125,7 +111,7 @@ func (d SessionDetail) HistoryParts(rich bool) []HistoryPart {
 			if c.ID != "" {
 				pending[c.ID] = &calls[j]
 			}
-			if text := c.Feedback(); text != "" {
+			if text := (transcript.Call{Name: c.Name, Arguments: c.Arguments}).Feedback(); text != "" {
 				parts = append(
 					parts,
 					HistoryPart{

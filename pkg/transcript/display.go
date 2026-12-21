@@ -32,18 +32,25 @@ func (call Call) Feedback() string {
 	return args.Content
 }
 
+// PublicCall keeps the AG-UI call boundary on a presentation-only step
+// without publishing its document, private arguments or explanation.
+func PublicCall(call protocoltypes.ToolCall, explanations bool) Call {
+	name, args := VisibleToolCallNameAndArguments(call)
+	c := Call{ID: strings.TrimSpace(call.ID), Name: name, Arguments: args, Type: call.Type}
+	if !ToolDetailsVisible(name) {
+		c.Arguments = "{}"
+	} else if explanations && call.ExtraContent != nil {
+		c.Explanation = strings.TrimSpace(call.ExtraContent.ToolFeedbackExplanation)
+	}
+	return c
+}
+
 func (row Row) VisibleCalls(explanations bool) []Call {
 	var calls []Call
-	for _, call := range row.ToolCalls {
-		name, args := VisibleToolCallNameAndArguments(call)
-		if name == "" || !ToolVisible(name) {
-			continue
+	for _, tc := range row.ToolCalls {
+		if c := PublicCall(tc, explanations); c.Name != "" {
+			calls = append(calls, c)
 		}
-		c := Call{ID: strings.TrimSpace(call.ID), Name: name, Arguments: args, Type: call.Type}
-		if explanations && call.ExtraContent != nil {
-			c.Explanation = strings.TrimSpace(call.ExtraContent.ToolFeedbackExplanation)
-		}
-		calls = append(calls, c)
 	}
 	return calls
 }
@@ -114,9 +121,6 @@ func (row Row) DisplayCounts() (messages, withThoughts, bodies int) {
 		calls := row.VisibleCalls(false)
 		if len(calls) > 0 {
 			messages++
-			if ToolCallExplanationDuplicatesContent(content, row.ToolCalls) {
-				content = ""
-			}
 			for _, c := range calls {
 				if c.Feedback() != "" {
 					messages++
@@ -167,34 +171,12 @@ func VisibleToolCallNameAndArguments(tc protocoltypes.ToolCall) (string, string)
 	return name, strings.TrimSpace(argsJSON)
 }
 
-func normalizeToolFeedbackComparisonText(text string) string {
-	text = strings.ReplaceAll(text, "\r\n", "\n")
-	text = strings.ReplaceAll(text, "\r", "\n")
-	text = strings.TrimSpace(text)
-	if text == "" {
+// DistinctToolExplanation keeps the assistant body authoritative even when
+// a tool card uses a path or command instead of showing its explanation.
+func DistinctToolExplanation(content, explanation string) string {
+	if explanation == "" ||
+		strings.Join(strings.Fields(content), " ") == strings.Join(strings.Fields(explanation), " ") {
 		return ""
 	}
-	return strings.Join(strings.Fields(text), " ")
-}
-
-func ToolCallExplanationDuplicatesContent(content string, toolCalls []protocoltypes.ToolCall) bool {
-	normalizedContent := normalizeToolFeedbackComparisonText(content)
-	if normalizedContent == "" || len(toolCalls) == 0 {
-		return false
-	}
-
-	for _, tc := range toolCalls {
-		if tc.ExtraContent == nil {
-			continue
-		}
-		explanation := normalizeToolFeedbackComparisonText(tc.ExtraContent.ToolFeedbackExplanation)
-		if explanation == "" {
-			continue
-		}
-		if explanation == normalizedContent {
-			return true
-		}
-	}
-
-	return false
+	return explanation
 }

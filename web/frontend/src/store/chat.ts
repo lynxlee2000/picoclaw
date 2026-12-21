@@ -77,6 +77,7 @@ export type MessageDelivery =
   | "pending"
   | "unconfirmed"
   | "accepted"
+  | "streaming"
   | "live"
   | "stored"
   | "temporary"
@@ -89,6 +90,7 @@ export interface ChatMessage {
   autoExpand?: boolean
   id: string
   turnId?: string
+  parentMessageId?: string
   steered?: boolean
   turnElapsedMs?: number
   stream?: boolean

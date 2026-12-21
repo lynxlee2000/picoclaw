@@ -15,11 +15,7 @@ func TestGenUIFrames(t *testing.T) {
 	now := time.Now()
 	chat := &conversation{}
 	frame := func(k string, v any) p.StreamFrame {
-		typ := p.EventActivityDelta
-		if k == p.ActivityGenUISnapshot {
-			typ = p.EventActivitySnapshot
-		}
-		f, e := p.NewActivityFrame(typ, "", "turn", "msg", k, v)
+		f, e := p.NewActivityFrame(p.EventActivitySnapshot, "", "turn", "msg", k, v)
 		if e != nil {
 			t.Fatal(e)
 		}
@@ -96,8 +92,28 @@ func TestStageCreationConsumedOnce(t *testing.T) {
 	chat := &conversation{}
 	s := &AppStore{chat: chat}
 	commit := func(id string, seq uint64, wide bool) {
-		ops, _ := json.Marshal([]genui.Op{{ID: id, InstanceID: id, Kind: genui.OpUpsertCanvas, Canvas: &genui.CanvasDoc{Source: "<b>" + id + "</b>", Kind: "html", Placement: genui.PlacementStage}}})
-		f, err := p.NewActivityFrame(p.EventActivityDelta, "", "turn", "msg", p.ActivityGenUIDelta, p.GenUIDeltaContent{Epoch: "e", Sequence: seq, Operations: ops})
+		ops, _ := json.Marshal(
+			[]genui.Op{
+				{
+					ID:         id,
+					InstanceID: id,
+					Kind:       genui.OpUpsertCanvas,
+					Canvas: &genui.CanvasDoc{
+						Source:    "<b>" + id + "</b>",
+						Kind:      "html",
+						Placement: genui.PlacementStage,
+					},
+				},
+			},
+		)
+		f, err := p.NewActivityFrame(
+			p.EventActivitySnapshot,
+			"",
+			"turn",
+			"msg",
+			p.ActivityGenUIDelta,
+			p.GenUIDeltaContent{Epoch: "e", Sequence: seq, Operations: ops},
+		)
 		if err != nil || !chat.commitCard(projectCardFrame(chat.cards, f, time.Now())) || chat.cardError != nil {
 			t.Fatal(err, chat.cardError)
 		}

@@ -36,7 +36,15 @@ func TestEarlierMessagesPreserveReadingPositionAndDraft(t *testing.T) {
 					page.NextBefore = 0
 				}
 				for i := start; i < end; i++ {
-					page.Messages = append(page.Messages, protocol.Message{ID: fmt.Sprint("q", i), Index: i, Role: "user", Content: fmt.Sprintf("第 %03d 条记录", i)})
+					page.Messages = append(
+						page.Messages,
+						protocol.Message{
+							ID:              fmt.Sprint("q", i),
+							Role:            "user",
+							Content:         fmt.Sprintf("第 %03d 条记录", i),
+							MessageMetadata: protocol.MessageMetadata{Index: i},
+						},
+					)
 				}
 				_ = json.NewEncoder(w).Encode(page)
 			})
@@ -91,8 +99,12 @@ func TestHistoryImagesLoadInViewAndRetireOnClear(t *testing.T) {
 			var page protocol.SessionDetail
 			for i := range count {
 				page.Messages = append(page.Messages, protocol.Message{
-					ID: fmt.Sprint("photo-", i), Index: i, Role: "assistant",
-					Attachments: []protocol.Attachment{{Type: "image", URL: url(i), Filename: fmt.Sprintf("%d.png", i)}},
+					ID: fmt.Sprint("photo-", i), Role: "assistant", MessageMetadata: protocol.MessageMetadata{
+						Index: i,
+						Attachments: []protocol.Attachment{
+							{Type: "image", URL: url(i), Filename: fmt.Sprintf("%d.png", i)},
+						},
+					},
 				})
 			}
 			f.mux.HandleFunc("GET /v1/sessions/album", func(w http.ResponseWriter, _ *http.Request) { _ = json.NewEncoder(w).Encode(page) })
@@ -154,20 +166,57 @@ func TestEarlierHistoryExtendsOpenTurn(t *testing.T) {
 		if r.URL.Query().Get("before") == "" {
 			// The first page begins in the middle of a turn.
 			page.NextBefore = 2
-			calls := protocol.Message{ID: "batch", TurnID: "q", Role: "assistant", CreatedAt: &toolTime}
+			calls := protocol.Message{
+				ID:              "batch",
+				Role:            "assistant",
+				MessageMetadata: protocol.MessageMetadata{TurnID: "q", CreatedAt: &toolTime},
+			}
 			for i := range 8 {
 				id := fmt.Sprint(i)
-				calls.ToolCalls = append(calls.ToolCalls, protocol.SessionToolCall{ID: id, Name: "read_" + id})
+				calls.ToolCalls = append(
+					calls.ToolCalls,
+					protocol.SessionToolCall{ID: id, ToolFunction: protocol.ToolFunction{Name: "read_" + id}},
+				)
 			}
 			page.Messages = append(page.Messages, calls)
 			for _, call := range calls.ToolCalls {
-				page.Messages = append(page.Messages, protocol.Message{Role: "tool", TurnID: "q", ToolCallID: call.ID, ToolState: "done", Content: "output-" + call.ID})
+				page.Messages = append(
+					page.Messages,
+					protocol.Message{
+						Role:            "tool",
+						ToolCallID:      call.ID,
+						Content:         "output-" + call.ID,
+						MessageMetadata: protocol.MessageMetadata{TurnID: "q", State: "done"},
+					},
+				)
 			}
-			page.Messages = append(page.Messages, protocol.Message{ID: "answer", TurnID: "q", TurnStatus: protocol.TurnCompleted, Role: "assistant", Content: "已核对。", CreatedAt: &end})
+			page.Messages = append(
+				page.Messages,
+				protocol.Message{
+					ID:      "answer",
+					Role:    "assistant",
+					Content: "已核对。",
+					MessageMetadata: protocol.MessageMetadata{
+						TurnID:     "q",
+						TurnStatus: protocol.TurnCompleted,
+						CreatedAt:  &end,
+					},
+				},
+			)
 		} else {
 			page.Messages = []protocol.Message{
-				{ID: "q", TurnID: "q", Role: "user", Content: "请核对文件。", CreatedAt: &start},
-				{ID: "first", TurnID: "q", Role: "assistant", ReasoningContent: "查看每个文件。"},
+				{
+					ID:              "q",
+					Role:            "user",
+					Content:         "请核对文件。",
+					MessageMetadata: protocol.MessageMetadata{TurnID: "q", CreatedAt: &start},
+				},
+				{
+					ID:              "first:thought",
+					Role:            "reasoning",
+					Content:         "查看每个文件。",
+					MessageMetadata: protocol.MessageMetadata{TurnID: "q"},
+				},
 			}
 		}
 		_ = json.NewEncoder(w).Encode(page)

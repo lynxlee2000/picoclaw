@@ -8,12 +8,16 @@ import (
 func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	c := NativeClientCapabilities()
 	a := DefaultAgentCapabilities("test", false)
-	a.Tools.LiveOutput = false
-	a.Multimodal.Output = []string{"audio"}
+	a.Custom.LiveOutput = false
+	a.Multimodal.Output = MultimodalClientCap{Audio: true}
 	a.HumanInTheLoop.Approvals = false
-	a.Transport.Steering = false
+	a.Custom.Steering = false
 	n := NegotiateCapabilities(c, a)
-	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasGenUI() || n.Approvals != ApprovalNone || n.Steering || n.Multimodal.Image || !n.Multimodal.Audio {
+	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasGenUI() ||
+		n.Approvals != ApprovalNone ||
+		n.Steering ||
+		n.Multimodal.Image ||
+		!n.Multimodal.Audio {
 		t.Fatal(n)
 	}
 	n.GenUI.Canvas[0] = "changed"
@@ -40,10 +44,10 @@ func TestGenUIExtensionsNegotiatedOnlyWhenSupported(t *testing.T) {
 	c.GenUI.Protocols = []string{"genui/3"}
 	c.GenUI.InlineCanvas, c.GenUI.SplitStage, c.GenUI.MCPApps = true, true, true
 	a := DefaultAgentCapabilities("test", true)
-	a.GenUI.Libs = []string{"chart"}
-	a.GenUI.Protocols = []string{"genui/3"}
-	a.GenUI.MCPApps = false
-	a.GenUI.SplitStage = false
+	a.Custom.GenUI.Libs = []string{"chart"}
+	a.Custom.GenUI.Protocols = []string{"genui/3"}
+	a.Custom.GenUI.MCPApps = false
+	a.Custom.GenUI.SplitStage = false
 	g := NegotiateCapabilities(c, a).GenUI
 	if len(g.Libs) != 1 || g.Libs[0] != "chart" || len(g.Protocols) != 1 || !g.InlineCanvas || g.SplitStage || g.MCPApps {
 		t.Fatal(g)
@@ -65,7 +69,7 @@ func TestAppsRequireHTMLAndMutualProtocol(t *testing.T) {
 		case "disabled":
 			c.GenUI.MCPApps = false
 		case "server":
-			s.GenUI.MCPApps = false
+			s.Custom.GenUI.MCPApps = false
 		}
 		g := NegotiateCapabilities(c, s).GenUI
 		if g.MCPApps != (mode == "native") || slices.Contains(g.Protocols, "mcp-apps/1.0") != g.MCPApps {

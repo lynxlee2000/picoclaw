@@ -37,19 +37,18 @@ func WebClientCapabilities() ClientCapabilities {
 	return bus.WebClientCapabilities()
 }
 
-// AgentCapabilities mirrors the AG-UI AgentCapabilities discovery model so
-// clients know what a Gateway supports before opening or driving a session.
+// AgentCapabilities uses AG-UI discovery names. Pico-specific features
+// belong in custom, separate from the WebSocket handshake version.
 type AgentCapabilities struct {
-	ProtocolVersion string              `json:"protocol_version"`
-	Identity        *AgentIdentityCap   `json:"identity,omitempty"`
-	Transport       *AgentTransportCap  `json:"transport,omitempty"`
-	Tools           *AgentToolsCap      `json:"tools,omitempty"`
-	State           *AgentStateCap      `json:"state,omitempty"`
-	Reasoning       *AgentReasoningCap  `json:"reasoning,omitempty"`
-	Multimodal      *AgentMultimodalCap `json:"multimodal,omitempty"`
-	MultiAgent      *AgentMultiAgentCap `json:"multi_agent,omitempty"`
-	HumanInTheLoop  *AgentHITLCap       `json:"human_in_the_loop,omitempty"`
-	GenUI           *AgentGenUICap      `json:"genui,omitempty"`
+	Identity       *AgentIdentityCap   `json:"identity,omitempty"`
+	Transport      *AgentTransportCap  `json:"transport,omitempty"`
+	Tools          *AgentToolsCap      `json:"tools,omitempty"`
+	State          *AgentStateCap      `json:"state,omitempty"`
+	Reasoning      *AgentReasoningCap  `json:"reasoning,omitempty"`
+	Multimodal     *AgentMultimodalCap `json:"multimodal,omitempty"`
+	MultiAgent     *AgentMultiAgentCap `json:"multiAgent,omitempty"`
+	HumanInTheLoop *AgentHITLCap       `json:"humanInTheLoop,omitempty"`
+	Custom         AgentExtensions     `json:"custom,omitzero"`
 }
 
 type AgentIdentityCap struct {
@@ -58,22 +57,18 @@ type AgentIdentityCap struct {
 }
 
 type AgentTransportCap struct {
-	WebSocket      bool `json:"websocket"`
-	Resumable      bool `json:"resumable"`
-	Steering       bool `json:"steering"`
-	IdempotentSend bool `json:"idempotent_send"`
+	WebSocket bool `json:"websocket"`
+	Streaming bool `json:"streaming"`
+	Resumable bool `json:"resumable"`
 }
 
 type AgentToolsCap struct {
-	Supported  bool `json:"supported"`
-	LiveOutput bool `json:"live_output,omitempty"`
-	Feedback   bool `json:"feedback,omitempty"`
+	Supported      bool `json:"supported"`
+	ClientProvided bool `json:"clientProvided"`
 }
 
 type AgentStateCap struct {
-	PersistentSessions bool `json:"persistent_sessions"`
-	HistoryPagination  bool `json:"history_pagination"`
-	Fork               bool `json:"fork"`
+	PersistentState bool `json:"persistentState"`
 }
 
 type AgentReasoningCap struct {
@@ -82,63 +77,48 @@ type AgentReasoningCap struct {
 }
 
 type AgentMultimodalCap struct {
-	Input  []string `json:"input,omitempty"`
-	Output []string `json:"output,omitempty"`
+	Input  MultimodalClientCap `json:"input"`
+	Output MultimodalClientCap `json:"output"`
 }
 
 type AgentMultiAgentCap struct {
-	Subagents bool `json:"subagents"`
+	Supported  bool `json:"supported"`
+	Delegation bool `json:"delegation"`
 }
 
 type AgentHITLCap struct {
-	Approvals     bool `json:"approvals"`
-	Interrupts    bool `json:"interrupts"`
-	ExactTurnStop bool `json:"exact_turn_stop"`
+	Approvals  bool `json:"approvals"`
+	Interrupts bool `json:"interrupts"`
 }
 
-type AgentGenUICap = GenUIClientCap
+type AgentExtensions struct {
+	Steering          bool            `json:"steering,omitempty"`
+	IdempotentSend    bool            `json:"idempotentSend,omitempty"`
+	LiveOutput        bool            `json:"liveOutput,omitempty"`
+	ToolFeedback      bool            `json:"toolFeedback,omitempty"`
+	HistoryPagination bool            `json:"historyPagination,omitempty"`
+	Fork              bool            `json:"fork,omitempty"`
+	ExactTurnStop     bool            `json:"exactTurnStop,omitempty"`
+	GenUI             *GenUIClientCap `json:"genui,omitempty"`
+}
 
-// DefaultAgentCapabilities describes the capabilities offered by a PicoClaw Gateway.
 func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities {
 	return AgentCapabilities{
-		ProtocolVersion: StreamProtocolVersion,
-		Identity: &AgentIdentityCap{
-			Name:    "picoclaw",
-			Version: version,
-		},
-		Transport: &AgentTransportCap{
-			WebSocket:      true,
-			Resumable:      true,
-			Steering:       true,
-			IdempotentSend: true,
-		},
-		Tools: &AgentToolsCap{
-			Supported:  true,
-			LiveOutput: true,
-			Feedback:   true,
-		},
-		State: &AgentStateCap{
-			PersistentSessions: true,
-			HistoryPagination:  true,
-			Fork:               true,
-		},
-		Reasoning: &AgentReasoningCap{
-			Supported: true,
-			Streaming: streaming,
-		},
+		Identity:  &AgentIdentityCap{Name: "picoclaw", Version: version},
+		Transport: &AgentTransportCap{WebSocket: true, Streaming: streaming, Resumable: true},
+		Tools:     &AgentToolsCap{Supported: true},
+		State:     &AgentStateCap{PersistentState: true},
+		Reasoning: &AgentReasoningCap{Supported: true, Streaming: streaming},
 		Multimodal: &AgentMultimodalCap{
-			Input:  []string{"image", "audio", "file"},
-			Output: []string{"image", "audio", "video", "file"},
+			Input:  MultimodalClientCap{Image: true, Audio: true, File: true},
+			Output: MultimodalClientCap{Image: true, Audio: true, Video: true, File: true},
 		},
-		MultiAgent: &AgentMultiAgentCap{
-			Subagents: true,
+		MultiAgent:     &AgentMultiAgentCap{Supported: true, Delegation: true},
+		HumanInTheLoop: &AgentHITLCap{Approvals: true},
+		Custom: AgentExtensions{
+			Steering: true, IdempotentSend: true, LiveOutput: true, ToolFeedback: true,
+			HistoryPagination: true, Fork: true, ExactTurnStop: true, GenUI: bus.DefaultGenUI(),
 		},
-		HumanInTheLoop: &AgentHITLCap{
-			Approvals:     true,
-			Interrupts:    true,
-			ExactTurnStop: true,
-		},
-		GenUI: bus.DefaultGenUI(),
 	}
 }
 
@@ -150,31 +130,31 @@ func NegotiateCapabilities(client ClientCapabilities, server AgentCapabilities) 
 		out.Multimodal = MultimodalClientCap{}
 		out.Attachments = false
 	} else {
-		supports := func(kind string) bool { return slices.Contains(server.Multimodal.Output, kind) }
-		out.Multimodal.Image = out.Multimodal.Image && supports("image")
-		out.Multimodal.Audio = out.Multimodal.Audio && supports("audio")
-		out.Multimodal.Video = out.Multimodal.Video && supports("video")
-		out.Multimodal.File = out.Multimodal.File && supports("file")
-		out.Attachments = out.Attachments && len(server.Multimodal.Input) > 0
+		outputs := server.Multimodal.Output
+		out.Multimodal.Image = out.Multimodal.Image && outputs.Image
+		out.Multimodal.Audio = out.Multimodal.Audio && outputs.Audio
+		out.Multimodal.Video = out.Multimodal.Video && outputs.Video
+		out.Multimodal.File = out.Multimodal.File && outputs.File
+		out.Attachments = out.Attachments && server.Multimodal.Input != (MultimodalClientCap{})
 	}
 	out.Reasoning = out.Reasoning && server.Reasoning != nil && server.Reasoning.Supported
-	out.Streaming = out.Streaming && server.Reasoning != nil && server.Reasoning.Streaming
+	out.Streaming = out.Streaming && server.Transport != nil && server.Transport.Streaming
 	if server.Tools == nil || !server.Tools.Supported {
 		out.ToolActivity = ToolActivityCap{}
 	} else {
-		out.ToolActivity.LiveOutput = out.ToolActivity.LiveOutput && server.Tools.LiveOutput
-		out.ToolActivity.Feedback = out.ToolActivity.Feedback && server.Tools.Feedback
+		out.ToolActivity.LiveOutput = out.ToolActivity.LiveOutput && server.Custom.LiveOutput
+		out.ToolActivity.Feedback = out.ToolActivity.Feedback && server.Custom.ToolFeedback
 	}
 	if server.HumanInTheLoop == nil || !server.HumanInTheLoop.Approvals {
 		out.Approvals = ApprovalNone
 	}
 	if out.GenUI != nil {
-		if server.GenUI == nil {
+		if server.Custom.GenUI == nil {
 			out.GenUI = nil
 		} else {
-			out.GenUI.Card = out.GenUI.Card && server.GenUI.Card
-			out.GenUI.Canvas = intersectStrings(out.GenUI.Canvas, server.GenUI.Canvas)
-			g, s := out.GenUI, server.GenUI
+			out.GenUI.Card = out.GenUI.Card && server.Custom.GenUI.Card
+			out.GenUI.Canvas = intersectStrings(out.GenUI.Canvas, server.Custom.GenUI.Canvas)
+			g, s := out.GenUI, server.Custom.GenUI
 			g.Protocols = intersectStrings(g.Protocols, s.Protocols)
 			if out.A2UIOnly() {
 				g.Card = s.Card
@@ -195,7 +175,7 @@ func NegotiateCapabilities(client ClientCapabilities, server AgentCapabilities) 
 			}
 		}
 	}
-	if server.Transport == nil || !server.Transport.Steering {
+	if server.Transport == nil || !server.Custom.Steering {
 		out.Steering = false
 	}
 	return out

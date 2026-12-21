@@ -208,7 +208,7 @@ func (r *cancellationRecorder) InputsCancelled(_ string, ids []string) {
 	r.ids = append(r.ids, ids...)
 }
 
-func (r *cancellationRecorder) BeginTurn(_ string, _ string, _ time.Time) func(channels.TurnResult) {
+func (r *cancellationRecorder) BeginTurn(_ channels.TurnStart) func(channels.TurnResult) {
 	r.begins++
 	return func(v channels.TurnResult) { r.terminal = v }
 }

@@ -1,3 +1,5 @@
+import type { ToolCall } from "@ag-ui/core"
+
 import { launcherFetch } from "@/api/http"
 
 export interface SessionSummary {
@@ -18,6 +20,33 @@ export interface TurnReceipt {
   cancelled_input_ids?: string[]
 }
 
+// The page is a journal window. Only the AG-UI messages inside it are
+// projected into display rows; journal indices stay independent of that view.
+export interface HistoryMessage {
+  id: string
+  role: "user" | "assistant" | "tool" | "reasoning"
+  content: string
+  toolCallId?: string
+  toolCalls?: ToolCall[]
+  metadata: {
+    index: number
+    turnId?: string
+    modelName?: string
+    createdAt?: string
+    steered?: boolean
+    state?: string
+    cardId?: string
+    metrics?: Record<string, unknown>
+    media?: string[]
+    attachments?: {
+      type?: "image" | "audio" | "video" | "file"
+      url: string
+      filename?: string
+      content_type?: string
+    }[]
+  }
+}
+
 export interface SessionDetail {
   id: string
   /** Display offset for search and fork navigation. */
@@ -27,52 +56,7 @@ export interface SessionDetail {
   history_epoch?: string
   total: number
   turns?: TurnReceipt[]
-  messages: {
-    id: string
-    turn_id?: string
-    index: number
-    role: "user" | "assistant"
-    content: string
-    created_at?: string
-    kind?: "normal" | "thought" | "tool_calls" | "tool_feedback"
-    model_name?: string
-    usage?: {
-      input_tokens?: number
-      output_tokens?: number
-      total_tokens?: number
-      cache_read_tokens?: number
-      cache_creation_tokens?: number
-      requests?: number
-      context_tokens?: number
-      duration_ms?: number
-      elapsed_ms?: number
-      tool_duration_ms?: number
-      tool_calls?: number
-      average_ttft_ms?: number
-      cost_usd?: number
-    }
-    media?: string[]
-    attachments?: {
-      type?: "image" | "audio" | "video" | "file"
-      url: string
-      filename?: string
-      content_type?: string
-    }[]
-    tool_calls?: {
-      id?: string
-      type?: string
-      function?: {
-        name?: string
-        arguments?: string
-      }
-      extra_content?: {
-        tool_feedback_explanation?: string
-      }
-      input?: string
-      output?: string
-      state?: string
-    }[]
-  }[]
+  messages: HistoryMessage[]
   summary: string
   created: string
   updated: string

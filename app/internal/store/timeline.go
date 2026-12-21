@@ -17,9 +17,6 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 	}
 	history := make([]ChatMessage, 0, len(detail.Messages))
 	rich := protocol.SupportsChatHistory(channel)
-	if rich {
-		restoreCardTurns(detail.Messages)
-	}
 	turns := make(map[string]Turn)
 	for i := range detail.Messages {
 		item := &detail.Messages[i]
@@ -41,20 +38,31 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 		}
 		switch part.Kind {
 		case "tool_calls":
-			for i, call := range part.Calls {
+			for _, call := range part.Calls {
 				card := &ToolCard{
-					MessageID: part.ID, CallID: call.ID, Name: call.Name, Explanation: call.Explanation,
-					State: firstText(call.State, "recorded"), Output: call.Output,
+					MessageID:       part.ID,
+					ParentMessageID: part.ParentMessageID,
+					CallID:          firstText(call.ProviderCallID, call.ID),
+					Name:            call.Name,
+					Explanation:     call.Explanation,
+					State:           firstText(call.State, "recorded"),
+					Output:          call.Output,
 				}
 				card.setInput(call.Arguments, "")
 				history = append(history, ChatMessage{
-					ID: protocol.ToolRowID(part.ID, call.ID, i), TurnID: turnID, Kind: "tool", Tag: "tool_calls", Done: true,
+					ID: call.ID, TurnID: turnID, Kind: "tool", Tag: "tool_calls", Done: true,
 					CreatedAt: created, Text: call.Output, Stopped: call.State == "stopped", ToolCard: card,
 				})
 			}
 		case "thought":
 			history = append(history, ChatMessage{
-				ID: part.ID, TurnID: turnID, Kind: "thought", Text: part.Content, Done: true, Stopped: item.TurnStatus == protocol.TurnStopped, CreatedAt: created,
+				ID:        part.ID,
+				TurnID:    turnID,
+				Kind:      "thought",
+				Text:      part.Content,
+				Done:      true,
+				Stopped:   item.State == "stopped",
+				CreatedAt: created,
 			})
 		default:
 			if item.CardID != "" {
@@ -64,9 +72,9 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 				continue
 			}
 			message := ChatMessage{ID: part.ID, TurnID: turnID, Kind: item.Role, Tag: part.Kind, Text: part.Content, Done: true, CreatedAt: created}
-			message.Stopped = item.TurnStatus == protocol.TurnStopped && !part.MoreSegments
+			message.Stopped = item.TurnStatus == protocol.TurnStopped
 			message.Steered = item.Steered
-			if rich && part.Kind == "" && !part.MoreSegments {
+			if rich && part.Kind == "" {
 				message.Media = item.Attachments
 				message.UsageMeta = item.Usage
 				if item.Role == "assistant" && len(message.Media) > 0 {
@@ -83,23 +91,6 @@ func historyMessages(detail protocol.SessionDetail, channel string) ([]ChatMessa
 		}
 	}
 	return history, turns
-}
-
-// Older Gateways wrote cards without a turn ID. Only fill a run of such
-// cards when both surrounding journal records identify the same turn.
-func restoreCardTurns(messages []protocol.Message) {
-	previous := -1
-	for i, m := range messages {
-		if m.CardID != "" && m.TurnID == "" {
-			continue
-		}
-		if previous >= 0 && m.TurnID != "" && messages[previous].TurnID == m.TurnID {
-			for j := previous + 1; j < i; j++ {
-				messages[j].TurnID = m.TurnID
-			}
-		}
-		previous = i
-	}
 }
 
 func cardRow(instance, text string, created time.Time) ChatMessage {
@@ -220,7 +211,12 @@ func (chat *conversation) mergeHistory(history []ChatMessage, saved map[string]T
 		current := live.messages[i]
 		pendingResult := active != "" && current.TurnID == active && current.ToolCard != nil &&
 			stored.ToolCard != nil && stored.ToolCard.State == "recorded"
-		if current.Kind == "user" || mode == historyRefresh && live.edits[stored.ID] != rowChanged && !pendingResult {
+		// A completed record supersedes an open stream even if more
+		// deltas arrived after this request started. Keep explicit edits.
+		completeText := !current.Done && (current.Kind == "assistant" || current.Kind == "thought") && stored.Done
+		completeTool := current.ToolCard != nil && current.ToolCard.State == "run" && stored.Tag == "tool_result"
+		if current.Kind == "user" || completeText || completeTool ||
+			mode == historyRefresh && live.edits[stored.ID] != rowChanged && !pendingResult {
 			stored.Sources = current.Sources
 			if stored.UsageMeta == nil {
 				stored.UsageMeta = current.UsageMeta
@@ -250,8 +246,15 @@ func (chat *conversation) mergeHistory(history []ChatMessage, saved map[string]T
 			current.TurnID = stored.TurnID
 		}
 		if current.ToolCard != nil && stored.ToolCard != nil {
+			current.ToolCard.ParentMessageID = firstText(
+				current.ToolCard.ParentMessageID,
+				stored.ToolCard.ParentMessageID,
+			)
 			current.ToolCard.Name = firstText(current.ToolCard.Name, stored.ToolCard.Name)
-			current.ToolCard.setInput(firstText(current.ToolCard.Args, stored.ToolCard.Args), stored.ToolCard.FilePath)
+			if stored.ToolCard.Args != "" {
+				current.ToolCard.argsOpen = false
+			}
+			current.ToolCard.setInput(stored.ToolCard.Args, stored.ToolCard.FilePath)
 		}
 		current.delivery = deliveryStored
 		rows.insert(current)

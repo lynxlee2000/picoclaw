@@ -681,9 +681,9 @@ Agent 读取 HEARTBEAT.md
 
 #### 流式输出配置
 
-PicoBot 和 Web 界面发送消息时显式将 [`payload.stream`](../reference/gateway-api.md#pico-websocket-protocol) 设为 `true`。PicoBot 提交交互卡片时也采用这一设置。设为 `false` 可一次性返回本轮完整回答。客户端省略该字段时，Agent 沿用模型的 `streaming.enabled` 配置。
+PicoBot 和 Web 界面发送消息时显式将 [`forwardedProps.stream`](../reference/gateway-api.md#pico-websocket-protocol) 设为 `true`。PicoBot 提交交互卡片时也采用这一设置。设为 `false` 可一次性返回本轮完整回答。客户端省略该字段时，Agent 沿用模型的 `streaming.enabled` 配置。
 
-只有渠道允许流式输出、模型提供方和渠道都支持流式传输，且本轮只有一个候选模型时，Agent 才会尝试流式请求。否则使用普通的 `Chat()` 调用。Pico 通过 `TEXT_MESSAGE_CONTENT` 发送增量，标有 `snapshot: true` 的内容会覆盖原文。
+只有渠道允许流式输出、模型提供方和渠道都支持流式传输，且本轮只有一个候选模型时，Agent 才会尝试流式请求。否则使用普通的 `Chat()` 调用。Pico 通过 `TEXT_MESSAGE_CONTENT` 发送增量，客户端按顺序追加。显式编辑通过 `picoclaw.message.replace` 自定义事件发送。
 
 如需关闭整个渠道的流式输出，将该渠道的 `settings.streaming.enabled` 设为 `false`。
 

@@ -23,10 +23,8 @@ export function CanvasFrame(props: ViewProps) {
 function ModelFrame({ item, onExpand, onAction, preview }: ViewProps) {
   const doc = item.canvas!,
     frame = useRef<HTMLIFrameElement>(null)
-  const docNonce = useRef(
-    typeof crypto !== "undefined" && "randomUUID" in crypto
-      ? crypto.randomUUID()
-      : Math.random().toString(36).slice(2),
+  const [docNonce] = useState(() =>
+    crypto.getRandomValues(new Uint32Array(4)).join("-"),
   )
   const [src, setSrc] = useState(""),
     [error, setError] = useState(""),
@@ -40,7 +38,7 @@ function ModelFrame({ item, onExpand, onAction, preview }: ViewProps) {
   useEffect(() => {
     let alive = true
     if (!preview)
-      canvasHTML(doc, inline, undefined, docNonce.current).then(
+      canvasHTML(doc, inline, undefined, docNonce).then(
         (s) => {
           if (alive) setSrc(s)
         },
@@ -51,7 +49,7 @@ function ModelFrame({ item, onExpand, onAction, preview }: ViewProps) {
     return () => {
       alive = false
     }
-  }, [doc, inline, preview])
+  }, [doc, docNonce, inline, preview])
   useEffect(() => {
     function receive(e: MessageEvent) {
       if (
@@ -59,7 +57,7 @@ function ModelFrame({ item, onExpand, onAction, preview }: ViewProps) {
         e.source !== frame.current.contentWindow ||
         e.origin !== "null" ||
         e.data?.pico !== true ||
-        (e.data?.nonce !== undefined && e.data.nonce !== docNonce.current)
+        (e.data?.nonce !== undefined && e.data.nonce !== docNonce)
       )
         return
       const m = e.data
@@ -110,7 +108,7 @@ function ModelFrame({ item, onExpand, onAction, preview }: ViewProps) {
       observer.disconnect()
       window.removeEventListener("message", receive)
     }
-  }, [doc])
+  }, [doc, docNonce])
   if (preview)
     return (
       <iframe

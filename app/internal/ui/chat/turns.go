@@ -18,6 +18,7 @@ type timelineRow struct {
 	footer  *replyFooter
 	active  bool
 	waiting bool
+	work    bool
 }
 
 type replyFooter struct {
@@ -89,7 +90,9 @@ func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 		}
 		if latest && pendingClock {
 			// Follow the work log, even when a queued prompt comes after it.
-			rows[len(rows)-1].waiting = !slices.ContainsFunc(group.entries, hasReplyContent)
+			rows[len(rows)-1].waiting = !slices.ContainsFunc(rows[start:], func(row timelineRow) bool {
+				return !row.work && hasReplyContent(row.message)
+			})
 			pendingClock = false
 		}
 	}
@@ -110,7 +113,7 @@ func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 }
 
 func isReply(m *store.ChatMessage) bool {
-	if m == nil || m.Tag == "tool_feedback" {
+	if m == nil || foldableWork(m) {
 		return false
 	}
 	switch m.Kind {
@@ -133,7 +136,7 @@ func attachReplyFooter(rows []timelineRow, turn store.Turn) {
 	var footer replyFooter
 	for i := range rows {
 		m := rows[i].message
-		if !isReply(m) {
+		if rows[i].work || !isReply(m) {
 			continue
 		}
 		last = &rows[i]
@@ -190,8 +193,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		rows = append(rows, timelineRow{header: &header})
 	}
 	if len(turn) == 0 {
-		// RUN_FINISHED can precede a non-streamed reply. Keep its measured
-		// duration in place, but leave an empty interrupted turn alone.
+		// An execution can finish without a visible text delivery.
 		if state.Status == protocol.TurnFailed || state.Status == protocol.TurnCompleted && state.ElapsedMS > 0 {
 			rows = append(rows, timelineRow{header: &header})
 		}
@@ -202,7 +204,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 	for _, m := range turn {
 		switch m.Kind {
 		case "assistant", "normal", "voice", "artifact":
-			answered = m.Done && m.Tag != "tool_feedback"
+			answered = m.Done && isReply(m)
 		case "genui":
 			// A native card can be the only visible delivery. It may also
 			// arrive mid-turn, so wait for the execution's own receipt.
@@ -241,7 +243,11 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 			i++
 		}
 		first := i
+		lastCall := -1
 		for i < len(turn) && turn[i].Kind != "user" {
+			if m := turn[i]; m.Kind == "tool" && m.Tag != "tool_feedback" && m.ToolCard != nil {
+				lastCall = i
+			}
 			if collapse && !h.expandable && foldableWork(turn[i]) && !p.pendingApproval(turn[i].ApprovalCard) {
 				h.expandable = true
 			}
@@ -262,11 +268,18 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 			rows = append(rows, timelineRow{header: &h})
 			hasHeader = true
 		}
-		for _, m := range turn[first:i] {
-			if p.pendingApproval(m.ApprovalCard) || h.expandable && !h.expanded && foldableWork(m) {
+		// The tool's parent text describes work even when no answer has
+		// arrived yet. Keep attachments, cards, and every later answer part.
+		for j := first; j < i; j++ {
+			m := turn[j]
+			work := foldableWork(m) || j < lastCall && isPlainText(m)
+			if p.pendingApproval(m.ApprovalCard) || h.expandable && !h.expanded && work {
 				continue
 			}
-			rows = append(rows, timelineRow{message: m, active: m == last && state.Status == protocol.TurnRunning})
+			rows = append(
+				rows,
+				timelineRow{message: m, work: work, active: m == last && state.Status == protocol.TurnRunning},
+			)
 		}
 	}
 	return rows
@@ -277,6 +290,11 @@ func elapsedBetween(start, end time.Time) int64 {
 		return 0
 	}
 	return max(1, end.Sub(start).Milliseconds())
+}
+
+func isPlainText(m *store.ChatMessage) bool {
+	return (m.Kind == "assistant" || m.Kind == "normal") && m.Tag == "" && len(m.Media) == 0 && m.ArtifactCard == nil &&
+		m.GenUIItem == nil
 }
 
 // Once the turn settles, group its work by message kind so new tool

@@ -49,7 +49,7 @@ func (ctx InboundContext) isZero() bool {
 		!ctx.Mentioned &&
 		ctx.Stream == nil &&
 		ctx.Capabilities.IsZero() && ctx.Interaction == nil && ctx.AppContext == nil &&
-		ctx.UserRecordID == "" && ctx.ReplyRecordID == "" &&
+		ctx.RunID == "" && ctx.UserRecordID == "" && ctx.ReplyRecordID == "" &&
 		ctx.ReplyToMessageID == "" &&
 		ctx.ReplyToSenderID == "" &&
 		len(ctx.ReplyHandles) == 0 &&

@@ -544,7 +544,7 @@ func (p *Pipeline) CallLLM(
 				)
 
 				if retry == 0 && !constants.IsInternalChannel(ts.channel) {
-					al.bus.PublishOutbound(ctx, outboundMessageForTurn(
+					al.publishOutbound(ctx, outboundMessageForTurn(
 						ts,
 						"Context window exceeded. Compressing history and retrying...",
 					))
@@ -740,7 +740,7 @@ func (p *Pipeline) CallLLM(
 	structured := al.supportsActivity(ts.channel)
 	// Tool-call turns publish their reasoning, content and normalized calls
 	// together after assembling the stored entry below.
-	publishInterim := structured && len(exec.response.ToolCalls) > 0
+	publishInterim := structured && len(exec.response.ToolCalls) > 0 && !exec.gracefulTerminal
 	if structured && !publishInterim {
 		if exec.streamingPublisher != nil && exec.streamingPublisher.ReasoningPublished() {
 			if err := exec.streamingPublisher.FinalizeReasoning(turnCtx, reasoningContent); err != nil {
@@ -761,7 +761,7 @@ func (p *Pipeline) CallLLM(
 				ts.chatID,
 				ts.sessionKey,
 				exec.llmModelName,
-				ts.opts.Dispatch.ReplyRecordID(),
+				ts.replyRecordID(),
 			)
 		}
 	} else if !structured {
@@ -869,6 +869,7 @@ func (p *Pipeline) CallLLM(
 		}
 
 		exec.finalContent = responseContent
+		exec.finalReasoning = reasoningContent
 		logger.InfoCF("agent", "LLM response without tool calls (direct answer)",
 			map[string]any{
 				"agent_id":      ts.agent.ID,
@@ -877,12 +878,33 @@ func (p *Pipeline) CallLLM(
 			})
 		return ControlBreak, nil
 	}
-	cancelConfiguredStreamingLLM(turnCtx, exec)
+	// A streamed assistant message which also calls a tool is a complete
+	// message in its own right. Commit it under the already published ID.
+	var interim *streamingChunkPublisher
+	if publishInterim && ts.opts.AllowInterimPublish && ts.replyRecordID() != "" && streamPublishedVisible(exec) {
+		if _, ok := exec.streamingPublisher.streamer.(interimStreamer); ok {
+			interim, exec.streamingPublisher = exec.streamingPublisher, nil
+		}
+	}
+	if interim == nil {
+		cancelConfiguredStreamingLLM(turnCtx, exec)
+	}
 
 	// Tool-call path: normalize and prepare for tool execution
 	exec.normalizedToolCalls = make([]providers.ToolCall, 0, len(exec.response.ToolCalls))
+	seenIDs := make(map[string]bool, len(exec.response.ToolCalls))
 	for _, tc := range exec.response.ToolCalls {
-		exec.normalizedToolCalls = append(exec.normalizedToolCalls, cliprovider.NormalizeToolCall(tc))
+		call := cliprovider.NormalizeToolCall(tc)
+		if publishInterim {
+			// Assign missing or duplicate IDs before execution, so the
+			// journal, live output, approval and terminal result all agree.
+			call.ID = strings.TrimSpace(call.ID)
+			if call.ID == "" || seenIDs[call.ID] {
+				call.ID = rand.Text()
+			}
+			seenIDs[call.ID] = true
+		}
+		exec.normalizedToolCalls = append(exec.normalizedToolCalls, call)
 	}
 
 	toolNames := make([]string, 0, len(exec.normalizedToolCalls))
@@ -936,16 +958,22 @@ func (p *Pipeline) CallLLM(
 		})
 	}
 	entry := transcript.Entry{Message: assistantMsg, Split: p.Cfg.Agents.Defaults.SplitOnMarker}
-	if publishInterim {
+	if interim != nil {
+		entry.ID = ts.replyRecordID()
+		ts.nextReplyID = rand.Text()
+	} else if publishInterim {
 		entry.ID = rand.Text()
 	}
-	exec.toolBatchID = transcript.PartID(entry.ID, "tools")
-	exec.messages = append(exec.messages, assistantMsg)
+	exec.toolBatchID = entry.ID
+	if entry.Split && strings.Contains(entry.Content, transcript.MessageSplitMarker) {
+		exec.toolBatchID = transcript.SegmentID(entry.ID, len(transcript.SplitByMarker(entry.Content))-1)
+	}
+	exec.messages = append(exec.messages, entry.Message)
 	if err := ts.appendEntry(turnCtx, al, entry); err != nil {
 		return ControlBreak, err
 	}
 	if publishInterim {
-		al.publishToolCallInterim(turnCtx, ts, entry, exec.toolBatchID)
+		al.publishToolCallInterim(turnCtx, ts, entry, exec.toolBatchID, interim)
 	}
 
 	return ControlToolLoop, nil

@@ -87,7 +87,7 @@ func (al *AgentLoop) publishModelFailover(
 
 	pubCtx, pubCancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer pubCancel()
-	if err := al.bus.PublishOutbound(pubCtx, msg); err != nil {
+	if err := al.publishOutbound(pubCtx, msg); err != nil {
 		if !errors.Is(err, context.DeadlineExceeded) &&
 			!errors.Is(err, context.Canceled) &&
 			!errors.Is(err, bus.ErrBusClosed) {

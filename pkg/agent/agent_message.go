@@ -416,6 +416,12 @@ func (al *AgentLoop) processMessageSync(ctx context.Context, msg bus.InboundMess
 		defer manager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
 
+	var delivery turnDelivery
+	defer delivery.close()
+	ctx = context.WithValue(ctx, turnDeliveryKey{}, &delivery)
 	response, err := al.processMessage(ctx, msg)
+	if delivery.replyID != "" {
+		msg.Context.ReplyRecordID = delivery.replyID
+	}
 	al.publishResponseOrError(ctx, &msg.Context, msg.Channel, msg.ChatID, msg.SessionKey, response, err)
 }

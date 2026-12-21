@@ -1,6 +1,7 @@
 package pico
 
 import (
+	"encoding/json"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -18,6 +19,8 @@ import (
 
 // picoConn represents a single WebSocket connection.
 type picoConn struct {
+	outputMu     sync.Mutex
+	output       eventStream
 	appCtxMu     sync.Mutex
 	appContexts  map[string]*bus.AppModelContext // keyed by InstanceID so multiple open apps never overwrite each other
 	appCtxLatest string
@@ -138,7 +141,7 @@ func (c *PicoChannel) createAndAddConnection(
 	conn *websocket.Conn,
 	sessionID string,
 	maxConns int,
-	caps protocol.ClientCapabilities, first ...[]byte,
+	caps protocol.ClientCapabilities, output eventStream, first ...[]byte,
 ) (*picoConn, error) {
 	c.connsMu.Lock()
 	defer c.connsMu.Unlock()
@@ -155,7 +158,7 @@ func (c *PicoChannel) createAndAddConnection(
 	}
 
 	pc := &picoConn{
-		id: connID, caps: caps,
+		id: connID, caps: caps, output: output,
 		sessionID: sessionID,
 	}
 	if conn != nil {
@@ -258,9 +261,65 @@ func (c *PicoChannel) NotifySessionTitle(chatID string) {
 	c.activity(SessionID(chatID), protocol.SessionActivityPayload{Event: protocol.ActivityEventSessionTitle})
 }
 
+// eventStream is per subscriber. Bootstrap state, commands, and independent
+// deliveries are session updates, not stray events before RUN_STARTED or after
+// RUN_FINISHED. No synthetic turn is invented for them.
+type eventStream struct {
+	turn       string
+	activities map[string]string
+}
+
+func (s *eventStream) route(f protocol.StreamFrame) protocol.StreamFrame {
+	switch f.Type {
+	case protocol.EventRunStarted:
+		s.turn = f.TurnID
+		clear(s.activities)
+	case protocol.EventRunFinished, protocol.EventRunError:
+		s.turn = ""
+		clear(s.activities)
+	default:
+		if !f.IsEvent() {
+			return f
+		}
+		f.SessionOnly = s.turn == "" || f.TurnID != "" && f.TurnID != s.turn
+		if !f.SessionOnly && f.TurnID == "" {
+			f.TurnID = s.turn
+		}
+	}
+	// A rejoining subscriber may not have received the initial approval
+	// or progress document. A JSON Patch must have a target on this peer.
+	if f.Type == protocol.EventActivitySnapshot || f.Type == protocol.EventActivityDelta {
+		activity, _ := protocol.DecodePayload[struct {
+			MessageID    string `json:"messageId"`
+			ActivityType string `json:"activityType"`
+		}](f)
+		if activity.ActivityType != protocol.ActivityToolFeedback &&
+			activity.ActivityType != protocol.ActivityApproval {
+			return f
+		}
+		if f.Type == protocol.EventActivityDelta &&
+			(f.SessionOnly || s.activities[activity.MessageID] != activity.ActivityType) {
+			if update, err := protocol.ActivityUpdate(f); err == nil {
+				update.Replace = true
+				f.Type = protocol.EventActivitySnapshot
+				f.Payload, _ = json.Marshal(update)
+			}
+		}
+		if !f.SessionOnly {
+			if s.activities == nil {
+				s.activities = make(map[string]string)
+			}
+			s.activities[activity.MessageID] = activity.ActivityType
+		}
+	}
+	return f
+}
+
 func (pc *picoConn) project(f protocol.StreamFrame) error {
+	pc.outputMu.Lock()
+	defer pc.outputMu.Unlock()
 	for _, out := range channels.ProjectFrame(f, pc.caps) {
-		if err := pc.writeJSON(out); err != nil {
+		if err := pc.writeJSON(pc.output.route(out)); err != nil {
 			return err
 		}
 	}
@@ -283,16 +342,16 @@ func (c *PicoChannel) notifyActivity(f protocol.StreamFrame) {
 	case protocol.EventRunStarted:
 		v, _ := protocol.DecodePayload[protocol.RunStartedPayload](f)
 		p.StartedAt = v.StartedAt
-	case protocol.EventTextMessageEnd:
-		v, _ := protocol.DecodePayload[protocol.TextMessageEndPayload](f)
-		p.Final = v.Final
+	case protocol.EventRunFinished:
+		v, _ := protocol.DecodePayload[protocol.RunFinishedPayload](f)
+		p.Status = v.Outcome.Status()
 	case protocol.EventCustom:
 		v, _ := protocol.DecodePayload[protocol.CustomEventPayload](f)
 		if v.Name != protocol.CustomMedia && v.Name != protocol.CustomSessionCompaction {
 			return
 		}
 		p.Event = v.Name
-	case protocol.EventRunFinished, protocol.EventRunError, protocol.FrameSessionCleared:
+	case protocol.EventRunError, protocol.FrameSessionCleared:
 	default:
 		return
 	}

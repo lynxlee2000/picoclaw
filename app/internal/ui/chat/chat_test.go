@@ -106,8 +106,9 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 			t.Error("session detail did not request saved thoughts")
 		}
 		_, _ = w.Write([]byte(`{"channel":"pico","messages":[
-			{"role":"user","content":"查看进度"},
-			{"role":"assistant","content":"**已完成**","reasoning_content":"先核对历史记录。"}
+			{"id":"user","role":"user","content":"查看进度"},
+            {"id":"thought","role":"reasoning","content":"先核对历史记录。"},
+            {"id":"answer","role":"assistant","content":"**已完成**"}
 		]}`))
 	})
 	mux.HandleFunc("/v1/sessions/with-upload", func(w http.ResponseWriter, r *http.Request) {
@@ -177,8 +178,8 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 			_ = teststream.Send(ws, teststream.InputAck(frame.ID, ""))
 			_ = teststream.Send(ws, teststream.AssistantText("", "m"+frame.ID, "**已收", false)...)
 			_ = teststream.Send(ws,
-				teststream.TextContent("", "m"+frame.ID, "**已收到**", true),
-				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "m" + frame.ID, Final: true}),
+				teststream.TextContent("", "m"+frame.ID, "到**"),
+				teststream.TextEnd("", protocol.TextMessageEndPayload{MessageID: "m" + frame.ID}),
 			)
 		}
 	})
@@ -279,7 +280,8 @@ func (f *harness) checkFrame(t *testing.T, want string) {
 	t.Helper()
 	select {
 	case frame := <-f.sent:
-		if frame.Type != "input.send" || teststream.Input(frame).Content != want || teststream.Input(frame).Attachments != nil ||
+		if frame.Type != protocol.FrameRun || teststream.Input(frame).Content != want ||
+			teststream.Input(frame).Attachments != nil ||
 			teststream.Input(frame).Stream != nil && !*teststream.Input(frame).Stream {
 			t.Fatalf("outbound frame=%+v want %q", frame, want)
 		}
@@ -553,7 +555,8 @@ func TestRejectedResendKeepsInputAndDistinguishesUnknownDelivery(t *testing.T) {
 			if err := s.OpenSession(gw, current); err != nil {
 				t.Fatal(err)
 			}
-			f.wait(t, func() bool { return s.Snapshot().ChatConnected && f.HasText("重新发送") })
+			f.ready(t)
+			f.wait(t, func() bool { return f.HasText("重新发送") })
 			rows := s.Snapshot().Messages
 			if len(rows) != 1 || rows[0].Text != "请保留附件" || len(rows[0].Media) != 1 || rows[0].Media[0].URL != file.URL {
 				t.Fatalf("lost rejected draft: %+v", rows)
@@ -831,7 +834,8 @@ func TestDesktopGuttersAndAttachmentOnlyMessage(t *testing.T) {
 			t.Fatal(err)
 		}
 		want := protocol.Attachment{Type: "file", Filename: "周报.txt", URL: "data:text/plain;base64,aGVsbG8="}
-		if frame.Type != "input.send" || teststream.Input(frame).Content != "" || len(files) != 1 || files[0] != want {
+		if frame.Type != protocol.FrameRun || teststream.Input(frame).Content != "" || len(files) != 1 ||
+			files[0] != want {
 			t.Fatalf("attachment-only frame = %+v", frame)
 		}
 	case <-time.After(4 * time.Second):
@@ -948,7 +952,7 @@ func TestPasteAttachmentsIntoComposer(t *testing.T) {
 		}
 		wantImage := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData)
 		wantText := "data:text/plain;base64," + base64.StdEncoding.EncodeToString([]byte(longText))
-		if frame.Type != "input.send" || teststream.Input(frame).Content != "请看看" || len(attached) != 2 ||
+		if frame.Type != protocol.FrameRun || teststream.Input(frame).Content != "请看看" || len(attached) != 2 ||
 			attached[0].Type != "image" || attached[0].URL != wantImage ||
 			attached[1].Type != "file" || attached[1].URL != wantText {
 			t.Fatalf("pasted attachment frame content=%q, attachment count=%d", teststream.Input(frame).Content, len(attached))

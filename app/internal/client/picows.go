@@ -38,14 +38,15 @@ type ChatRequest struct {
 }
 
 type ChatStream struct {
-	loop    *socketLoop
-	mu      sync.Mutex
-	conn    *wsutil.AsyncConn
-	pending []PreparedChatRequest
+	threadID string
+	loop     *socketLoop
+	mu       sync.Mutex
+	conn     *wsutil.AsyncConn
+	pending  []PreparedChatRequest
 }
 
 func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(protocol.StreamFrame), status func(error), pending ...PreparedChatRequest) *ChatStream {
-	stream := &ChatStream{loop: newSocketLoop(ctx), pending: pending}
+	stream := &ChatStream{threadID: session, loop: newSocketLoop(ctx), pending: pending}
 	route := withQuery("/pico/ws", url.Values{"session_id": {session}})
 	go stream.loop.run(func(ctx context.Context) bool {
 		raw, err := c.dial(ctx, route)
@@ -110,7 +111,8 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 				receive(frame)
 			}
 			switch frame.Type {
-			case protocol.EventRunStarted, protocol.EventRunError:
+			case protocol.EventRunStarted, protocol.EventRunError, protocol.EventTextMessageEnd:
+				// A command's reply may arrive before its transport ACK.
 				stream.clear(frame.TurnID)
 			case protocol.EventRunFinished:
 				p, _ := protocol.DecodePayload[protocol.RunFinishedPayload](frame)
@@ -132,11 +134,7 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 			case protocol.FrameInteractionDone:
 				p, _ := protocol.DecodePayload[protocol.InteractionDonePayload](frame)
 				stream.clear(p.RequestID)
-			case protocol.EventTextMessageEnd:
-				p, _ := protocol.DecodePayload[protocol.TextMessageEndPayload](frame)
-				if p.Final {
-					stream.clear(frame.TurnID)
-				}
+
 			}
 		}
 		return true
@@ -180,19 +178,17 @@ func PrepareGenUIEvent(msg genui.ClientEvent) (PreparedChatRequest, error) {
 	return prepareFrame(f)
 }
 
-func PrepareChatRequest(req ChatRequest) (PreparedChatRequest, error) {
+func (s *ChatStream) PrepareChatRequest(req ChatRequest) (PreparedChatRequest, error) {
 	id := "msg-" + rand.Text()
-	f, err := protocol.NewStreamFrame(protocol.FrameInputSend, "", "", protocol.InputSendPayload{
-		ClientMessageID: id,
-		Content:         req.Content,
-		Attachments:     req.Attachments,
-		Stream:          req.Stream,
-	})
+	run, err := protocol.NewRunInput(
+		s.threadID,
+		id,
+		protocol.UserInput{ClientMessageID: id, Content: req.Content, Attachments: req.Attachments, Stream: req.Stream},
+	)
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
-	f.ID = id
-	return prepareFrame(f)
+	return prepareFrame(run.Frame())
 }
 
 func prepareFrame(frame protocol.StreamFrame) (PreparedChatRequest, error) {

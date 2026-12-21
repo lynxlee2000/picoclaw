@@ -237,6 +237,7 @@ func (s *server) info() protocol.GatewayInfo {
 		if decoded, err := settingsCopy.GetDecoded(); err == nil {
 			if settings, ok := decoded.(*config.PicoSettings); ok {
 				agentCaps.Reasoning.Streaming = settings.Streaming.Enabled
+				agentCaps.Transport.Streaming = settings.Streaming.Enabled
 			}
 		}
 	}

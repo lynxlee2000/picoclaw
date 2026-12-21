@@ -43,15 +43,30 @@ func TestReplyActionsAfterCard(t *testing.T) {
 			f.beginTurn("q")
 			f.receive(teststream.AssistantText("q", "first", first, true)...)
 			f.receive(teststream.AssistantText("q", "second", second, true)...)
-			card, err := protocol.NewActivityFrame(protocol.EventActivityDelta, "", "q", "card", protocol.ActivityGenUIDelta, protocol.GenUIDeltaContent{
-				Epoch: "e", Sequence: 1, Operations: json.RawMessage(`[{"kind":"upsert_card","instanceId":"weather","id":"weather","title":"天气","card":{"root":{"type":"Text","props":{"text":"三乡镇有雨"}}}}]`),
-			})
+			card, err := protocol.NewActivityFrame(
+				protocol.EventActivitySnapshot,
+				"",
+				"q",
+				"card",
+				protocol.ActivityGenUIDelta,
+				protocol.GenUIDeltaContent{
+					Epoch:    "e",
+					Sequence: 1,
+					Operations: json.RawMessage(
+						`[{"kind":"upsert_card","instanceId":"weather","id":"weather","title":"天气","card":{"root":{"type":"Text","props":{"text":"三乡镇有雨"}}}}]`,
+					),
+				},
+			)
 			if err != nil {
 				t.Fatal(err)
 			}
 			f.receive(card, protocol.MustStreamFrame(protocol.EventRunFinished, "", "q", protocol.RunFinishedPayload{
-				RunID: "q", Status: protocol.TurnCompleted, ElapsedMS: 42000,
-				Usage: &protocol.UsageMeta{UsageTotals: protocol.UsageTotals{InputTokens: 123, OutputTokens: 45}},
+				RunID: "q", Outcome: protocol.OutcomeFor(protocol.TurnCompleted), RunMetadata: protocol.RunMetadata{
+					ElapsedMS: 42000,
+					Usage: &protocol.UsageMeta{
+						UsageTotals: protocol.UsageTotals{InputTokens: 123, OutputTokens: 45},
+					},
+				},
 			}))
 			f.snapshot(t, fmt.Sprintf("reply-card-%d", size.w))
 			for _, name := range []string{"复制消息", "引用消息", "本轮用量"} {
@@ -112,12 +127,8 @@ func TestFileReplyUsage(t *testing.T) {
 					if r.URL.Query().Get("include_usage") != "1" {
 						t.Error("history request omitted usage")
 					}
-					_ = json.NewEncoder(w).Encode(protocol.SessionDetail{Messages: []protocol.Message{
-						{ID: "q", TurnID: "q", Role: "user", Content: prompt},
-						{ID: "video", TurnID: "q", Role: "assistant", Attachments: video},
-						{ID: "audio", TurnID: "q", Role: "assistant", Attachments: audio},
-						{ID: "receipt", TurnID: "q", Role: "assistant", TurnStatus: protocol.TurnCompleted, ElapsedMS: 44000, Usage: usage},
-					}})
+					_ = json.NewEncoder(w).
+						Encode(protocol.SessionDetail{Messages: []protocol.Message{{ID: "q", Role: "user", Content: prompt, MessageMetadata: protocol.MessageMetadata{TurnID: "q"}}, {ID: "video", Role: "assistant", MessageMetadata: protocol.MessageMetadata{TurnID: "q", Attachments: video}}, {ID: "audio", Role: "assistant", MessageMetadata: protocol.MessageMetadata{TurnID: "q", Attachments: audio}}, {ID: "receipt", Role: "assistant", MessageMetadata: protocol.MessageMetadata{TurnID: "q", TurnStatus: protocol.TurnCompleted, ElapsedMS: 44000, Usage: usage}}}})
 				})
 				f.start(t, 760, 530, true, nil)
 				f.ready(t)
@@ -127,7 +138,9 @@ func TestFileReplyUsage(t *testing.T) {
 				f.receive(teststream.UserText("", "q", prompt)...)
 				f.beginTurn("q")
 				finish := protocol.MustStreamFrame(protocol.EventRunFinished, "", "q", protocol.RunFinishedPayload{
-					RunID: "q", Status: protocol.TurnCompleted, ElapsedMS: 44000, Usage: usage,
+					RunID:       "q",
+					Outcome:     protocol.OutcomeFor(protocol.TurnCompleted),
+					RunMetadata: protocol.RunMetadata{ElapsedMS: 44000, Usage: usage},
 				})
 				if stage == "receipt-first" {
 					f.receive(finish)
@@ -163,7 +176,7 @@ func TestReplyBoundariesAndSources(t *testing.T) {
 	f.receive(teststream.Thought("q", "thought", "内部过程", true)...)
 	f.receive(teststream.AssistantText("q", "second", "[乙](https://two.example)", false)...)
 	f.checkButtons(t, "复制消息", 0)
-	f.receive(teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "second", Final: true}))
+	f.receive(teststream.TextEnd("q", protocol.TextMessageEndPayload{MessageID: "second"}))
 	f.completeTurn("q")
 	f.receive(teststream.UserText("", "next", "再查一次")...)
 	f.receive(teststream.AssistantText("next", "third", "下一轮。", true)...)

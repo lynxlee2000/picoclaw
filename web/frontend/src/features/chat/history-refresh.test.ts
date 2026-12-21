@@ -53,7 +53,7 @@ function page(ids: string[], before = 0): SessionDetail {
     updated: "",
     messages: ids.map((id, i) => ({
       id,
-      index: before + i,
+      metadata: { index: before + i },
       role: "assistant",
       content: id,
     })),
@@ -78,7 +78,7 @@ async function open() {
   ws.onmessage?.({
     data: JSON.stringify({
       type: "server.hello",
-      payload: { protocol_version: "2.0" },
+      payload: { protocol_version: "3.0" },
     }),
   })
   return ws

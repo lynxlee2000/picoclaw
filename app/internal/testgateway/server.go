@@ -21,6 +21,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/gateway"
+	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -77,6 +78,9 @@ func Start(t *testing.T, provider providers.LLMProvider, configure func(*config.
 		t.Fatal(err)
 	}
 	cm.RegisterChannel("pico", picoCh)
+	files := media.NewFileMediaStore()
+	al.SetMediaStore(files)
+	cm.SetMediaStore(files)
 	// Match the configured Gateway channel. RegisterChannel alone skips
 	// the typing lifecycle connected by the production channel factory.
 	picoCh.SetOwner(picoCh)

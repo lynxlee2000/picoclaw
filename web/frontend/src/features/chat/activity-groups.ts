@@ -38,27 +38,62 @@ function continuesActivity(message: ChatMessage): boolean {
   return message.control === "approval_reply"
 }
 
+function isPlainText(message: ChatMessage) {
+  return (
+    message.role === "assistant" &&
+    (!message.kind || message.kind === "normal") &&
+    !message.attachments?.length &&
+    !message.genui
+  )
+}
+
+// Group narration through the last tool in each prompt segment. Only
+// later text and independent deliveries (files, cards) belong to the answer.
 export function buildChatRenderItems(
   messages: readonly ChatRenderMessage[],
 ): ChatRenderItem[] {
-  const renderItems: ChatRenderItem[] = []
-
-  messages.forEach((item, index) => {
-    const previous = renderItems.at(-1)
-
-    if (continuesActivity(item.message) && previous?.type === "activity") {
-      previous.items.push(item)
-    } else if (isActivityMessage(item.message)) {
-      renderItems.push({
-        type: "activity",
-        items: [item],
-        label: "",
-        startIndex: index,
-      })
-    } else {
-      renderItems.push({ type: "message", item })
+  const items: ChatRenderItem[] = []
+  let start = 0
+  while (start < messages.length) {
+    let end = start + 1
+    const turn = messages[start].message.turnId
+    while (end < messages.length) {
+      const next = messages[end].message
+      if (next.role === "user" && next.control !== "approval_reply") break
+      if (next.control !== "approval_reply" && next.turnId !== turn) break
+      end++
     }
-  })
-
-  return renderItems
+    let lastTool = -1
+    for (let i = end - 1; i >= start; i--) {
+      if (messages[i].message.kind === "tool_calls") {
+        lastTool = i
+        break
+      }
+    }
+    for (let i = start; i < end; i++) {
+      const item = messages[i]
+      const work =
+        isActivityMessage(item.message) ||
+        (i < lastTool && isPlainText(item.message))
+      const previous = items.at(-1)
+      if (
+        i > start &&
+        previous?.type === "activity" &&
+        (work || continuesActivity(item.message))
+      ) {
+        previous.items.push(item)
+      } else if (work) {
+        items.push({
+          type: "activity",
+          items: [item],
+          label: "",
+          startIndex: i,
+        })
+      } else {
+        items.push({ type: "message", item })
+      }
+    }
+    start = end
+  }
+  return items
 }

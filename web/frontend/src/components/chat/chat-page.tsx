@@ -611,7 +611,12 @@ function buildVisibleMessages(renderedMessages: readonly ChatMessage[]) {
         : undefined
     const previous = messagesToRender.at(-1)
 
-    if (toolName && previous?.toolName === toolName) {
+    if (
+      toolName &&
+      previous?.toolName === toolName &&
+      previous.message.turnId === message.turnId &&
+      previous.message.parentMessageId === message.parentMessageId
+    ) {
       previous.message = {
         ...previous.message,
         toolCalls: [
@@ -727,6 +732,7 @@ const ChatMessageRow = memo(function ChatMessageRow({
           />
         ) : (
           <AssistantMessage
+            activityChild={activityChild}
             content={msg.content}
             attachments={msg.attachments}
             kind={msg.kind}
@@ -831,15 +837,16 @@ const ChatMessageList = memo(function ChatMessageList({
       const kinds = new Set(item.items.map(({ message }) => message.kind))
       return {
         ...item,
-        label: [
-          kinds.has("thought") ? t("chat.reasoningLabel") : "",
-          kinds.has("tool_calls") || kinds.has("tool_feedback")
-            ? t("chat.toolCallsLabel")
-            : "",
-          kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
+        label:
+          [
+            kinds.has("thought") ? t("chat.reasoningLabel") : "",
+            kinds.has("tool_calls") || kinds.has("tool_feedback")
+              ? t("chat.toolCallsLabel")
+              : "",
+            kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
+          ]
+            .filter(Boolean)
+            .join(" · ") || t("chat.workLabel"),
       }
     })
 
@@ -950,7 +957,9 @@ const ChatMessageList = memo(function ChatMessageList({
         }
         label={item.label}
         hasModelFailover={hasModelFailover}
-        isActive={isStatusGroup && isTyping}
+        isActive={
+          isTyping && (isStatusGroup || item.startIndex > lastUserIndex)
+        }
         status={
           isStatusGroup && !isCompacting ? (
             <TypingIndicator

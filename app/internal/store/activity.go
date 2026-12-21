@@ -14,11 +14,15 @@ type toolUpdate struct {
 }
 
 func (chat *conversation) toolResult(p protocol.ToolCallResultPayload, turn string, at time.Time) {
-	if p.BatchID == "" || p.ToolCallID == "" {
+	if p.ToolCallID == "" {
 		return
 	}
-	chat.applyToolCard(toolUpdate{kind: "tool_result", rowID: protocol.ToolRowID(p.BatchID, p.ToolCallID, 0), turnID: turn, wireID: p.MessageID, callID: p.ToolCallID, output: p.Content, path: p.FilePath, state: firstText(p.State, "done")}, at)
+	chat.applyToolCard(toolUpdate{
+		kind: "tool_result", rowID: p.ToolCallID, turnID: turn, wireID: p.MessageID,
+		output: p.Content, path: p.FilePath, state: firstText(p.State, "done"),
+	}, at)
 }
+
 func (chat *conversation) applyToolCard(update toolUpdate, created time.Time) *ToolCard {
 	m := chat.editOutput(chat.index(update.rowID), update.rowID, "tool", update.turnID, created)
 	if m.ToolCard == nil {

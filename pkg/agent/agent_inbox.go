@@ -122,6 +122,25 @@ func (al *AgentLoop) acceptRequest(ctx context.Context, msg bus.InboundMessage) 
 	}
 }
 
+// The scheduler decides whether to deliver a reply or immediately run a
+// queued continuation. Keep the run open until that decision and the actual
+// send have completed. This slot is owned only by the root session goroutine.
+type (
+	turnDeliveryKey struct{}
+	turnDelivery    struct {
+		finish  func()
+		replyID string
+	}
+)
+
+func (d *turnDelivery) close() {
+	finish := d.finish
+	*d = turnDelivery{}
+	if finish != nil {
+		finish()
+	}
+}
+
 // The delivery context is the one used to persist this particular answer.
 type sessionReply struct {
 	content string
@@ -155,6 +174,9 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 	if manager := al.getChannelManager(); manager != nil {
 		defer manager.InvokeTypingStop(msg.Channel, msg.ChatID)
 	}
+	var delivery turnDelivery
+	defer delivery.close()
+	ctx = context.WithValue(ctx, turnDeliveryKey{}, &delivery)
 	var reply sessionReply
 	run := initial
 	// Even a pre-cancelled RPC needs to enter executeSessionTurn to reply.
@@ -173,12 +195,19 @@ func (al *AgentLoop) runSession(key string, w *sessionWorker, req sessionRequest
 		}
 		ready, preparing := al.scheduler.nextInput(key, w)
 		run = ready
-		if ready {
-			continue
-		}
-		if reply.content != "" && ctx.Err() == nil {
+		// A committed AG-UI answer belongs to this run even when the
+		// next input is ready. Publishing it also consumes the stream's
+		// duplicate-suppression marker before the continuation starts.
+		if (!ready || delivery.finish != nil) && reply.content != "" && ctx.Err() == nil {
+			if delivery.replyID != "" && reply.origin != nil {
+				reply.origin.ReplyRecordID = delivery.replyID
+			}
 			al.publishSessionReply(ctx, key, reply)
 			reply = sessionReply{}
+		}
+		delivery.close()
+		if ready {
+			continue
 		}
 		if preparing == nil {
 			return

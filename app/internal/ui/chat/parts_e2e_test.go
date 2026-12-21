@@ -33,6 +33,7 @@ func (p *messageProvider) Chat(_ context.Context, messages []providers.Message, 
 		return &providers.LLMResponse{Content: "已收到引用。"}, nil
 	}
 	return &providers.LLMResponse{
+		Content:          "我会读取项目指南。",
 		ReasoningContent: "先查看项目说明。",
 		ToolCalls:        []providers.ToolCall{{ID: "read-guide", Name: "read_file", Type: "function", Arguments: map[string]any{"path": "guide.txt"}, Function: &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"guide.txt"}`}}},
 	}, nil
@@ -50,7 +51,7 @@ func TestFullStackFailedToolAfterReopen(t *testing.T) {
 			return s.ChatConnected && !s.ChatLoading && !s.Typing && f.HasText("来源（1）")
 		})
 		ids := make(map[string]string)
-		if f.HasText("read_file") || f.HasText("思考过程") {
+		if f.HasText("我会读取项目指南。") || f.HasText("read_file") || f.HasText("思考过程") {
 			t.Fatalf("failed call should fold with the other steps: %q", f.Texts())
 		}
 		label := f.openWork(t)
@@ -114,7 +115,7 @@ func TestFullStackMessageParts(t *testing.T) {
 		})
 		f.Advance(time.Second)
 		f.snapshot(t, "full-"+stage)
-		if f.HasText("read_file") || f.HasText("思考过程") {
+		if f.HasText("我会读取项目指南。") || f.HasText("read_file") || f.HasText("思考过程") {
 			t.Fatalf("expected collapsed work (%s): %q", stage, f.Texts())
 		}
 		label := f.openWork(t)
@@ -123,7 +124,7 @@ func TestFullStackMessageParts(t *testing.T) {
 		} else if label != liveLabel {
 			t.Fatalf("turn duration changed on reopen: %q -> %q", liveLabel, label)
 		}
-		if !f.HasText("思考过程") || !f.HasText("read_file") || !f.HasText("guide.txt") {
+		if !f.HasText("我会读取项目指南。") || !f.HasText("思考过程") || !f.HasText("read_file") || !f.HasText("guide.txt") {
 			t.Fatalf("%s: %q", stage, f.Texts())
 		}
 		f.click(t, "read_file")
@@ -161,7 +162,8 @@ func TestFullStackMessageParts(t *testing.T) {
 	})
 	select {
 	case quoted := <-provider.quoted:
-		if !strings.Contains(quoted, "> 本次使用 [Go 标准库](https://pkg.go.dev/std) 中的工具。\n\n继续说明") {
+		if strings.Contains(quoted, "> 我会读取项目指南。") ||
+			!strings.Contains(quoted, "> 本次使用 [Go 标准库](https://pkg.go.dev/std) 中的工具。\n\n继续说明") {
 			t.Fatalf("model received %q", quoted)
 		}
 	default:

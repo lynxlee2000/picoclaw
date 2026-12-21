@@ -59,6 +59,7 @@ type InboundContext struct {
 
 	// Transcript IDs are assigned by the receiving channel after validating
 	// its client namespace. An empty ID lets storage allocate a fresh one.
+	RunID         string `json:"-"` // External execution ID, distinct from durable message IDs.
 	UserRecordID  string `json:"-"`
 	ReplyRecordID string `json:"-"`
 

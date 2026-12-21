@@ -1,3 +1,4 @@
+import type { ContentPart, RunAgentInput } from "@ag-ui/core"
 import { getDefaultStore } from "jotai"
 import { toast } from "sonner"
 
@@ -354,27 +355,41 @@ interface SendChatMessageInput {
 
 // One encoder for initial sends and reconnects. A transport retry must use
 // the original id, attachments and streaming preference.
-function writeInput(socket: WebSocket, row: ChatMessage) {
+function writeInput(socket: WebSocket, threadId: string, row: ChatMessage) {
   try {
-    socket.send(
-      JSON.stringify({
-        type: "input.send",
-        id: row.id,
-        payload: {
-          client_msg_id: row.id,
-          content: row.content,
-          stream: row.stream ?? true,
-          attachments: (row.attachments ?? []).map(
-            ({ type, filename, contentType, url }) => ({
-              type,
-              filename: filename ?? "",
-              content_type: contentType,
-              url,
-            }),
-          ),
+    const parts: ContentPart[] = []
+    if (row.content) parts.push({ type: "text", text: row.content })
+    for (const file of row.attachments ?? []) {
+      const separator = file.url.indexOf(";base64,")
+      if (!file.url.startsWith("data:") || separator < 6)
+        throw Error("Expected an inline file")
+      const mimeType = file.url.slice(5, separator)
+      parts.push({
+        type: file.type === "file" ? "document" : file.type,
+        source: {
+          type: "data",
+          mimeType,
+          value: file.url.slice(separator + 8),
         },
-      } satisfies StreamFrame),
-    )
+        metadata: { filename: file.filename ?? "" },
+      })
+    }
+    const input: RunAgentInput = {
+      threadId,
+      runId: row.id,
+      protocolVersion: "1.0",
+      messages: [
+        {
+          id: row.id,
+          role: "user",
+          content: row.attachments?.length ? parts : row.content,
+        },
+      ],
+      tools: [],
+      context: [],
+      forwardedProps: { stream: row.stream ?? true },
+    }
+    socket.send(JSON.stringify(input))
     return true
   } catch (error) {
     console.error("Failed to send pico message:", error)
@@ -401,7 +416,7 @@ function recoverSends(id: string, socket: WebSocket) {
       continue
     const age = Date.now() - Number(row.timestamp)
     if (!(age >= 0 && age < receiptWindowMs)) continue
-    if (!writeInput(socket, row)) break
+    if (!writeInput(socket, id, row)) break
     sent.add(row.id)
   }
   if (!sent.size) return
@@ -468,7 +483,7 @@ function sendInput(
     attachments: files.length ? files : undefined,
     timestamp: Date.now(),
   }
-  if (!writeInput(socket, row)) return false
+  if (!writeInput(socket, sessionId, row)) return false
 
   // Sending is synchronous. Publish the optimistic row only once the socket
   // accepted the frame, so a failed /stop cannot end a different turn.

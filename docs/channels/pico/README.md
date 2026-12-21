@@ -79,13 +79,13 @@ channel_list:
 picoclaw gateway
 ```
 
-The Pico server uses the shared Gateway HTTP server at `/pico/ws`. PicoBot and the Web UI negotiate streaming in [`client.hello`](../../reference/gateway-api.md#pico-websocket-protocol). Set `input.send.payload.stream` to `false` for a complete answer.
+The Pico server uses the shared Gateway HTTP server at `/pico/ws`. PicoBot and the Web UI negotiate streaming in [`client.hello`](../../reference/gateway-api.md#pico-websocket-protocol). Set `forwardedProps.stream` in the AG-UI run input to `false` for a complete answer.
 
 ---
 
 ## pico_client (outbound connector)
 
-`pico_client` connects to a remote Pico server and relays messages from that server into the local agent loop. It requests complete answers because it consumes message creation events without applying edits. The bridge filters reasoning, tool progress, approval prompts, failover notices and interactive card events in both directions.
+`pico_client` connects to a remote Pico server and relays messages from that server into the local agent loop. It requests complete messages and uses model step boundaries to forward the last answer after a successful run. Interim text never becomes a separate local prompt. The bridge forwards approval prompts immediately and retains file links and the latest card captions across steps. It excludes reasoning, tool progress, failover notices and interactive card payloads.
 
 ### Configuration
 

@@ -6,17 +6,18 @@ import (
 )
 
 const (
-	// StreamProtocolVersion is the wire version of the unified AG-UI-aligned
-	// Gateway chat stream protocol.
-	StreamProtocolVersion = "2.0"
+	// StreamProtocolVersion versions Pico session control, independently of AG-UI.
+	StreamProtocolVersion = "3.0"
+	AGUIProtocolVersion   = "1.0"
 	// MaxStreamFrameBytes bounds any inbound or outbound WebSocket frame.
 	MaxStreamFrameBytes = 24 << 20
 )
 
 // Client-to-server transport control frame types.
 const (
-	FrameClientHello       = "client.hello"
-	FrameInputSend         = "input.send"
+	FrameClientHello = "client.hello"
+	// FrameRun is an internal discriminator. RunAgentInput has no type field.
+	FrameRun               = "run"
 	FrameInteractionSubmit = "interaction.submit"
 	FramePing              = "ping"
 )
@@ -28,12 +29,13 @@ const (
 	FrameInputRejected   = "input.rejected"
 	FrameInputCancelled  = "input.cancelled"
 	FrameInteractionDone = "interaction.done"
+	FrameSessionUpdate   = "session.update"
 	FrameSessionCleared  = "session.cleared"
 	FrameSessionActivity = "session.activity"
 	FramePong            = "pong"
 )
 
-// AG-UI aligned server-to-client agent execution event types.
+// AG-UI server-to-client agent execution event types.
 const (
 	EventRunStarted              = "RUN_STARTED"
 	EventRunFinished             = "RUN_FINISHED"
@@ -57,7 +59,7 @@ const (
 	EventCustom                  = "CUSTOM"
 )
 
-// Standard activityType discriminators for ACTIVITY_SNAPSHOT / ACTIVITY_DELTA.
+// Pico activityType discriminators for ACTIVITY_SNAPSHOT / ACTIVITY_DELTA.
 const (
 	ActivityGenUISnapshot = "genui-snapshot"
 	ActivityGenUIDelta    = "genui-delta"
@@ -67,13 +69,14 @@ const (
 	ActivityToolFeedback  = "tool_feedback"
 )
 
-// Standard CUSTOM event names for PicoClaw extensions not covered by core AG-UI.
+// Pico CUSTOM event names for PicoClaw extensions not covered by core AG-UI.
 const (
 	CustomMedia             = "picoclaw.media"
 	CustomModelFailover     = "picoclaw.model_failover"
 	CustomContextUsage      = "picoclaw.context_usage"
 	CustomSessionCompaction = "picoclaw.session_compaction"
 	CustomSteeringInjected  = "picoclaw.steering_injected"
+	CustomMessageReplace    = "picoclaw.message.replace"
 	CustomMessageRetract    = "picoclaw.message.retract"
 	CustomMCPRPC            = "picoclaw.mcp_rpc"
 )
@@ -90,16 +93,18 @@ const (
 	ActivityEventSessionTitle = "session.title"
 )
 
-// StreamFrame is the single typed wire envelope on /pico/ws.
+// StreamFrame transports session controls and AG-UI events on /pico/ws.
 // Control frames use lowercase dotted types; AG-UI execution events use
 // uppercase underscore types.
 type StreamFrame struct {
-	Type      string          `json:"type"`
-	ID        string          `json:"id,omitempty"`
-	SessionID string          `json:"session_id,omitempty"`
-	TurnID    string          `json:"turn_id,omitempty"`
-	Timestamp int64           `json:"timestamp,omitempty"`
-	Payload   json.RawMessage `json:"payload,omitempty"`
+	SessionOnly bool            `json:"-"` // unsolicited delivery, outside the AG-UI run stream
+	Run         *RunAgentInput  `json:"-"`
+	Type        string          `json:"type"`
+	ID          string          `json:"id,omitempty"`
+	SessionID   string          `json:"session_id,omitempty"`
+	TurnID      string          `json:"turn_id,omitempty"`
+	Timestamp   int64           `json:"timestamp,omitempty"`
+	Payload     json.RawMessage `json:"payload,omitempty"`
 }
 
 // NewStreamFrame encodes payload into a timestamped StreamFrame.
@@ -145,13 +150,6 @@ func DecodePayload[T any](frame StreamFrame) (T, error) {
 type ClientHelloPayload struct {
 	ProtocolVersion string             `json:"protocol_version"`
 	Capabilities    ClientCapabilities `json:"capabilities"`
-}
-
-type InputSendPayload struct {
-	ClientMessageID string       `json:"client_msg_id,omitempty"`
-	Content         string       `json:"content,omitempty"`
-	Attachments     []Attachment `json:"attachments,omitempty"`
-	Stream          *bool        `json:"stream,omitempty"`
 }
 
 type InteractionSubmitPayload struct {
@@ -206,47 +204,118 @@ type SessionClearedPayload struct {
 }
 
 type SessionActivityPayload struct {
-	Event     string    `json:"event"`
-	Final     bool      `json:"final,omitempty"`
-	StartedAt EventTime `json:"started_at,omitempty"`
+	Event     string     `json:"event"`
+	Status    TurnStatus `json:"status,omitempty"`
+	StartedAt EventTime  `json:"started_at,omitempty"`
 }
 
-// --- AG-UI aligned execution event payloads ---
+// --- AG-UI execution event payloads ---
 
 type RunStartedPayload struct {
-	ThreadID  string    `json:"threadId"`
-	RunID     string    `json:"runId"`
-	StartedAt EventTime `json:"startedAt,omitempty"`
+	ThreadID        string `json:"threadId"`
+	RunID           string `json:"runId"`
+	ProtocolVersion string `json:"protocolVersion,omitempty"`
+
+	RunStartMetadata `json:"metadata,omitzero"`
+}
+
+type RunStartMetadata struct {
+	StartedAt EventTime `json:"startedAt,omitzero"`
 	Resumed   bool      `json:"resumed,omitempty"`
 }
 
+const OutcomeCancelled = "cancelled" //nolint:misspell // AG-UI 1.0 wire value.
+
+// RunOutcome distinguishes successful completion from user cancellation.
+type RunOutcome struct {
+	Type string `json:"type"`
+}
+
+func OutcomeFor(status TurnStatus) RunOutcome {
+	if status == TurnStopped {
+		return RunOutcome{Type: OutcomeCancelled}
+	}
+	return RunOutcome{Type: "success"}
+}
+
+func (o RunOutcome) Status() TurnStatus {
+	switch o.Type {
+	case OutcomeCancelled:
+		return TurnStopped
+	case "", "success":
+		return TurnCompleted
+	default:
+		return ""
+	}
+}
+
 type RunFinishedPayload struct {
-	ThreadID          string     `json:"threadId"`
-	RunID             string     `json:"runId"`
-	Status            TurnStatus `json:"status"`
+	ThreadID   string       `json:"threadId"`
+	RunID      string       `json:"runId"`
+	Outcome    RunOutcome   `json:"outcome"`
+	TokenUsage []TokenUsage `json:"usage,omitempty"`
+
+	RunMetadata `json:"metadata,omitzero"`
+}
+
+type RunMetadata struct {
 	ElapsedMS         int64      `json:"elapsedMs,omitempty"`
 	CancelledInputIDs []string   `json:"cancelledInputIds,omitempty"`
-	Usage             *UsageMeta `json:"usage,omitempty"`
+	Usage             *UsageMeta `json:"metrics,omitempty"`
+}
+
+// TokenUsage counts cache hits and writes as subsets of the input total.
+type TokenUsage struct {
+	Model                 string `json:"model,omitempty"`
+	InputTokens           int    `json:"inputTokens,omitempty"`
+	OutputTokens          int    `json:"outputTokens,omitempty"`
+	TotalTokens           int    `json:"totalTokens,omitempty"`
+	CachedInputTokens     int    `json:"cachedInputTokens,omitempty"`
+	CacheWriteInputTokens int    `json:"cacheWriteInputTokens,omitempty"`
+}
+
+func RunUsage(u *UsageMeta) []TokenUsage {
+	if u == nil {
+		return nil
+	}
+	return []TokenUsage{
+		{
+			Model:                 u.Model,
+			InputTokens:           u.InputTokens,
+			OutputTokens:          u.OutputTokens,
+			TotalTokens:           u.TotalTokens,
+			CachedInputTokens:     u.CacheReadTokens,
+			CacheWriteInputTokens: u.CacheCreationTokens,
+		},
+	}
 }
 
 type RunErrorPayload struct {
-	ThreadID  string     `json:"threadId,omitempty"`
-	RunID     string     `json:"runId,omitempty"`
-	Code      string     `json:"code,omitempty"`
-	Message   string     `json:"message"`
-	ElapsedMS int64      `json:"elapsedMs,omitempty"`
-	Usage     *UsageMeta `json:"usage,omitempty"`
+	Code       string       `json:"code,omitempty"`
+	Message    string       `json:"message"`
+	TokenUsage []TokenUsage `json:"usage,omitempty"`
+
+	RunMetadata `json:"metadata,omitzero"`
 }
 
 type StepPayload struct {
-	StepName  string `json:"stepName"`
+	StepName string `json:"stepName"`
+
+	StepMetadata `json:"metadata,omitzero"`
+}
+type StepMetadata struct {
 	Iteration int    `json:"iteration,omitempty"`
 	ModelName string `json:"modelName,omitempty"`
 }
 
 type TextMessageStartPayload struct {
-	MessageID   string `json:"messageId"`
-	Role        string `json:"role"` // "assistant" | "user"
+	MessageID string `json:"messageId"`
+	Role      string `json:"role"`
+
+	TextStartMetadata `json:"metadata,omitzero"`
+}
+
+type TextStartMetadata struct {
 	ModelName   string `json:"modelName,omitempty"`
 	Placeholder bool   `json:"placeholder,omitempty"`
 	Tag         string `json:"tag,omitempty"`
@@ -254,19 +323,21 @@ type TextMessageStartPayload struct {
 	Steered     bool   `json:"steered,omitempty"`
 }
 
+// TextMessageContentPayload appends a fragment to an open message.
 type TextMessageContentPayload struct {
 	MessageID string `json:"messageId"`
 	Delta     string `json:"delta"`
-	// Snapshot marks Delta as the full replacement text (used for reconnect
-	// snapshots, non-streaming full deliveries, or placeholder edits).
-	Snapshot bool `json:"snapshot,omitempty"`
 }
 
 type TextMessageEndPayload struct {
-	MessageID    string            `json:"messageId"`
-	Final        bool              `json:"final,omitempty"`
+	MessageID string `json:"messageId"`
+
+	TextEndMetadata `json:"metadata,omitzero"`
+}
+
+type TextEndMetadata struct {
 	ModelName    string            `json:"modelName,omitempty"`
-	Usage        *UsageMeta        `json:"usage,omitempty"`
+	Usage        *UsageMeta        `json:"metrics,omitempty"`
 	ContextUsage *ChatContextUsage `json:"contextUsage,omitempty"`
 	Sources      *[]Source         `json:"sources,omitempty"`
 	Tag          *string           `json:"tag,omitempty"`
@@ -278,63 +349,76 @@ type ReasoningLifecyclePayload struct {
 
 type ReasoningMessageStartPayload struct {
 	MessageID string `json:"messageId"`
-	Role      string `json:"role"` // "reasoning"
-	ModelName string `json:"modelName,omitempty"`
+	Role      string `json:"role"`
+
+	ReasoningMetadata `json:"metadata,omitzero"`
 }
 
-type ReasoningMessageContentPayload struct {
-	MessageID string `json:"messageId"`
-	Delta     string `json:"delta"`
-	Snapshot  bool   `json:"snapshot,omitempty"`
+type ReasoningMetadata struct {
+	ModelName string `json:"modelName,omitempty"`
+	State     string `json:"state,omitempty"`
 }
+
+type ReasoningMessageContentPayload = TextMessageContentPayload
 
 type ReasoningMessageEndPayload struct {
 	MessageID string `json:"messageId"`
-	State     string `json:"state,omitempty"` // "done" | "stopped"
+
+	ReasoningMetadata `json:"metadata,omitzero"`
 }
 
 type ToolCallStartPayload struct {
 	ToolCallID      string `json:"toolCallId"`
 	ToolCallName    string `json:"toolCallName"`
 	ParentMessageID string `json:"parentMessageId,omitempty"`
-	BatchID         string `json:"batchId,omitempty"`
-	Position        int    `json:"position"`
-	Explanation     string `json:"explanation,omitempty"`
+
+	ToolCallMetadata `json:"metadata,omitzero"`
+}
+
+type ToolCallMetadata struct {
+	ProviderCallID string `json:"providerCallId,omitempty"`
+	Explanation    string `json:"explanation,omitempty"`
 }
 
 type ToolCallArgsPayload struct {
 	ToolCallID string `json:"toolCallId"`
-	BatchID    string `json:"batchId,omitempty"`
-	Position   int    `json:"position"`
 	Delta      string `json:"delta"`
 }
 
 type ToolCallEndPayload struct {
 	ToolCallID string `json:"toolCallId"`
-	BatchID    string `json:"batchId,omitempty"`
-	Position   int    `json:"position"`
 }
 
 type ToolCallResultPayload struct {
 	MessageID  string `json:"messageId"`
 	ToolCallID string `json:"toolCallId"`
-	BatchID    string `json:"batchId,omitempty"`
 	Content    string `json:"content"`
-	State      string `json:"state,omitempty"` // "done" | "failed" | "denied" | "stopped" | "skipped"
-	FilePath   string `json:"filePath,omitempty"`
+
+	ToolResultMetadata `json:"metadata,omitzero"`
+}
+
+type ToolResultMetadata struct {
+	State    string `json:"state,omitempty"`
+	FilePath string `json:"filePath,omitempty"`
 }
 
 type ActivitySnapshotPayload struct {
-	MessageID    string          `json:"messageId,omitempty"`
+	MessageID    string          `json:"messageId"`
 	ActivityType string          `json:"activityType"`
 	Content      json.RawMessage `json:"content"`
 	Replace      bool            `json:"replace,omitempty"`
 }
 
 type ActivityDeltaPayload struct {
-	MessageID    string          `json:"messageId,omitempty"`
-	ActivityType string          `json:"activityType"`
-	Content      json.RawMessage `json:"content"`
+	MessageID    string           `json:"messageId"`
+	ActivityType string           `json:"activityType"`
+	Patch        []PatchOperation `json:"patch"`
+}
+
+type PatchOperation struct {
+	Op    string          `json:"op"`
+	Path  string          `json:"path"`
+	Value json.RawMessage `json:"value"`
 }
 
 // Structured content payloads for standard ACTIVITY_* types.
@@ -371,7 +455,7 @@ type ApprovalActivityContent struct {
 	Token      string    `json:"token"`
 	Command    string    `json:"command,omitempty"`
 	Reason     string    `json:"reason,omitempty"`
-	ExpiresAt  EventTime `json:"expiresAt,omitempty"`
+	ExpiresAt  EventTime `json:"expiresAt,omitzero"`
 	Status     string    `json:"status"` // "pending" | "approved" | "denied" | "expired" | "cancelled"
 	Text       string    `json:"text,omitempty"`
 	Notice     string    `json:"notice,omitempty"`
@@ -379,7 +463,6 @@ type ApprovalActivityContent struct {
 
 type ToolOutputActivityContent struct {
 	ToolCallID string `json:"toolCallId"`
-	BatchID    string `json:"batchId"`
 	Content    string `json:"content"`
 	State      string `json:"state"` // "run"
 }
@@ -401,7 +484,6 @@ type MediaEventValue struct {
 	Content     string       `json:"content,omitempty"`
 	Attachments []Attachment `json:"attachments"`
 	ModelName   string       `json:"modelName,omitempty"`
-	Final       bool         `json:"final,omitempty"`
 	Title       string       `json:"title,omitempty"`
 	FilePath    string       `json:"filePath,omitempty"`
 }
@@ -417,6 +499,14 @@ type SessionCompactionEventValue struct {
 	Phase string `json:"phase"` // "running" | "completed" | "idle"
 }
 
+// MessageReplaceEventValue replaces previously published text.
+type MessageReplaceEventValue struct {
+	Tag       string `json:"tag,omitempty"`
+	MessageID string `json:"messageId"`
+	Role      string `json:"role"`
+	Content   string `json:"content"`
+}
+
 type MessageRetractEventValue struct {
 	MessageID string `json:"messageId"`
 	Reason    string `json:"reason,omitempty"`
@@ -429,25 +519,4 @@ func NewCustomFrame(sessionID, turnID, name string, value any) (StreamFrame, err
 		return StreamFrame{}, err
 	}
 	return NewStreamFrame(EventCustom, sessionID, turnID, CustomEventPayload{Name: name, Value: raw})
-}
-
-// NewActivityFrame builds an ACTIVITY_SNAPSHOT or ACTIVITY_DELTA StreamFrame.
-func NewActivityFrame(frameType, sessionID, turnID, messageID, activityType string, content any) (StreamFrame, error) {
-	raw, err := json.Marshal(content)
-	if err != nil {
-		return StreamFrame{}, err
-	}
-	if frameType == EventActivityDelta {
-		return NewStreamFrame(EventActivityDelta, sessionID, turnID, ActivityDeltaPayload{
-			MessageID:    messageID,
-			ActivityType: activityType,
-			Content:      raw,
-		})
-	}
-	return NewStreamFrame(EventActivitySnapshot, sessionID, turnID, ActivitySnapshotPayload{
-		MessageID:    messageID,
-		ActivityType: activityType,
-		Content:      raw,
-		Replace:      true,
-	})
 }

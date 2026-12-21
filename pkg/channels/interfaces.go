@@ -18,7 +18,7 @@ type TypingCapable interface {
 // TurnLifecycle reports execution rather than input arrival. A queued input
 // can join an existing turn, so it must not restart the typing indicator.
 type TurnLifecycle interface {
-	BeginTurn(chatID, turnID string, started time.Time) func(result TurnResult)
+	BeginTurn(start TurnStart) func(result TurnResult)
 }
 
 // InputCancellationReporter returns unconsumed inputs to their sender even
@@ -27,10 +27,23 @@ type InputCancellationReporter interface {
 	InputsCancelled(chatID string, ids []string)
 }
 
+const (
+	StepModel = "model"
+	StepTools = "tools"
+)
+
 // TurnProgress reports steps and steering for the current root execution.
+// BeginStep returns the matching end notification for that invocation.
 type TurnProgress interface {
-	ModelStep(chatID, turnID string, iteration int, started bool)
+	BeginStep(chatID, turnID, name string, iteration int) func()
 	SteeringInjected(chatID, turnID string, initial, count, length int, ids []string)
+}
+
+type TurnStart struct {
+	ChatID    string
+	TurnID    string // Journal ID of the owning input.
+	RunID     string // Opaque AG-UI request identity.
+	StartedAt time.Time
 }
 
 type TurnResult struct {

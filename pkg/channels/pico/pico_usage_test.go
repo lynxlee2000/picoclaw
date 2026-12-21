@@ -18,7 +18,18 @@ func TestStreamerFinalUsage(t *testing.T) {
 	}
 	end := decode[protocol.TextMessageEndPayload](t, sent[len(sent)-1])
 	u := end.Usage
-	if !end.Final || end.ContextUsage.UsedTokens != 93 || u.TotalTokens != 150 || u.InputTokens != 100 || u.OutputTokens != 50 || u.CacheReadTokens != 40 || u.CacheCreationTokens != 10 || u.CostUSD != 0.0123 || u.Requests != 4 || u.ContextTokens != 320 || u.DurationMS != 4200 || u.ElapsedMS != 8500 || u.ToolDurationMS != 3600 || u.ToolCalls != 7 || u.AverageTTFTMS != 700 {
+	if end.MessageID != "m" || end.ContextUsage.UsedTokens != 93 || u.TotalTokens != 150 || u.InputTokens != 100 ||
+		u.OutputTokens != 50 ||
+		u.CacheReadTokens != 40 ||
+		u.CacheCreationTokens != 10 ||
+		u.CostUSD != 0.0123 ||
+		u.Requests != 4 ||
+		u.ContextTokens != 320 ||
+		u.DurationMS != 4200 ||
+		u.ElapsedMS != 8500 ||
+		u.ToolDurationMS != 3600 ||
+		u.ToolCalls != 7 ||
+		u.AverageTTFTMS != 700 {
 		t.Fatal(end, u)
 	}
 	if protocol.NewUsageMeta(nil) != nil || protocol.NewUsageMeta(&bus.TokenUsage{}) != nil {

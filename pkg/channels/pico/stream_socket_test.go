@@ -50,14 +50,14 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	rich := dial(room, p.WebClientCapabilities().WithoutGenUI())
 	plain := dial(room, bus.TextOnlyCapabilities())
 	other := dial("session_id=two", p.WebClientCapabilities().WithoutGenUI())
-	if err := rich.WriteJSON(p.MustStreamFrame(p.FrameInputSend, "", "", p.InputSendPayload{ClientMessageID: "msg-later", Content: "queued"})); err != nil {
+	if err := rich.WriteJSON(testInput(p.FrameRun, "msg-later", "one", p.UserInput{Content: "queued"})); err != nil {
 		t.Fatal(err)
 	}
 	readEvent(t, rich, p.FrameInputAck)
 	ch.InputsCancelled("pico:one", []string{"msg-later"})
 	readEvent(t, rich, p.FrameInputCancelled)
 	readEvent(t, plain, p.FrameInputCancelled)
-	finish := ch.BeginTurn("pico:one", "q", time.UnixMilli(1234))
+	finish := ch.BeginTurn(channels.TurnStart{ChatID: "pico:one", TurnID: "q", StartedAt: time.UnixMilli(1234)})
 	readEvent(t, plain, p.EventRunStarted)
 	if v := decode[p.RunStartedPayload](t, readEvent(t, rich, p.EventRunStarted)); v.Resumed || v.RunID != "q" {
 		t.Fatal(v)
@@ -82,7 +82,11 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	}
 	for _, want := range []string{"海", "风"} {
 		f := readEvent(t, rich, p.EventTextMessageContent)
-		if v := decode[p.TextMessageContentPayload](t, f); v.Delta != want || v.Snapshot || v.MessageID != "answer" || f.TurnID != "q" {
+		if v := decode[p.TextMessageContentPayload](
+			t,
+			f,
+		); v.Delta != want || v.MessageID != "answer" ||
+			f.TurnID != "q" {
 			t.Fatal(v)
 		}
 	}
@@ -91,7 +95,7 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	if v := decode[p.SessionActivityPayload](t, a); a.SessionID != "one" || v.Event != p.EventRunStarted || v.StartedAt.UnixMilli() != 1234 {
 		t.Fatal(a, v)
 	}
-	if err := observer.WriteJSON(p.MustStreamFrame(p.FrameInputSend, "", "", p.InputSendPayload{ClientMessageID: "bad", Content: "forbidden"})); err != nil {
+	if err = observer.WriteJSON(testInput(p.FrameRun, "bad", "one", p.UserInput{Content: "forbidden"})); err != nil {
 		t.Fatal(err)
 	}
 	if v := decode[p.InputRejectedPayload](t, readEvent(t, observer, p.FrameInputRejected)); v.Code != "read_only" || !v.RejectedBeforeAdmission() {
@@ -111,11 +115,14 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	for _, k := range []string{p.EventReasoningStart, p.EventReasoningMessageStart} {
 		readEvent(t, rejoined, k)
 	}
-	if v := decode[p.ReasoningMessageContentPayload](t, readEvent(t, rejoined, p.EventReasoningMessageContent)); !v.Snapshot || v.Delta != "private" {
+	if v := decode[p.ReasoningMessageContentPayload](
+		t,
+		readEvent(t, rejoined, p.EventReasoningMessageContent),
+	); v.Delta != "private" {
 		t.Fatal(v)
 	}
 	readEvent(t, rejoined, p.EventTextMessageStart)
-	if v := decode[p.TextMessageContentPayload](t, readEvent(t, rejoined, p.EventTextMessageContent)); !v.Snapshot || v.Delta != "海风" {
+	if v := decode[p.TextMessageContentPayload](t, readEvent(t, rejoined, p.EventTextMessageContent)); v.Delta != "海风" {
 		t.Fatal(v)
 	}
 	if err = s.FinalizeReasoning(ctx, "private"); err != nil {
@@ -126,19 +133,26 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	}
 	readEvent(t, rejoined, p.EventReasoningMessageEnd)
 	readEvent(t, rejoined, p.EventReasoningEnd)
-	if v := decode[p.TextMessageContentPayload](t, readEvent(t, rejoined, p.EventTextMessageContent)); v.Delta != "!" || v.Snapshot {
+	if v := decode[p.TextMessageContentPayload](t, readEvent(t, rejoined, p.EventTextMessageContent)); v.Delta != "!" {
 		t.Fatal(v)
 	}
 	readEvent(t, rejoined, p.EventTextMessageEnd)
 	for _, conn := range []*websocket.Conn{plain, rejoinedPlain} {
 		readEvent(t, conn, p.EventTextMessageStart)
-		if v := decode[p.TextMessageContentPayload](t, readEvent(t, conn, p.EventTextMessageContent)); !v.Snapshot || v.Delta != "海风!" {
+		if v := decode[p.TextMessageContentPayload](
+			t,
+			readEvent(t, conn, p.EventTextMessageContent),
+		); v.Delta != "海风!" {
 			t.Fatal(v)
 		}
 		readEvent(t, conn, p.EventTextMessageEnd)
 	}
 	finish(channels.TurnResult{Status: p.TurnStopped, ElapsedMS: 57, CancelledInputIDs: []string{"next"}})
-	if v := decode[p.RunFinishedPayload](t, readEvent(t, rejoined, p.EventRunFinished)); v.Status != p.TurnStopped || v.ElapsedMS != 57 || v.RunID != "q" || len(v.CancelledInputIDs) != 1 {
+	if v := decode[p.RunFinishedPayload](
+		t,
+		readEvent(t, rejoined, p.EventRunFinished),
+	); v.Outcome.Type != p.OutcomeCancelled || v.ElapsedMS != 57 || v.RunID != "q" ||
+		len(v.CancelledInputIDs) != 1 {
 		t.Fatal(v)
 	}
 	if err := other.WriteJSON(p.StreamFrame{Type: p.FramePing}); err != nil {
@@ -166,13 +180,23 @@ func TestOutboundActivityProjection(t *testing.T) {
 			}
 		}
 	}
-	send(bus.KindToolCalls, map[string]string{"tool_calls": `[{"id":"one","function":{"name":"exec","arguments":"{}"}}]`}, p.EventToolCallStart, p.EventToolCallArgs, p.EventToolCallEnd)
-	if args := decode[p.ToolCallArgsPayload](t, events[1]); args.BatchID != "batch" || args.Delta != "{}" || args.ToolCallID != "one" {
+	send(
+		bus.KindToolCalls,
+		map[string]string{"tool_calls": `[{"id":"one","function":{"name":"exec","arguments":"{}"}}]`},
+		p.EventToolCallStart,
+		p.EventToolCallArgs,
+		p.EventToolCallEnd,
+	)
+	if args := decode[p.ToolCallArgsPayload](
+		t,
+		events[1],
+	); args.Delta != "{}" ||
+		args.ToolCallID != p.ToolCallID("batch", "one", 0) {
 		t.Fatal(args)
 	}
 	send(bus.KindToolResult, map[string]string{
 		bus.ToolResultStateKey: "run", bus.ToolBatchIDKey: "batch", "tool_call_id": "one",
-	}, p.EventActivityDelta)
+	}, p.EventActivitySnapshot)
 	if out := surface[p.ToolOutputActivityContent](t, events[0]); out.State != "run" || out.Content != "body" {
 		t.Fatal(out)
 	}
@@ -191,7 +215,7 @@ func TestOutboundActivityProjection(t *testing.T) {
 	}
 	send(bus.KindThought, map[string]string{}, p.EventReasoningStart, p.EventReasoningMessageStart, p.EventReasoningMessageContent, p.EventReasoningMessageEnd, p.EventReasoningEnd)
 	send("", map[string]string{bus.OutboundKindKey: bus.OutboundKindFinal}, p.EventTextMessageStart, p.EventTextMessageContent, p.EventTextMessageEnd)
-	if v := decode[p.TextMessageEndPayload](t, events[2]); !v.Final {
+	if v := decode[p.TextMessageEndPayload](t, events[2]); v.MessageID != "batch" {
 		t.Fatal(v)
 	}
 }
@@ -211,7 +235,10 @@ func TestFeedbackUsesActivityForEveryUpdate(t *testing.T) {
 			t.Fatal(err)
 		}
 		f := receiveFrame(t, received)
-		a := decode[p.ActivitySnapshotPayload](t, f)
+		a, err := p.ActivityUpdate(f)
+		if err != nil {
+			t.Fatal(err)
+		}
 		if i == 0 {
 			id = ids[0]
 		}
@@ -226,7 +253,7 @@ func TestFeedbackUsesActivityForEveryUpdate(t *testing.T) {
 	}
 	for _, event := range []string{p.EventTextMessageStart, p.EventTextMessageContent, p.EventTextMessageEnd} {
 		f := receiveFrame(t, received)
-		if f.Type != event || decode[p.TextMessageContentPayload](t, f).MessageID != id {
+		if f.Type != event || decode[p.TextMessageContentPayload](t, f).MessageID == id {
 			t.Fatal(f)
 		}
 	}
@@ -250,8 +277,10 @@ func TestThrottleFlushAndStreamRetraction(t *testing.T) {
 	if err := s.Finalize(t.Context(), "revised"); err != nil || len(sent) != 4 {
 		t.Fatal(err, sent)
 	}
-	if v := decode[p.TextMessageContentPayload](t, sent[2]); !v.Snapshot || v.Delta != "revised" {
-		t.Fatal(v)
+	edit := decode[p.CustomEventPayload](t, sent[2])
+	if edit.Name != p.CustomMessageReplace ||
+		decode[p.MessageReplaceEventValue](t, p.StreamFrame{Payload: edit.Value}).Content != "revised" {
+		t.Fatal(edit)
 	}
 	s.Cancel(t.Context())
 	if f := decode[p.CustomEventPayload](t, sent[4]); f.Name != p.CustomMessageRetract {
@@ -284,7 +313,7 @@ func TestHandshakeRequiredAndScoped(t *testing.T) {
 	for _, invalid := range []p.StreamFrame{
 		{Type: p.FramePing},
 		p.MustStreamFrame(p.FrameClientHello, "", "", p.ClientHelloPayload{ProtocolVersion: "unsupported"}),
-		p.MustStreamFrame(p.FrameInputSend, "", "", p.InputSendPayload{Content: "before hello"}),
+		testInput(p.FrameRun, "before", "one", p.UserInput{Content: "before hello"}),
 	} {
 		conn := dial()
 		if err := conn.WriteJSON(invalid); err != nil {
@@ -341,5 +370,53 @@ func TestTypedAttachmentValidation(t *testing.T) {
 		if _, _, _, err = parseAttachments(input); err == nil {
 			t.Fatal("invalid upload accepted")
 		}
+	}
+}
+
+func TestCancelSplitStreamKeepsOtherSegmentsUntilTheyClose(t *testing.T) {
+	ch := newTestPicoChannel(t)
+	ch.SetRunning(true)
+	var frames []p.StreamFrame
+	ch.broadcastFn = func(_ string, f p.StreamFrame) error { frames = append(frames, f); return nil }
+	finish := ch.BeginTurn(channels.TurnStart{ChatID: "room", TurnID: "q", StartedAt: time.Now()})
+	turn := ch.activeTurns["room"]
+	first := picoStreamer{channel: ch, chatID: "room", turn: turn, recordID: "first"}
+	second := picoStreamer{channel: ch, chatID: "room", turn: turn, recordID: "second"}
+	if err := first.UpdateReasoning(t.Context(), "thinking"); err != nil {
+		t.Fatal(err)
+	}
+	if err := first.Finalize(t.Context(), "part 1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.Update(t.Context(), "part 2"); err != nil {
+		t.Fatal(err)
+	}
+	second.Cancel(t.Context())
+	replay := ch.replay("room", true)
+	var text, reasoning string
+	for _, f := range replay {
+		switch f.Type {
+		case p.EventTextMessageContent:
+			text += decode[p.TextMessageContentPayload](t, f).Delta
+		case p.EventReasoningMessageContent:
+			reasoning += decode[p.ReasoningMessageContentPayload](t, f).Delta
+		}
+	}
+	if text != "part 1" || reasoning != "thinking" {
+		t.Fatalf("incomplete replay: %q %q", text, reasoning)
+	}
+	first.Cancel(t.Context())
+	finish(channels.TurnResult{Status: p.TurnCompleted})
+	var ends, spans int
+	for _, f := range frames {
+		if f.Type == p.EventReasoningEnd {
+			spans++
+		}
+		if f.Type == p.EventReasoningMessageEnd {
+			ends++
+		}
+	}
+	if len(turn.parts) != 0 || spans != 1 || ends != 1 || frames[len(frames)-1].Type != p.EventRunFinished {
+		t.Fatalf("unclosed span or stale segments: %+v %+v", turn.parts, frames)
 	}
 }

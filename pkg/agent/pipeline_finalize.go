@@ -63,13 +63,13 @@ func (p *Pipeline) Finalize(
 			Role:             "assistant",
 			Content:          finalContent,
 			ModelName:        exec.llmModelName,
-			ReasoningContent: responseReasoningContent(exec.response),
+			ReasoningContent: exec.finalReasoning,
 			Attachments:      exec.handledAttachments,
 			Usage:            ts.terminalUsage(),
 		}
 		entry := transcript.Entry{
 			Message:    finalMsg,
-			ID:         ts.opts.Dispatch.ReplyRecordID(),
+			ID:         ts.replyRecordID(),
 			TurnStatus: transcript.TurnCompleted,
 			Split:      p.Cfg.Agents.Defaults.SplitOnMarker,
 		}
@@ -110,8 +110,9 @@ func (p *Pipeline) Finalize(
 		})
 		msg.ContextUsage = contextUsage
 		msg.Usage = ts.GetTurnUsage().TokenUsage()
+		msg.Context.ReplyRecordID = ts.replyRecordID()
 		markFinalOutbound(&msg)
-		_ = al.bus.PublishOutbound(turnCtx, msg)
+		_ = al.publishOutbound(turnCtx, msg)
 	}
 	if streamErr != nil && isConfiguredStreamingVisibleError(streamErr) {
 		ts.setPhase(TurnPhaseCompleted)

@@ -245,6 +245,17 @@ func (al *AgentLoop) DeliverMessage(ctx context.Context, channel, chatID, conten
 	})
 }
 
+// A channel with a run lifecycle writes model steps and streaming deltas
+// directly. Sending its other events through an independent worker would
+// let the next step or the terminal event overtake them.
+func (al *AgentLoop) publishOutbound(ctx context.Context, msg bus.OutboundMessage) error {
+	msg = bus.NormalizeOutboundMessage(msg)
+	if _, ok := al.channel(msg.Channel).(channels.TurnLifecycle); ok {
+		return al.sendOutbound(ctx, msg)
+	}
+	return al.bus.PublishOutbound(ctx, msg)
+}
+
 // sendOutbound prefers the channel manager's synchronous send path, which
 // reports whether the channel accepted the message. Without a manager it falls
 // back to the bus, where only a hand-off failure can be observed.
@@ -365,7 +376,7 @@ func (al *AgentLoop) deliverResponse(
 	if opts.synchronous {
 		err = al.sendOutbound(pubCtx, msg)
 	} else {
-		err = al.bus.PublishOutbound(pubCtx, msg)
+		err = al.publishOutbound(pubCtx, msg)
 	}
 	if err != nil {
 		return false, err
@@ -442,7 +453,7 @@ func (al *AgentLoop) publishReasoningActivity(
 	if ts := turnStateFromContext(ctx); ts != nil {
 		turnID = ts.opts.Dispatch.UserRecordID()
 	}
-	if err := al.bus.PublishOutbound(pubCtx, bus.OutboundMessage{
+	if err := al.publishOutbound(pubCtx, bus.OutboundMessage{
 		HistoryID: transcript.PartID(recordID, "thought"),
 		Context: bus.InboundContext{
 			UserRecordID: turnID,
@@ -468,19 +479,30 @@ func (al *AgentLoop) publishReasoningActivity(
 	}
 }
 
+// FinishInterim flushes the current message without consuming the final
+// delivery for the entire run.
+type interimStreamer interface {
+	FinishInterim(ctx context.Context, content string) error
+}
+
 func (al *AgentLoop) publishToolCallInterim(
 	ctx context.Context,
 	ts *turnState,
 	record transcript.Entry,
-	batchID string,
+	parentID string,
+	stream *streamingChunkPublisher,
 ) {
 	if ts == nil || ts.chatID == "" || al == nil || al.bus == nil {
 		return
 	}
 
-	if strings.TrimSpace(record.ReasoningContent) != "" {
+	if stream.ReasoningPublished() {
+		if err := stream.FinalizeReasoning(ctx, record.ReasoningContent); err != nil {
+			logger.WarnCF("agent", "Failed to close reasoning before tool call", map[string]any{"error": err.Error()})
+		}
+	} else if strings.TrimSpace(record.ReasoningContent) != "" {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
-		err := al.bus.PublishOutbound(
+		err := al.publishOutbound(
 			pubCtx,
 			outboundMessageForTurnWithOptions(
 				ts,
@@ -512,12 +534,24 @@ func (al *AgentLoop) publishToolCallInterim(
 		record.ToolCalls,
 		al.GetConfig().Agents.Defaults.GetToolFeedbackMaxArgsLength(),
 	)
-	duplicateToolCallContent := len(visibleToolCalls) > 0 &&
-		transcript.ToolCallExplanationDuplicatesContent(record.Content, record.ToolCalls)
+	for i, call := range visibleToolCalls {
+		if extra := call.ExtraContent; extra != nil &&
+			transcript.DistinctToolExplanation(record.Content, extra.ToolFeedbackExplanation) == "" {
+			visibleToolCalls[i].ExtraContent = nil
+		}
+	}
 
-	if strings.TrimSpace(record.Content) != "" && !duplicateToolCallContent {
+	if stream.Published() {
+		if err := stream.streamer.(interimStreamer).FinishInterim(ctx, record.Content); err != nil {
+			logger.WarnCF(
+				"agent",
+				"Failed to close assistant text before tool call",
+				map[string]any{"error": err.Error()},
+			)
+		}
+	} else if strings.TrimSpace(record.Content) != "" {
 		pubCtx, pubCancel := context.WithTimeout(ctx, 3*time.Second)
-		err := al.bus.PublishOutbound(
+		err := al.publishOutbound(
 			pubCtx,
 			outboundMessageForTurnWithOptions(ts, record.Content, outboundTurnMessageOptions{
 				historyID: record.ID,
@@ -542,7 +576,7 @@ func (al *AgentLoop) publishToolCallInterim(
 
 	msg, err := buildToolCallsMessage(
 		outboundMessageForTurnWithOptions(ts, "", outboundTurnMessageOptions{
-			historyID: batchID,
+			historyID: parentID,
 			modelName: record.ModelName,
 		}),
 		visibleToolCalls,
@@ -573,7 +607,7 @@ func (al *AgentLoop) publishToolCallInterim(
 func (al *AgentLoop) publishToolResult(
 	ctx context.Context,
 	ts *turnState,
-	batchID, toolCallID, output, state string,
+	batchID, toolCallID, resultID, output, state string,
 ) {
 	if al == nil || al.bus == nil || ts == nil || !al.supportsActivity(ts.channel) ||
 		!ts.opts.AllowInterimPublish || strings.TrimSpace(toolCallID) == "" {
@@ -581,6 +615,7 @@ func (al *AgentLoop) publishToolResult(
 	}
 
 	msg := buildToolResultMessage(outboundMessageForTurn(ts, ""), batchID, toolCallID, output, state)
+	msg.HistoryID = resultID
 	if err := publishOutboundToolActivity(ctx, al, msg); err != nil &&
 		!errors.Is(err, context.DeadlineExceeded) &&
 		!errors.Is(err, context.Canceled) &&
@@ -615,7 +650,7 @@ func (al *AgentLoop) handleReasoning(
 	pubCtx, pubCancel := context.WithTimeout(ctx, 5*time.Second)
 	defer pubCancel()
 
-	if err := al.bus.PublishOutbound(pubCtx, bus.OutboundMessage{
+	if err := al.publishOutbound(pubCtx, bus.OutboundMessage{
 		Context: bus.NewOutboundContext(channelName, channelID, ""),
 		Content: reasoningContent,
 	}); err != nil {

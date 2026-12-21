@@ -42,13 +42,13 @@ Notes:
 
 The optional `pico_chat_id` filter resolves the routed session before pagination. The response is an array with the matching session summary or an empty array for a chat with no saved history. The lookup does not create a session. PicoBot uses `main` for its main chat and passes the returned storage key to `GET /v1/sessions/{id}` to read messages.
 
-A device with chat access can request more detail for a saved Pico conversation. Pass `include_thoughts=1` for assistant `reasoning_content` and `include_tools=1` for assistant `tool_calls` and the corresponding `tool_call_id` on tool results. Each call carries its `id`, `name` and optional `arguments` string. Match results by ID within the turn, since parallel calls can return in a different order. These options preserve page indices and exclude provider metadata. Native cards use their own `card_id` projection.
+Both chat history APIs return [AG-UI messages](https://docs.ag-ui.com/concepts/messages) in journal order. A device with chat access can request `include_thoughts=1` for separate `role: "reasoning"` messages and `include_tools=1` for assistant `toolCalls` and their `role: "tool"` results. Match `toolCallId` to the call's `id`. The assistant can have both text and calls. Each call's `function` contains the name and the complete arguments string. Card and canvas renderers retain the call ID, name and status, with an empty arguments object and no internal result text. The card uses its own negotiated surface. Treat all IDs as opaque.
 
-Pass `include_usage=1` to request the recorded `usage` for each turn under the same chat permission. The report uses the live chat counters and includes the model name when available. A terminal record can carry usage even when its body is empty. The history and live reports describe the same turn and should be counted only once.
+Pass `include_usage=1` to request `metadata.metrics` under the same chat permission. The report describes the same counters as the live run and must only be counted once. `metadata.modelName` identifies the model when available.
 
-With any of these options, `turn_id` groups all records from one execution. It is the journal ID of the input that owns the reply. When several inputs start a continuation together, the last user input owns the reply and its token budget. Display the inputs in their original order under one clock. Only a user record with `steered: true` joined a running execution.
+With any of these options, `metadata.turnId` groups all records from one execution. It is the journal ID of the input that owns the reply. When several inputs start a continuation together, the last user input owns the reply and its token budget. Display the inputs in their original order under one clock. Only a user record with `metadata.steered` set to true joined a running execution.
 
-The terminal record carries `turn_status` (`completed`, `stopped` or `failed`) and `elapsed_ms` when available. Read these fields even if the body is empty. A tool can deliver a file or a fallback message separately. Its private acknowledgement contributes the terminal metadata without creating an extra chat bubble.
+The terminal record carries `metadata.turnStatus` (`completed`, `stopped` or `failed`) and `metadata.elapsedMs` when available. Read these fields even if the body is empty. A tool can deliver a file or card separately. Its private acknowledgement contributes the terminal metadata without creating an extra chat bubble.
 
 For either stop endpoint, clients can pass the active `turn_id` as a query parameter. The Gateway checks it before cancelling the execution or clearing its queue. Once final reply submission begins, a stop cannot retract that reply. A stop targeting a committing, ended or replaced turn returns HTTP 409 with error code `turn_changed`. Omitting the parameter keeps the session-wide stop behavior.
 
@@ -56,15 +56,15 @@ For either stop endpoint, clients can pass the active `turn_id` as a query param
 
 Both `GET /v1/sessions/{id}` and the launcher's `GET /api/sessions/{id}` page through the retained journal. Omit `before` for the newest page. To read older records, copy the response's `next_before` into the next request's `before` parameter. Stop when the cursor is absent or zero.
 
-The `limit` counts record groups. A tool call batch, its results and any deliveries between them stay on one page. A batch that creates several cards also stays together. The number of visible rows can therefore exceed the requested limit. Each row carries its source `index`. Gaps and shared indices are expected.
+The `limit` counts record groups. A tool call batch, its results and any deliveries between them stay on one page. A batch that creates several cards also stays together. The number of visible rows can therefore exceed the requested limit. Each message carries its source `metadata.index`. Gaps and shared indices are expected.
 
-The launcher expands a record into display rows with distinct IDs for the thought, reply, tool batch and feedback. Each row can carry a `turn_id`. The optional `turns` array lists terminal records in that window, including outcomes without a display row. Each has `turn_id`, `turn_status` and, when available, `elapsed_ms` and `cancelled_input_ids`. The `start` and `total` fields count display rows for search and fork navigation. Pass `next_before` when paging, even when it differs from `start`.
+The launcher renders separate rows for the thought, reply, tool group and feedback. The optional `turns` array lists terminal records in that window, including outcomes without a display row. Each has `turn_id`, `turn_status` and, when available, `elapsed_ms` and `cancelled_input_ids`. The `start` and `total` fields count display rows for search and fork navigation. Pass `next_before` when paging, even when it differs from `start`.
 
 Revalidate the loaded window on reconnect. Match live updates by ID, keeping their original position. During an active execution, the journal may still be missing streamed text, reasoning or partial tool output. Retain that work until the corresponding result or a terminal record arrives. Refresh from the latest page after a history rewrite or compaction.
 
 When the response contains `history_epoch`, keep it with the page cursor. Appending messages preserves the epoch. A clear, compaction or other rewrite can change it. If a subsequent page has a different epoch, discard the obsolete cursor and reload from the newest page. The separate `card_epoch` and `card_sequence` describe interactive surface revisions.
 
-`GET /v1/info` reports the configured Pico instance name in `chat_channel`. Session summaries keep that instance name in `channel` and identify its protocol in `transport`. Older Gateways can omit both new fields. Use `channel` as the protocol in that case.
+`GET /v1/info` reports the configured Pico instance name in `chat_channel`. Session summaries keep that instance name in `channel` and identify its protocol in `transport`.
 
 For chat messages, `input.ack` confirms transport acceptance. The running Gateway reserves an identified input in its session before acknowledging it. This reservation covers the time the message spends in the transport inbox. It is in memory and does not imply that the model received the input. Match `payload.client_msg_id` to the outgoing request. Use `payload.user_record_id` for the journal, turn and cancellation events. The IDs can differ for custom client IDs. Preserve the mapping on a deduplicated acknowledgement.
 
@@ -72,19 +72,19 @@ An acknowledgement with `control` set to `stop` or `approval_reply` identifies a
 
 During a refresh, preserve edits, deletions and new sends received after the request started. A continuation that begins a new turn uses the follow-up request's reply ID in both the stream and the journal.
 
-Use a new `client_msg_id` for every input and reuse it only to retry that input. With JSONL history enabled, the Gateway checks the session before saving retransmitted attachments and claims the input ID before processing. The journal identifies retained requests. Session metadata also remembers the 256 most recent claims across restarts and history rewrites. Deleting the session removes those claims.
+Give each new user message a unique `id`. Retry the same message with its original ID and run ID. With JSONL history enabled, the Gateway checks the session before saving retransmitted attachments and claims the input ID before processing. The journal identifies retained requests. Session metadata also remembers the 256 most recent claims across restarts and history rewrites. Deleting the session removes those claims.
 
 A retry can receive `deduplicated: true` even if the first attempt stopped before it produced an answer. Refresh history to retrieve any committed reply. A crash can leave the outcome of an external action uncertain, so check its outcome before submitting it under a fresh ID. History-free turns use only the channel's in-memory receipts.
 
-An `error` with the matching `request_id` and `delivery_failed` before acceptance rejects that input. Retain the text and attachments for an explicit retry. A disconnect or `receipt_unavailable` leaves delivery unconfirmed. Check history and withdrawal receipts before retrying with the original ID. Never infer rejection from a model error.
+An `input.rejected` with the matching `request_id` and `delivery_failed` before acceptance rejects that input. Retain the text and attachments for an explicit retry. A disconnect or `receipt_unavailable` leaves delivery unconfirmed. Check history and withdrawal receipts before retrying with the original ID. Never infer rejection from a model error.
 
-When `split_on_marker` is set on a stored assistant record, split its body on `<|[SPLIT]|>`, trim each part and omit empty parts. The first segment keeps the record ID. Later segments append `:part:1`, `:part:2` and so on. Segments share the record index. Display attachments and account for usage once on the last segment. The launcher already returns individual rows.
+When message splitting is enabled, both APIs return the same segments as the live stream. Segments share the source index. Only the last segment carries the usage, attachments and tool calls.
 
 The control event stream reports turn progress without the original prompt, form input or final answer in `agent.turn.start` and `agent.turn.end`. The `agent.steering.injected` payload lists the consumed transport IDs in `message_ids`. Use the payload's `turn_id` to match the running execution. The transport ID in the event scope may differ. The first `initial_count` IDs (zero by default) started the continuation together. For subsequent inputs use the Gateway timestamp of the event and the end of the segment to compute elapsed time. A queued async tool follow-up has its own event and does not mark a user message as consumed.
 
 A successful `/clear` or `/new` broadcasts `session.cleared` to the open clients for that conversation. Its `payload.request_id` identifies the command. Discard the old window and any in-flight history pages when this event arrives. Keep local sends queued after the command. A transport acknowledgement alone does not confirm that storage was cleared.
 
-The session stop endpoints return HTTP 204 after the current turn stops and its final writes finish. With history enabled, a user stop or `/stop` keeps the prompt, injected steering, recorded tool results and partial answer for the next turn. Each call gets a result. Completed calls retain their actual results, interrupted calls use `stopped`, and undispatched calls use `skipped`. The assistant record carries `turn_status: "stopped"` in activity history and can have an empty body when no reply was streamed. The model receives an interruption notice that is omitted from the displayed text.
+The session stop endpoints return HTTP 204 after the current turn stops and its final writes finish. With history enabled, a user stop or `/stop` keeps the prompt, injected steering, recorded tool results and partial answer for the next turn. Each call gets a result. Completed calls retain their actual results, interrupted calls use `stopped`, and undispatched calls use `skipped`. The assistant record carries `metadata.turnStatus` set to `stopped` in activity history and can have an empty body when no reply was streamed. The model receives an interruption notice that is omitted from the displayed text.
 
 When the scheduler withdraws unconsumed inputs, `input.cancelled` lists their IDs in `cancelled_input_ids`. This notification is independent of a successful journal write or a running turn. A `RUN_FINISHED` event can carry the same list even if saving the interrupted turn failed. When the write succeeds, the terminal record also preserves the IDs. Apply each cancellation once by input ID. A late acknowledgement cannot undo a cancellation. Keep the original text and attachments locally for an explicit resend with a fresh ID.
 
@@ -120,25 +120,58 @@ A successful response contains `text` and optionally `language` and `duration`. 
 Send `client.hello` first. The Gateway returns `server.hello` with `protocol_version`, `agent_capabilities` and `negotiated_capabilities`. The triggering client determines tool availability for a turn. The Gateway projects each outgoing event independently for each connection.
 
 ```json
-{"type":"client.hello","payload":{"protocol_version":"2.0","capabilities":{"streaming":true,"reasoning":true,"approvals":"interactive","tool_activity":{"calls":true,"results":true,"feedback":true,"live_output":true},"ephemeral_ui":["context_usage","compaction","model_failover"],"attachments":true}}}
+{"type":"client.hello","payload":{"protocol_version":"3.0","capabilities":{"streaming":true,"reasoning":true,"approvals":"interactive","tool_activity":{"calls":true,"results":true,"feedback":true,"live_output":true},"ephemeral_ui":["context_usage","compaction","model_failover"],"attachments":true}}}
 ```
 
-After the hello exchange send one incremental input per request.
+The Pico transport version is `3.0`. Upgrade the Gateway and clients together. The AG-UI version is `1.0`. The socket multiplexes two kinds of server messages.
+
+- Uppercase types are flat [AG-UI events](https://docs.ag-ui.com/concepts/events). Forward these directly to the SDK for the subscribed thread, in arrival order.
+- Lowercase types are Pico transport controls. Keep them out of the run stream. They cover negotiation, acknowledgement, cancellation receipts, card submissions, session notifications and ping/pong. A `session.update` carries an `event` outside a run, such as initial card state or a separate command reply. Apply it to the session without starting or stopping a run.
+
+After hello, send a [RunAgentInput](https://docs.ag-ui.com/concepts/agents) directly as a JSON object. The following example uses thread `main`.
 
 ```json
-{"type":"input.send","id":"msg-1","payload":{"client_msg_id":"msg-1","content":"Hello","attachments":[]}}
+{"threadId":"main","runId":"request-1","protocolVersion":"1.0","messages":[{"id":"msg-1","role":"user","content":"Hello"}],"tools":[],"context":[],"forwardedProps":{"stream":true}}
 ```
 
-Use the same `client_msg_id` on retry. An `input.ack` includes the canonical `user_record_id` and can flag a duplicate. Acknowledgement only confirms delivery. A rejected request returns `input.rejected` with a request ID and code. Treat `receipt_unavailable` as unconfirmed. The Gateway can return withdrawn inputs via `input.cancelled` or `RUN_FINISHED.cancelledInputIds`. Use `ping` for a `pong` with the same envelope ID.
+The server owns the conversation history and takes the last user message as new input. It accepts a string or an array of text, image, audio and document parts. Inline files use a `data` source with a MIME type and base64 value. Supply the filename in the part's metadata. The Gateway does not fetch arbitrary remote sources. Client-supplied tools, context entries and interrupt resumes are unsupported. Use Pico's approval and card controls. Set `forwardedProps.stream` to false to request complete messages.
 
-Every event uses the same envelope with `type` and optional `session_id`, `turn_id`, `id`, `timestamp` (epoch milliseconds) and `payload`. See the [Go payload definitions](../../pkg/controlapi/protocol/agui_events.go) and [shared scenarios](../../testdata/protocol-fixtures/scenarios.json).
+```json
+{"threadId":"main","runId":"request-2","messages":[{"id":"msg-2","role":"user","content":[{"type":"text","text":"Read this file"},{"type":"document","source":{"type":"data","mimeType":"text/plain","value":"SGVsbG8="},"metadata":{"filename":"note.txt"}}]}]}
+```
 
-- `RUN_STARTED` starts the timer for `runId` at `startedAt`. A queued input can join that run through steering. Use the exact turn ID to stop it. `RUN_FINISHED` carries status, elapsed milliseconds and any withdrawn IDs. `RUN_ERROR` reports a failed execution. Late output still belongs to its original turn.
-- `STEP_STARTED` and `STEP_FINISHED` delimit model calls. `TEXT_MESSAGE_START`, `TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END` identify one row by `messageId`. Append `delta` verbatim unless `snapshot: true` requests full replacement. Reasoning has separate `REASONING_MESSAGE_*` events and lifecycle boundaries. A non-streaming peer receives a full replacement when the message finishes. Setting `input.send.payload.stream` to false disables streaming for the request.
-- Reconnect with the same session ID. After hello the Gateway replays the negotiated card snapshot, withdrawn IDs and an active `RUN_STARTED` with `resumed: true`, followed by accumulated reasoning and answer snapshots. Use session history for completed turns.
-- `TOOL_CALL_START`, `TOOL_CALL_ARGS` and `TOOL_CALL_END` describe a call. Match the pair `batchId` and `toolCallId` when applying live output or the terminal `TOOL_CALL_RESULT`. A `tool_output` activity delta carries the latest bounded output. Replace the previous preview.
-- `ACTIVITY_SNAPSHOT` and `ACTIVITY_DELTA` carry `activityType` and `content`. Interactive approval decisions use the token. Match a pending approval to a call by `toolCallId`. Text-only approval prompts accept a decision such as `deny` when a single request is pending.
-- `CUSTOM` wraps a `name` and `value`. Extensions include `picoclaw.media`, `picoclaw.context_usage`, `picoclaw.session_compaction`, `picoclaw.model_failover`, `picoclaw.steering_injected` and `picoclaw.message.retract`. A `session.cleared` control resets the session window.
+A successful run can produce the following events. Routing metadata is abbreviated.
+
+```jsonl
+{"type":"RUN_STARTED","threadId":"main","runId":"request-1","protocolVersion":"1.0","metadata":{"turnId":"msg-1"}}
+{"type":"STEP_STARTED","stepName":"model"}
+{"type":"TEXT_MESSAGE_START","messageId":"a","role":"assistant"}
+{"type":"TEXT_MESSAGE_CONTENT","messageId":"a","delta":"I'll check the guide."}
+{"type":"TEXT_MESSAGE_END","messageId":"a"}
+{"type":"TOOL_CALL_START","parentMessageId":"a","toolCallId":"c","toolCallName":"read_file"}
+{"type":"TOOL_CALL_ARGS","toolCallId":"c","delta":"{\"path\":\"guide.txt\"}"}
+{"type":"TOOL_CALL_END","toolCallId":"c"}
+{"type":"STEP_FINISHED","stepName":"model"}
+{"type":"STEP_STARTED","stepName":"tools"}
+{"type":"TOOL_CALL_RESULT","messageId":"r","toolCallId":"c","content":"Hello"}
+{"type":"STEP_FINISHED","stepName":"tools"}
+{"type":"STEP_STARTED","stepName":"model"}
+{"type":"TEXT_MESSAGE_START","messageId":"b","role":"assistant"}
+{"type":"TEXT_MESSAGE_CONTENT","messageId":"b","delta":"The guide says hello."}
+{"type":"STEP_FINISHED","stepName":"model"}
+{"type":"TEXT_MESSAGE_END","messageId":"b"}
+{"type":"RUN_FINISHED","threadId":"main","runId":"request-1","outcome":{"type":"success"}}
+```
+
+- `input.ack` relates the submitted message ID to the durable `user_record_id`. The external `runId` is distinct from `metadata.turnId`, which identifies the owning journal input. Use the latter for exact-turn cancellation. An input injected into an active run is reported by the steering event.
+- `RUN_STARTED` opens a run. `metadata.startedAt` gives its start time. `STEP_STARTED` and `STEP_FINISHED` delimit model invocations (`stepName: "model"`) and tool execution (`stepName: "tools"`). A tool step may end the run without another model invocation. A run closes with `RUN_FINISHED` for success or cancellation, or `RUN_ERROR` for failure. Standard token counts appear in the terminal `usage` array. Pico carries timing, extended metrics and withdrawn IDs in `metadata.elapsedMs`, `metadata.metrics` and `metadata.cancelledInputIds`.
+- Append `delta` verbatim for both text and reasoning. Ending a message does not end the run. Reasoning has separate `REASONING_MESSAGE_*` events and lifecycle boundaries. Non-streaming peers receive one whole delta between start and end.
+- A tool belongs to the assistant identified by `parentMessageId`. Join arguments and results by `toolCallId` even when provider IDs repeat. Append argument deltas only until `TOOL_CALL_END`. A call loaded from history already has its complete arguments, even when its result is still pending. Interim text stays in the transcript. Group narration through the last tool call with the work log. Preserve later answer segments, files and cards. If a step ends in a tool call, its narration remains in the work log even when no later answer exists.
+- `ACTIVITY_SNAPSHOT` supplies a complete activity document. `ACTIVITY_DELTA.patch` is an RFC 6902 array targeting that document. Pico updates approval and feedback fields with top-level `add` operations. A `tool_output` snapshot carries the current bounded output. Match interactive approvals by token. On text-only connections, `metadata.tag` identifies projected approvals, media and GenUI captions. The bridge forwards approval prompts immediately and retains independent deliveries across steps. Starting the tools step retires the previous model draft even when no later model call follows.
+- `CUSTOM` carries an application-specific `name` and `value`. Pico uses `picoclaw.media`, `picoclaw.context_usage`, `picoclaw.session_compaction`, `picoclaw.model_failover`, `picoclaw.steering_injected`, `picoclaw.message.replace` and `picoclaw.message.retract`. Apply explicit edits by message ID. Generic consumers must add handlers for these features.
+- Reconnect with the same thread ID. Start a fresh event subscription. A resumed run has `metadata.resumed` set to true, followed by the open step and the accumulated message streams from their beginning. Discard provisional buffers for those IDs before applying the replay. Reconcile committed messages with the history API.
+
+See the [Go protocol types](../../pkg/controlapi/protocol/agui_events.go) and [shared scenarios](../../testdata/protocol-fixtures/scenarios.json). Run `pnpm test:ag-ui` in `web/frontend` to exercise a local Gateway with the official JavaScript SDK.
 
 ### Interactive cards
 
@@ -146,11 +179,11 @@ GenUI has two tracks. Include `"genui":{"card":true,"canvas":["html","svg","merm
 
 #### Restoring and updating a chat
 
-Read `payload.activityType` and `payload.content` on activity frames.
+Read `activityType` and `content` directly on activity snapshots. A committed GenUI operation batch is a separate document with its own message ID.
 
 - `ACTIVITY_SNAPSHOT` / `genui-snapshot` replaces the session projection with `epoch`, `sequence`, `items` and outstanding request IDs in `pendingActions`. Each item has a logical `id`, an `instanceId`, a `revision`, a `kind`, fallback text and a card or canvas document.
-- `ACTIVITY_DELTA` / `genui-preview` carries transient progress keyed by `previewId`. Display the partial card or Canvas building indicator without enabling actions. Discard cleared previews. They never advance the committed sequence.
-- `ACTIVITY_DELTA` / `genui-delta` commits an ordered batch of `ops` atomically. Apply `upsert_card`, `patch_card`, `upsert_canvas`, `patch_canvas` and `delete` in order. Replace the matching preview when `previewId` is supplied. Ignore duplicates and request a fresh snapshot on an epoch change or sequence gap. Session JSONL presentation records restore committed items on reconnect.
+- `ACTIVITY_SNAPSHOT` / `genui-preview` carries transient progress keyed by `previewId`. Display the partial card or Canvas building indicator without enabling actions. Discard cleared previews. They never advance the committed sequence.
+- `ACTIVITY_SNAPSHOT` / `genui-delta` commits an ordered batch of `ops` atomically. Apply `upsert_card`, `patch_card`, `upsert_canvas`, `patch_canvas` and `delete` in order. Replace the matching preview when `previewId` is supplied. Ignore duplicates and request a fresh snapshot on an epoch change or sequence gap. Session JSONL presentation records restore committed items on reconnect.
 
 #### Interactions
 
@@ -173,7 +206,7 @@ Both tools require `fallback_text`. See the [GenUI gallery](../../app/examples/g
 
 ### Saved attachments
 
-Pico user messages in `GET /v1/sessions/{id}` include an `attachments` array, empty for plain text. Each item exposes `type`, `filename` and a Gateway-relative `url`. Preserve `content` verbatim when the field is present. Older records can contain a trailing `<uploaded_files>` block. The Gateway recognizes legacy entries with a valid upload ID and matching filename.
+Pico user messages in `GET /v1/sessions/{id}` include a `metadata.attachments` array, empty for plain text. Each item exposes `type`, `filename` and a Gateway-relative `url`. Preserve `content` verbatim when the field is present. Older records can contain a trailing `<uploaded_files>` block. The Gateway recognizes legacy entries with a valid upload ID and matching filename.
 
 ## Launcher API
 

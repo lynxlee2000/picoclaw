@@ -58,6 +58,7 @@ import {
 } from "@/store/chat"
 
 interface AssistantMessageProps {
+  activityChild?: boolean
   content: string
   attachments?: ChatAttachment[]
   kind?: AssistantMessageKind
@@ -649,6 +650,7 @@ function ModelFailoverItem({
 }
 
 export const AssistantMessage = memo(function AssistantMessage({
+  activityChild = false,
   content,
   attachments = EMPTY_ATTACHMENTS,
   kind = "normal",
@@ -834,7 +836,8 @@ export const AssistantMessage = memo(function AssistantMessage({
         </div>
       )}
 
-      {!isThought &&
+      {!activityChild &&
+        !isThought &&
         !isToolFeedback &&
         !isToolCalls &&
         !isModelFailover &&

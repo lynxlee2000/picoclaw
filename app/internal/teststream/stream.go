@@ -25,8 +25,11 @@ func Welcome(ws *websocket.Conn) bool {
 	})) == nil
 }
 
-func Input(f p.StreamFrame) p.InputSendPayload {
-	v, _ := p.DecodePayload[p.InputSendPayload](f)
+func Input(f p.StreamFrame) p.UserInput {
+	if f.Run == nil {
+		return p.UserInput{}
+	}
+	v, _ := f.Run.Input()
 	return v
 }
 
@@ -86,17 +89,21 @@ func InTurn(turnID string, frames ...p.StreamFrame) []p.StreamFrame {
 
 func RunStarted(turnID string, startedAt time.Time) p.StreamFrame {
 	return p.MustStreamFrame(p.EventRunStarted, "", turnID, p.RunStartedPayload{
-		RunID:     turnID,
-		StartedAt: p.EventTime{Time: startedAt},
+		RunID: turnID, RunStartMetadata: p.RunStartMetadata{StartedAt: p.EventTime{Time: startedAt}},
 	})
 }
 
 func RunFinished(turnID string, status p.TurnStatus, elapsedMS int64, cancelled ...string) p.StreamFrame {
+	if status == p.TurnFailed {
+		return p.MustStreamFrame(p.EventRunError, "", turnID, p.RunErrorPayload{
+			Message: "Turn failed", RunMetadata: p.RunMetadata{ElapsedMS: elapsedMS, CancelledInputIDs: cancelled},
+		})
+	}
 	return p.MustStreamFrame(p.EventRunFinished, "", turnID, p.RunFinishedPayload{
-		RunID:             turnID,
-		Status:            status,
-		ElapsedMS:         elapsedMS,
-		CancelledInputIDs: cancelled,
+		RunID: turnID, Outcome: p.OutcomeFor(status), RunMetadata: p.RunMetadata{
+			ElapsedMS:         elapsedMS,
+			CancelledInputIDs: cancelled,
+		},
 	})
 }
 
@@ -139,11 +146,10 @@ func TextStart(turnID string, payload p.TextMessageStartPayload) p.StreamFrame {
 	return p.MustStreamFrame(p.EventTextMessageStart, "", turnID, payload)
 }
 
-func TextContent(turnID, id, delta string, snapshot bool) p.StreamFrame {
+func TextContent(turnID, id, delta string) p.StreamFrame {
 	return p.MustStreamFrame(p.EventTextMessageContent, "", turnID, p.TextMessageContentPayload{
 		MessageID: id,
 		Delta:     delta,
-		Snapshot:  snapshot,
 	})
 }
 
@@ -154,10 +160,10 @@ func TextEnd(turnID string, payload p.TextMessageEndPayload) p.StreamFrame {
 func AssistantText(turnID, id, content string, final bool) []p.StreamFrame {
 	frames := []p.StreamFrame{
 		TextStart(turnID, p.TextMessageStartPayload{MessageID: id, Role: "assistant"}),
-		TextContent(turnID, id, content, true),
+		TextContent(turnID, id, content),
 	}
 	if final {
-		frames = append(frames, TextEnd(turnID, p.TextMessageEndPayload{MessageID: id, Final: true}))
+		frames = append(frames, TextEnd(turnID, p.TextMessageEndPayload{MessageID: id}))
 	}
 	return frames
 }
@@ -165,16 +171,21 @@ func AssistantText(turnID, id, content string, final bool) []p.StreamFrame {
 func UserText(turnID, id, content string) []p.StreamFrame {
 	return []p.StreamFrame{
 		TextStart(turnID, p.TextMessageStartPayload{MessageID: id, Role: "user"}),
-		TextContent(turnID, id, content, true),
+		TextContent(turnID, id, content),
 	}
 }
 
 func Thought(turnID, id, content string, done bool) []p.StreamFrame {
 	frames := []p.StreamFrame{
+		p.MustStreamFrame(
+			p.EventReasoningMessageStart,
+			"",
+			turnID,
+			p.ReasoningMessageStartPayload{MessageID: id, Role: "reasoning"},
+		),
 		p.MustStreamFrame(p.EventReasoningMessageContent, "", turnID, p.ReasoningMessageContentPayload{
 			MessageID: id,
 			Delta:     content,
-			Snapshot:  true,
 		}),
 	}
 	if done {
@@ -188,51 +199,57 @@ func ThoughtEnd(turnID, id, state string) p.StreamFrame {
 		state = "done"
 	}
 	return p.MustStreamFrame(p.EventReasoningMessageEnd, "", turnID, p.ReasoningMessageEndPayload{
-		MessageID: id,
-		State:     state,
+		MessageID: id, ReasoningMetadata: p.ReasoningMetadata{State: state},
 	})
 }
 
-func ToolCall(turnID, batchID string, pos int, callID, name, args, explanation string) []p.StreamFrame {
+func ToolCall(turnID, parent string, pos int, callID, name, args, explanation string) []p.StreamFrame {
+	id := p.ToolCallID(parent, callID, pos)
 	return []p.StreamFrame{
 		p.MustStreamFrame(p.EventToolCallStart, "", turnID, p.ToolCallStartPayload{
-			BatchID:      batchID,
-			ToolCallID:   callID,
-			ToolCallName: name,
-			Position:     pos,
-			Explanation:  explanation,
+			ParentMessageID: parent, ToolCallID: id, ToolCallName: name,
+			ToolCallMetadata: p.ToolCallMetadata{ProviderCallID: callID, Explanation: explanation},
 		}),
-		p.MustStreamFrame(p.EventToolCallArgs, "", turnID, p.ToolCallArgsPayload{
-			BatchID:    batchID,
-			ToolCallID: callID,
-			Position:   pos,
-			Delta:      args,
-		}),
+		p.MustStreamFrame(p.EventToolCallArgs, "", turnID, p.ToolCallArgsPayload{ToolCallID: id, Delta: args}),
+		p.MustStreamFrame(p.EventToolCallEnd, "", turnID, p.ToolCallEndPayload{ToolCallID: id}),
 	}
 }
 
-func ToolOutput(turnID, msgID, batchID, callID, output string) p.StreamFrame {
-	f, err := p.NewActivityFrame(p.EventActivityDelta, "", turnID, msgID, p.ActivityToolOutput, p.ToolOutputActivityContent{
-		BatchID:    batchID,
-		ToolCallID: callID,
-		Content:    output,
-		State:      "run",
-	})
+func ToolOutput(turnID, msgID, parent, callID, output string) p.StreamFrame {
+	f, err := p.NewActivityFrame(
+		p.EventActivitySnapshot,
+		"",
+		turnID,
+		msgID,
+		p.ActivityToolOutput,
+		p.ToolOutputActivityContent{
+			ToolCallID: p.ToolCallID(parent, callID, 0), Content: output, State: "run",
+		},
+	)
 	if err != nil {
 		panic(err)
 	}
 	return f
 }
 
-func ToolResult(turnID, msgID, batchID, callID, output, state, filePath string) p.StreamFrame {
+func ToolResult(turnID, msgID, parent, callID, output, state, filePath string) p.StreamFrame {
 	return p.MustStreamFrame(p.EventToolCallResult, "", turnID, p.ToolCallResultPayload{
-		MessageID:  msgID,
-		BatchID:    batchID,
-		ToolCallID: callID,
-		Content:    output,
-		State:      state,
-		FilePath:   filePath,
+		MessageID: msgID, ToolCallID: p.ToolCallID(parent, callID, 0), Content: output,
+		ToolResultMetadata: p.ToolResultMetadata{State: state, FilePath: filePath},
 	})
+}
+
+func ReplaceText(turnID, id, content string) p.StreamFrame {
+	f, err := p.NewCustomFrame(
+		"",
+		turnID,
+		p.CustomMessageReplace,
+		p.MessageReplaceEventValue{MessageID: id, Role: "assistant", Content: content},
+	)
+	if err != nil {
+		panic(err)
+	}
+	return f
 }
 
 func ToolFeedback(turnID, id, text, state string) p.StreamFrame {

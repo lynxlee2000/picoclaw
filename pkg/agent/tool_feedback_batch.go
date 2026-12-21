@@ -80,7 +80,7 @@ func (b *toolFeedbackBatch) publish(
 
 	fbCtx, fbCancel := context.WithTimeout(ctx, 3*time.Second)
 	defer fbCancel()
-	_ = b.al.bus.PublishOutbound(fbCtx, outboundMessageForTurnWithOptions(
+	_ = b.al.publishOutbound(fbCtx, outboundMessageForTurnWithOptions(
 		b.ts,
 		content,
 		outboundTurnMessageOptions{kind: messageKindToolFeedback},
