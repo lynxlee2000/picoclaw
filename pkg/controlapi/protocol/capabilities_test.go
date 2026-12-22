@@ -1,8 +1,11 @@
 package protocol
 
 import (
+	"encoding/json"
 	"slices"
 	"testing"
+
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 )
 
 func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
@@ -13,21 +16,21 @@ func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	a.HumanInTheLoop.Approvals = false
 	a.Custom.Steering = false
 	n := NegotiateCapabilities(c, a)
-	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasGenUI() ||
+	if n.Streaming || !n.Reasoning || n.ToolActivity.LiveOutput || !n.ToolActivity.Results || !n.HasA2UI() ||
 		n.Approvals != ApprovalNone ||
 		n.Steering ||
 		n.Multimodal.Image ||
 		!n.Multimodal.Audio {
 		t.Fatal(n)
 	}
-	n.GenUI.Canvas[0] = "changed"
+	n.A2UI.V1.SupportedCatalogIDs[0] = "changed"
 	n.EphemeralUI[0] = "changed"
-	if c.GenUI.Canvas[0] != "html" || c.EphemeralUI[0] == "changed" || !c.Streaming {
+	if c.A2UI.V1.SupportedCatalogIDs[0] != a2ui.BasicCatalog || c.EphemeralUI[0] == "changed" || !c.Streaming {
 		t.Fatal("negotiation mutated client")
 	}
-	c.GenUI.Card = false
-	c.GenUI.Canvas = []string{"unknown"}
-	if NegotiateCapabilities(c, a).HasGenUI() {
+
+	c.A2UI.V1.SupportedCatalogIDs = []string{"unknown"}
+	if NegotiateCapabilities(c, a).HasA2UI() {
 		t.Fatal("incompatible catalog accepted")
 	}
 	if n = NegotiateCapabilities(c, AgentCapabilities{}); n.HasStructuredActivity() || n.Steering || n.Attachments || n.Streaming {
@@ -35,45 +38,37 @@ func TestNegotiationIntersectsAndIsolatesCapabilities(t *testing.T) {
 	}
 }
 
-func TestGenUIExtensionsNegotiatedOnlyWhenSupported(t *testing.T) {
-	if !WebClientCapabilities().HasGenUI() {
-		t.Fatal("web renderer missing")
-	}
-	c := NativeClientCapabilities()
-	c.GenUI.Libs = []string{"chart", "d3"}
-	c.GenUI.Protocols = []string{"genui/3"}
-	c.GenUI.InlineCanvas, c.GenUI.SplitStage, c.GenUI.MCPApps = true, true, true
-	a := DefaultAgentCapabilities("test", true)
-	a.Custom.GenUI.Libs = []string{"chart"}
-	a.Custom.GenUI.Protocols = []string{"genui/3"}
-	a.Custom.GenUI.MCPApps = false
-	a.Custom.GenUI.SplitStage = false
-	g := NegotiateCapabilities(c, a).GenUI
-	if len(g.Libs) != 1 || g.Libs[0] != "chart" || len(g.Protocols) != 1 || !g.InlineCanvas || g.SplitStage || g.MCPApps {
-		t.Fatal(g)
-	}
-	g.Libs[0] = "changed"
-	if c.GenUI.Libs[0] != "chart" {
-		t.Fatal("mutated caller")
+func TestCatalogNegotiation(t *testing.T) {
+	for _, id := range []string{a2ui.BasicCatalog, a2ui.MCPCatalog, a2ui.CustomCatalog, a2ui.LegacyCustomCatalog} {
+		c := WebClientCapabilities()
+		server := DefaultAgentCapabilities("test", true)
+		if n := NegotiateCapabilities(c, server); !n.SupportsCatalog(a2ui.MCPCatalog) || !n.SupportsCatalog(a2ui.BasicCatalog) {
+			t.Fatal(n)
+		}
+		server.Custom.A2UI.V1.SupportedCatalogIDs = []string{id}
+		n := NegotiateCapabilities(c, server)
+		if !slices.Equal(n.A2UI.V1.SupportedCatalogIDs, []string{id}) || len(c.A2UI.V1.SupportedCatalogIDs) != 4 {
+			t.Fatal(n)
+		}
+		c.A2UI.V1.SupportedCatalogIDs = []string{"unknown"}
+		if NegotiateCapabilities(c, server).HasA2UI() {
+			t.Fatal("unnegotiated catalog")
+		}
 	}
 }
 
-func TestAppsRequireHTMLAndMutualProtocol(t *testing.T) {
-	for _, mode := range []string{"native", "svg", "missing", "disabled", "server"} {
-		c, s := NativeClientCapabilities(), DefaultAgentCapabilities("", true)
-		switch mode {
-		case "svg":
-			c.GenUI.Canvas = []string{"svg"}
-		case "missing":
-			c.GenUI.Protocols = []string{"genui/3"}
-		case "disabled":
-			c.GenUI.MCPApps = false
-		case "server":
-			s.Custom.GenUI.MCPApps = false
+func TestPublishedRendererCapabilitiesSchema(t *testing.T) {
+	for _, client := range []ClientCapabilities{WebClientCapabilities(), NativeClientCapabilities()} {
+		data, err := json.Marshal(client)
+		if err != nil {
+			t.Fatal(err)
 		}
-		g := NegotiateCapabilities(c, s).GenUI
-		if g.MCPApps != (mode == "native") || slices.Contains(g.Protocols, "mcp-apps/1.0") != g.MCPApps {
-			t.Fatal(mode, g)
+		var hello map[string]json.RawMessage
+		if err = json.Unmarshal(data, &hello); err != nil {
+			t.Fatal(err)
+		}
+		if err = a2ui.ValidateRenderer(hello["a2uiRendererCapabilities"]); err != nil {
+			t.Fatal(err)
 		}
 	}
 }

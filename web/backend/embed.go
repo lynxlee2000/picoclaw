@@ -36,6 +36,10 @@ func registerEmbedRoutes(mux *http.ServeMux) {
 		return
 	}
 
+	registerFrontendFiles(mux, subFS)
+}
+
+func registerFrontendFiles(mux *http.ServeMux, subFS fs.FS) {
 	fileServer := http.FileServer(http.FS(subFS))
 
 	// Serve static assets and fallback to index.html for SPA routes.
@@ -56,6 +60,24 @@ func registerEmbedRoutes(mux *http.ServeMux) {
 			cleanPath := path.Clean(strings.TrimPrefix(r.URL.Path, "/"))
 			if cleanPath == "." {
 				cleanPath = ""
+			}
+
+			// Only the installed proxy page may be framed. The SDK creates
+			// a second, opaque-origin frame and installs resource-specific CSP.
+			if strings.HasPrefix(cleanPath, "a2ui-sandbox/") || cleanPath == "a2ui-sandbox" {
+				switch cleanPath {
+				case "a2ui-sandbox/sandbox.html":
+					w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+					w.Header().Set("Content-Security-Policy", "frame-ancestors 'self'; object-src 'none'")
+				case "a2ui-sandbox/sandbox.js":
+				default:
+					http.NotFound(w, r)
+					return
+				}
+				w.Header().Set("Cache-Control", "no-cache")
+				w.Header().Set("X-Content-Type-Options", "nosniff")
+				fileServer.ServeHTTP(w, r)
+				return
 			}
 
 			// Existing static files/directories should be served directly.

@@ -12,9 +12,9 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/genui"
-	"github.com/sipeed/picoclaw/pkg/genui/adapters/mcpapp"
+	"github.com/sipeed/picoclaw/pkg/mcpapp"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -688,18 +688,19 @@ func compactStrings(parts []string) []string {
 
 type presentationKey struct{}
 type presentation struct {
-	caps         bus.GenUIClientCap
+	appTargets   func(string) []string
+	caps         bus.ClientCapabilities
 	send         func(context.Context, bus.Presentation, string) error
 	asyncSend    func(context.Context, bus.Presentation, string) error
 	lifecycleCtx context.Context
 }
 
 // WithPresentation scopes optional delivery to the requesting client, never the shared tool.
-func WithPresentation(ctx context.Context, caps bus.GenUIClientCap, send func(context.Context, bus.Presentation, string) error) context.Context {
+func WithPresentation(ctx context.Context, caps bus.ClientCapabilities, send func(context.Context, bus.Presentation, string) error) context.Context {
 	p, _ := ctx.Value(presentationKey{}).(presentation)
 	p.caps = caps
 	p.send = send
-	return context.WithValue(toolshared.WithGenUILibraries(ctx, caps.Libs), presentationKey{}, p)
+	return context.WithValue(ctx, presentationKey{}, p)
 }
 
 // WithAsyncPresentation configures post-turn delivery and lifecycle cancellation for
@@ -732,7 +733,7 @@ func (t *MCPTool) SetUIAutoApprove(allow bool) {
 func (t *MCPTool) presentApp(ctx context.Context, args map[string]any, result *mcp.CallToolResult) {
 	p, _ := ctx.Value(presentationKey{}).(presentation)
 	reader, ok := t.manager.(resourceReader)
-	if !ok || !p.caps.MCPApps || p.send == nil {
+	if !ok || !p.caps.SupportsCatalog(a2ui.MCPCatalog) || p.send == nil {
 		return
 	}
 	if !t.hasUI || !t.uiValid || !mcpapp.ValidURI(t.uiMeta.ResourceURI) {
@@ -740,10 +741,14 @@ func (t *MCPTool) presentApp(ctx context.Context, args map[string]any, result *m
 	}
 	r, e := reader.ReadResource(ctx, t.serverName, t.uiMeta.ResourceURI)
 	if e == nil {
-		var op genui.Op
-		op, e = mcpapp.Build(t.serverName, t.tool.Name, t.uiMeta, t.uiAllowed, args, result, r)
+		var op a2ui.Surface
+		var targets []string
+		if p.appTargets != nil {
+			targets = p.appTargets(t.serverName)
+		}
+		op, e = mcpapp.Build(t.serverName, t.tool.Name, t.uiMeta, t.uiAllowed, args, result, r, targets...)
 		if e == nil {
-			e = p.send(ctx, &genui.Batch{Operations: []genui.Op{op}}, t.tool.Name)
+			e = p.send(ctx, &a2ui.Delivery{Messages: op.Messages, MCP: op.MCP}, t.tool.Name)
 		}
 	}
 	if e != nil {
@@ -782,4 +787,17 @@ func (t *MCPTool) CallFromApp(ctx context.Context, args map[string]any) (*mcp.Ca
 	}
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, start, failed, detail)
 	return result, err
+}
+
+func WithAppTargets(ctx context.Context, targets func(string) []string) context.Context {
+	p, _ := ctx.Value(presentationKey{}).(presentation)
+	p.appTargets = targets
+	return context.WithValue(ctx, presentationKey{}, p)
+}
+
+func (t *MCPTool) AppName(server string) string {
+	if t.AppTarget(server, t.tool.Name) {
+		return t.tool.Name
+	}
+	return ""
 }

@@ -131,7 +131,7 @@ func (f *StreamFrame) UnmarshalJSON(data []byte) error {
 		}
 	}
 	// Keep raw event fields until the receiving branch knows the body type.
-	// In particular, do not decode large GenUI documents as interface{}.
+	// In particular, do not decode large A2UI documents as interface{}.
 	f.Payload = append(json.RawMessage(nil), data...)
 	return nil
 }

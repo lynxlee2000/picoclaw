@@ -467,43 +467,27 @@
           "sessionId": "room",
           "turnId": "q"
         },
-        "messageId": "genui:session",
-        "activityType": "genui-snapshot",
+        "messageId": "surface:instance",
+        "activityType": "a2ui-surface",
         "content": {
-          "epoch": "e",
-          "sequence": 0,
-          "items": []
-        },
-        "replace": true
-      },
-      {
-        "type": "ACTIVITY_SNAPSHOT",
-        "timestamp": 1700000000000,
-        "metadata": {
-          "sessionId": "room",
-          "turnId": "q"
-        },
-        "messageId": "genui:instance",
-        "activityType": "genui-delta",
-        "content": {
-          "epoch": "e",
-          "sequence": 1,
-          "ops": [
+          "revision": "sample",
+          "fallback": "Travel",
+          "a2ui_operations": [
             {
-              "kind": "upsert_card",
-              "id": "card",
-              "instanceId": "instance",
-              "card": {
-                "root": {
-                  "type": "Text",
-                  "props": {
+              "version": "1.0",
+              "createSurface": {
+                "surfaceId": "instance",
+                "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+                "components": [
+                  {
+                    "id": "root",
+                    "component": "Text",
                     "text": "Travel"
                   }
-                }
+                ]
               }
             }
-          ],
-          "fallback": "Travel"
+          ]
         },
         "replace": true
       },
@@ -547,9 +531,9 @@
         "metadata": {
           "sessionId": "room",
           "turnId": "q",
-          "tag": "genui-delta"
+          "tag": "a2ui-surface"
         },
-        "messageId": "genui:instance",
+        "messageId": "surface:instance",
         "role": "assistant"
       },
       {
@@ -559,7 +543,7 @@
           "sessionId": "room",
           "turnId": "q"
         },
-        "messageId": "genui:instance",
+        "messageId": "surface:instance",
         "delta": "Travel"
       },
       {
@@ -569,7 +553,7 @@
           "sessionId": "room",
           "turnId": "q"
         },
-        "messageId": "genui:instance"
+        "messageId": "surface:instance"
       },
       {
         "type": "RUN_FINISHED",

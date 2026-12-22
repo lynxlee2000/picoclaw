@@ -2043,8 +2043,8 @@ func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
 						"index": 0,
 						"id":    "call_ui",
 						"function": map[string]any{
-							"name":      "render_card",
-							"arguments": `{"layout":[{"component":"Text",`,
+							"name":      "render_a2ui",
+							"arguments": `{"text":"sample","messages":[{"version":"1.0","createSurface":{"surfaceId":"demo","components":[{"id":"root","component":"Text",`,
 						},
 					}},
 				},
@@ -2056,7 +2056,7 @@ func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
 					"tool_calls": []map[string]any{{
 						"index": 0,
 						"function": map[string]any{
-							"arguments": `"text":"hello"}]}`,
+							"arguments": `"text":"hello"}]}}]}`,
 						},
 					}},
 				},
@@ -2087,12 +2087,12 @@ func TestProviderChatStreamEvents_EmitsToolCallDeltas(t *testing.T) {
 	}
 	var assembled strings.Builder
 	for _, d := range deltas {
-		if d.ID != "call_ui" || d.Name != "render_card" {
+		if d.ID != "call_ui" || d.Name != "render_a2ui" {
 			t.Fatalf("unexpected delta metadata: %+v", d)
 		}
 		assembled.WriteString(d.ArgumentsDelta)
 	}
-	if assembled.String() != `{"layout":[{"component":"Text","text":"hello"}]}` {
+	if assembled.String() != `{"text":"sample","messages":[{"version":"1.0","createSurface":{"surfaceId":"demo","components":[{"id":"root","component":"Text","text":"hello"}]}}]}` {
 		t.Fatalf("assembled args = %q", assembled.String())
 	}
 	if len(out.ToolCalls) != 1 || out.ToolCalls[0].ID != "call_ui" {

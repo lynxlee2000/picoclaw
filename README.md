@@ -378,6 +378,8 @@ For detailed channel setup instructions, see [Chat Apps Configuration](docs/guid
 
 ## Tools
 
+Web and PicoBot support [A2UI 1.0 surfaces](docs/reference/gateway-api.md#interactive-surfaces) with Basic and custom catalogs and sandboxed MCP Apps. See the [offline gallery](app/examples/a2ui/README.md).
+
 ### Web search
 
 <details>

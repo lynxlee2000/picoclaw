@@ -29,11 +29,11 @@ func (c *PicoChannel) Send(ctx context.Context, msg bus.OutboundMessage) ([]stri
 	kind := msg.Kind()
 	isToolFeedback := kind == MessageKindToolFeedback
 	if kind == bus.KindPresentation && msg.Presentation != nil &&
-		msg.Presentation.PresentationType() != MessageKindGenUI {
+		msg.Presentation.PresentationType() != MessageKindA2UI {
 		return nil, fmt.Errorf("%w: unsupported presentation format", channels.ErrSendFailed)
 	}
-	if kind == bus.KindPresentation || kind == MessageKindGenUI {
-		return c.sendGenUI(ctx, msg)
+	if kind == bus.KindPresentation || kind == MessageKindA2UI {
+		return c.sendA2UI(ctx, msg)
 	}
 	if isToolFeedback {
 		if msgID, handled, err := c.Progress.Update(ctx, msg.ChatID, msg.Content); handled {

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"time"
+
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
@@ -37,8 +40,6 @@ type historyWindow struct {
 	request       *historyRequest
 	failure       error
 	mode          historyMode
-	cardEpoch     string
-	cardSequence  uint64
 }
 
 func (h historyWindow) opening() bool { return h.mode == historyInitial && h.failure == nil }
@@ -154,6 +155,13 @@ func (s *AppStore) loadHistory(ctx context.Context, chat *conversation, node *ga
 	defer stop()
 	detail, err := readHistoryWindow(ctx, node.client, session, req)
 	history, turns := historyMessages(detail, session.ChatTransport())
+	// Schema compilation and decoding must never block interactive snapshots.
+	changes := make(map[string]surfaceChange)
+	for _, m := range detail.Messages {
+		if m.SurfaceID != "" && m.A2UI != nil {
+			changes[m.SurfaceID] = projectSurface(m.SurfaceID, *m.A2UI)
+		}
+	}
 	s.mu.Lock()
 	if chat.history.request != req || chat.gateway != node || ctx.Err() != nil {
 		s.mu.Unlock()
@@ -182,14 +190,15 @@ func (s *AppStore) loadHistory(ctx context.Context, chat *conversation, node *ga
 		chat.mergeHistory(history, turns, mode)
 		for _, m := range detail.Messages {
 			chat.cancelInputs(m.CancelledInputIDs)
+			if !chat.surfaceManifest && m.SurfaceID != "" && m.A2UI != nil && chat.surfaces[m.SurfaceID] == nil && chat.edits[a2ui.MessageID(m.SurfaceID)] != rowRemoved {
+				chat.commitSurface(changes[m.SurfaceID], m.TurnID, time.Time{})
+			}
 		}
 		chat.history.before = detail.NextBefore
 		if mode == historyEarlier {
 			chat.history.limit += req.limit
 		} else {
 			chat.history.limit = req.limit
-			chat.history.cardEpoch, chat.history.cardSequence = detail.CardEpoch, detail.GenUISequence
-			chat.appendNewCards(detail.CardEpoch, detail.GenUISequence)
 		}
 		chat.showPendingApprovals()
 		if attach {
@@ -216,6 +225,9 @@ func (chat *conversation) clearHistory(requestID string) {
 		}
 	}
 	chat.history = historyWindow{}
+	chat.surfaces = make(surfaceIndex)
+	chat.stageID = ""
+	chat.cardRequests = nil
 	chat.pauseTurn()
 	chat.turnID, chat.turns = "", nil
 	chat.activity = nil

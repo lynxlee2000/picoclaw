@@ -88,7 +88,7 @@ func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.T
 			// The previous receipt may still be in flight. Do not invent its outcome.
 			chat.finishTurn(chat.turnID, "", created, 0)
 		}
-		chat.turnID, chat.turnCardSeq = id, chat.cards.Sequence
+		chat.turnID, chat.turnSurfaceChanges = id, chat.surfaceChanges
 	}
 	// Resume on the local clock with the time already worked on the Gateway.
 	chat.workingSince = time.Now().Add(-max(0, created.Sub(started)))
@@ -226,7 +226,7 @@ func (chat *conversation) finishTurn(id string, status protocol.TurnStatus, comp
 			}
 		}
 	}
-	chat.clearTurnPreviews(id)
+
 }
 
 // Edits retain their original turn. In particular an asynchronous update to

@@ -14,7 +14,6 @@ import (
 	"path/filepath"
 	"reflect"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/messageutil"
 	"github.com/sipeed/picoclaw/pkg/transcript"
@@ -71,11 +70,11 @@ func scanReader(
 			}{Record: &r}
 			err = json.Unmarshal(line, &header)
 			if header.Presentation != nil {
-				r.Presentation = &genui.Delta{}
+				r.Presentation = &transcript.Activity{}
 			}
 		case deliveryRecords:
 			var entry struct {
-				Presentation *genui.Delta `json:"presentation"`
+				Presentation *transcript.Activity `json:"presentation"`
 			}
 			err = json.Unmarshal(line, &entry)
 			r.Presentation = entry.Presentation
@@ -94,7 +93,7 @@ func scanReader(
 	})
 }
 
-// scanLines is shared by the model, card replay and caption decoders.
+// scanLines is shared by the model, surface replay and caption decoders.
 // It owns the physical line numbers and context cancellation.
 func scanLines(ctx context.Context, source io.Reader, skip int, visit func(int, []byte) error) (int, error) {
 	return scanOffsets(ctx, source, skip, func(n int, _ int64, line []byte) error { return visit(n, line) })
@@ -213,9 +212,9 @@ func (m *SessionMeta) recount(path string) error {
 		return err
 	}
 	m.Preview, m.MessageCount, m.DisplayCount = "", 0, new(int)
-	m.PresentationVersion = 2
-	m.GenUISequence = 0
-	var replay genui.Replay
+	m.PresentationVersion = 3
+	m.SurfaceSequence = 0
+	var replay transcript.Replay
 	source := io.NewSectionReader(f, 0, info.Size())
 	count, err := scanReader(
 		context.Background(),
@@ -249,7 +248,7 @@ func (m *SessionMeta) recount(path string) error {
 }
 
 // ReadTranscript is shared by the control API and file-backed Web UI. A
-// card update changes the row of its creation even across page boundaries.
+// surface update changes the row of its creation even across page boundaries.
 func ReadTranscript(dir, key string, skip int) ([]transcript.Row, bool, error) {
 	var rows []transcript.Row
 	found, err := scanTranscript(
@@ -284,7 +283,7 @@ func readDeliveryIndex(ctx context.Context, source io.Reader, path string, skip 
 		if !bytes.Contains(data, deliveryFieldMarker) && !bytes.Contains(data, []byte(`\u`)) {
 			return nil
 		}
-		var caption transcript.CaptionRecord
+		var caption transcript.Record
 		if err := json.Unmarshal(data, &caption); err != nil {
 			log.Printf("memory: skipping corrupt line %d in %s: %v", position, filepath.Base(path), err)
 			return nil
@@ -295,7 +294,7 @@ func readDeliveryIndex(ctx context.Context, source io.Reader, path string, skip 
 	return p, err
 }
 
-// A second reader on the same file prefix resolves edits to earlier cards.
+// A second reader on the same file prefix resolves edits to earlier surfaces.
 // It starts only when a delivery is encountered. Text, tools and attachments
 // stay streaming and replies committed during the scan belong to the next read.
 func scanTranscript(
@@ -340,7 +339,7 @@ func scanTranscript(
 			row := edits[0]
 			edits = edits[1:]
 			row.Index = index
-			if (row.TurnStatus != "" || row.CardID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) &&
+			if (row.TurnStatus != "" || row.SurfaceID != "" || row.Content != "" || len(row.Attachments) != 0 || len(row.Media) != 0) &&
 				!visit(row) {
 				return io.EOF
 			}
@@ -367,8 +366,8 @@ func (s *JSONLStore) recordsForHistory(
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	var cards genui.Replay
-	var published, retained *genui.Delta
+	var surfaces transcript.Replay
+	var published, retained *transcript.Activity
 	out := make([]transcript.Record, 0, len(history))
 	source, target := 0, 0
 	keep, matching := false, true
@@ -388,18 +387,18 @@ func (s *JSONLStore) recordsForHistory(
 				return nil
 			}
 			published = d
-			if edit != nil && edit.RevertCardsAfter != nil && source > *edit.RevertCardsAfter {
+			if edit != nil && edit.RevertSurfacesAfter != nil && source > *edit.RevertSurfacesAfter && (edit.RevertSurfaceTurnID == "" || r.TurnID == edit.RevertSurfaceTurnID) {
 				return nil
 			}
 			// A rollback discards every revision after the restored prefix.
-			// Context compaction retains live cards and canvases.
+			// Context compaction retains live surfaces.
 			if !keep && edit == nil {
 				return nil
 			}
-			if err := cards.Retain(d, keepCreations); err != nil {
+			if err := surfaces.Retain(d, keepCreations); err != nil {
 				return err
 			}
-			if keepCreations || len(d.Updated)+len(d.Deleted)+len(d.Evicted) > 0 {
+			if keepCreations || len(d.Surfaces)+len(d.Deleted)+len(d.Archived) > 0 {
 				out = append(out, r)
 				retained = d
 			}
@@ -445,13 +444,10 @@ func (s *JSONLStore) recordsForHistory(
 	for _, msg := range history[target:] {
 		out = append(out, transcript.ModelRecord(msg))
 	}
-	if retained != nil {
-		if _, err = cards.Snapshot(); err != nil {
-			return nil, fmt.Errorf("memory: invalid retained card state: %w", err)
-		}
-		if retained.Epoch == published.Epoch && retained.Sequence < published.Sequence {
-			out = append(out, transcript.Rollback(published))
-		}
+	// A rollback may remove every active surface. Preserve a tombstone
+	// even then so reconnects cannot mistake a blank view for a fresh session.
+	if published != nil && (retained == nil || retained.Epoch == published.Epoch && retained.Sequence < published.Sequence) {
+		out = append(out, transcript.Rollback(published))
 	}
 	return out, nil
 }
@@ -465,7 +461,7 @@ func archiveMessage(r transcript.Record) (transcript.Record, bool) {
 	}
 	r.Message = row.Message
 	r.ToolCalls, r.ReasoningContent = nil, ""
-	r.Presentation = &genui.Delta{}
+	r.Presentation = &transcript.Activity{}
 	return r, r.VisibleDelta() > 0
 }
 

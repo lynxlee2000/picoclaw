@@ -1550,9 +1550,9 @@ func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
 		writeSSE(
 			w,
 			`{"type":"message_start","message":{"usage":{"input_tokens":5,"output_tokens":0}}}`,
-			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ui","name":"render_card","input":{}}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"layout\":[{\"component\":\"Text\","}}`,
-			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"text\":\"hi\"}]}"}}`,
+			`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"toolu_ui","name":"render_a2ui","input":{}}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"{\"text\":\"sample\",\"messages\":[{\"version\":\"1.0\",\"createSurface\":{\"surfaceId\":\"demo\",\"components\":[{\"id\":\"root\",\"component\":\"Text\","}}`,
+			`{"type":"content_block_delta","index":0,"delta":{"type":"input_json_delta","partial_json":"\"text\":\"hi\"}]}}]}"}}`,
 			`{"type":"content_block_stop","index":0}`,
 			`{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}`,
 			`{"type":"message_stop"}`,
@@ -1580,15 +1580,15 @@ func TestProvider_ChatStreamEventsEmitsToolCallDeltas(t *testing.T) {
 	}
 	var assembled strings.Builder
 	for _, d := range deltas {
-		if d.ID != "toolu_ui" || d.Name != "render_card" {
+		if d.ID != "toolu_ui" || d.Name != "render_a2ui" {
 			t.Fatalf("unexpected tool metadata: %+v", d)
 		}
 		assembled.WriteString(d.ArgumentsDelta)
 	}
-	if assembled.String() != `{"layout":[{"component":"Text","text":"hi"}]}` {
+	if assembled.String() != `{"text":"sample","messages":[{"version":"1.0","createSurface":{"surfaceId":"demo","components":[{"id":"root","component":"Text","text":"hi"}]}}]}` {
 		t.Fatalf("assembled args = %q", assembled.String())
 	}
-	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "render_card" {
+	if len(resp.ToolCalls) != 1 || resp.ToolCalls[0].Name != "render_a2ui" {
 		t.Fatalf("ToolCalls = %+v", resp.ToolCalls)
 	}
 }

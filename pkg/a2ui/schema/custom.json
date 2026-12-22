@@ -1,0 +1,3996 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://picoclaw.io/a2ui/v2/catalog.json",
+  "catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+  "protocolVersion": "1.0",
+  "title": "PicoClaw extended components",
+  "components": {
+    "Chart": {
+      "description": "Prefer data for one series or series of {name,data} for multiple lines. Use labels for categories. Bind selection for click results. ECharts option overrides are Web only.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Chart"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "kind": {
+          "$ref": "#/$defs/ChartKind"
+        },
+        "labels": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList"
+        },
+        "categories": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList"
+        },
+        "data": {
+          "$ref": "#/$defs/Points"
+        },
+        "series": {
+          "$ref": "#/$defs/Series"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "stackMode": {
+          "anyOf": [
+            {
+              "enum": [
+                "standard",
+                "normalized",
+                "none"
+              ]
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "stacked": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "curve": {
+          "$ref": "#/$defs/Curve"
+        },
+        "xAxis": {
+          "$ref": "#/$defs/Axis"
+        },
+        "yAxis": {
+          "$ref": "#/$defs/Axis"
+        },
+        "yAxisRight": {
+          "$ref": "#/$defs/Axis"
+        },
+        "option": {
+          "$ref": "#/$defs/ChartOptions"
+        },
+        "options": {
+          "$ref": "#/$defs/ChartOptions"
+        },
+        "referenceLine": {
+          "$ref": "#/$defs/ReferenceLine"
+        },
+        "referenceLines": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/ReferenceLine"
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "bands": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "axis": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "x",
+                          "y",
+                          "left",
+                          "right"
+                        ]
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "tone": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "value": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "index": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "accent": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "from": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "to": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  }
+                },
+                "required": [
+                  "from",
+                  "to"
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "annotations": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "axis": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "x",
+                          "y",
+                          "left",
+                          "right"
+                        ]
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "tone": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "value": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "index": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "accent": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "index"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "value"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "autoExtrema": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "selection": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue",
+          "description": "Native selected point index."
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "examples": [
+        {
+          "component": "Chart",
+          "kind": "line",
+          "labels": [
+            "A",
+            "B"
+          ],
+          "series": [
+            {
+              "name": "Sales",
+              "data": [
+                2,
+                3
+              ]
+            }
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "series"
+              ]
+            },
+            {
+              "required": [
+                "data"
+              ]
+            },
+            {
+              "required": [
+                "option"
+              ]
+            },
+            {
+              "required": [
+                "options"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Gauge": {
+      "description": "Dial. Default bounds 0 to 100. Thresholds use ascending value and tone. percent controls the native percent label.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Gauge"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "percent": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Gauge",
+          "value": 65,
+          "max": 100
+        }
+      ]
+    },
+    "Meter": {
+      "description": "Level indicator. Default bounds 0 to 100. Thresholds use ascending value and tone. percent controls the native percent label.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Meter"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "percent": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Meter",
+          "value": 65,
+          "max": 100
+        }
+      ]
+    },
+    "Progress": {
+      "description": "Completion bar. Default bounds 0 to 100. Thresholds use ascending value and tone. percent controls the native percent label.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Progress"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "percent": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Progress",
+          "value": 65,
+          "max": 100
+        }
+      ]
+    },
+    "Table": {
+      "description": "Rows are records keyed by column key or arrays in column order. Include columns for native tables. Bind value for selection.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Table"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "columns": {
+          "$ref": "#/$defs/Columns"
+        },
+        "rows": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "anyOf": [
+                  {
+                    "type": "object"
+                  },
+                  {
+                    "type": "array"
+                  }
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "rowKey": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "searchable": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "sortable": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "compact": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue",
+          "description": "Selected row key or index."
+        }
+      },
+      "required": [
+        "component",
+        "columns",
+        "rows"
+      ],
+      "examples": [
+        {
+          "component": "Table",
+          "columns": [
+            {
+              "key": "name",
+              "label": "Name"
+            }
+          ],
+          "rows": [
+            {
+              "name": "Ada"
+            }
+          ]
+        }
+      ]
+    },
+    "Comparison": {
+      "description": "One column per choice. Supply one value per column in each feature row.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Comparison"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "title": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "subtitle": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "badge": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "icon": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "image": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "url": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "action": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+                  },
+                  "actionLabel": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "key": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "price": {
+                    "$ref": "#/$defs/Scalar"
+                  },
+                  "recommended": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "title"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "label"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "rows": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue"
+                    }
+                  }
+                },
+                "required": [
+                  "label",
+                  "values"
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "columns",
+        "rows"
+      ],
+      "examples": [
+        {
+          "component": "Comparison",
+          "columns": [
+            {
+              "label": "Pro"
+            }
+          ],
+          "rows": [
+            {
+              "label": "Seats",
+              "values": [
+                2
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Timeline": {
+      "description": "Ordered events with title, time, status and optional detail.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Timeline"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "items": {
+          "$ref": "#/$defs/TimelineItems"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "Timeline",
+          "items": [
+            {
+              "title": "Ready",
+              "status": "done"
+            }
+          ]
+        }
+      ]
+    },
+    "KeyValue": {
+      "description": "Label and value pairs. Set copyable on individual items.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "KeyValue"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "items": {
+          "$ref": "#/$defs/KeyValueItems"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "divider": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "density": {
+          "anyOf": [
+            {
+              "enum": [
+                "compact",
+                "normal",
+                "loose"
+              ]
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "KeyValue",
+          "items": [
+            {
+              "label": "Seats",
+              "value": 2
+            }
+          ]
+        }
+      ]
+    },
+    "MediaList": {
+      "description": "Use title and image URL. Bind value to the selected itemKey or index.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "MediaList"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "items": {
+          "$ref": "#/$defs/MediaListItems"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "itemKey": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar",
+          "description": "Selected item key or zero-based index."
+        }
+      },
+      "required": [
+        "component",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "MediaList",
+          "items": [
+            {
+              "title": "Track"
+            }
+          ]
+        }
+      ]
+    },
+    "Tree": {
+      "description": "Use unique node ids and nested children. Bind value to selected id.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Tree"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "items": {
+          "$ref": "#/$defs/TreeItems"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "searchable": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "description": "Selected node id."
+        }
+      },
+      "required": [
+        "component",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "Tree",
+          "items": [
+            {
+              "id": "a",
+              "label": "Docs"
+            }
+          ]
+        }
+      ]
+    },
+    "Breadcrumbs": {
+      "description": "Path segments ordered from root to current location.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Breadcrumbs"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "items": {
+          "$ref": "#/$defs/BreadcrumbsItems"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar"
+        }
+      },
+      "required": [
+        "component",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "Breadcrumbs",
+          "items": [
+            "Home"
+          ]
+        }
+      ]
+    },
+    "Metric": {
+      "description": "Single statistic with optional delta, unit and numeric sparkline.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Metric"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar"
+        },
+        "delta": {
+          "$ref": "#/$defs/Scalar"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "sparkline": {
+          "$ref": "#/$defs/Numbers"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Metric",
+          "label": "Sales",
+          "value": 42
+        }
+      ]
+    },
+    "Badge": {
+      "description": "Short status label.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Badge"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "text": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "style": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "examples": [
+        {
+          "component": "Badge",
+          "text": "Ready"
+        }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "text"
+              ]
+            },
+            {
+              "required": [
+                "label"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Callout": {
+      "description": "Notice with optional title and icon.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Callout"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "text": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "style": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "subtitle": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "image": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "examples": [
+        {
+          "component": "Callout",
+          "text": "Ready"
+        }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "text"
+              ]
+            },
+            {
+              "required": [
+                "title"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Hero": {
+      "description": "Prominent summary with title, subtitle and optional value.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Hero"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "text": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "tone": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "style": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "subtitle": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "image": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "#/$defs/Scalar"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "badge": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "eyebrow": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "examples": [
+        {
+          "component": "Hero",
+          "title": "Overview"
+        }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "title"
+              ]
+            },
+            {
+              "required": [
+                "text"
+              ]
+            },
+            {
+              "required": [
+                "label"
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    "Code": {
+      "description": "Source text belongs in code. For editing bind code to @path and set editable.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Code"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "code": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "language": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "editable": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "code"
+      ],
+      "examples": [
+        {
+          "component": "Code",
+          "code": "print(1)",
+          "language": "python"
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "editable": {
+                "const": true
+              }
+            },
+            "required": [
+              "editable"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+              }
+            },
+            "required": [
+              "code"
+            ]
+          }
+        }
+      ]
+    },
+    "Diff": {
+      "description": "Supply before and after, or unified diff text. Bind after for editing.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Diff"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "before": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "after": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "diff": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "mode": {
+          "anyOf": [
+            {
+              "enum": [
+                "split",
+                "unified",
+                "inline"
+              ]
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "editable": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "language": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component"
+      ],
+      "examples": [
+        {
+          "component": "Diff",
+          "before": "old",
+          "after": "new"
+        }
+      ],
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "before",
+                "after"
+              ]
+            },
+            {
+              "required": [
+                "diff"
+              ]
+            }
+          ]
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "editable": {
+                "const": true
+              }
+            },
+            "required": [
+              "editable"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "after": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+              }
+            },
+            "required": [
+              "after"
+            ]
+          }
+        }
+      ]
+    },
+    "Grid": {
+      "description": "Responsive grid. cols sets the column count and minWidth the native minimum in rem.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Grid"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "cols": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "columns": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 12
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "minWidth": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "Grid",
+          "children": [
+            "child"
+          ]
+        }
+      ]
+    },
+    "Overlay": {
+      "description": "Layer child content over an optional background URL.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Overlay"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "background": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "scrim": {
+          "anyOf": [
+            {
+              "enum": [
+                "none",
+                "bottom",
+                "top",
+                "dark",
+                "accent",
+                "surface"
+              ]
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "Overlay",
+          "children": [
+            "child"
+          ]
+        }
+      ]
+    },
+    "ScrollRow": {
+      "description": "Horizontal list with optional arrows and a scroll hint.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "ScrollRow"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "width": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+          "description": "Native item width. Nonpositive values select the default of 14 rem. Positive values below 40 use rem, otherwise pixels."
+        },
+        "arrows": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "hint": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "ScrollRow",
+          "children": [
+            "child"
+          ]
+        }
+      ]
+    },
+    "Split": {
+      "description": "Two panes. row is horizontal and col is vertical. ratio is the first pane fraction.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Split"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "orientation": {
+          "anyOf": [
+            {
+              "enum": [
+                "row",
+                "col"
+              ]
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "ratio": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "minA": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "minB": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "gap": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "Split",
+          "children": [
+            "child",
+            "second"
+          ]
+        }
+      ]
+    },
+    "Accordion": {
+      "description": "One item per child in the same order. Bind value to selected id or an array for multiple.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Accordion"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "items": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "title": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "subtitle": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "badge": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "text": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "title"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "label"
+                    ]
+                  }
+                ]
+              }
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "multiple": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicValue",
+          "description": "Expanded item id or array of ids."
+        },
+        "labels": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList"
+        }
+      },
+      "required": [
+        "component",
+        "children",
+        "items"
+      ],
+      "examples": [
+        {
+          "component": "Accordion",
+          "children": [
+            "child"
+          ],
+          "items": [
+            {
+              "title": "Section"
+            }
+          ]
+        }
+      ]
+    },
+    "Collapsible": {
+      "description": "Expandable section. Bind open to track visibility.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Collapsible"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "open": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "trigger": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "Collapsible",
+          "title": "Details",
+          "children": [
+            "child"
+          ]
+        }
+      ]
+    },
+    "Popover": {
+      "description": "Transient content opened by trigger text.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Popover"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "children": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/ChildList",
+          "minItems": 1
+        },
+        "open": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "trigger": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        }
+      },
+      "required": [
+        "component",
+        "children"
+      ],
+      "examples": [
+        {
+          "component": "Popover",
+          "children": [
+            "child"
+          ],
+          "trigger": "Details"
+        }
+      ]
+    },
+    "Mermaid": {
+      "description": "Supply raw Mermaid source text without Markdown fences.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Mermaid"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "source": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "minLength": 1
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "source"
+      ],
+      "examples": [
+        {
+          "component": "Mermaid",
+          "source": "graph LR; A-->B"
+        }
+      ]
+    },
+    "SVG": {
+      "description": "Supply raw SVG source text without Markdown fences.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "SVG"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "source": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "minLength": 1
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "source"
+      ],
+      "examples": [
+        {
+          "component": "SVG",
+          "source": "<svg xmlns=\"http://www.w3.org/2000/svg\"><circle r=\"8\"/></svg>"
+        }
+      ]
+    },
+    "Html": {
+      "description": "Supply raw Html source text without Markdown fences.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Html"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "source": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString",
+          "minLength": 1
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        }
+      },
+      "required": [
+        "component",
+        "source"
+      ],
+      "examples": [
+        {
+          "component": "Html",
+          "source": "<strong>Hi</strong>"
+        }
+      ]
+    },
+    "Graphic": {
+      "description": "Restricted vector geometry. viewBox is \"x y width height\" with positive dimensions. Use tag, never type. Only g has children and only text has text. At most 512 shapes total, 16 nested groups. No CSS, URLs or markup.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Graphic"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "viewBox": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^\\s*[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?\\s+[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?\\s+[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?\\s+[+-]?(?:[0-9]+(?:\\.[0-9]*)?|\\.[0-9]+)(?:[Ee][+-]?[0-9]+)?\\s*$"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "elements": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/GraphicElement"
+              },
+              "maxItems": 512
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "caption": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "description": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "viewBox",
+        "elements"
+      ],
+      "examples": [
+        {
+          "component": "Graphic",
+          "viewBox": "0 0 240 100",
+          "elements": [
+            {
+              "tag": "rect",
+              "x": 12,
+              "y": 14,
+              "width": 216,
+              "height": 72,
+              "fill": "#2563eb"
+            }
+          ]
+        }
+      ]
+    },
+    "RangeSlider": {
+      "description": "Use value with [low, high] or {min, max}. Bind value to @path for editing.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "RangeSlider"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            {
+              "type": "object",
+              "properties": {
+                "min": {
+                  "type": "number"
+                },
+                "max": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "min",
+                "max"
+              ],
+              "additionalProperties": false
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ],
+          "description": "Two numbers [low, high] or {min, max}."
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "step": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "RangeSlider",
+          "value": {
+            "@path": "/rangeSlider"
+          },
+          "label": "RangeSlider"
+        }
+      ]
+    },
+    "Combobox": {
+      "description": "Use string options or label/value objects. allowCustom permits free text. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Combobox"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "options": {
+          "$ref": "#/$defs/Options"
+        },
+        "allowCustom": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "multiple": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "placeholder": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "#/$defs/Choice",
+          "description": "Selected option value or array for multiple selection."
+        }
+      },
+      "required": [
+        "component",
+        "value",
+        "options"
+      ],
+      "examples": [
+        {
+          "component": "Combobox",
+          "value": {
+            "@path": "/combobox"
+          },
+          "label": "Combobox",
+          "options": [
+            "A",
+            "B"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "multiple": {
+                "const": true
+              }
+            },
+            "required": [
+              "multiple"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Scalar"
+                    }
+                  },
+                  {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                  },
+                  {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "TokenField": {
+      "description": "Bind value to an array of strings. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "TokenField"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "suggestions": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList"
+        },
+        "placeholder": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicStringList",
+          "description": "List of tokens."
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "TokenField",
+          "value": {
+            "@path": "/tokenField"
+          },
+          "label": "TokenField"
+        }
+      ]
+    },
+    "Calendar": {
+      "description": "Use YYYY-MM-DD for dates. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Calendar"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "minDate": {
+          "$ref": "#/$defs/Date"
+        },
+        "maxDate": {
+          "$ref": "#/$defs/Date"
+        },
+        "value": {
+          "$ref": "#/$defs/Date",
+          "description": "ISO calendar date YYYY-MM-DD."
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Calendar",
+          "value": {
+            "@path": "/calendar"
+          },
+          "label": "Calendar"
+        }
+      ]
+    },
+    "NumberInput": {
+      "description": "Use decimal with a string value for exact native decimals. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "NumberInput"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "precision": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 12
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "decimal": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "placeholder": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "string",
+              "pattern": "^-?[0-9]+(?:\\.[0-9]+)?$"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ],
+          "description": "Number or decimal string."
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "step": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "NumberInput",
+          "value": {
+            "@path": "/numberInput"
+          },
+          "label": "NumberInput"
+        }
+      ]
+    },
+    "Rating": {
+      "description": "Star score. Default maximum is five. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Rating"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 10
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ]
+        },
+        "readOnly": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+          "description": "Star count."
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Rating",
+          "value": {
+            "@path": "/rating"
+          },
+          "label": "Rating"
+        }
+      ]
+    },
+    "ColorPicker": {
+      "description": "Bind a hex color string. inline expands the native picker. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "ColorPicker"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "inline": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "anyOf": [
+            {
+              "type": "string",
+              "pattern": "^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+            },
+            {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+            }
+          ],
+          "description": "#RRGGBB or #RRGGBBAA."
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "ColorPicker",
+          "value": {
+            "@path": "/colorPicker"
+          },
+          "label": "ColorPicker"
+        }
+      ]
+    },
+    "ToggleGroup": {
+      "description": "Single choice or array of choices when multiple is true. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "ToggleGroup"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "options": {
+          "$ref": "#/$defs/Options"
+        },
+        "multiple": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "#/$defs/Choice",
+          "description": "Option value or array for multiple selection."
+        }
+      },
+      "required": [
+        "component",
+        "value",
+        "options"
+      ],
+      "examples": [
+        {
+          "component": "ToggleGroup",
+          "value": {
+            "@path": "/toggleGroup"
+          },
+          "label": "ToggleGroup",
+          "options": [
+            "A",
+            "B"
+          ]
+        }
+      ],
+      "allOf": [
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "multiple": {
+                "const": true
+              }
+            },
+            "required": [
+              "multiple"
+            ]
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "$ref": "#/$defs/Scalar"
+                    }
+                  },
+                  {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                  },
+                  {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ]
+    },
+    "Switch": {
+      "description": "Boolean on/off control. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Switch"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean",
+          "description": "Boolean checked state."
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Switch",
+          "value": {
+            "@path": "/switch"
+          },
+          "label": "Switch"
+        }
+      ]
+    },
+    "Stepper": {
+      "description": "Increment or decrement a numeric value by a positive step. Use @path for write-back.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Stepper"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "disabled": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "value": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber",
+          "description": "Current numeric value."
+        },
+        "min": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "max": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+        },
+        "step": {
+          "$ref": "#/$defs/Positive"
+        },
+        "unit": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "value"
+      ],
+      "examples": [
+        {
+          "component": "Stepper",
+          "value": {
+            "@path": "/stepper"
+          },
+          "label": "Stepper"
+        }
+      ]
+    },
+    "Sparkline": {
+      "description": "Compact trend line. Use data for cross-platform rendering.",
+      "type": "object",
+      "properties": {
+        "component": {
+          "const": "Sparkline"
+        },
+        "title": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "action": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+        },
+        "data": {
+          "$ref": "#/$defs/Numbers"
+        },
+        "height": {
+          "$ref": "#/$defs/Positive"
+        },
+        "color": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        }
+      },
+      "required": [
+        "component",
+        "data"
+      ],
+      "examples": [
+        {
+          "component": "Sparkline",
+          "data": [
+            1,
+            3,
+            2
+          ]
+        }
+      ]
+    }
+  },
+  "functions": {},
+  "$defs": {
+    "anyComponent": {
+      "oneOf": [
+        {
+          "$ref": "#/components/Chart"
+        },
+        {
+          "$ref": "#/components/Gauge"
+        },
+        {
+          "$ref": "#/components/Meter"
+        },
+        {
+          "$ref": "#/components/Progress"
+        },
+        {
+          "$ref": "#/components/Table"
+        },
+        {
+          "$ref": "#/components/Comparison"
+        },
+        {
+          "$ref": "#/components/Timeline"
+        },
+        {
+          "$ref": "#/components/KeyValue"
+        },
+        {
+          "$ref": "#/components/MediaList"
+        },
+        {
+          "$ref": "#/components/Tree"
+        },
+        {
+          "$ref": "#/components/Breadcrumbs"
+        },
+        {
+          "$ref": "#/components/Metric"
+        },
+        {
+          "$ref": "#/components/Badge"
+        },
+        {
+          "$ref": "#/components/Callout"
+        },
+        {
+          "$ref": "#/components/Hero"
+        },
+        {
+          "$ref": "#/components/Code"
+        },
+        {
+          "$ref": "#/components/Diff"
+        },
+        {
+          "$ref": "#/components/Grid"
+        },
+        {
+          "$ref": "#/components/Overlay"
+        },
+        {
+          "$ref": "#/components/ScrollRow"
+        },
+        {
+          "$ref": "#/components/Split"
+        },
+        {
+          "$ref": "#/components/Accordion"
+        },
+        {
+          "$ref": "#/components/Collapsible"
+        },
+        {
+          "$ref": "#/components/Popover"
+        },
+        {
+          "$ref": "#/components/Mermaid"
+        },
+        {
+          "$ref": "#/components/SVG"
+        },
+        {
+          "$ref": "#/components/Html"
+        },
+        {
+          "$ref": "#/components/Graphic"
+        },
+        {
+          "$ref": "#/components/RangeSlider"
+        },
+        {
+          "$ref": "#/components/Combobox"
+        },
+        {
+          "$ref": "#/components/TokenField"
+        },
+        {
+          "$ref": "#/components/Calendar"
+        },
+        {
+          "$ref": "#/components/NumberInput"
+        },
+        {
+          "$ref": "#/components/Rating"
+        },
+        {
+          "$ref": "#/components/ColorPicker"
+        },
+        {
+          "$ref": "#/components/ToggleGroup"
+        },
+        {
+          "$ref": "#/components/Switch"
+        },
+        {
+          "$ref": "#/components/Stepper"
+        },
+        {
+          "$ref": "#/components/Sparkline"
+        }
+      ]
+    },
+    "anyFunction": {
+      "not": {}
+    },
+    "Scalar": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Numbers": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Positive": {
+      "anyOf": [
+        {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "ChartKind": {
+      "anyOf": [
+        {
+          "enum": [
+            "line",
+            "bar",
+            "area",
+            "range",
+            "scatter",
+            "pie",
+            "donut",
+            "doughnut",
+            "radar",
+            "gauge",
+            "sparkline"
+          ]
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Curve": {
+      "anyOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "enum": [
+            "linear",
+            "step",
+            "smooth"
+          ]
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Points": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+              },
+              {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 2,
+                "maxItems": 2
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "low": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "high": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  }
+                },
+                "required": [
+                  "low",
+                  "high"
+                ]
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "value": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                  },
+                  "name": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "required": [
+                  "value"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Series": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "anyOf": [
+                    {
+                      "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                    },
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "number"
+                      },
+                      "minItems": 2,
+                      "maxItems": 2
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "low": {
+                          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                        },
+                        "high": {
+                          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                        }
+                      },
+                      "required": [
+                        "low",
+                        "high"
+                      ]
+                    },
+                    {
+                      "type": "object",
+                      "properties": {
+                        "value": {
+                          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+                        },
+                        "name": {
+                          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                        }
+                      },
+                      "required": [
+                        "value"
+                      ]
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "name": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "type": {
+                    "$ref": "#/$defs/ChartKind"
+                  },
+                  "axis": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "left",
+                          "right"
+                        ]
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "curve": {
+                    "$ref": "#/$defs/Curve"
+                  },
+                  "accent": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "data": {
+                    "$ref": "#/$defs/Points"
+                  },
+                  "values": {
+                    "$ref": "#/$defs/Points"
+                  },
+                  "low": {
+                    "$ref": "#/$defs/Numbers"
+                  },
+                  "high": {
+                    "$ref": "#/$defs/Numbers"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "data"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "values"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "low",
+                      "high"
+                    ]
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Axis": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "scale": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "linear",
+                    "log"
+                  ]
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                }
+              ]
+            },
+            "min": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+            },
+            "max": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+            },
+            "unit": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            },
+            "label": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            },
+            "ticks": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+            },
+            "zeroBaseline": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+            },
+            "format": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            }
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "ReferenceLine": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "axis": {
+              "anyOf": [
+                {
+                  "enum": [
+                    "x",
+                    "y",
+                    "left",
+                    "right"
+                  ]
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                },
+                {
+                  "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                }
+              ]
+            },
+            "tone": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            },
+            "label": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            },
+            "value": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+            },
+            "index": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+            },
+            "accent": {
+              "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+            }
+          },
+          "required": [
+            "value"
+          ]
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "ChartOptions": {
+      "anyOf": [
+        {
+          "type": "object",
+          "propertyNames": {
+            "not": {
+              "pattern": "^@"
+            }
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Thresholds": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "value": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+              },
+              "min": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicNumber"
+              },
+              "tone": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "color": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "accent": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "value"
+                ]
+              },
+              {
+                "required": [
+                  "min"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Columns": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "key": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "field": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "title": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "type": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "text",
+                          "number",
+                          "percent",
+                          "progress",
+                          "sparkline",
+                          "badge",
+                          "link"
+                        ]
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "align": {
+                    "anyOf": [
+                      {
+                        "enum": [
+                          "left",
+                          "center",
+                          "right",
+                          "start",
+                          "end"
+                        ]
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "width": {
+                    "$ref": "#/$defs/Positive"
+                  },
+                  "precision": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 12
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+                      },
+                      {
+                        "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+                      }
+                    ]
+                  },
+                  "sortable": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+                  },
+                  "unit": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "tone": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "anyOf": [
+                  {
+                    "required": [
+                      "key"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "field"
+                    ]
+                  }
+                ],
+                "additionalProperties": false
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "TreeNode": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "subtitle": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "icon": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "badge": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+        },
+        "open": {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TreeNode"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "TimelineItems": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "label": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "subtitle": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "badge": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "icon": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "image": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "url": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "time": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "status": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "detail": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "text": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "description": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "meta": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              }
+            },
+            "required": [
+              "title"
+            ],
+            "additionalProperties": false
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "KeyValueItems": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "label": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "key": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "value": {
+                "$ref": "#/$defs/Scalar"
+              },
+              "tone": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "badge": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "copyable": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicBoolean"
+              }
+            },
+            "required": [
+              "value"
+            ],
+            "anyOf": [
+              {
+                "required": [
+                  "label"
+                ]
+              },
+              {
+                "required": [
+                  "key"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "MediaListItems": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "title": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "label": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "subtitle": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "badge": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "icon": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "image": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "url": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "action": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/Action"
+              },
+              "actionLabel": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "id": {
+                "$ref": "#/$defs/Scalar"
+              },
+              "meta": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              },
+              "price": {
+                "$ref": "#/$defs/Scalar"
+              },
+              "name": {
+                "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+              }
+            },
+            "anyOf": [
+              {
+                "required": [
+                  "title"
+                ]
+              },
+              {
+                "required": [
+                  "label"
+                ]
+              },
+              {
+                "required": [
+                  "name"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "TreeItems": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/TreeNode"
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "BreadcrumbsItems": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/Scalar"
+                  },
+                  "icon": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "required": [
+                  "label"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "GraphicAttribute": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "string",
+          "maxLength": 65536,
+          "pattern": "^[^<>'\";\\\\]*$",
+          "description": "No URL paints, quotes, XML markup, backslashes or semicolons."
+        }
+      ]
+    },
+    "GraphicElement": {
+      "type": "object",
+      "properties": {
+        "tag": {
+          "enum": [
+            "g",
+            "path",
+            "line",
+            "circle",
+            "ellipse",
+            "rect",
+            "polyline",
+            "polygon",
+            "text"
+          ]
+        },
+        "text": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "number"
+            }
+          ]
+        },
+        "children": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GraphicElement"
+          }
+        },
+        "x": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "y": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "width": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "height": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "x1": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "x2": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "y1": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "y2": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "rx": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "ry": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "cx": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "cy": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "r": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "points": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "d": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "fill": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "opacity": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke-width": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke-opacity": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "fill-opacity": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke-linecap": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke-linejoin": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "stroke-dasharray": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "transform": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "font-size": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "font-weight": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "text-anchor": {
+          "$ref": "#/$defs/GraphicAttribute"
+        },
+        "fill-rule": {
+          "$ref": "#/$defs/GraphicAttribute"
+        }
+      },
+      "required": [
+        "tag"
+      ],
+      "additionalProperties": false,
+      "dependentSchemas": {
+        "children": {
+          "properties": {
+            "tag": {
+              "const": "g"
+            }
+          }
+        },
+        "text": {
+          "properties": {
+            "tag": {
+              "const": "text"
+            }
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "g"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "children"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "rect"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "width",
+              "height"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "path"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "d"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "circle"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "r"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "ellipse"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "rx",
+              "ry"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "polygon"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "points"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "polyline"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "points"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "tag": {
+                "const": "text"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "text"
+            ]
+          }
+        }
+      ]
+    },
+    "Options": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "label": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  },
+                  "value": {
+                    "$ref": "#/$defs/Scalar"
+                  },
+                  "icon": {
+                    "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DynamicString"
+                  }
+                },
+                "required": [
+                  "label",
+                  "value"
+                ]
+              }
+            ]
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Choice": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "number"
+        },
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Scalar"
+          }
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    },
+    "Date": {
+      "anyOf": [
+        {
+          "type": "string",
+          "format": "date"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/DataBinding"
+        },
+        {
+          "$ref": "https://a2ui.org/specification/v1_0/common_types.json#/$defs/FunctionCall"
+        }
+      ]
+    }
+  },
+  "instructions": "Use the catalogId as @catalogId when mixing with Basic. Give every component an id. Initialize writable @path fields in dataModel. Children are component IDs, not inline components. Examples omit the common id and @catalogId envelope."
+}

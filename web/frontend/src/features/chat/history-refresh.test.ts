@@ -11,6 +11,7 @@ import {
   loadOlderChatHistory,
   sendChatMessage,
 } from "./controller"
+import { GatewayAgent } from "./gateway-agent"
 import { handleStreamFrame } from "./protocol"
 
 vi.mock("@/api/sessions", () => ({ getSessionHistory: vi.fn() }))
@@ -173,7 +174,7 @@ it("resets only on confirmation and keeps newer sends when a stale page arrives"
   expect(rows()[0]).toBe("first")
   handleStreamFrame(
     { type: "session.cleared", payload: { request_id: request } },
-    id,
+    new GatewayAgent({ threadId: id }),
   )
   release(page(["first"]))
   await new Promise<void>((done) => setTimeout(done, 0))

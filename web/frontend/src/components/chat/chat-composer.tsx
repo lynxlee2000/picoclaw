@@ -1,6 +1,9 @@
 import {
-  IconArrowUp,
-  IconFileText,
+  CopilotChatAttachmentQueue,
+  CopilotChatConfigurationProvider,
+  CopilotChatInput,
+} from "@copilotkit/react-core/v2"
+import {
   IconMicrophone,
   IconPlayerStop,
   IconPlus,
@@ -19,7 +22,6 @@ import {
   useState,
 } from "react"
 import { useTranslation } from "react-i18next"
-import TextareaAutosize from "react-textarea-autosize"
 import { toast } from "sonner"
 
 import type { SlashCommand } from "@/api/commands"
@@ -439,7 +441,7 @@ export function ChatComposer({
   }
 
   return (
-    <div className="pointer-events-none relative z-10 mt-0 shrink-0 bg-[var(--conversation-background)] px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-8 md:pb-4 lg:px-24 xl:px-48">
+    <div className="pointer-events-none relative z-10 mt-0 shrink-0 bg-[var(--conversation-background)] px-4 pb-[calc(0.5rem+env(safe-area-inset-bottom))] md:px-8 md:pb-4 lg:px-12">
       <div className="pointer-events-auto mx-auto flex max-w-[49.5rem] flex-col items-end">
         <div
           ref={surfaceRef}
@@ -469,43 +471,26 @@ export function ChatComposer({
           />
 
           {attachments.length > 0 && (
-            <div className="mb-3 flex flex-wrap gap-2 px-2">
-              {attachments.map((attachment, index) => (
-                <div
-                  key={`${attachment.url}-${attachment.filename}-${index}`}
-                  className={cn(
-                    "bg-background relative overflow-hidden rounded-xl border",
-                    attachment.type === "image"
-                      ? "h-20 w-20"
-                      : "flex h-14 max-w-56 min-w-36 items-center gap-2 px-3 pr-8",
-                  )}
-                >
-                  {attachment.type === "image" ? (
-                    <img
-                      src={attachment.url}
-                      alt={attachment.filename || t("chat.uploadedImage")}
-                      className="h-full w-full object-cover"
-                    />
-                  ) : (
-                    <>
-                      <IconFileText className="text-muted-foreground size-4 shrink-0" />
-                      <span className="truncate text-xs">
-                        {attachment.filename || t("chat.uploadedFile")}
-                      </span>
-                    </>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => onRemoveAttachment(index)}
-                    className="bg-background/85 text-foreground dark:hover:bg-accent absolute top-1 right-1 inline-flex h-6 w-6 items-center justify-center rounded-full border shadow-sm transition hover:bg-white"
-                    aria-label={t("chat.removeAttachment")}
-                    title={t("chat.removeAttachment")}
-                  >
-                    <IconX className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
-            </div>
+            <CopilotChatConfigurationProvider
+              labels={{
+                attachmentRemoveButtonLabel: t("chat.removeAttachment"),
+              }}
+            >
+              <CopilotChatAttachmentQueue
+                attachments={attachments.map((file, index) => ({
+                  id: String(index),
+                  type: file.type === "file" ? "document" : file.type,
+                  filename: file.filename,
+                  status: "ready",
+                  source: {
+                    type: "url",
+                    value: file.url,
+                    mimeType: file.contentType,
+                  },
+                }))}
+                onRemoveAttachment={(id) => onRemoveAttachment(Number(id))}
+              />
+            </CopilotChatConfigurationProvider>
           )}
 
           {showPalette && (
@@ -517,7 +502,7 @@ export function ChatComposer({
             />
           )}
 
-          <TextareaAutosize
+          <CopilotChatInput.TextArea
             ref={textareaRef}
             value={input}
             onChange={(e) => handleInputChange(e.target.value)}
@@ -536,8 +521,7 @@ export function ChatComposer({
               "placeholder:text-muted-foreground/65 dark:placeholder:text-muted-foreground/80 max-h-[160px] min-h-[40px] resize-none border-0 bg-transparent px-1 py-1.5 text-[15px] shadow-none transition-colors focus-visible:ring-0 focus-visible:outline-none dark:bg-transparent",
               !canInput && "cursor-not-allowed",
             )}
-            minRows={1}
-            maxRows={6}
+            style={{ fieldSizing: "content", width: "100%" }}
           />
 
           <div className="mt-2 flex items-center justify-between px-1">
@@ -625,32 +609,31 @@ export function ChatComposer({
                   )}
                 </Button>
               ) : null}
-              {primaryAction === "stop" ? (
-                <Button
+              {primaryAction !== "none" && (
+                <CopilotChatInput.SendButton
                   type="button"
-                  size="icon"
-                  className="size-8 rounded-full bg-red-500 text-white transition-transform hover:bg-red-600 active:scale-95"
-                  onClick={onStop}
-                  disabled={!canInput}
-                  aria-label={t("chat.stopGeneration")}
-                  title={t("chat.stopGeneration")}
+                  className={
+                    primaryAction === "stop"
+                      ? "size-8 rounded-full bg-red-500 text-white"
+                      : "bg-send text-send-foreground size-8 rounded-full"
+                  }
+                  disabled={
+                    primaryAction === "stop"
+                      ? !canInput
+                      : !canSend || isRecording
+                  }
+                  onClick={primaryAction === "stop" ? onStop : onSend}
+                  aria-label={
+                    primaryAction === "stop"
+                      ? t("chat.stopGeneration")
+                      : t("chat.sendMessage")
+                  }
                 >
-                  <IconPlayerStop className="size-4" />
-                </Button>
-              ) : primaryAction === "send" ? (
-                <span tabIndex={!canSend ? 0 : undefined}>
-                  <Button
-                    type="button"
-                    size="icon"
-                    className="bg-send text-send-foreground hover:bg-send-hover size-8 rounded-full transition-transform active:scale-95"
-                    onClick={onSend}
-                    disabled={!canSend || isRecording}
-                    aria-label={t("chat.sendMessage")}
-                  >
-                    <IconArrowUp className="size-4" />
-                  </Button>
-                </span>
-              ) : null}
+                  {primaryAction === "stop" ? (
+                    <IconPlayerStop className="size-4" />
+                  ) : undefined}
+                </CopilotChatInput.SendButton>
+              )}
             </div>
           </div>
         </div>

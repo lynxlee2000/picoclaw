@@ -24,7 +24,6 @@ var slotTitleFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.Ease
 
 // Slots defines the three independent content regions of the application skeleton.
 type Stage interface {
-	ConsumeStageRequest(bool)
 	ActiveID() string
 	Suspend()
 	Close()
@@ -101,7 +100,6 @@ func View(c *ui.Context, s *State, slots Slots) {
 	narrow := Mobile || (w > 0 && w < theme.NarrowWidth)
 	var fullscreen func()
 	if stage := slots.Stage; stage != nil {
-		stage.ConsumeStageRequest(!narrow)
 		id := stage.ActiveID()
 		if id != "" {
 			if s.stageID != id {

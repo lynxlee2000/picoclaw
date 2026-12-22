@@ -1,0 +1,157 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "dashboard",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "c2"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Revenue   /   Q2"
+      },
+      {
+        "id": "c2",
+        "component": "Column",
+        "children": [
+          "c3",
+          "c6",
+          "c7"
+        ]
+      },
+      {
+        "id": "c3",
+        "component": "Grid",
+        "cols": 2,
+        "minWidth": 9,
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "c4",
+          "c5"
+        ]
+      },
+      {
+        "id": "c4",
+        "component": "Metric",
+        "label": "Net revenue",
+        "value": "$84.2k",
+        "delta": "+14%",
+        "sparkline": [
+          12,
+          16,
+          13,
+          18,
+          22,
+          19,
+          28
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c5",
+        "component": "Metric",
+        "label": "Orders",
+        "value": "1,284",
+        "delta": "+8%",
+        "sparkline": [
+          4,
+          7,
+          6,
+          8,
+          9,
+          11
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c6",
+        "component": "Chart",
+        "kind": "area",
+        "labels": [
+          "Jan",
+          "Feb",
+          "Mar",
+          "Apr",
+          "May",
+          "Jun"
+        ],
+        "series": [
+          {
+            "name": "Online",
+            "data": [
+              16,
+              21,
+              18,
+              32,
+              28,
+              41
+            ]
+          },
+          {
+            "name": "Retail",
+            "data": [
+              9,
+              8,
+              13,
+              11,
+              17,
+              19
+            ]
+          }
+        ],
+        "referenceLine": {
+          "value": 30,
+          "label": "Target"
+        },
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c7",
+        "component": "Table",
+        "columns": [
+          {
+            "key": "region",
+            "label": "Region"
+          },
+          {
+            "key": "orders",
+            "label": "Orders"
+          },
+          {
+            "key": "goal",
+            "label": "Goal",
+            "type": "progress"
+          }
+        ],
+        "rows": [
+          {
+            "region": "West",
+            "orders": 514,
+            "goal": 92
+          },
+          {
+            "region": "Central",
+            "orders": 416,
+            "goal": 81
+          },
+          {
+            "region": "East",
+            "orders": 354,
+            "goal": 74
+          }
+        ],
+        "searchable": true,
+        "sortable": true,
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

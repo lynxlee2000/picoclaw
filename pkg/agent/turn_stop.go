@@ -18,6 +18,7 @@ import (
 // of truth, including original record IDs and any steering already consumed.
 func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *turnExecution) error {
 	ts.setPhase(TurnPhaseAborted)
+	surfaces := ts.closeSurfaceDelivery()
 	ts.sealTurnUsage()
 	var stream *streamingChunkPublisher
 	var batchID, partial, thought string
@@ -82,12 +83,12 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 	if err := al.closeStoppedCalls(ctx, ts, batchID, entries); err != nil {
 		return err
 	}
-	cards := ts.summarizedCardCall.Load() || hasCardCall(entries)
+
 	// Finalization may have just committed the complete answer. Do not
 	// append a second reply with the same ID.
 	last := entries[len(entries)-1]
 	if last.Role != "assistant" || len(last.ToolCalls) > 0 {
-		reply := transcript.StoppedReply(ts.replyRecordID(), partial, cards)
+		reply := transcript.StoppedReply(ts.replyRecordID(), partial, surfaces)
 		reply.Split = al.GetConfig().Agents.Defaults.SplitOnMarker
 		reply.ReasoningContent = thought
 		reply.Usage = ts.terminalUsage()
@@ -102,19 +103,19 @@ func (al *AgentLoop) keepStoppedTurn(ctx context.Context, ts *turnState, exec *t
 	// context engines before admitting the next model call.
 	projection, projected := al.contextManager.(contextProjection)
 	store := ts.agent.Sessions
-	if cards || projected {
+	if surfaces || projected {
 		history, err := store.GetHistory(ctx, ts.sessionKey)
 		if err != nil {
 			return fmt.Errorf("read interrupted session: %w", err)
 		}
-		if cards {
+		if surfaces {
 			ts.mu.RLock()
 			prefix := len(ts.restorePointHistory)
 			ts.mu.RUnlock()
 			if err := store.EditHistory(ctx, ts.sessionKey, transcript.HistoryEdit{
-				SourceCount: len(history), Messages: history, RevertCardsAfter: &prefix,
+				SourceCount: len(history), Messages: history, RevertSurfacesAfter: &prefix, RevertSurfaceTurnID: ts.opts.Dispatch.UserRecordID(),
 			}); err != nil {
-				return fmt.Errorf("restore interrupted cards: %w", err)
+				return fmt.Errorf("restore interrupted surfaces: %w", err)
 			}
 			al.refreshSessionView(ctx, ts.channel, ts.chatID)
 		}
@@ -186,15 +187,4 @@ func (al *AgentLoop) closeStoppedCalls(ctx context.Context, ts *turnState, batch
 		answered[call.ID] = true
 	}
 	return nil
-}
-
-func hasCardCall(messages []providers.Message) bool {
-	for _, m := range messages {
-		for _, call := range m.ToolCalls {
-			if isGenUITool(call.Name) || call.Function != nil && isGenUITool(call.Function.Name) {
-				return true
-			}
-		}
-	}
-	return false
 }

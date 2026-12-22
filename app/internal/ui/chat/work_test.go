@@ -12,8 +12,8 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/locales"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (f *harness) openWork(t *testing.T) string {
@@ -425,7 +425,7 @@ func TestTurnFoldSteerAndInterruption(t *testing.T) {
 		{TurnID: "q", ID: "question", Kind: "approval", ApprovalCard: &store.ApprovalCard{Status: "denied"}},
 		{TurnID: "q", ID: "instruction", Kind: "user", Steered: true, CreatedAt: start.Add(8 * time.Second)},
 		{TurnID: "q", ID: "tool", Kind: "tool", Tag: "tool_result", ToolCard: &store.ToolCard{State: "done"}},
-		{TurnID: "q", ID: "card", Kind: "genui"},
+		{TurnID: "q", ID: "card", Kind: "a2ui"},
 		{TurnID: "q", ID: "reply", Kind: "assistant", Done: true},
 	}
 	p := new(Pane)
@@ -687,7 +687,7 @@ func TestSteeringClockUsesServerInjectionTime(t *testing.T) {
 
 func TestCompletedCardKeepsHeadingWithoutAnExtraTextRow(t *testing.T) {
 	p := new(Pane)
-	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "genui", GenUIItem: &genui.Item{}, Done: true}
+	card := &store.ChatMessage{ID: "card:one", TurnID: "q", Kind: "a2ui", Surface: &a2ui.Surface{}, Done: true}
 	s := store.Snapshot{
 		Messages:      []*store.ChatMessage{{ID: "q", TurnID: "q", Kind: "user", Done: true}, card},
 		CurrentTurnID: "q", Typing: true,

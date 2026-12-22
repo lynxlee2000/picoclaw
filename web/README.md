@@ -33,6 +33,30 @@ At runtime the launcher and the main PicoClaw engine are separate processes:
 4. The frontend talks only to the launcher backend.
 5. The launcher proxies chat traffic to the gateway through `/pico/ws`.
 
+## Chat rendering
+
+The Web client uses CopilotKit v2's controlled `CopilotChatMessageView`. The
+launcher remains the only connection to the Gateway. No Copilot Cloud key,
+HTTP agent runtime or second WebSocket is required.
+
+- [GatewayAgent](frontend/src/features/chat/gateway-agent.ts) applies AG-UI
+  text, reasoning and tool events with the official client. The session
+  controller serializes frames per socket and ignores stale connections.
+- [The journal adapter](frontend/src/features/chat/copilot-messages.ts) gives
+  live and reopened conversations the same AG-UI message shape. A completed
+  tool result links to its call through `toolCallId`.
+- [The transcript](frontend/src/components/chat/copilot-transcript.tsx) uses
+  CopilotKit's built-in message, Markdown, reasoning and tool views. PicoClaw
+  supplies activity renderers for approvals, model failover and A2UI 1.0 surfaces, plus
+  journal anchors, attachments and controls for each pane.
+
+The [A2UI renderer](frontend/src/features/a2ui/surface.tsx) uses the official React SDK, Basic Catalog, shared custom catalog and sandboxed MCP Apps. See the [wire contract](../docs/reference/gateway-api.md#interactive-surfaces).
+
+For native GUI parity, run `pnpm test:ag-ui` in `web/frontend`. It exercises
+the local Go test Gateway and [shared scenarios](../testdata/protocol-fixtures/scenarios.json)
+without model credentials. Compare streamed and reopened messages, including
+tool results, cancellation, attachments and reconnects.
+
 ## Dashboard Capabilities
 
 The current frontend exposes these major pages and flows:

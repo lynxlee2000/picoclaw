@@ -157,7 +157,6 @@ type turnExecution struct {
 	allResponsesHandled bool
 	handledAttachments  []providers.Attachment
 	streamingPublisher  *streamingChunkPublisher
-	genuiPreviews       *genuiPreviewTracker
 	streamingFallback   bool
 	suppressReasoning   bool
 	callMessages        []providers.Message
@@ -236,9 +235,9 @@ func (ts *turnState) replyRecordID() string {
 }
 
 type turnState struct {
-	nextReplyID                            string
-	cardAuditFailures, canvasAuditFailures atomic.Int32
-	mu                                     sync.RWMutex
+	nextReplyID     string
+	surfaceFailures atomic.Int32
+	mu              sync.RWMutex
 
 	agent   *AgentInstance
 	opts    processOptions
@@ -296,7 +295,7 @@ type turnState struct {
 	// holds part of this turn, so a rollback does not keep the aborted work.
 	restoreSummaryPinned bool
 	persistedMessages    []providers.Message
-	summarizedCardCall   atomic.Bool           // a stopped turn must also revert cards from compacted rounds
+	surfaceOwner         *surfaceOwner
 	committedStatus      transcript.TurnStatus // terminal journal entry, owned by the turn goroutine
 
 	// SubTurn support (from HEAD)
@@ -920,6 +919,7 @@ func (ts *turnState) appendEntry(ctx context.Context, al *AgentLoop, entry trans
 }
 
 func (ts *turnState) restoreSession(agent *AgentInstance) error {
+	ts.closeSurfaceDelivery()
 	ts.mu.RLock()
 	history := append([]providers.Message(nil), ts.restorePointHistory...)
 	summary := stripSubagentRoster(ts.restorePointSummary)
@@ -1308,4 +1308,30 @@ func (ts *turnState) implicitCallTimeout(mc *config.ModelConfig) time.Duration {
 		return 0
 	}
 	return max(ts.agent.RunBudget-time.Since(ts.startedAt), runBudgetMinCall)
+}
+
+// The async A2A watcher retains only this delivery gate, not the turn's
+// conversation or its canceled request context. Normal completion permits
+// later deliveries. Abort waits for an in-flight commit and rejects new ones.
+type surfaceOwnerKey struct{}
+type surfaceOwner struct {
+	mu           sync.Mutex
+	turnID       string
+	sent, closed bool
+}
+
+func (ts *turnState) deliveryOwner() *surfaceOwner {
+	ts.mu.Lock()
+	defer ts.mu.Unlock()
+	if ts.surfaceOwner == nil {
+		ts.surfaceOwner = &surfaceOwner{turnID: ts.opts.Dispatch.UserRecordID()}
+	}
+	return ts.surfaceOwner
+}
+func (ts *turnState) closeSurfaceDelivery() bool {
+	owner := ts.deliveryOwner()
+	owner.mu.Lock()
+	defer owner.mu.Unlock()
+	owner.closed = true
+	return owner.sent
 }

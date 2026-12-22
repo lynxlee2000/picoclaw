@@ -2,7 +2,6 @@ package pico
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"strings"
@@ -289,62 +288,6 @@ func (s *picoStreamer) UpdateReasoning(_ context.Context, content string) error 
 
 func (s *picoStreamer) FinalizeReasoning(_ context.Context, content string) error {
 	return s.publish(MessageKindThought, content, true, nil)
-}
-
-func (s *picoStreamer) UpdateGenUIPreview(_ context.Context, event bus.GenUIPreviewEvent) error {
-	if s == nil || s.channel == nil || strings.TrimSpace(event.PreviewID) == "" {
-		return nil
-	}
-	var rawCard json.RawMessage
-	if event.Card != nil {
-		data, err := json.Marshal(event.Card)
-		if err != nil {
-			return err
-		}
-		rawCard = data
-	}
-	c := s.channel
-	c.typingMu.Lock()
-	defer c.typingMu.Unlock()
-	sid := SessionID(s.chatID)
-	turnID := ""
-	if s.turn != nil {
-		if c.activeTurns[sid] != s.turn {
-			return nil
-		}
-		turnID = s.turn.id
-	}
-	frame, err := protocol.NewActivityFrame(
-		protocol.EventActivitySnapshot,
-		sid,
-		turnID,
-		"genui-preview-"+event.PreviewID,
-		protocol.ActivityGenUIPreview,
-		protocol.GenUIPreviewContent{
-			PreviewID:   event.PreviewID,
-			ToolCallID:  event.ToolCallID,
-			Kind:        event.Kind,
-			Title:       event.Title,
-			CanvasChunk: event.CanvasChunk,
-			CanvasKind:  event.CanvasKind,
-			State:       event.State,
-			Revision:    event.Revision,
-			Card:        rawCard,
-		},
-	)
-	if err != nil {
-		return err
-	}
-	if c.broadcastFn != nil {
-		return c.sendFramesLocked(s.chatID, []protocol.StreamFrame{frame})
-	}
-	for _, pc := range c.sessionConnectionsSnapshot(sid) {
-		if pc.closed.Load() || !pc.caps.HasGenUI() {
-			continue
-		}
-		_ = pc.project(frame)
-	}
-	return nil
 }
 
 // A peer which opted out of streaming has not seen the corresponding

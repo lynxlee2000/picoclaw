@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
-	"github.com/sipeed/picoclaw/pkg/genui"
-	"github.com/sipeed/picoclaw/pkg/genui/audit"
+
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/redact"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
@@ -48,9 +48,17 @@ func (al *AgentLoop) handleAppCall(ctx context.Context, agent *AgentInstance, ms
 		response = &appReply{}
 		defer func() { al.replyApp(msg, response.result) }()
 	}
+	if !ev.MCPDeadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, ev.MCPDeadline)
+		defer cancel()
+		if ctx.Err() != nil {
+			return
+		}
+	}
 	name := integrationtools.MCPToolName(ev.MCPServer, ev.MCPTool)
 	access := toolsForRequest(agent, opts.TurnProfile, &msg.Context, opts.NoHistory)
-	if access.capabilities.GenUI == nil || !access.capabilities.GenUI.MCPApps || access.denial(name) != "" {
+	if !access.capabilities.SupportsCatalog(a2ui.MCPCatalog) || access.denial(name) != "" {
 		return
 	}
 	registered, _ := agent.Tools.AppTool(name)
@@ -121,7 +129,7 @@ func (al *AgentLoop) handleAppCall(ctx context.Context, agent *AgentInstance, ms
 		return
 	}
 	raw = []byte(redact.Content(al.GetConfig().FilterSensitiveData(after.Result.ForLLM)))
-	if len(raw) > genui.MaxCardDataBytes {
+	if len(raw) > a2ui.MaxMessageBytes {
 		response.result = bus.AppRPCError("Tool result exceeds size limit")
 		logger.WarnCF("agent", "MCP App result exceeds size limit", map[string]any{"tool": name, "bytes": len(raw)})
 		return
@@ -158,86 +166,27 @@ func sanitizeJSONValue(v any, clean func(string) string) any {
 	}
 }
 
-func sanitizeJSONMap(m map[string]any, clean func(string) string) (map[string]any, error) {
-	if m == nil {
-		return nil, nil
-	}
-	raw, err := json.Marshal(m)
-	if err != nil {
-		return nil, err
-	}
-	var decoded map[string]any
-	if err = json.Unmarshal(raw, &decoded); err != nil {
-		return nil, err
-	}
-	res, _ := sanitizeJSONValue(decoded, clean).(map[string]any)
-	return res, nil
-}
-
-// sendExternalPresentation sanitizes a detached copy of an external tool's
-// presentation (MCP App or A2A) and audits card ops before journaling or delivery.
+// Never mutate an MCP response or A2A artifact shared with another consumer.
 func (al *AgentLoop) sendExternalPresentation(ctx context.Context, p bus.Presentation, text string) error {
-	batch, ok := p.(*genui.Batch)
-	if !ok || batch == nil {
-		return nil
+	d, ok := p.(*a2ui.Delivery)
+	if !ok || d == nil {
+		return fmt.Errorf("invalid external surface")
 	}
-	cleanStr := al.sanitizeString
-	cloned := &genui.Batch{
-		CheckUpdate:   batch.CheckUpdate,
-		SkipUnchanged: batch.SkipUnchanged,
-		PreviewID:     batch.PreviewID,
-		Operations:    make([]genui.Op, 0, len(batch.Operations)),
-	}
-	for _, op := range batch.Operations {
-		opCopy := op
-		opCopy.Title = cleanStr(opCopy.Title)
-		if op.Card != nil {
-			cardCopy := *op.Card
-			if cardCopy.Data != nil {
-				cleanedData, err := sanitizeJSONMap(cardCopy.Data, cleanStr)
-				if err != nil {
-					return err
-				}
-				cardCopy.Data = cleanedData
-			}
-			var cardErr error
-			for _, f := range audit.AuditCard(&cardCopy) {
-				if f.Severity == audit.SeverityError {
-					cardErr = f
-					break
-				}
-			}
-			if cardErr != nil {
-				logger.WarnCF("agent", "External card presentation rejected by audit", map[string]any{"id": opCopy.ID, "error": cardErr.Error()})
-				continue
-			}
-			opCopy.Card = &cardCopy
+	clean := al.sanitizeString
+	out := &a2ui.Delivery{MCP: d.MCP}
+	for _, msg := range d.Messages {
+		var obj map[string]any
+		if err := json.Unmarshal(msg, &obj); err != nil {
+			return err
 		}
-		if op.Canvas != nil {
-			canvasCopy := *op.Canvas
-			canvasCopy.Source = cleanStr(canvasCopy.Source)
-			canvasCopy.Summary = cleanStr(canvasCopy.Summary)
-			if op.Canvas.MCPApp != nil {
-				metaCopy := *op.Canvas.MCPApp
-				var err error
-				if metaCopy.ToolInput, err = sanitizeJSONMap(metaCopy.ToolInput, cleanStr); err != nil {
-					return err
-				}
-				if metaCopy.ToolResult, err = sanitizeJSONMap(metaCopy.ToolResult, cleanStr); err != nil {
-					return err
-				}
-				canvasCopy.MCPApp = &metaCopy
-			}
-			opCopy.Canvas = &canvasCopy
+		raw, err := json.Marshal(sanitizeJSONValue(obj, clean))
+		if err != nil {
+			return err
 		}
-		cloned.Operations = append(cloned.Operations, opCopy)
+		out.Messages = append(out.Messages, raw)
 	}
-	if len(cloned.Operations) == 0 {
-		return nil
+	if err := a2ui.Validate(out.Messages); err != nil {
+		return err
 	}
-	return al.sendPresentation(ctx, cloned, cleanStr(text))
-}
-
-func (al *AgentLoop) sendAppPresentation(ctx context.Context, batch *genui.Batch, text string) error {
-	return al.sendExternalPresentation(ctx, batch, text)
+	return al.sendPresentation(ctx, out, clean(text))
 }

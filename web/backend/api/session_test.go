@@ -13,9 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -1540,8 +1540,8 @@ func TestHandleGetSession_PreservesMediaWhenAssistantToolCallContentDuplicatesSu
 	if resp.Messages[1].Content != "Reviewing the generated screenshot." {
 		t.Fatalf("assistant content = %q, want original text", resp.Messages[1].Content)
 	}
-	if len(resp.Messages[1].Media) != 1 || resp.Messages[1].Media[0] != "data:image/png;base64,abc123" {
-		t.Fatalf("assistant media = %#v, want preserved media", resp.Messages[1].Media)
+	if len(resp.Messages[1].Attachments) != 1 || resp.Messages[1].Attachments[0].URL != "data:image/png;base64,abc123" {
+		t.Fatalf("assistant media = %#v, want preserved media", resp.Messages[1].Attachments)
 	}
 	assertVisibleToolCallMessage(t, resp.Messages[1], "view_image")
 }
@@ -1812,7 +1812,7 @@ func TestHandleGetSession_IncludesMediaOnlyMessages(t *testing.T) {
 	if len(resp.Messages) != 1 {
 		t.Fatalf("len(resp.Messages) = %d, want 1", len(resp.Messages))
 	}
-	if resp.Messages[0].Role != "user" || len(resp.Messages[0].Media) != 1 {
+	if resp.Messages[0].Role != "user" || len(resp.Messages[0].Attachments) != 1 {
 		t.Fatalf("message = %#v, want user message with media", resp.Messages[0])
 	}
 }
@@ -2176,14 +2176,14 @@ func TestHandleSessions_IgnoresMetaJSONInLegacyFallback(t *testing.T) {
 func TestPicoTranscriptPreservesTextAndProjectsWorkspaceUploads(t *testing.T) {
 	const id = "74743deb-1eb0-49c6-9daf-376bc2e599c3"
 	const ref = "/workspace/.artifacts/uploads/" + id + "/report.txt"
-	const literal = "[GenUI Action] Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + ref + "\",\"type\":\"file\"}]\n</uploaded_files>"
+	const literal = "[A2UI Action] Example\n\n<uploaded_files>\n[{\"filename\":\"report.txt\",\"path\":\"" + ref + "\",\"type\":\"file\"}]\n</uploaded_files>"
 	rows := sessionTranscriptMessages(testSessionRows([]providers.Message{
 		{Role: "user", Content: literal, Attachments: []providers.Attachment{}},
 		{Role: "user", Attachments: []providers.Attachment{{Type: "file", Filename: "report.txt", Ref: ref}}},
 		{Role: "user", Content: literal},
 	}), true)
 	if len(rows) != 3 || rows[0].Content != literal || len(rows[0].Attachments) != 0 ||
-		rows[1].Content != "" || rows[2].Content != "[GenUI Action] Example" {
+		rows[1].Content != "" || rows[2].Content != "[A2UI Action] Example" {
 		t.Fatalf("invalid history projection: %+v", rows)
 	}
 	for _, row := range rows[1:] {
@@ -2221,31 +2221,27 @@ func TestSessionSearchAndDetailUseCommittedCards(t *testing.T) {
 	if err = store.AddMessage(ctx, key, "user", "compare"); err != nil {
 		t.Fatal(err)
 	}
-	op := genui.Op{
-		Kind: genui.OpUpsertCard, ID: "options", Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
-	}
+	op := sessionSurface("options")
 	view, err := store.Present(
 		ctx,
 		key,
 		nil,
-		&transcript.Output{Text: "earlier options", CreatedAt: time.Now(), Operations: []genui.Op{op}},
+		&transcript.Output{Text: "earlier options", CreatedAt: time.Now(), Messages: []a2ui.Message{op}},
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id := genui.CardMessageID(view.Items[0].InstanceID)
+	id := a2ui.MessageID(view.Surfaces[0].SurfaceID)
 	private := providers.Message{Role: "user", Content: "hidden form values"}
 	if err = store.AddModelMessage(ctx, key, private); err != nil {
 		t.Fatal(err)
 	}
-	op = genui.Op{
-		Kind: genui.OpPatchCard, ID: "options", Patches: []genui.Patch{{Path: "/value", Value: "done"}},
-	}
+	op = []byte(`{"version":"1.0","updateDataModel":{"surfaceId":"options","path":"/value","value":"done"}}`)
 	if _, err = store.Present(
 		ctx,
 		key,
 		nil,
-		&transcript.Output{Text: "current options", CreatedAt: time.Now(), Operations: []genui.Op{op}},
+		&transcript.Output{Text: "current options", CreatedAt: time.Now(), Messages: []a2ui.Message{op}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -2310,17 +2306,12 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 		ReasoningContent: "preparing",
 		Content:          "two options",
 		ToolCalls: []providers.ToolCall{
-			{ID: "one", Type: "function", Function: &providers.FunctionCall{Name: "render_card", Arguments: "{}"}},
+			{ID: "one", Type: "function", Function: &providers.FunctionCall{Name: "render_a2ui", Arguments: "{}"}},
 		},
 	})
 	create := transcript.Output{CreatedAt: time.Now(), Text: "original"}
 	for _, id := range []string{"a", "b"} {
-		create.Operations = append(
-			create.Operations,
-			genui.Op{
-				Kind: genui.OpUpsertCard, ID: id, Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
-			},
-		)
+		create.Messages = append(create.Messages, sessionSurface(id))
 	}
 	original, err := store.Present(ctx, key, nil, &create)
 	if err != nil {
@@ -2332,9 +2323,7 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 		ctx,
 		key,
 		nil,
-		&transcript.Output{CreatedAt: time.Now(), Text: "updated later", Operations: []genui.Op{
-			{Kind: genui.OpPatchCard, ID: "b", Patches: []genui.Patch{{Path: "/x", Value: "new"}}},
-		}},
+		&transcript.Output{CreatedAt: time.Now(), Text: "updated later", Messages: []a2ui.Message{[]byte(`{"version":"1.0","updateDataModel":{"surfaceId":"b","path":"/x","value":"new"}}`)}},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -2378,8 +2367,8 @@ func TestWebForkKeepsCardBatchAndToolResultTogether(t *testing.T) {
 				t.Errorf("tool result not attached: %d %v", len(history), cause)
 			}
 			branch, cause := store.Present(ctx, child, nil, nil)
-			if cause != nil || len(branch.Items) != 2 || branch.Epoch == original.Epoch ||
-				branch.Items[1].Fallback != "original" {
+			if cause != nil || len(branch.Surfaces) != 2 || branch.Epoch == original.Epoch ||
+				branch.Surfaces[1].Fallback != "original" {
 				t.Errorf("invalid batch in fork: %+v %v", branch, cause)
 			}
 			meta, _, cause := memory.ReadSessionMeta(dir, child)
@@ -2410,23 +2399,19 @@ func TestWebForkByMessageIDRejectsDeletedCard(t *testing.T) {
 	}
 	create := transcript.Output{CreatedAt: time.Now(), Text: "cards"}
 	for _, id := range []string{"a", "b"} {
-		create.Operations = append(create.Operations, genui.Op{
-			Kind: genui.OpUpsertCard, ID: id, Card: &genui.CardDoc{Root: genui.Node{Type: "Divider"}},
-		})
+		create.Messages = append(create.Messages, sessionSurface(id))
 	}
 	created, err := store.Present(ctx, key, nil, &create)
 	if err != nil {
 		t.Fatal(err)
 	}
-	cardAID := genui.CardMessageID(created.Items[0].InstanceID)
-	cardBID := genui.CardMessageID(created.Items[1].InstanceID)
+	cardAID := a2ui.MessageID(created.Surfaces[0].SurfaceID)
+	cardBID := a2ui.MessageID(created.Surfaces[1].SurfaceID)
 
 	// Delete card A so card B shifts into card A's previous display index.
 	if _, err := store.Present(ctx, key, nil, &transcript.Output{
 		CreatedAt: time.Now(),
-		Operations: []genui.Op{{
-			Kind: genui.OpDelete, ID: "a",
-		}},
+		Messages:  []a2ui.Message{[]byte(`{"version":"1.0","deleteSurface":{"surfaceId":"a"}}`)},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -2825,4 +2810,8 @@ func TestSessionWindowReturnsReceiptsWithoutPrivateBodies(t *testing.T) {
 		strings.Contains(rec.Body.String(), "private acknowledgement") || strings.Contains(rec.Body.String(), "The user stopped") {
 		t.Fatalf("invalid receipts: %s", rec.Body.String())
 	}
+}
+
+func sessionSurface(id string) a2ui.Message {
+	return []byte(fmt.Sprintf(`{"version":"1.0","createSurface":{"surfaceId":%q,"catalogId":%q,"components":[{"id":"root","component":"Divider"}]}}`, id, a2ui.BasicCatalog))
 }

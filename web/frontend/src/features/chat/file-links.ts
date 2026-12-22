@@ -171,15 +171,23 @@ function isValidMatchedPath(path: string): boolean {
     path[2] === "\\"
   ) {
     const parts = path.slice(3).split("\\")
-    return parts.length >= 1 && parts.every((part) => PATH_SEGMENT_RE.test(part))
+    return (
+      parts.length >= 1 && parts.every((part) => PATH_SEGMENT_RE.test(part))
+    )
   }
 
   // 2. Explicitly rooted home/relative path: ~/..., ./..., ../...
-  if (path.startsWith("~/") || path.startsWith("./") || path.startsWith("../")) {
+  if (
+    path.startsWith("~/") ||
+    path.startsWith("./") ||
+    path.startsWith("../")
+  ) {
     const rest = path.startsWith("../") ? path.slice(3) : path.slice(2)
     if (!rest) return false
     const parts = rest.split("/")
-    return parts.length >= 1 && parts.every((part) => PATH_SEGMENT_RE.test(part))
+    return (
+      parts.length >= 1 && parts.every((part) => PATH_SEGMENT_RE.test(part))
+    )
   }
 
   // 3. Multi-segment Unix absolute path: /dir/file (at least one letter so
@@ -197,7 +205,10 @@ function isValidMatchedPath(path: string): boolean {
   //    well-known extensionless filename (e.g. src/app.ts, app/.env, pkg/Makefile).
   if (path.includes("/")) {
     const parts = path.split("/")
-    if (parts.length < 2 || !parts.every((part) => PATH_SEGMENT_RE.test(part))) {
+    if (
+      parts.length < 2 ||
+      !parts.every((part) => PATH_SEGMENT_RE.test(part))
+    ) {
       return false
     }
     if (PUBLIC_HOSTNAME_TLDS.test(parts[0] ?? "")) {
@@ -290,7 +301,11 @@ export function filePathMatches(value: string) {
     while (urlIndex < urlSpans.length && urlSpans[urlIndex].end <= rawStart) {
       urlIndex += 1
     }
-    if (urlIndex < urlSpans.length && rawStart < urlSpans[urlIndex].end && end > urlSpans[urlIndex].start) {
+    if (
+      urlIndex < urlSpans.length &&
+      rawStart < urlSpans[urlIndex].end &&
+      end > urlSpans[urlIndex].start
+    ) {
       continue
     }
 
@@ -310,7 +325,7 @@ export function isFilePath(value: string): boolean {
   return !!match && match.start === 0 && match.end === trimmed.length
 }
 
-export function resolveFilePath(
+function resolveFilePath(
   path: string,
   aliases?: Record<string, string>,
 ): string {

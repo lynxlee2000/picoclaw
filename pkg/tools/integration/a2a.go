@@ -3,6 +3,7 @@ package integrationtools
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -11,8 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
-	"github.com/sipeed/picoclaw/pkg/genui/adapters/a2ui"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 
 	"github.com/sipeed/picoclaw/pkg/a2a"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -116,7 +116,7 @@ func (h *a2aHub) ask(ctx context.Context, p *a2aPeer, contextID, msg string) (*a
 
 func a2aModes(ctx context.Context) []string {
 	p, _ := ctx.Value(presentationKey{}).(presentation)
-	if p.caps.Card && p.send != nil {
+	if p.caps.HasA2UI() && p.send != nil {
 		return []string{"text/plain", "application/json+a2ui", "application/json"}
 	}
 	return []string{"text/plain"}
@@ -432,18 +432,16 @@ func watcherContext(ctx context.Context) context.Context {
 	return WithPresentation(base, dest.caps, send)
 }
 
-func peerSurfaceID(peer, id string) string {
-	full := "a2a:" + peer + ":" + id
-	if len(full) <= 256 {
-		return full
-	}
-	sum := sha256.Sum256([]byte(full))
-	return textutil.TruncateBytes(full, 223) + fmt.Sprintf(":%x", sum[:16])
+// Delimiter concatenation would allow a peer-controlled task or surface ID
+// to escape its namespace. The gateway exposes no peer credentials or task ID.
+func peerSurfaceID(peer, task, id string) string {
+	key, _ := json.Marshal([3]string{peer, task, id})
+	return fmt.Sprintf("a2a:%x", sha256.Sum256(key))
 }
 
 func (p *a2aPeer) present(ctx context.Context, t *a2a.Task) {
 	dest, _ := ctx.Value(presentationKey{}).(presentation)
-	if !dest.caps.Card || dest.send == nil || t.Status.State != a2a.StateCompleted {
+	if !dest.caps.HasA2UI() || dest.send == nil || t.Status.State != a2a.StateCompleted {
 		return
 	}
 	var parts []a2a.Part
@@ -453,32 +451,35 @@ func (p *a2aPeer) present(ctx context.Context, t *a2a.Task) {
 	if m := t.Status.Message; m != nil {
 		parts = append(parts, m.Parts...)
 	}
-	var allOps []genui.Op
-	var fallback string
+	var messages []a2ui.Message
 	for _, part := range parts {
 		if len(part.Data) == 0 {
 			continue
 		}
-		ops, e := a2ui.DecodeToOps(part.Data)
-		if e != nil || len(ops) == 0 {
+		var msg map[string]any
+		if json.Unmarshal(part.Data, &msg) != nil {
 			continue
 		}
-		if len(allOps)+len(ops) > genui.MaxItems {
-			return
-		}
-		for _, op := range ops {
-			op.ID = peerSurfaceID(p.name, op.ID)
-			if fallback == "" {
-				fallback = strings.TrimSpace(op.Title)
+		for _, key := range []string{"createSurface", "updateComponents", "updateDataModel", "deleteSurface"} {
+			body, ok := msg[key].(map[string]any)
+			if !ok {
+				continue
 			}
-			allOps = append(allOps, op)
+			id, _ := body["surfaceId"].(string)
+			if id == "" {
+				return
+			}
+			body["surfaceId"] = peerSurfaceID(p.name, t.ID, id)
+			raw, err := json.Marshal(msg)
+			if err != nil {
+				return
+			}
+			messages = append(messages, raw)
+			break
 		}
 	}
-	if len(allOps) == 0 {
+	if len(messages) == 0 || a2ui.Validate(messages) != nil || !supportedMessages(dest.caps, messages, true) {
 		return
 	}
-	if fallback == "" {
-		fallback = "Result from " + p.name
-	}
-	_ = dest.send(ctx, &genui.Batch{Operations: allOps, SkipUnchanged: true}, fallback)
+	_ = dest.send(ctx, &a2ui.Delivery{Messages: messages}, "Result from "+p.name)
 }

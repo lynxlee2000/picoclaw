@@ -3,15 +3,17 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/session"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -197,16 +199,20 @@ func TestLegacySummarize_KeepsProtectedHeadAndTokenTail(t *testing.T) {
 
 func presentCompactionCard(t *testing.T, agent *AgentInstance, key, text string) string {
 	t.Helper()
-	view, err := agent.Sessions.(session.PresentationStore).Present(t.Context(), key, nil, &transcript.Output{
-		CreatedAt: time.Now(), Text: text, Operations: []genui.Op{{
-			Kind: genui.OpUpsertCard, ID: "card",
-			Card: &genui.CardDoc{Root: genui.Node{Type: "Text", Props: map[string]any{"text": text}}},
-		}},
-	})
-	if err != nil || len(view.Items) != 1 {
+	store := agent.Sessions.(session.PresentationStore)
+	current, err := store.Present(t.Context(), key, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg := fmt.Sprintf(`{"version":"1.0","createSurface":{"surfaceId":"card","catalogId":%q,"components":[{"id":"root","component":"Text","text":%q}]}}`, a2ui.BasicCatalog, text)
+	if _, ok := current.Find("card"); ok {
+		msg = fmt.Sprintf(`{"version":"1.0","updateComponents":{"surfaceId":"card","components":[{"id":"root","component":"Text","text":%q}]}}`, text)
+	}
+	view, err := store.Present(t.Context(), key, nil, &transcript.Output{CreatedAt: time.Now(), Text: text, Messages: []a2ui.Message{[]byte(msg)}})
+	if err != nil || len(view.Surfaces) != 1 {
 		t.Fatalf("card: %+v %v", view, err)
 	}
-	return view.Items[0].InstanceID
+	return view.Surfaces[0].SurfaceID
 }
 
 func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
@@ -254,7 +260,7 @@ func TestLegacySummarize_CompactsShortHistoryWhenTailAllows(t *testing.T) {
 	store := agent.Sessions.(*session.JSONLBackend).JSONLStore()
 	meta, page, err := store.GetSessionPage(t.Context(), sessionKey, -1, 10)
 	if err != nil || meta.Preview != "first question" || len(page.Rows) != 5 || page.Rows[0].Content != "first question" ||
-		page.Rows[1].CardID == "" || page.Rows[1].Content != "first card" || page.Rows[2].Content != "first answer" {
+		page.Rows[1].SurfaceID == "" || page.Rows[1].Content != "first card" || page.Rows[2].Content != "first answer" {
 		t.Fatalf("summarized transcript: %+v %v", page, err)
 	}
 }
@@ -269,14 +275,19 @@ func TestSummarizedCardRevertedOnInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			id := presentCompactionCard(t, agent, key, "original")
-			turn[1].ToolCalls[0].Function.Name = "render_card"
-			turn[1].ToolCalls[0].Name = "render_card"
+			ts.channel, ts.chatID = "pico", "pico:test"
+			al.channelManager = &surfaceJournalManager{store: agent.Sessions.(session.PresentationStore), key: key}
+			turn[1].ToolCalls[0].Function.Name = "mcp_local_render"
+			turn[1].ToolCalls[0].Name = "mcp_local_render"
 			for i, msg := range turn {
 				if err := store.AddFullMessage(ctx, key, msg); err != nil {
 					t.Fatal(err)
 				}
 				if i == 1 {
-					presentCompactionCard(t, agent, key, "tentative")
+					sendCtx := toolshared.WithToolContext(withTurnState(ctx, ts), ts.channel, ts.chatID)
+					if err := al.sendExternalPresentation(sendCtx, &a2ui.Delivery{Messages: []a2ui.Message{[]byte(`{"version":"1.0","updateComponents":{"surfaceId":"card","components":[{"id":"root","component":"Text","text":"tentative"}]}}`)}}, "tentative"); err != nil {
+						t.Fatal(err)
+					}
 				}
 			}
 			lcm := al.contextManager.(*legacyContextManager)
@@ -287,7 +298,7 @@ func TestSummarizedCardRevertedOnInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			before, err := store.Present(ctx, key, nil, nil)
-			if err != nil || len(before.Items) != 1 || before.Items[0].Fallback != "tentative" {
+			if err != nil || len(before.Surfaces) != 1 || before.Surfaces[0].Fallback != "tentative" {
 				t.Fatalf("lost active revision: %+v %v", before, err)
 			}
 			if mode == "stop" {
@@ -299,8 +310,8 @@ func TestSummarizedCardRevertedOnInterruption(t *testing.T) {
 				t.Fatal(err)
 			}
 			after, err := store.Present(ctx, key, nil, nil)
-			if err != nil || len(after.Items) != 1 || after.Items[0].InstanceID != id ||
-				after.Items[0].Fallback != "original" || after.Sequence <= before.Sequence {
+			if err != nil || len(after.Surfaces) != 1 || after.Surfaces[0].SurfaceID != id ||
+				after.Surfaces[0].Fallback != "original" || after.Sequence <= before.Sequence {
 				t.Fatalf("wrong restored card: %+v %v", after, err)
 			}
 			_, page, err := store.GetSessionPage(ctx, key, -1, 20)

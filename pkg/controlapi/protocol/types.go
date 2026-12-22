@@ -105,28 +105,26 @@ type Message struct {
 }
 
 type MessageMetadata struct {
-	TurnID            string       `json:"turnId,omitempty"`
-	TurnStatus        TurnStatus   `json:"turnStatus,omitempty"`
-	Steered           bool         `json:"steered,omitempty"`
-	CancelledInputIDs []string     `json:"cancelledInputIds,omitempty"`
-	Index             int          `json:"index"`
-	CardID            string       `json:"cardId,omitempty"`
-	Media             []string     `json:"media,omitempty"`
-	CreatedAt         *time.Time   `json:"createdAt,omitempty"`
-	ElapsedMS         int64        `json:"elapsedMs,omitempty"`
-	Usage             *UsageMeta   `json:"metrics,omitempty"`
-	ModelName         string       `json:"modelName,omitempty"`
-	Attachments       []Attachment `json:"attachments,omitzero"`
-	State             string       `json:"state,omitempty"`
+	TurnID            string              `json:"turnId,omitempty"`
+	TurnStatus        TurnStatus          `json:"turnStatus,omitempty"`
+	Steered           bool                `json:"steered,omitempty"`
+	CancelledInputIDs []string            `json:"cancelledInputIds,omitempty"`
+	Index             int                 `json:"index"`
+	SurfaceID         string              `json:"surfaceId,omitempty"`
+	A2UI              *A2UISurfaceContent `json:"a2ui,omitempty"`
+	CreatedAt         *time.Time          `json:"createdAt,omitempty"`
+	ElapsedMS         int64               `json:"elapsedMs,omitempty"`
+	Usage             *UsageMeta          `json:"metrics,omitempty"`
+	ModelName         string              `json:"modelName,omitempty"`
+	Attachments       []Attachment        `json:"attachments,omitzero"`
+	State             string              `json:"state,omitempty"`
 }
 
 type SessionDetail struct {
 	SessionSummary
-	CardEpoch     string    `json:"card_epoch,omitempty"`
-	GenUISequence uint64    `json:"genui_sequence,omitempty"`
-	Messages      []Message `json:"messages"`
-	NextBefore    int       `json:"next_before,omitempty"`
-	HistoryEpoch  string    `json:"history_epoch,omitempty"`
+	Messages     []Message `json:"messages"`
+	NextBefore   int       `json:"next_before,omitempty"`
+	HistoryEpoch string    `json:"history_epoch,omitempty"`
 }
 
 type Approval struct {

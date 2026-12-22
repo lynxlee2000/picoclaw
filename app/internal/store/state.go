@@ -9,8 +9,8 @@ import (
 	"unicode"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 type NavTab uint8
@@ -53,21 +53,18 @@ const (
 )
 
 type ChatMessage struct {
-	delivery            messageDelivery
-	stream              *bool // Per-request preference for an explicit resend.
-	ID, Kind, Text, Tag string
-	contentSet          bool // an explicit empty live edit differs from a status-only frame
-	Sources             []Source
-	ToolCard            *ToolCard
-	FailoverInfo        *FailoverInfo
-	ApprovalCard        *ApprovalCard
-	ArtifactCard        *ArtifactCard
-	// GenUIItem is an immutable, revision-scoped snapshot shared by frames.
-	cardInstance                   string
-	cardPreviewID                  string
-	GenUIItem                      *genui.Item
-	GenUIPending                   bool
-	GenUIStreaming                 bool
+	delivery                       messageDelivery
+	stream                         *bool // Per-request preference for an explicit resend.
+	ID, Kind, Text, Tag            string
+	contentSet                     bool // an explicit empty live edit differs from a status-only frame
+	Sources                        []Source
+	ToolCard                       *ToolCard
+	FailoverInfo                   *FailoverInfo
+	ApprovalCard                   *ApprovalCard
+	ArtifactCard                   *ArtifactCard
+	surfaceID                      string
+	Surface                        *a2ui.Surface
+	PendingAction                  bool
 	UsageMeta                      *UsageMeta
 	TurnID                         string
 	Media                          []protocol.Attachment

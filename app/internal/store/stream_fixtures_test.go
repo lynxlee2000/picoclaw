@@ -67,8 +67,8 @@ func TestStreamScenarios(t *testing.T) {
 					t.Fatal(rows)
 				}
 			case "surface":
-				if snap.CardError != nil || chat.cards.Sequence != 1 || len(chat.cards.Items) != 1 {
-					t.Fatal(snap.CardError, chat.cards)
+				if snap.CardError != nil || chat.surfaceChanges != 1 || len(chat.surfaces) != 1 {
+					t.Fatal(snap.CardError, chat.surfaces)
 				}
 			case "stop":
 				if snap.Turns["q"].Status != protocol.TurnStopped || !rows[0].Steered || rows[1].delivery != deliveryCancelled || rows[2].delivery != deliveryCancelled {

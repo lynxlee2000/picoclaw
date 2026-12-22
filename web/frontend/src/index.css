@@ -99,7 +99,7 @@
 
 .dark {
   --background: #000000;
-  --conversation-background: var(--background);
+  --conversation-background: #121213;
   --foreground: #ededed;
   --card: #141414;
   --card-foreground: #ededed;
@@ -210,28 +210,5 @@
     content: "";
     display: block;
     height: 2.25rem;
-  }
-}
-
-/* Typing indicator animations */
-@keyframes shimmer {
-  0% {
-    background-position: 200% 0;
-  }
-
-  100% {
-    background-position: -200% 0;
-  }
-}
-
-@keyframes fadeSlideIn {
-  0% {
-    opacity: 0;
-    transform: translateY(4px);
-  }
-
-  100% {
-    opacity: 1;
-    transform: translateY(0);
   }
 }

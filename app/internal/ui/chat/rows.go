@@ -5,14 +5,14 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
-	genuiui "github.com/sipeed/picoclaw/app/internal/ui/genui"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	native "github.com/sipeed/picoclaw/app/internal/ui/surface"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (p *Pane) messageRow(c *ui.Context, row timelineRow, key any, typing, showActions bool, l locales.Messages) {
@@ -65,27 +65,22 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 		slots.Activity = func(c *ui.Context) { p.failoverCard(c, key, m, l) }
 	case "approval_notice":
 		slots.Activity = func(c *ui.Context) { p.approvalNoticeRow(c, m) }
-	case "genui":
+	case "a2ui":
 		slots.Body = func(c *ui.Context) {
-			if m.GenUIItem != nil {
-				st := p.ui.surfaces[m.GenUIItem.InstanceID]
-				var onAction func(genui.ClientEvent)
-				if !m.GenUIStreaming {
-					onAction = func(msg genui.ClientEvent) {
-						if _, err := p.store.SendGenUIEvent(msg); err != nil {
-							if errors.Is(err, genui.ErrStaleAction) {
-								c.Toast(l.ChatCardExpired())
-							} else {
-								c.Toast(l.ChatCardUnavailable())
-							}
+			if m.Surface != nil {
+				st := p.ui.surfaces[m.Surface.SurfaceID]
+				onAction := func(msg client.Action) {
+					if _, err := p.store.SendAction(msg); err != nil {
+						if errors.Is(err, store.ErrStaleAction) {
+							c.Toast(l.ChatCardExpired())
+						} else {
+							c.Toast(l.ChatCardUnavailable())
 						}
 					}
 				}
-				genuiui.View(c, st, genuiui.Options{
-					Canvas: p.CanvasHost, Cache: p.store.Thumbnails, Dispatch: p.dispatch, Item: m.GenUIItem, OnOpenStage: func() { p.store.OpenStage(m.GenUIItem.InstanceID, 0) }, Fallback: m.Text,
-					Pending:   m.GenUIPending || m.GenUIStreaming,
-					Streaming: m.GenUIStreaming,
-					OnAction:  onAction,
+				native.View(c, st, native.Options{
+					Media: p.store.AttachmentReader(p.gateway), Web: p.WebHost, Item: m.Surface, OnOpenStage: func() { p.store.OpenStage(m.Surface.SurfaceID) }, Pending: m.PendingAction,
+					OnAction: onAction,
 				})
 			} else if strings.TrimSpace(m.Text) != "" {
 				messageMarkdown(c, m.Text, m.Done, &p.md)

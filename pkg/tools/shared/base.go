@@ -36,37 +36,6 @@ type ClientTool interface {
 	ClientGuidance(caps bus.ClientCapabilities, interaction bool) string
 }
 
-func WithInteraction(ctx context.Context, event bus.Interaction) context.Context {
-	return context.WithValue(ctx, ctxKeyInteraction, event)
-}
-
-func Interaction(ctx context.Context) bus.Interaction {
-	event, _ := ctx.Value(ctxKeyInteraction).(bus.Interaction)
-	return event
-}
-
-type genuiLibrariesKey struct{}
-
-func WithGenUILibraries(ctx context.Context, libs []string) context.Context {
-	return context.WithValue(ctx, genuiLibrariesKey{}, libs)
-}
-func GenUILibraries(ctx context.Context) []string {
-	libs, _ := ctx.Value(genuiLibrariesKey{}).([]string)
-	return libs
-}
-
-func WithGenUIPreviewID(ctx context.Context, previewID string) context.Context {
-	if previewID == "" {
-		return ctx
-	}
-	return context.WithValue(ctx, ctxKeyGenUIPreviewID, previewID)
-}
-
-func GenUIPreviewID(ctx context.Context) string {
-	id, _ := ctx.Value(ctxKeyGenUIPreviewID).(string)
-	return id
-}
-
 type PromptMetadataProvider interface {
 	PromptMetadata() PromptMetadata
 }
@@ -97,8 +66,6 @@ type ByteRangeReader interface {
 type toolCtxKey struct{ name string }
 
 var (
-	ctxKeyInteraction      = &toolCtxKey{"interaction"}
-	ctxKeyGenUIPreviewID   = &toolCtxKey{"genuiPreviewID"}
 	ctxKeyChannel          = &toolCtxKey{"channel"}
 	ctxKeyChatID           = &toolCtxKey{"chatID"}
 	ctxKeyMessageID        = &toolCtxKey{"messageID"}

@@ -38,7 +38,7 @@ func (al *AgentLoop) SessionFor(msg bus.InboundMessage) (string, json.RawMessage
 }
 
 // RequestSeen lets the transport discard a replay before materializing
-// attachments or validating a card that the first request already changed.
+// attachments or validating a surface that the first request already changed.
 func (al *AgentLoop) RequestSeen(ctx context.Context, msg bus.InboundMessage) (bool, error) {
 	ctx, release, err := al.requests.enter(ctx)
 	if err != nil {

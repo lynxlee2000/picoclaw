@@ -77,7 +77,7 @@ func toolsForRequest(
 	if inbound != nil {
 		access.capabilities = inbound.Capabilities
 		if noHistory || profile.HistoryMode == config.TurnProfileModeOff {
-			access.capabilities = access.capabilities.WithoutGenUI()
+			access.capabilities = access.capabilities.WithoutA2UI()
 		}
 	}
 	return access
@@ -89,19 +89,8 @@ func (ts *turnState) toolAccess() toolAccess {
 		inbound = nil
 	}
 	access := toolsForRequest(ts.agent, ts.profile, inbound, ts.opts.NoHistory)
-	// One attempt and two repair attempts per renderer per turn.
-	if access.capabilities.HasGenUI() && (ts.cardAuditFailures.Load() >= 3 || ts.canvasAuditFailures.Load() >= 3) {
-		access.capabilities = access.capabilities.Clone()
-		if ts.cardAuditFailures.Load() >= 3 {
-			access.capabilities.GenUI.Card = false
-		}
-		if ts.canvasAuditFailures.Load() >= 3 {
-			access.capabilities.GenUI.Canvas = nil
-			access.capabilities.GenUI.InlineCanvas = false
-			access.capabilities.GenUI.SplitStage = false
-			access.capabilities.GenUI.MCPApps = false
-			access.capabilities.GenUI.Libs = nil
-		}
+	if ts.surfaceFailures.Load() >= 3 {
+		access.capabilities = access.capabilities.WithoutA2UI()
 	}
 	return access
 }
@@ -111,7 +100,25 @@ func (ts *turnState) providerTools() []providers.ToolDefinition {
 }
 
 func (v toolAccess) definitions() []providers.ToolDefinition {
-	return v.filter(v.catalog.Definitions())
+	defs := v.filter(v.catalog.Definitions())
+	if !v.capabilities.HasA2UI() {
+		return defs
+	}
+	// Never specialize the shared provider registry in place. A client on the
+	// same session can have different component catalogs on its next turn.
+	cloned := false
+	for i, d := range defs {
+		if tool, ok := v.catalog.ClientTool(d.Function.Name).(interface {
+			ClientParameters(bus.ClientCapabilities) map[string]any
+		}); ok {
+			if !cloned {
+				defs = slices.Clone(defs)
+				cloned = true
+			}
+			defs[i].Function.Parameters = tool.ClientParameters(v.capabilities)
+		}
+	}
+	return defs
 }
 
 // denial is shared by provider definitions, hook rewrites and execution.

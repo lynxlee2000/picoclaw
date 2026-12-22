@@ -1,0 +1,141 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "mortgage",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "pmt",
+          "amount",
+          "rate",
+          "years",
+          "reset"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Mortgage planner"
+      },
+      {
+        "id": "pmt",
+        "component": "Metric",
+        "label": "Monthly payment",
+        "value": {
+          "@path": "/payment"
+        },
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "amount",
+        "component": "NumberInput",
+        "label": "Principal ($)",
+        "value": {
+          "@path": "/amount"
+        },
+        "min": 50000,
+        "max": 1000000,
+        "step": 5000,
+        "action": {
+          "event": {
+            "name": "recalculate",
+            "context": {
+              "amount": {
+                "@path": "/amount"
+              },
+              "rate": {
+                "@path": "/rate"
+              },
+              "years": {
+                "@path": "/years"
+              }
+            }
+          }
+        },
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "rate",
+        "component": "Stepper",
+        "label": "APR (%)",
+        "value": {
+          "@path": "/rate"
+        },
+        "min": 0.25,
+        "max": 15,
+        "step": 0.25,
+        "action": {
+          "event": {
+            "name": "recalculate",
+            "context": {
+              "amount": {
+                "@path": "/amount"
+              },
+              "rate": {
+                "@path": "/rate"
+              },
+              "years": {
+                "@path": "/years"
+              }
+            }
+          }
+        },
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "years",
+        "component": "NumberInput",
+        "label": "Term in years",
+        "value": {
+          "@path": "/years"
+        },
+        "min": 10,
+        "max": 30,
+        "step": 5,
+        "action": {
+          "event": {
+            "name": "recalculate",
+            "context": {
+              "amount": {
+                "@path": "/amount"
+              },
+              "rate": {
+                "@path": "/rate"
+              },
+              "years": {
+                "@path": "/years"
+              }
+            }
+          }
+        },
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "reset",
+        "component": "Button",
+        "child": "resetText",
+        "action": {
+          "event": {
+            "name": "reset",
+            "context": {}
+          }
+        }
+      },
+      {
+        "id": "resetText",
+        "component": "Text",
+        "text": "Reset"
+      }
+    ],
+    "dataModel": {
+      "amount": 320000,
+      "rate": 5.5,
+      "years": 30,
+      "payment": "USD 1816.92"
+    }
+  }
+}

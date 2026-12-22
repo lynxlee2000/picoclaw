@@ -4,15 +4,17 @@ import { type SessionDetail, getSessionHistory } from "@/api/sessions"
 import { type ChatMessage, getChatState, updateChatStore } from "@/store/chat"
 
 import cases from "../../../../../testdata/protocol-fixtures/scenarios.json"
-import { buildChatRenderItems } from "./activity-groups"
 import type { StreamFrame } from "./agui-protocol"
+import { copilotMessages } from "./copilot-messages"
+import { GatewayAgent } from "./gateway-agent"
 import { loadSessionMessages } from "./history"
 import { handleStreamFrame } from "./protocol"
 
 vi.mock("@/api/sessions", () => ({ getSessionHistory: vi.fn() }))
 
 for (const scenario of cases)
-  it("shared stream: " + scenario.name, () => {
+  it("shared stream: " + scenario.name, async () => {
+    const agent = new GatewayAgent({ threadId: "room" })
     const stop = scenario.name === "stop"
     updateChatStore({
       activeSessionId: "room",
@@ -31,9 +33,9 @@ for (const scenario of cases)
         : [],
     })
     for (const frame of (scenario.beforeReconnect ?? []) as StreamFrame[])
-      handleStreamFrame(frame, "room")
+      await handleStreamFrame(frame, agent)
     for (const frame of scenario.frames as StreamFrame[]) {
-      handleStreamFrame(frame, "room")
+      await handleStreamFrame(frame, agent)
       if (scenario.name === "tool" && frame.type === "ACTIVITY_SNAPSHOT")
         expect(getChatState().messages[0].toolCalls?.[0].output).toBe("live")
     }
@@ -61,11 +63,11 @@ for (const scenario of cases)
         break
       case "surface":
         expect(rows).toHaveLength(1)
-        expect(rows[0].genui).toMatchObject({
-          instanceId: "instance",
-          revision: 1,
-          card: { root: { type: "Text", props: { text: "Travel" } } },
+        expect(rows[0].a2ui?.a2ui_operations[0]).toMatchObject({
+          version: "1.0",
+          createSurface: {},
         })
+        expect(JSON.stringify(rows[0].a2ui)).toContain("Travel")
         break
       case "stop":
         expect(state.isTyping).toBe(false)
@@ -99,10 +101,11 @@ for (const scenario of cases)
 
 for (const scenario of cases)
   if (scenario.textFrames)
-    it("shared fallback: " + scenario.name, () => {
+    it("shared fallback: " + scenario.name, async () => {
       updateChatStore({ activeSessionId: "room", messages: [] })
+      const agent = new GatewayAgent({ threadId: "room" })
       for (const frame of scenario.textFrames as StreamFrame[])
-        handleStreamFrame(frame, "room")
+        await handleStreamFrame(frame, agent)
       expect(getChatState().messages.at(-1)?.content).toEqual(scenario.fallback)
     })
 
@@ -139,7 +142,8 @@ for (const { file, data } of inject("gatewayRuns")) {
         delivery: "pending",
       })),
     })
-    for (const f of trace.frames) handleStreamFrame(f, id)
+    const agent = new GatewayAgent({ threadId: id })
+    for (const f of trace.frames) await handleStreamFrame(f, agent)
     expect(getChatState().isTyping).toBe(false)
     vi.mocked(getSessionHistory).mockResolvedValueOnce({
       id,
@@ -152,40 +156,15 @@ for (const { file, data } of inject("gatewayRuns")) {
       messages: trace.history,
     })
     const reopened = await loadSessionMessages(id)
-    const display = (rows: ChatMessage[]) =>
-      buildChatRenderItems(
-        rows.map((message, offset) => ({ message, offset })),
-      ).map((item) => {
-        const members = item.type === "activity" ? item.items : [item.item]
-        return {
-          type: item.type,
-          entries: members.map(({ message: m }) => ({
-            id: m.id,
-            kind: m.kind,
-            content: m.content,
-            parent: m.parentMessageId,
-            attachments: m.attachments,
-            calls: m.toolCalls?.map(({ id, function: fn, output, state }) => ({
-              id,
-              fn,
-              output,
-              state,
-            })),
-          })),
-        }
-      })
-    const live = display(getChatState().messages)
-    expect(live).toEqual(display(reopened.messages))
+    const display = (rows: ChatMessage[]) => copilotMessages(rows).messages
+    const rows = getChatState().messages
+    expect(display(rows)).toEqual(display(reopened.messages))
+    expect(rows.map((m) => m.attachments)).toEqual(
+      reopened.messages.map((m) => m.attachments),
+    )
     if (file === "send-file.json" || file === "loop.json") {
-      expect(live.map((item) => item.type)).toEqual([
-        "message",
-        "activity",
-        "message",
-      ])
-      expect(
-        live[1].entries.some((m) => m.content === "Checking file 1."),
-      ).toBe(true)
-      const [reply] = live[2].entries
+      expect(rows.some((m) => m.content === "Checking file 1.")).toBe(true)
+      const reply = rows.at(-1)!
       if (file === "send-file.json") {
         expect(reply.content).toBe("")
         expect(reply.attachments?.[0].filename).toBe("guide.txt")

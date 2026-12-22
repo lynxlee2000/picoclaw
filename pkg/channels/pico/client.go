@@ -248,7 +248,7 @@ func (r *bridgeReply) reset(run string) {
 func (r *bridgeReply) startStep() {
 	r.order = slices.DeleteFunc(r.order, func(id string) bool {
 		part := r.messages[id]
-		if part != nil && (part.source == protocol.CustomMedia || part.source == protocol.ActivityGenUIDelta) {
+		if part != nil && (part.source == protocol.CustomMedia || part.source == protocol.ActivityA2UISurface) {
 			return false
 		}
 		delete(r.messages, id)
@@ -314,7 +314,7 @@ func (c *PicoClientChannel) handleInbound(pc *picoConn, reply *bridgeReply, msg 
 		case protocol.CustomMessageReplace:
 			if part := reply.messages[update.MessageID]; part != nil {
 				part.text = update.Content
-			} else if update.Tag == protocol.ActivityGenUIDelta {
+			} else if update.Tag == protocol.ActivityA2UISurface {
 				if reply.run == "" || msg.SessionOnly {
 					deliver(update.MessageID, update.Content)
 					return
@@ -388,7 +388,7 @@ func (c *PicoClientChannel) Send(ctx context.Context, msg bus.OutboundMessage) (
 	}
 	// RunAgentInput starts a peer turn. Apply the same presentation boundary
 	// in both directions, before dropping the original kind from the frame.
-	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindGenUI {
+	if kind := msg.Kind(); kind.UIOnly() || kind == MessageKindA2UI {
 		return nil, nil
 	}
 	c.mu.Lock()

@@ -7,7 +7,7 @@ import (
 	"slices"
 	"sync"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -22,14 +22,14 @@ type cachedView struct {
 	key      string
 	file     os.FileInfo
 	epoch    string
-	snapshot genui.Snapshot
+	snapshot a2ui.State
 }
 
-func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (genui.Snapshot, bool) {
+func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (a2ui.State, bool) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
 	for i, entry := range v.entries {
-		if entry.key == key && entry.epoch == meta.HistoryEpoch && entry.snapshot.Sequence == meta.GenUISequence &&
+		if entry.key == key && entry.epoch == meta.HistoryEpoch && entry.snapshot.Sequence == meta.SurfaceSequence &&
 			os.SameFile(entry.file, file) &&
 			meta.MatchesJournal(file.Size()) {
 			copy(v.entries[1:i+1], v.entries[:i])
@@ -37,7 +37,7 @@ func (v *viewCache) get(key string, meta SessionMeta, file os.FileInfo) (genui.S
 			return entry.snapshot, true
 		}
 	}
-	return genui.Snapshot{}, false
+	return a2ui.State{}, false
 }
 
 func (v *viewCache) drop(key string) {
@@ -46,7 +46,7 @@ func (v *viewCache) drop(key string) {
 	v.entries = slices.DeleteFunc(v.entries, func(e cachedView) bool { return e.key == key })
 }
 
-func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot genui.Snapshot) {
+func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot a2ui.State) {
 	const maxCachedSessions = 8
 	v.mu.Lock()
 	defer v.mu.Unlock()
@@ -57,26 +57,26 @@ func (v *viewCache) put(key, epoch string, file os.FileInfo, snapshot genui.Snap
 	v.entries = slices.Insert(v.entries, 0, cachedView{key: key, epoch: epoch, file: file, snapshot: snapshot})
 }
 
-func (s *JSONLStore) viewLocked(ctx context.Context, key string, meta SessionMeta) (genui.Snapshot, error) {
+func (s *JSONLStore) viewLocked(ctx context.Context, key string, meta SessionMeta) (a2ui.State, error) {
 	// A file-backed Web client may delete and recreate this chat. Model
 	// appends preserve file identity, replacements invalidate the cache.
 	file, err := os.Stat(s.jsonlPath(key))
 	if os.IsNotExist(err) {
 		s.views.drop(key)
-		return genui.Snapshot{}, nil
+		return a2ui.State{}, nil
 	}
 	if err != nil {
-		return genui.Snapshot{}, err
+		return a2ui.State{}, err
 	}
-	// Text and media deliveries do not advance the card sequence. Avoid
-	// replaying a large card-free journal just to append an attachment.
-	if meta.GenUISequence == 0 && meta.MatchesJournal(file.Size()) {
-		return genui.Snapshot{}, nil
+	// Text and media deliveries do not advance the surface sequence. Avoid
+	// replaying a large surface-free journal just to append an attachment.
+	if meta.SurfaceSequence == 0 && meta.MatchesJournal(file.Size()) {
+		return a2ui.State{}, nil
 	}
 	if snapshot, ok := s.views.get(key, meta, file); ok {
 		return snapshot, nil
 	}
-	var replay genui.Replay
+	var replay transcript.Replay
 	_, found, err := scanRecords(
 		ctx,
 		s.jsonlPath(key),
@@ -87,13 +87,11 @@ func (s *JSONLStore) viewLocked(ctx context.Context, key string, meta SessionMet
 		},
 	)
 	if err != nil || !found {
-		return genui.Snapshot{}, err
+		return a2ui.State{}, err
 	}
-	view, err := replay.Snapshot()
-	if err == nil {
-		s.views.put(key, meta.HistoryEpoch, file, view)
-	}
-	return view, err
+	view := replay.State()
+	s.views.put(key, meta.HistoryEpoch, file, view)
+	return view, nil
 }
 
 // Present validates and appends a delivery under the same lock as history
@@ -116,24 +114,27 @@ func (s *JSONLStore) Present(
 	}
 	current, err := s.viewLocked(ctx, key, meta)
 	if err != nil || out == nil {
-		return transcript.Commit{Snapshot: current}, err
+		return transcript.Commit{State: current}, err
 	}
 	next, record, err := out.Apply(current)
 	if err != nil {
-		return transcript.Commit{Snapshot: current}, err
+		return transcript.Commit{State: current}, err
 	}
 	if err := ctx.Err(); err != nil {
-		return transcript.Commit{Snapshot: current}, err
+		return transcript.Commit{State: current}, err
+	}
+	if record.Presentation == nil {
+		return transcript.Commit{State: current}, nil
 	}
 	if len(meta.Scope) == 0 {
 		meta.Scope = cloneRawJSON(scope)
 	}
 	if err := s.appendRecordLocked(key, record, &meta); err != nil {
 		s.views.drop(key)
-		return transcript.Commit{Snapshot: current}, err
+		return transcript.Commit{State: current}, err
 	}
 	if file, statErr := os.Stat(s.jsonlPath(key)); statErr == nil {
 		s.views.put(key, meta.HistoryEpoch, file, next)
 	}
-	return transcript.Commit{Snapshot: next, Delta: record.Presentation}, nil
+	return transcript.Commit{State: next}, nil
 }

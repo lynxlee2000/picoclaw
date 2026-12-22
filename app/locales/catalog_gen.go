@@ -34,34 +34,44 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
-// StageExport says "Export"
+// StagePrevious says "Previous revision"
 // in the language the app shows.
-func StageExport() string { return In(i18n.Locale()).StageExport() }
+func StagePrevious() string { return In(i18n.Locale()).StagePrevious() }
 
-// StageExport says "Export"
+// StagePrevious says "Previous revision"
 // in the language of msgs.
-func (msgs Messages) StageExport() string {
-	return Catalog.Format(msgs.locale, "stageExport", nil)
+func (msgs Messages) StagePrevious() string {
+	return Catalog.Format(msgs.locale, "stagePrevious", nil)
 }
 
-// StageError says "Could not display or export canvas"
+// StageNext says "Next revision"
+// in the language the app shows.
+func StageNext() string { return In(i18n.Locale()).StageNext() }
+
+// StageNext says "Next revision"
+// in the language of msgs.
+func (msgs Messages) StageNext() string {
+	return Catalog.Format(msgs.locale, "stageNext", nil)
+}
+
+// StageReadOnly says "Earlier revision (read only)"
+// in the language the app shows.
+func StageReadOnly() string { return In(i18n.Locale()).StageReadOnly() }
+
+// StageReadOnly says "Earlier revision (read only)"
+// in the language of msgs.
+func (msgs Messages) StageReadOnly() string {
+	return Catalog.Format(msgs.locale, "stageReadOnly", nil)
+}
+
+// StageError says "Could not display or export surface"
 // in the language the app shows.
 func StageError() string { return In(i18n.Locale()).StageError() }
 
-// StageError says "Could not display or export canvas"
+// StageError says "Could not display or export surface"
 // in the language of msgs.
 func (msgs Messages) StageError() string {
 	return Catalog.Format(msgs.locale, "stageError", nil)
-}
-
-// StageCopied says "Copied"
-// in the language the app shows.
-func StageCopied() string { return In(i18n.Locale()).StageCopied() }
-
-// StageCopied says "Copied"
-// in the language of msgs.
-func (msgs Messages) StageCopied() string {
-	return Catalog.Format(msgs.locale, "stageCopied", nil)
 }
 
 // StageVisit says "Open"
@@ -114,16 +124,6 @@ func (msgs Messages) StageExit() string {
 	return Catalog.Format(msgs.locale, "stageExit", nil)
 }
 
-// StageFix says "Fix with AI"
-// in the language the app shows.
-func StageFix() string { return In(i18n.Locale()).StageFix() }
-
-// StageFix says "Fix with AI"
-// in the language of msgs.
-func (msgs Messages) StageFix() string {
-	return Catalog.Format(msgs.locale, "stageFix", nil)
-}
-
 // StageActivate says "Activate"
 // in the language the app shows.
 func StageActivate() string { return In(i18n.Locale()).StageActivate() }
@@ -172,16 +172,6 @@ func StageSource() string { return In(i18n.Locale()).StageSource() }
 // in the language of msgs.
 func (msgs Messages) StageSource() string {
 	return Catalog.Format(msgs.locale, "stageSource", nil)
-}
-
-// StageBuilding says "Building canvas…"
-// in the language the app shows.
-func StageBuilding() string { return In(i18n.Locale()).StageBuilding() }
-
-// StageBuilding says "Building canvas…"
-// in the language of msgs.
-func (msgs Messages) StageBuilding() string {
-	return Catalog.Format(msgs.locale, "stageBuilding", nil)
 }
 
 // StageOpen says "Open in Stage"

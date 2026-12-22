@@ -710,3 +710,20 @@ func (r *ToolRegistry) Count() int {
 	defer r.mu.RUnlock()
 	return len(r.tools)
 }
+
+// AppTargets includes app-only tools omitted from the model's registry view.
+// This is discovery only. Each call must still pass current policy and approval.
+func (r *ToolRegistry) AppTargets(server string) []string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var names []string
+	for name, e := range r.tools {
+		if t, ok := e.Tool.(interface{ AppName(string) string }); ok && r.toolAllowedLocked(name) {
+			if n := t.AppName(server); n != "" {
+				names = append(names, n)
+			}
+		}
+	}
+	sort.Strings(names)
+	return names
+}

@@ -1,5 +1,0 @@
-{
- "id":"artifact","instanceId":"artifact","revision":1,"kind":"canvas","title":"Revenue by quarter","fallback":"Compare quarterly revenue.",
- "canvas":{"kind":"html","placement":"stage","interactive":true,"summary":"Switch quarters to compare revenue.",
- "source":"<style>body{padding:8%;color:var(--text)}output{display:block;font-size:3rem;margin:1em 0}meter{width:100%;height:32px}</style><h2>Revenue · USD</h2><select><option value='72'>Q1</option><option value='86'>Q2</option><option value='94'>Q3</option></select><output></output><meter max='100'></meter><script>const q=document.querySelector('select');q.onchange=()=>{document.querySelector('output').textContent='$'+q.value+'k';document.querySelector('meter').value=q.value};q.onchange()</script>"}
-}

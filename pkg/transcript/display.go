@@ -130,7 +130,7 @@ func (row Row) DisplayCounts() (messages, withThoughts, bodies int) {
 	}
 	if row.Split && strings.TrimSpace(content) != "" {
 		bodies = len(SplitByMarker(content))
-	} else if row.CardID != "" || strings.TrimSpace(content) != "" || row.hasMedia() {
+	} else if row.SurfaceID != "" || strings.TrimSpace(content) != "" || row.hasMedia() {
 		bodies = 1
 	}
 	messages += bodies
@@ -145,7 +145,13 @@ func (row Row) DisplayCounts() (messages, withThoughts, bodies int) {
 // entries. Card updates keep their position, and evictions retain a caption.
 func (r Record) VisibleDelta() int {
 	if d := r.Presentation; d != nil && d.Epoch != "" {
-		return len(d.Created) - len(d.Deleted)
+		n := -len(d.Deleted)
+		for _, v := range d.Surfaces {
+			if v.Created {
+				n++
+			}
+		}
+		return n
 	}
 	if row, ok := r.ForTranscript(0); ok {
 		n, _ := row.DisplaySize()
@@ -171,10 +177,14 @@ func VisibleToolCallNameAndArguments(tc protocoltypes.ToolCall) (string, string)
 	return name, strings.TrimSpace(argsJSON)
 }
 
+// ContinuationHint is for text-only channels. Structured tool rows already
+// follow the request and must not repeat it as an explanation.
+const ContinuationHint = "Continuing the current task."
+
 // DistinctToolExplanation keeps the assistant body authoritative even when
 // a tool card uses a path or command instead of showing its explanation.
 func DistinctToolExplanation(content, explanation string) string {
-	if explanation == "" ||
+	if explanation == "" || strings.HasPrefix(strings.TrimSpace(explanation), ContinuationHint+": ") ||
 		strings.Join(strings.Fields(content), " ") == strings.Join(strings.Fields(explanation), " ") {
 		return ""
 	}

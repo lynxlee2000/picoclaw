@@ -1,0 +1,136 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "weather",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "c2"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Lisbon   ·   Today"
+      },
+      {
+        "id": "c2",
+        "component": "Column",
+        "children": [
+          "c3",
+          "c9"
+        ]
+      },
+      {
+        "id": "c3",
+        "component": "Overlay",
+        "scrim": "bottom",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "c4",
+          "c5",
+          "c6",
+          "c7",
+          "c8"
+        ]
+      },
+      {
+        "id": "c4",
+        "component": "Badge",
+        "text": "Partly cloudy",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c5",
+        "component": "Badge",
+        "text": "UV 4",
+        "tone": "warning",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c6",
+        "component": "Graphic",
+        "viewBox": "0 0 300 112",
+        "elements": [
+          {
+            "tag": "circle",
+            "cx": 184,
+            "cy": 49,
+            "r": 48,
+            "fill": "#FFBE41",
+            "opacity": 0.24
+          },
+          {
+            "tag": "circle",
+            "cx": 184,
+            "cy": 49,
+            "r": 35,
+            "fill": "#FFBC39"
+          },
+          {
+            "tag": "path",
+            "d": "M76 98 C40 98 44 46 83 53 C95 4 166 10 171 61 C214 47 224 97 190 98 Z",
+            "fill": "#98C9FA"
+          },
+          {
+            "tag": "path",
+            "d": "M124 105 C93 105 99 69 126 74 C134 39 190 39 195 75 C230 69 236 105 207 105 Z",
+            "fill": "#F8FCFF"
+          }
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c7",
+        "component": "Text",
+        "text": "23°"
+      },
+      {
+        "id": "c8",
+        "component": "Text",
+        "text": "Feels like 24°   ·   High 26°   Low 17°"
+      },
+      {
+        "id": "c9",
+        "component": "Grid",
+        "cols": 3,
+        "minWidth": 6,
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "c10",
+          "c11",
+          "c12"
+        ]
+      },
+      {
+        "id": "c10",
+        "component": "Metric",
+        "label": "Humidity",
+        "value": "62",
+        "unit": "%",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c11",
+        "component": "Metric",
+        "label": "Wind",
+        "value": "14",
+        "unit": "km/h",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c12",
+        "component": "Metric",
+        "label": "Rain",
+        "value": "8",
+        "unit": "%",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

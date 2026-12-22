@@ -28,7 +28,7 @@ type Result[T any] struct {
 // Actions complete on buffered result channels. Dispatch marshals notifications
 // to the UI thread. Set Dispatch and Notify before starting the store.
 type AppStore struct {
-	appReply   func(string, uint64, json.RawMessage)
+	appReply   func(string, json.RawMessage)
 	appReplyCh chan appReplyItem
 	Thumbnails *ThumbnailCache
 	Dispatch   func(func())
@@ -100,26 +100,17 @@ type Snapshot struct {
 	ChatConnected, CanSend bool
 	ChatError              error
 	CardError              error
-	// A nil set means the first authoritative snapshot is still pending.
-	ActiveStageItemID string
-	Revision          uint64
-	activeCards       cardIndex
-	previewInstances  map[string]bool
-	HistoryFailed     bool
-	HistoryBusy       bool
-	HistoryBefore     int
-	Details           []DetailRoute
-	Approvals         []GatewayApproval
-	FeedGroups        []FeedGroup
+	surfaces               surfaceIndex
+	HistoryFailed          bool
+	HistoryBusy            bool
+	HistoryBefore          int
+	Details                []DetailRoute
+	Approvals              []GatewayApproval
+	FeedGroups             []FeedGroup
 }
 
-// CardRetired uses the complete live set, including cards whose history
-// page has not loaded. Missing rows alone do not expire drafts.
-func (snapshot Snapshot) CardRetired(id string) bool {
-	if snapshot.previewInstances[id] {
-		return false
-	}
-	return snapshot.activeCards != nil && snapshot.activeCards[id].InstanceID == ""
+func (snapshot Snapshot) SurfaceRetired(id string) bool {
+	return snapshot.surfaces != nil && snapshot.surfaces[id] == nil
 }
 
 func NewAppStore(ctx context.Context, registry *Registry, local LocalConnector) *AppStore {
@@ -196,21 +187,9 @@ func (s *AppStore) Snapshot() Snapshot {
 		if out.Typing {
 			out.WorkingSince = chat.workingSince
 		}
-		out.WaitingForReply = out.Typing && chat.turnCardSeq == chat.cards.Sequence && len(chat.cardPreviews) == 0 && !chat.hasTurnOutput()
+		out.WaitingForReply = out.Typing && chat.turnSurfaceChanges == chat.surfaceChanges && !chat.hasTurnOutput()
 		out.CardError = chat.cardError
-		out.ActiveStageItemID, out.Revision = chat.stageID, chat.stageRevision
-		if out.Revision == 0 {
-			out.Revision = chat.activeCards[chat.stageID].Revision
-		}
-		out.activeCards = chat.activeCards
-		if len(chat.cardPreviews) > 0 {
-			out.previewInstances = make(map[string]bool, len(chat.cardPreviews))
-			for _, pv := range chat.cardPreviews {
-				if pv.surface != nil && pv.surface.InstanceID != "" {
-					out.previewInstances[pv.surface.InstanceID] = true
-				}
-			}
-		}
+		out.surfaces = chat.surfaces
 		out.ChatError = errors.Join(chat.err, chat.history.failure)
 		out.HistoryFailed = chat.history.failure != nil
 		out.HistoryBusy = chat.history.request != nil

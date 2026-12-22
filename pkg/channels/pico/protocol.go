@@ -3,11 +3,10 @@ package pico
 import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 const (
-	MessageKindGenUI          = genui.PresentationType
+	MessageKindA2UI           = "a2ui"
 	MessageKindThought        = bus.KindThought
 	MessageKindToolCalls      = bus.KindToolCalls
 	MessageKindToolResult     = bus.KindToolResult

@@ -1,0 +1,90 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "travel",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "c2"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Kyoto   ·   A weekend by rail"
+      },
+      {
+        "id": "c2",
+        "component": "Column",
+        "children": [
+          "c3",
+          "c6"
+        ]
+      },
+      {
+        "id": "c3",
+        "component": "Tabs",
+        "tabs": [
+          {
+            "title": "Saturday",
+            "child": "c4"
+          },
+          {
+            "title": "Sunday",
+            "child": "c5"
+          }
+        ]
+      },
+      {
+        "id": "c4",
+        "component": "Timeline",
+        "items": [
+          {
+            "time": "08:30",
+            "title": "Arashiyama",
+            "detail": "Enter the bamboo grove from the north.",
+            "badge": "Walk",
+            "status": "done"
+          },
+          {
+            "time": "12:00",
+            "title": "Nishiki Market",
+            "subtitle": "Lunch at the west entrance",
+            "meta": "Allow 90 min"
+          }
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c5",
+        "component": "Timeline",
+        "items": [
+          {
+            "time": "09:00",
+            "title": "Philosopher’s Path",
+            "detail": "Follow the canal south to Nanzen-ji."
+          },
+          {
+            "time": "16:40",
+            "title": "Kyoto Station",
+            "badge": "Train"
+          }
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c6",
+        "component": "Callout",
+        "tone": "warning",
+        "title": "Reserve ahead",
+        "text": "Book a window seat for the return journey.",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

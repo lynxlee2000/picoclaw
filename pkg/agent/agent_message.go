@@ -175,7 +175,7 @@ func (al *AgentLoop) processPreparedMessage(
 	// Add message preview to log (show full content for error messages)
 	var logContent string
 	if msg.Context.Interaction != nil {
-		logContent = "[card interaction]"
+		logContent = "[surface interaction]"
 	} else if strings.Contains(msg.Content, "Error:") || strings.Contains(msg.Content, "error") {
 		logContent = msg.Content // Full content for errors
 	} else {
@@ -285,12 +285,12 @@ func (al *AgentLoop) processPreparedMessage(
 		return notice, nil
 	}
 
-	// The card may have changed while this input waited in the session queue.
+	// The surface may have changed while this input waited in the session queue.
 	if in := opts.Dispatch.InboundContext; in != nil && in.AppContext != nil {
 		a := in.AppContext
 		current := false
 		if handler, ok := al.channel(msg.Channel).(channels.InteractionHandler); ok {
-			current, err = handler.InteractionCurrent(ctx, msg.ChatID, bus.Interaction{TargetID: a.TargetID, InstanceID: a.InstanceID, Revision: a.Revision})
+			current, err = handler.InteractionCurrent(ctx, msg.ChatID, bus.Interaction{TargetID: a.TargetID, SurfaceID: a.SurfaceID, Revision: a.Revision})
 		}
 		if err != nil || !current {
 			in.AppContext = nil

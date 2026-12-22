@@ -1,16 +1,17 @@
 package bus
 
 import (
+	"time"
+
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
 // Interaction identifies a control verified by the receiving transport.
 // Form data is user input; this reference grants no tool permissions.
 type Interaction struct {
+	MCPDeadline                                    time.Time
 	MCPServer, MCPTool, MCPArguments, MCPRequestID string
-	Kind                                           string // Verified GenUI track, card or canvas.
-	InstanceID                                     string
-	Revision                                       uint64
+	SurfaceID, Revision                            string
 	TargetID                                       string
 	Name                                           string
 }
@@ -26,9 +27,9 @@ type SenderInfo struct {
 
 // AppModelContext is untrusted, transient data from a verified app revision.
 type AppModelContext struct {
-	TargetID, InstanceID string
-	Revision             uint64
-	Content              string
+	TargetID, SurfaceID string
+	Revision            string
+	Content             string
 }
 
 // AppRPCError conveys a public error without exposing internal tool errors.

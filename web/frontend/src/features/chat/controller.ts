@@ -13,6 +13,7 @@ import {
   cancelHistoryLoads,
   loadSessionMessages,
   mergeHistoryPage,
+  recordHistoryToolResult,
   refreshHistoryWindow,
 } from "@/features/chat/history"
 import {
@@ -27,6 +28,7 @@ import {
   clearStoredSessionId,
   generateSessionId,
   readStoredSessionId,
+  writeStoredSessionId,
 } from "@/features/chat/state"
 import { createPicoSocket } from "@/features/chat/websocket"
 import i18n from "@/i18n"
@@ -57,7 +59,9 @@ import {
 } from "@/store/chat"
 import { gatewayAtom } from "@/store/gateway"
 
+import { mcpID } from "../a2ui/protocol"
 import type { StreamFrame } from "./agui-protocol"
+import { GatewayAgent } from "./gateway-agent"
 
 const store = getDefaultStore()
 const gatewayRunning = () => store.get(gatewayAtom).status === "running"
@@ -132,14 +136,69 @@ async function refreshSession(id: string, owner: Socket) {
 function sessionSocket(id: string): Socket {
   const existing = sockets.get(id)
   if (existing) return existing
+  const agent = new GatewayAgent({ threadId: id })
+  let pending: Promise<void> | undefined
   const owner = createPicoSocket(
     "session_id=" + encodeURIComponent(id),
     (message) => {
-      if (handleStreamFrame(message, id) === "resync") owner.forceReconnect()
+      const socket = owner.current
+      const connected = () =>
+        owner.current === socket && sockets.get(id) === owner
+      // An HTTP page may finish before an earlier SDK delta drains. Save
+      // this result for in-flight reads now, without reordering UI updates.
+      if (
+        pending &&
+        connected() &&
+        message.type === "TOOL_CALL_RESULT" &&
+        message.toolCallId &&
+        typeof message.content === "string" &&
+        (!message.metadata?.sessionId || message.metadata.sessionId === id)
+      ) {
+        recordHistoryToolResult(id, {
+          turnId: message.metadata?.turnId,
+          toolCallId: message.toolCallId,
+          state: message.metadata?.state ?? "done",
+          output: message.content,
+        })
+      }
+      const apply = () => {
+        if (!connected()) return
+        const applied = handleStreamFrame(message, agent, connected)
+        if (applied === "resync") {
+          owner.forceReconnect()
+          return
+        }
+        return applied
+      }
+      // AG-UI subscribers are asynchronous. Preserve ordering across control
+      // frames, stream deltas and terminal receipts on this pane only.
+      const work = pending ? pending.then(apply) : apply()
+      if (!work) return
+      const tail = work
+        .catch((error) => {
+          console.error("Failed to apply AG-UI frame", error)
+          if (connected()) owner.forceReconnect()
+        })
+        .finally(() => {
+          if (pending === tail) pending = undefined
+        })
+      pending = tail
     },
-    (state) => {
+    (state, activeSurfaceIds) => {
       if (id === activeId()) updateChatStore({ connectionState: state })
       if (state === "connected") {
+        // Keep live processors (and form edits) when a reconnect confirms
+        // their ownership. An omitted inventory says nothing about deletion.
+        if (Array.isArray(activeSurfaceIds)) {
+          const current = new Set(
+            activeSurfaceIds.map((surfaceId) => "surface:" + surfaceId),
+          )
+          updateSessionState(id, (prev) => ({
+            messages: prev.messages.filter(
+              (row) => !row.a2ui || current.has(row.id),
+            ),
+          }))
+        }
         void refreshSession(id, owner)
       } else if (state !== "connecting") {
         window.dispatchEvent(
@@ -484,6 +543,10 @@ function sendInput(
     timestamp: Date.now(),
   }
   if (!writeInput(socket, sessionId, row)) return false
+  // A freshly generated pane has never switched sessions. Remember it on
+  // first send, but never replace the active pane for a background approval.
+  if (sessionId === activeId() && !readStoredSessionId())
+    writeStoredSessionId(sessionId)
 
   // Sending is synchronous. Publish the optimistic row only once the socket
   // accepted the frame, so a failed /stop cannot end a different turn.
@@ -497,8 +560,7 @@ function sendInput(
     isTyping: true,
     isCompacting: false,
   }))
-  if (!session.activeTurnId)
-    setSessionRunning(sessionId, true, Number(row.timestamp))
+  if (!session.activeTurnId) setSessionRunning(sessionId, true)
   return true
 }
 
@@ -673,25 +735,19 @@ export function teardownChatStore() {
 
 export function submitInteraction(
   sessionId: string,
-  event: import("../genui/types").ClientEvent,
+  revision: string,
+  event: import("../a2ui/protocol").SurfaceAction,
 ) {
   const socket = sockets.get(sessionId)?.current
-  const session = getSessionState(sessionId)
-  const row = session?.messages.find(
-    (m) => m.genui?.instanceId === event.instanceId,
+  const row = getSessionState(sessionId)?.messages.find(
+    (m) => m.id === "surface:" + event.action.surfaceId,
   )
-  const item = session?.genui?.items.find(
-    (i) => i.instanceId === event.instanceId,
-  )
+  const isApp = event.action.catalogId === mcpID
   if (
-    !item ||
-    !row ||
-    (row.interactionId && item.canvas?.origin !== "mcpapp") ||
-    !event.name.trim() ||
-    item.id !== event.id ||
-    item.revision !== event.revision ||
-    item.kind !== event.kind ||
-    (item.canvas && !item.canvas.interactive) ||
+    !row?.a2ui ||
+    row.a2ui.revision !== revision ||
+    !event.action.name.trim() ||
+    (!isApp && row.interactionId) ||
     socket?.readyState !== WebSocket.OPEN
   )
     return false
@@ -701,8 +757,9 @@ export function submitInteraction(
       type: "interaction.submit",
       id,
       payload: {
-        kind: item.canvas?.origin === "mcpapp" ? "mcp_app" : "genui",
+        kind: "a2ui",
         event,
+        revision,
         client_msg_id: id,
         stream: true,
       },
@@ -710,7 +767,7 @@ export function submitInteraction(
     const data = JSON.stringify(frame)
     if (new TextEncoder().encode(data).length > 65536 + 4096) return false
     socket.send(data)
-    if (item.canvas?.origin === "mcpapp") return id
+    if (isApp) return id
     updateSessionState(sessionId, (prev) => ({
       messages: prev.messages.map((m) =>
         m === row ? { ...m, interactionId: id } : m,

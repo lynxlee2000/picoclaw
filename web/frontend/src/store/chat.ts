@@ -84,10 +84,8 @@ export type MessageDelivery =
   | "cancelled"
 
 export interface ChatMessage {
-  genui?: import("@/features/genui/types").Item
-  preview?: boolean
+  a2ui?: import("@/features/a2ui/protocol").SurfaceContent
   interactionId?: string
-  autoExpand?: boolean
   id: string
   turnId?: string
   parentMessageId?: string
@@ -179,7 +177,6 @@ export interface SessionHistoryPage {
 }
 
 export interface SplitSessionState extends SessionHistoryPage {
-  genui?: import("@/features/genui/types").Snapshot
   activeTurnId?: string
   isTyping: boolean
   isCompacting: boolean
@@ -221,9 +218,6 @@ export const sessionTitleRevisionAtom = atom(0)
 export const sessionTitlesAtom = atom<Record<string, string>>({})
 export const unreadSessionIdsAtom = atom<Set<string>>(new Set<string>())
 export const sessionRunningAtom = atom<Record<string, boolean>>({})
-// Start time (epoch milliseconds) of the current turn for each running session.
-export const sessionStartedAtAtom = atom<Record<string, number>>({})
-
 export interface ComposerInsertion {
   text: string
 }
@@ -283,7 +277,6 @@ export function sessionState(
     forkIndex: page?.forkIndex,
     historyLoaded: page?.historyLoaded ?? Boolean(page),
     historyLoadError: page?.historyLoadError ?? false,
-    genui: page?.genui,
     activeTurnId: page?.activeTurnId,
     isTyping: page?.isTyping ?? false,
     isCompacting: page?.isCompacting ?? false,
@@ -326,11 +319,7 @@ export function markSessionRead(sessionId: string) {
   })
 }
 
-export function setSessionRunning(
-  sessionId: string,
-  isRunning: boolean,
-  startedAt?: number,
-) {
+export function setSessionRunning(sessionId: string, isRunning: boolean) {
   if (!sessionId) return
 
   store.set(sessionRunningAtom, (current) => {
@@ -343,17 +332,6 @@ export function setSessionRunning(
     }
     return next
   })
-  store.set(sessionStartedAtAtom, (current) => {
-    if (!isRunning) {
-      if (!(sessionId in current)) return current
-      const next = { ...current }
-      delete next[sessionId]
-      return next
-    }
-    const nextStart = startedAt ?? current[sessionId] ?? Date.now()
-    if (current[sessionId] === nextStart) return current
-    return { ...current, [sessionId]: nextStart }
-  })
 }
 
 export function clearSessionRunning(keep?: (id: string) => boolean) {
@@ -364,7 +342,6 @@ export function clearSessionRunning(keep?: (id: string) => boolean) {
     )
   }
   store.set(sessionRunningAtom, retained)
-  store.set(sessionStartedAtAtom, retained)
 }
 
 export function getSplitSessionStates() {

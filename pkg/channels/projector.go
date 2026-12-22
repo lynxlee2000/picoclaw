@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -69,7 +70,7 @@ func ProjectFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities) []pro
 		return projectCustomFrame(frame, caps)
 
 	case protocol.FrameInteractionDone:
-		if !caps.HasGenUI() {
+		if !caps.HasA2UI() {
 			return nil
 		}
 		return []protocol.StreamFrame{frame}
@@ -135,28 +136,15 @@ func projectActivityFrame(frame protocol.StreamFrame, caps bus.ClientCapabilitie
 			return nil
 		}
 
-	case protocol.ActivityGenUIPreview:
-		if caps.A2UIOnly() {
-			return nil
-		}
-		var preview protocol.GenUIPreviewContent
-		if !caps.HasGenUI() || json.Unmarshal(rawContent, &preview) != nil || !caps.SupportsGenUI(preview.Kind, preview.CanvasKind) {
-			return nil
-		}
-		return []protocol.StreamFrame{frame}
-
-	case protocol.ActivityGenUISnapshot, protocol.ActivityGenUIDelta:
-		if caps.HasGenUI() {
+	case protocol.ActivityA2UISurface:
+		if caps.HasA2UI() {
 			return []protocol.StreamFrame{frame}
 		}
-		if activityType != protocol.ActivityGenUIDelta {
+		var surface protocol.A2UISurfaceContent
+		if json.Unmarshal(rawContent, &surface) != nil || surface.Fallback == "" {
 			return nil
 		}
-		var delta protocol.GenUIDeltaContent
-		if err := json.Unmarshal(rawContent, &delta); err != nil || strings.TrimSpace(delta.Fallback) == "" {
-			return nil
-		}
-		return TextFallbackFrames(frame, messageID, delta.Fallback, protocol.ActivityGenUIDelta)
+		return TextFallbackFrames(frame, messageID, surface.Fallback, protocol.ActivityA2UISurface)
 
 	default:
 		return []protocol.StreamFrame{frame}
@@ -200,7 +188,7 @@ func projectCustomFrame(frame protocol.StreamFrame, caps bus.ClientCapabilities)
 		return []protocol.StreamFrame{frame}
 
 	case protocol.CustomMCPRPC:
-		if caps.GenUI == nil || !caps.GenUI.MCPApps {
+		if !caps.SupportsCatalog(a2ui.MCPCatalog) {
 			return nil
 		}
 		return []protocol.StreamFrame{frame}

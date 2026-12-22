@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 func (s *AppStore) ApplyStreamFrame(frame protocol.StreamFrame) {
@@ -27,28 +26,19 @@ func (s *AppStore) receiveStreamFrame(chat *conversation, node *gatewayState, fr
 		created = time.Now()
 	}
 
-	// Socket readers project large cards outside the application lock. Only
-	// this path writes chat.cards, holding both cardMu and the store lock.
-	var change cardChange
-	activity := streamActivity(frame).ActivityType
-	card := activity == protocol.ActivityGenUISnapshot || activity == protocol.ActivityGenUIDelta
-	if card {
-		chat.cardMu.Lock()
-		change = projectCardFrame(chat.cards, frame, created)
+	var change surfaceChange
+	activity := streamActivity(frame)
+	surface := activity.ActivityType == protocol.ActivityA2UISurface
+	if surface {
+		change = decodeActivity(activity)
 	}
 	s.mu.Lock()
 	background := node != nil && node.sending[chat.session.ChatID] == chat
 	active := (s.chat == chat || background) && (node == nil || chat.gateway == node) && chat.ctx.Err() == nil &&
 		(frame.SessionID == "" || picoChatID(frame.SessionID) == chat.session.ChatID)
 	if active {
-		if card {
-			// A rollback can restore a card that a tentative deletion removed
-			// from the timeline. Only the journal knows its original position.
-			restore := change.restoresRetiredCard(chat.cards, chat.activeCards)
-			active = chat.commitCard(change)
-			if restore && active && !background && chat.gateway != nil && chat.gateway.client != nil {
-				s.requestHistoryLocked(chat, historyRefresh)
-			}
+		if surface {
+			active = chat.commitSurface(change, frame.TurnID, created)
 		} else {
 			s.applyStreamFrameLocked(chat, frame, created)
 		}
@@ -57,9 +47,6 @@ func (s *AppStore) receiveStreamFrame(chat *conversation, node *gatewayState, fr
 		}
 	}
 	s.mu.Unlock()
-	if card {
-		chat.cardMu.Unlock()
-	}
 	if active {
 		s.notify()
 	}
@@ -68,6 +55,11 @@ func (s *AppStore) receiveStreamFrame(chat *conversation, node *gatewayState, fr
 func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.StreamFrame, created time.Time) {
 	turn := frame.TurnID
 	switch frame.Type {
+	case protocol.FrameServerHello:
+		hello, e := protocol.DecodePayload[protocol.ServerHelloPayload](frame)
+		if e == nil && hello.ActiveSurfaceIDs != nil {
+			chat.reconcileSurfaces(*hello.ActiveSurfaceIDs)
+		}
 	case protocol.EventRunStarted:
 		p, err := protocol.DecodePayload[protocol.RunStartedPayload](frame)
 		if err != nil {
@@ -98,7 +90,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 	case protocol.FrameInputAck:
 		p, _ := protocol.DecodePayload[protocol.InputAckPayload](frame)
 		id := firstText(p.ClientMessageID, frame.ID)
-		chat.ackCardRequest(id)
+
 		if i := chat.index(id); i >= 0 {
 			m := chat.edit(i)
 			// Receipt does not change execution ownership. A subsequent
@@ -123,7 +115,7 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		chat.finishCardRequest(p.RequestID)
 		switch p.Code {
 		case protocol.ErrStaleAction:
-			chat.cardError = genui.ErrStaleAction
+			chat.cardError = ErrStaleAction
 			return
 		case protocol.ErrCardsUnavailable, protocol.ErrInvalidCard:
 			chat.cardError = errCardsUnavailable
@@ -309,8 +301,6 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 	case protocol.EventActivitySnapshot, protocol.EventActivityDelta:
 		a := streamActivity(frame)
 		switch a.ActivityType {
-		case protocol.ActivityGenUIPreview:
-			chat.applyCardPreview(frame, created)
 		case protocol.ActivityToolOutput:
 			var p protocol.ToolOutputActivityContent
 			if json.Unmarshal(a.Content, &p) == nil {
@@ -366,13 +356,9 @@ func (s *AppStore) applyStreamFrameLocked(chat *conversation, frame protocol.Str
 		}
 		switch a.Name {
 		case protocol.CustomMCPRPC:
-			var res struct {
-				InstanceID string
-				Revision   uint64
-				Response   json.RawMessage
-			}
+			var res protocol.MCPRPCValue
 			if json.Unmarshal(a.Value, &res) == nil && s.appReply != nil {
-				s.dispatchAppReply(res.InstanceID, res.Revision, res.Response)
+				s.dispatchAppReply(res.RequestID, res.Response)
 			}
 		case protocol.CustomContextUsage:
 			var p protocol.ChatContextUsage
@@ -470,12 +456,12 @@ func (chat *conversation) deleteMessage(id string) {
 }
 
 type appReplyItem struct {
-	instanceID string
-	revision   uint64
-	response   json.RawMessage
+	requestID string
+
+	response json.RawMessage
 }
 
-func (s *AppStore) SetAppReply(f func(string, uint64, json.RawMessage)) {
+func (s *AppStore) SetAppReply(f func(string, json.RawMessage)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.appReply = f
@@ -496,7 +482,7 @@ func (s *AppStore) SetAppReply(f func(string, uint64, json.RawMessage)) {
 					fn := s.appReply
 					s.mu.Unlock()
 					if fn != nil {
-						fn(item.instanceID, item.revision, item.response)
+						fn(item.requestID, item.response)
 					}
 				}
 			}
@@ -504,13 +490,13 @@ func (s *AppStore) SetAppReply(f func(string, uint64, json.RawMessage)) {
 	}
 }
 
-func (s *AppStore) dispatchAppReply(instanceID string, revision uint64, response json.RawMessage) {
+func (s *AppStore) dispatchAppReply(requestID string, response json.RawMessage) {
 	ch := s.appReplyCh
 	if ch == nil {
 		return
 	}
 	select {
-	case ch <- appReplyItem{instanceID: instanceID, revision: revision, response: response}:
+	case ch <- appReplyItem{requestID: requestID, response: response}:
 	default:
 	}
 }

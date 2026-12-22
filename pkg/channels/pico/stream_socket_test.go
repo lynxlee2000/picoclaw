@@ -47,9 +47,9 @@ func TestSessionStreamAndReplay(t *testing.T) {
 		return conn
 	}
 	const room = "session_id=one"
-	rich := dial(room, p.WebClientCapabilities().WithoutGenUI())
+	rich := dial(room, p.WebClientCapabilities().WithoutA2UI())
 	plain := dial(room, bus.TextOnlyCapabilities())
-	other := dial("session_id=two", p.WebClientCapabilities().WithoutGenUI())
+	other := dial("session_id=two", p.WebClientCapabilities().WithoutA2UI())
 	if err := rich.WriteJSON(testInput(p.FrameRun, "msg-later", "one", p.UserInput{Content: "queued"})); err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +103,6 @@ func TestSessionStreamAndReplay(t *testing.T) {
 	}
 	rejoined := dial(room, p.NativeClientCapabilities())
 	rejoinedPlain := dial(room, bus.TextOnlyCapabilities())
-	readEvent(t, rejoined, p.EventActivitySnapshot)
 	readEvent(t, rejoined, p.FrameInputCancelled)
 	if v := decode[p.RunStartedPayload](t, readEvent(t, rejoined, p.EventRunStarted)); !v.Resumed || v.StartedAt.UnixMilli() != 1234 {
 		t.Fatal(v)

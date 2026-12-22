@@ -7,12 +7,12 @@ import {
   getChatState,
   getSplitSessionStates,
   sessionRunningAtom,
-  sessionStartedAtAtom,
   splitSessionStatesAtom,
   unreadSessionIdsAtom,
   updateChatStore,
 } from "@/store/chat"
 
+import { GatewayAgent } from "./gateway-agent"
 import { handlePicoActivityMessage, handleStreamFrame } from "./protocol"
 
 vi.mock("sonner", () => ({ toast: { error: vi.fn() } }))
@@ -30,15 +30,14 @@ beforeEach(() => {
     activeTurnId: undefined,
   })
   getDefaultStore().set(sessionRunningAtom, {})
-  getDefaultStore().set(sessionStartedAtAtom, {})
   getDefaultStore().set(splitSessionStatesAtom, {})
   getDefaultStore().set(unreadSessionIdsAtom, new Set<string>())
   vi.mocked(toast.error).mockClear()
 })
 
 describe("handleStreamFrame session filtering", () => {
-  it("ignores messages addressed to another session", () => {
-    deliver(SESSION, {
+  it("ignores messages addressed to another session", async () => {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       metadata: { sessionId: "another-session", turnId: "msg-a" },
       runId: "msg-a",
@@ -48,8 +47,8 @@ describe("handleStreamFrame session filtering", () => {
     expect(getChatState().isTyping).toBe(false)
   })
 
-  it("accepts messages without a session id", () => {
-    deliver(SESSION, {
+  it("accepts messages without a session id", async () => {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       metadata: { turnId: "msg-a" },
       runId: "msg-a",
@@ -61,7 +60,7 @@ describe("handleStreamFrame session filtering", () => {
 })
 
 describe("text projection of native cards", () => {
-  it("updates one history row by ID while the model continues its turn", () => {
+  it("updates one history row by ID while the model continues its turn", async () => {
     updateChatStore({
       isTyping: true,
       messages: [
@@ -94,7 +93,7 @@ describe("text projection of native cards", () => {
               name: "picoclaw.message.replace",
               value: { messageId: "card:trip", role: "assistant", content },
             },
-        SESSION,
+        new GatewayAgent({ threadId: SESSION }),
       )
     card("snapshot", "Current")
     expect(getChatState().isTyping).toBe(true)
@@ -111,7 +110,7 @@ describe("text projection of native cards", () => {
     ])
     card("retract", "")
     expect(getChatState().messages.map((m) => m.id)).toEqual(["next"])
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { turnId: "msg-a" },
       runId: "msg-a",
@@ -123,8 +122,8 @@ describe("text projection of native cards", () => {
 })
 
 describe("handleStreamFrame TEXT_MESSAGE_START", () => {
-  it("appends an assistant message with attachments and context usage", () => {
-    deliver(
+  it("appends an assistant message with attachments and context usage", async () => {
+    await deliver(
       SESSION,
       {
         type: "CUSTOM",
@@ -195,8 +194,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
-  it("keeps turn timing metrics from the live usage payload", () => {
-    deliver(
+  it("keeps turn timing metrics from the live usage payload", async () => {
+    await deliver(
       SESSION,
       {
         type: "TEXT_MESSAGE_CONTENT",
@@ -233,8 +232,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
-  it("records tool calls from the payload", () => {
-    deliver(
+  it("records tool calls from the payload", async () => {
+    await deliver(
       SESSION,
       {
         type: "TOOL_CALL_START",
@@ -265,7 +264,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
-  it("restarts a partial argument stream on a duplicate tool start", () => {
+  it("restarts a partial argument stream on a duplicate tool start", async () => {
     const start = {
       type: "TOOL_CALL_START",
       toolCallId: "a",
@@ -277,7 +276,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       toolCallId: "a",
       delta,
     })
-    deliver(
+    await deliver(
       SESSION,
       start,
       args('{"path":'),
@@ -291,7 +290,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     )
     const call = () => getChatState().messages[0].toolCalls?.[0]
     expect(call()?.function?.arguments).toBe('{"path":"guide.txt"}')
-    deliver(
+    await deliver(
       SESSION,
       {
         type: "ACTIVITY_SNAPSHOT",
@@ -309,8 +308,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
-  it("merges live tool output into the matching call", () => {
-    deliver(
+  it("merges live tool output into the matching call", async () => {
+    await deliver(
       SESSION,
       {
         type: "TOOL_CALL_START",
@@ -340,7 +339,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
       },
     )
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
       metadata: { sessionId: SESSION, state: "failed" },
       messageId: "result-1",
@@ -356,9 +355,9 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     })
   })
 
-  it("routes a late result to its original batch despite a reused call ID", () => {
+  it("routes a late result to its original batch despite a reused call ID", async () => {
     for (const id of ["old:tools", "new:tools"]) {
-      deliver(
+      await deliver(
         SESSION,
         {
           type: "TOOL_CALL_START",
@@ -369,7 +368,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
         { type: "TOOL_CALL_ARGS", toolCallId: id + "-call", delta: "{}" },
       )
     }
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
       metadata: { state: "done" },
       messageId: "result",
@@ -381,8 +380,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(rows[1].toolCalls?.[0].output).toBeUndefined()
   })
 
-  it("updates the same call for repeated live tool results", () => {
-    deliver(
+  it("updates the same call for repeated live tool results", async () => {
+    await deliver(
       SESSION,
       {
         type: "TOOL_CALL_START",
@@ -400,7 +399,7 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     )
 
     for (const content of ["partial one", "partial two"]) {
-      deliver(SESSION, {
+      await deliver(SESSION, {
         type: "TOOL_CALL_RESULT",
         metadata: { sessionId: SESSION, state: "run" },
         messageId: `result-live-${content}`,
@@ -413,10 +412,10 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().messages[0].toolCalls?.[0].output).toBe("partial two")
   })
 
-  it("keeps typing active for placeholders", () => {
+  it("keeps typing active for placeholders", async () => {
     updateChatStore({ isTyping: true })
 
-    deliver(
+    await deliver(
       SESSION,
       {
         type: "TEXT_MESSAGE_START",
@@ -436,10 +435,10 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().isTyping).toBe(true)
   })
 
-  it("keeps typing active for approval outcome notices", () => {
+  it("keeps typing active for approval outcome notices", async () => {
     updateChatStore({ isTyping: true })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "ACTIVITY_SNAPSHOT",
       metadata: { sessionId: SESSION },
       activityType: "approval",
@@ -454,20 +453,20 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().isTyping).toBe(true)
   })
 
-  it("keeps the run active across an intermediate media delivery", () => {
-    deliver(SESSION, {
+  it("keeps the run active across an intermediate media delivery", async () => {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       threadId: SESSION,
       runId: "media-run",
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.media",
       value: { messageId: "m1", content: "Attachment", attachments: [] },
     })
     expect(getChatState().isTyping).toBe(true)
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       threadId: SESSION,
       runId: "media-run",
@@ -476,8 +475,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().isTyping).toBe(false)
   })
 
-  it("normalizes string second timestamps", () => {
-    deliver(SESSION, {
+  it("normalizes string second timestamps", async () => {
+    await deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
       timestamp: "1700000000",
       metadata: { sessionId: SESSION },
@@ -488,8 +487,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
     expect(getChatState().messages[0].timestamp).toBe(1_700_000_000_000)
   })
 
-  it("ignores invalid context usage", () => {
-    deliver(
+  it("ignores invalid context usage", async () => {
+    await deliver(
       SESSION,
       {
         type: "TEXT_MESSAGE_CONTENT",
@@ -512,8 +511,8 @@ describe("handleStreamFrame TEXT_MESSAGE_START", () => {
 })
 
 describe("handleStreamFrame TEXT_MESSAGE_END", () => {
-  it("updates an existing message and keeps unspecified fields", () => {
-    deliver(
+  it("updates an existing message and keeps unspecified fields", async () => {
+    await deliver(
       SESSION,
       {
         type: "TEXT_MESSAGE_START",
@@ -531,7 +530,7 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
       },
     )
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
       metadata: { sessionId: SESSION },
       messageId: "m1",
@@ -551,8 +550,8 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
     ])
   })
 
-  it("appends the message when the id is unknown", () => {
-    deliver(SESSION, {
+  it("appends the message when the id is unknown", async () => {
+    await deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
       timestamp: 1_700_000_000_000,
       metadata: { sessionId: SESSION },
@@ -573,8 +572,8 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
     ])
   })
 
-  it("ignores updates without a message id", () => {
-    deliver(SESSION, {
+  it("ignores updates without a message id", async () => {
+    await deliver(SESSION, {
       type: "TEXT_MESSAGE_CONTENT",
       metadata: { sessionId: SESSION },
       messageId: "",
@@ -586,7 +585,7 @@ describe("handleStreamFrame TEXT_MESSAGE_END", () => {
 })
 
 describe("handleStreamFrame retraction", () => {
-  it("removes the matching message", () => {
+  it("removes the matching message", async () => {
     updateChatStore({
       messages: [
         {
@@ -604,7 +603,7 @@ describe("handleStreamFrame retraction", () => {
       ],
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.message.retract",
@@ -614,12 +613,12 @@ describe("handleStreamFrame retraction", () => {
     expect(getChatState().messages.map((message) => message.id)).toEqual(["m2"])
   })
 
-  it("ignores deletes without a message id", () => {
+  it("ignores deletes without a message id", async () => {
     updateChatStore({
       messages: [{ id: "m1", role: "assistant", content: "a", timestamp: 1 }],
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.message.retract",
@@ -631,8 +630,8 @@ describe("handleStreamFrame retraction", () => {
 })
 
 describe("session compaction activity", () => {
-  it("toggles the running state from the phase", () => {
-    deliver(SESSION, {
+  it("toggles the running state from the phase", async () => {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
@@ -640,7 +639,7 @@ describe("session compaction activity", () => {
     })
     expect(getChatState().isCompacting).toBe(true)
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
@@ -650,7 +649,7 @@ describe("session compaction activity", () => {
     expect(getChatState().compactionMarkers).toEqual([])
   })
 
-  it("adds a completed marker anchored to the last message", () => {
+  it("adds a completed marker anchored to the last message", async () => {
     updateChatStore({
       messages: [
         { id: "m1", role: "user", content: "hi", timestamp: 1 },
@@ -658,7 +657,7 @@ describe("session compaction activity", () => {
       ],
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
@@ -671,20 +670,20 @@ describe("session compaction activity", () => {
     ])
   })
 
-  it("does not duplicate a completed marker with the same event id", () => {
+  it("does not duplicate a completed marker with the same event id", async () => {
     const completed = {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
       value: { id: "compaction-1", phase: "completed" },
     }
-    deliver(SESSION, completed, completed)
+    await deliver(SESSION, completed, completed)
 
     expect(getChatState().compactionMarkers).toHaveLength(1)
   })
 
-  it("ignores unknown compaction flags without a phase", () => {
-    deliver(SESSION, {
+  it("ignores unknown compaction flags without a phase", async () => {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
@@ -693,14 +692,14 @@ describe("session compaction activity", () => {
     expect(getChatState().isCompacting).toBe(false)
   })
 
-  it("clears the running state when the turn ends", () => {
-    deliver(SESSION, {
+  it("clears the running state when the turn ends", async () => {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.session_compaction",
       value: { phase: "running" },
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { sessionId: SESSION, turnId: "msg-a" },
       runId: "msg-a",
@@ -713,8 +712,8 @@ describe("session compaction activity", () => {
 })
 
 describe("context usage events", () => {
-  it("updates the context usage without adding a message", () => {
-    deliver(SESSION, {
+  it("updates the context usage without adding a message", async () => {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.context_usage",
@@ -739,7 +738,7 @@ describe("context usage events", () => {
     })
   })
 
-  it("keeps the previous usage when the payload is invalid", () => {
+  it("keeps the previous usage when the payload is invalid", async () => {
     updateChatStore({
       contextUsage: {
         used_tokens: 10,
@@ -749,7 +748,7 @@ describe("context usage events", () => {
       },
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.context_usage",
@@ -761,8 +760,8 @@ describe("context usage events", () => {
 })
 
 describe("handleStreamFrame typing and error events", () => {
-  it("toggles the typing flag", () => {
-    deliver(SESSION, {
+  it("toggles the typing flag", async () => {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       metadata: { sessionId: SESSION, turnId: "msg-a" },
       runId: "msg-a",
@@ -770,7 +769,7 @@ describe("handleStreamFrame typing and error events", () => {
     })
     expect(getChatState().isTyping).toBe(true)
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { sessionId: SESSION, turnId: "msg-a" },
       runId: "msg-a",
@@ -780,10 +779,10 @@ describe("handleStreamFrame typing and error events", () => {
     expect(getChatState().isTyping).toBe(false)
   })
 
-  it("restores the server start time and clears it when typing stops", () => {
+  it("tracks the active session until the run ends", async () => {
     const startedAt = 1_700_000_000_000
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       timestamp: startedAt,
       metadata: { sessionId: SESSION, turnId: "msg-a", startedAt: startedAt },
@@ -791,11 +790,11 @@ describe("handleStreamFrame typing and error events", () => {
       threadId: SESSION,
     })
 
-    expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({
-      [SESSION]: startedAt,
+    expect(getDefaultStore().get(sessionRunningAtom)).toEqual({
+      [SESSION]: true,
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { sessionId: SESSION, turnId: "msg-a" },
       runId: "msg-a",
@@ -803,10 +802,10 @@ describe("handleStreamFrame typing and error events", () => {
       outcome: { type: "success" },
     })
 
-    expect(getDefaultStore().get(sessionStartedAtAtom)).toEqual({})
+    expect(getDefaultStore().get(sessionRunningAtom)).toEqual({})
   })
 
-  it("removes the failed request, stops typing and reports the error", () => {
+  it("removes the failed request, stops typing and reports the error", async () => {
     updateChatStore({
       isTyping: true,
       messages: [
@@ -815,7 +814,7 @@ describe("handleStreamFrame typing and error events", () => {
       ],
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "input.rejected",
       session_id: SESSION,
       payload: { request_id: "m1", message: "boom" },
@@ -826,8 +825,8 @@ describe("handleStreamFrame typing and error events", () => {
     expect(toast.error).toHaveBeenCalledWith("boom")
   })
 
-  it("does not toast when the error has no message", () => {
-    deliver(SESSION, {
+  it("does not toast when the error has no message", async () => {
+    await deliver(SESSION, {
       type: "input.rejected",
       session_id: SESSION,
       payload: { request_id: "m1" },
@@ -838,7 +837,7 @@ describe("handleStreamFrame typing and error events", () => {
 })
 
 describe("approval results, duplicate-ID merge, session.cleared, and activity stream", () => {
-  it("updates matching approval status on active and split sessions without creating orphans", () => {
+  it("updates matching approval status on active and split sessions without creating orphans", async () => {
     updateChatStore({
       messages: [
         {
@@ -870,7 +869,7 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
       },
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "ACTIVITY_DELTA",
       metadata: { sessionId: SESSION },
       activityType: "approval",
@@ -885,7 +884,7 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     expect(getChatState().messages[0].approval?.status).toBe("approved")
     expect(SESSION in getSplitSessionStates()).toBe(false)
 
-    deliver("split-1", {
+    await deliver("split-1", {
       type: "ACTIVITY_DELTA",
       metadata: { sessionId: "split-1" },
       activityType: "approval",
@@ -900,12 +899,12 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     ).toBe("denied")
   })
 
-  it("does not create orphan splitSessionStatesAtom entries on session.cleared for non-split sessions", () => {
+  it("does not create orphan splitSessionStatesAtom entries on session.cleared for non-split sessions", async () => {
     updateChatStore({
       messages: [{ id: "m1", role: "user", content: "hi", timestamp: 1 }],
     })
 
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "session.cleared",
       session_id: SESSION,
       payload: {},
@@ -915,8 +914,8 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     expect(getSplitSessionStates()).toEqual({})
   })
 
-  it("preserves existing attachments on duplicate-ID TEXT_MESSAGE_START without attachments", () => {
-    deliver(SESSION, {
+  it("preserves existing attachments on duplicate-ID TEXT_MESSAGE_START without attachments", async () => {
+    await deliver(SESSION, {
       type: "CUSTOM",
       metadata: { sessionId: SESSION },
       name: "picoclaw.media",
@@ -934,7 +933,7 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
       },
     })
 
-    deliver(
+    await deliver(
       SESSION,
       { type: "TEXT_MESSAGE_START", messageId: "m-att", role: "assistant" },
       {
@@ -956,7 +955,7 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
     ])
   })
 
-  it("marks a background conversation unread only at completion", () => {
+  it("marks a background conversation unread only at completion", async () => {
     handlePicoActivityMessage({
       type: "session.activity",
       session_id: "other-session",
@@ -987,9 +986,9 @@ describe("approval results, duplicate-ID merge, session.cleared, and activity st
 })
 
 describe("input cancellation receipts", () => {
-  it("keeps the pane's clock when a late observer notification has no turn ID", () => {
+  it("keeps the pane running when a late observer notification has no turn ID", async () => {
     const startedAt = 1_700_000_000_000
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       metadata: { turnId: "current", startedAt: startedAt },
       runId: "current",
@@ -1005,23 +1004,21 @@ describe("input cancellation receipts", () => {
           started_at: startedAt - 5000,
         },
       })
-      expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBe(
-        startedAt,
-      )
+      expect(getDefaultStore().get(sessionRunningAtom)[SESSION]).toBe(true)
     }
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { turnId: "current" },
       runId: "current",
       threadId: SESSION,
       outcome: { type: "success" },
     })
-    expect(getDefaultStore().get(sessionStartedAtAtom)[SESSION]).toBeUndefined()
+    expect(getDefaultStore().get(sessionRunningAtom)[SESSION]).toBeUndefined()
   })
 
   it.each(["input.cancelled", "RUN_FINISHED"])(
     "returns only the named input on %s",
-    (type) => {
+    async (type) => {
       updateChatStore({
         messages: ["first", "second"].map((id) => ({
           id,
@@ -1031,7 +1028,7 @@ describe("input cancellation receipts", () => {
           delivery: "pending",
         })),
       })
-      deliver(SESSION, {
+      await deliver(SESSION, {
         type: "input.ack",
         id: "first",
         payload: { client_msg_id: "first" },
@@ -1041,7 +1038,7 @@ describe("input cancellation receipts", () => {
         turn_status: "failed",
         cancelled_input_ids: ["first"],
       }
-      deliver(SESSION, {
+      await deliver(SESSION, {
         type: "RUN_STARTED",
         metadata: { turnId: "next" },
         runId: "next",
@@ -1058,9 +1055,9 @@ describe("input cancellation receipts", () => {
               },
               message: "Run failed",
             },
-        SESSION,
+        new GatewayAgent({ threadId: SESSION }),
       )
-      deliver(SESSION, {
+      await deliver(SESSION, {
         type: "input.ack",
         id: "first",
         payload: { client_msg_id: "first" },
@@ -1076,9 +1073,9 @@ describe("input cancellation receipts", () => {
               },
               message: "Run failed",
             },
-        SESSION,
+        new GatewayAgent({ threadId: SESSION }),
       )
-      deliver(
+      await deliver(
         SESSION,
         {
           type: "TEXT_MESSAGE_CONTENT",
@@ -1103,7 +1100,7 @@ describe("input cancellation receipts", () => {
     },
   )
 
-  it("settles the optimistic indicator for a withdrawal before RUN_STARTED", () => {
+  it("settles the optimistic indicator for a withdrawal before RUN_STARTED", async () => {
     updateChatStore({
       messages: [
         {
@@ -1116,7 +1113,7 @@ describe("input cancellation receipts", () => {
       ],
       isTyping: true,
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "input.cancelled",
       payload: { cancelled_input_ids: ["pending"] },
     })
@@ -1124,27 +1121,27 @@ describe("input cancellation receipts", () => {
     expect(getChatState().messages[0].delivery).toBe("cancelled")
   })
 
-  it("ignores incomplete turn events and results without a batch", () => {
-    deliver(SESSION, {
+  it("ignores incomplete turn events and results without a batch", async () => {
+    await deliver(SESSION, {
       type: "RUN_STARTED",
       metadata: { turnId: "valid" },
       runId: "valid",
       threadId: SESSION,
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       runId: "",
       threadId: SESSION,
       outcome: { type: "cancelled" },
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "RUN_FINISHED",
       metadata: { turnId: "valid" },
       runId: "valid",
       threadId: SESSION,
       outcome: { type: "unknown" },
     })
-    deliver(SESSION, {
+    await deliver(SESSION, {
       type: "TOOL_CALL_RESULT",
       metadata: { state: "done" },
       messageId: "",
@@ -1157,7 +1154,40 @@ describe("input cancellation receipts", () => {
 })
 
 // Exercise the JSON boundary, including intentionally incomplete server events.
-function deliver(session: string, ...frames: unknown[]) {
+async function deliver(session: string, ...frames: unknown[]) {
+  const agent = new GatewayAgent({ threadId: session })
   for (const f of frames)
-    handleStreamFrame(JSON.parse(JSON.stringify(f)), session)
+    await handleStreamFrame(JSON.parse(JSON.stringify(f)), agent)
 }
+
+it("routes reused tool IDs to the open call and keeps results scoped to the turn", async () => {
+  for (const turnId of ["one", "two"]) {
+    const call = { metadata: { turnId }, toolCallId: "call_0" }
+    await deliver(
+      SESSION,
+      {
+        ...call,
+        type: "TOOL_CALL_START",
+        toolCallName: "exec",
+        parentMessageId: turnId,
+      },
+      { ...call, type: "TOOL_CALL_ARGS" },
+      { ...call, type: "TOOL_CALL_ARGS", delta: JSON.stringify({ turnId }) },
+      { ...call, type: "TOOL_CALL_END" },
+      {
+        ...call,
+        type: "TOOL_CALL_RESULT",
+        messageId: turnId + "-out",
+        content: turnId,
+      },
+    )
+  }
+  const rows = getChatState().messages
+  expect(rows.map((row) => row.toolCalls?.[0])).toMatchObject(
+    ["one", "two"].map((turnId) => ({
+      function: { arguments: JSON.stringify({ turnId }) },
+      state: "done",
+      output: turnId,
+    })),
+  )
+})

@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "mermaid",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "demo"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Presentation architecture"
+      },
+      {
+        "id": "demo",
+        "component": "Mermaid",
+        "source": "flowchart TD\n  A[Gateway] --> B[A2UI]\n  B --> C[Native card]\n  B --> D[Sandbox]\n  D --> E[Sandboxed Stage]\n  C --> F[Local expressions]\n  F --> C",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

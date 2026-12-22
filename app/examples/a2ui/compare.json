@@ -1,0 +1,221 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "compare",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "compare"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Compare speakers"
+      },
+      {
+        "id": "All",
+        "component": "Column",
+        "children": [
+          "All0",
+          "All0save",
+          "All1",
+          "All1save",
+          "All2",
+          "All2save"
+        ]
+      },
+      {
+        "id": "All0",
+        "component": "Metric",
+        "label": "Alto Mini",
+        "value": "USD 89",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "All0save",
+        "component": "Button",
+        "child": "All0label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Alto Mini"
+            }
+          }
+        }
+      },
+      {
+        "id": "All0label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "All1",
+        "component": "Metric",
+        "label": "Field Studio",
+        "value": "USD 219",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "All1save",
+        "component": "Button",
+        "child": "All1label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Field Studio"
+            }
+          }
+        }
+      },
+      {
+        "id": "All1label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "All2",
+        "component": "Metric",
+        "label": "Cove Air",
+        "value": "USD 129",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "All2save",
+        "component": "Button",
+        "child": "All2label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Cove Air"
+            }
+          }
+        }
+      },
+      {
+        "id": "All2label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "Portable",
+        "component": "Column",
+        "children": [
+          "Portable0",
+          "Portable0save",
+          "Portable2",
+          "Portable2save"
+        ]
+      },
+      {
+        "id": "Portable0",
+        "component": "Metric",
+        "label": "Alto Mini",
+        "value": "USD 89",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "Portable0save",
+        "component": "Button",
+        "child": "Portable0label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Alto Mini"
+            }
+          }
+        }
+      },
+      {
+        "id": "Portable0label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "Portable2",
+        "component": "Metric",
+        "label": "Cove Air",
+        "value": "USD 129",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "Portable2save",
+        "component": "Button",
+        "child": "Portable2label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Cove Air"
+            }
+          }
+        }
+      },
+      {
+        "id": "Portable2label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "Desktop",
+        "component": "Column",
+        "children": [
+          "Desktop1",
+          "Desktop1save"
+        ]
+      },
+      {
+        "id": "Desktop1",
+        "component": "Metric",
+        "label": "Field Studio",
+        "value": "USD 219",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "Desktop1save",
+        "component": "Button",
+        "child": "Desktop1label",
+        "action": {
+          "event": {
+            "name": "choose",
+            "context": {
+              "product": "Field Studio"
+            }
+          }
+        }
+      },
+      {
+        "id": "Desktop1label",
+        "component": "Text",
+        "text": "Shortlist"
+      },
+      {
+        "id": "compare",
+        "component": "Tabs",
+        "tabs": [
+          {
+            "title": "All",
+            "child": "All"
+          },
+          {
+            "title": "Portable",
+            "child": "Portable"
+          },
+          {
+            "title": "Desktop",
+            "child": "Desktop"
+          }
+        ]
+      }
+    ],
+    "dataModel": {}
+  }
+}

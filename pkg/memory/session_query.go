@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -159,20 +159,20 @@ func (s *JSONLStore) ForkSessionTo(
 		}
 	} else if at > 0 && fork.ForkTitle == "" {
 		// Requests made by record cursor have no display row. Recover the
-		// original caption, never a subsequent edit of the selected card.
+		// original caption, never a subsequent edit of the selected surface.
 		r := history[at-1]
 		if row, ok := r.ForTranscript(at - 1); ok && row.Role == "assistant" {
 			fork.ForkTitle, fork.ForkRowID = row.Content, row.ID
-		} else if r.Presentation != nil && len(r.Presentation.Created) > 0 {
-			fork.ForkTitle = r.Presentation.Created[0].Fallback
+		} else if r.Presentation != nil && len(r.Presentation.Surfaces) > 0 {
+			fork.ForkTitle = r.Presentation.Surfaces[0].Fallback
 		}
 	}
 	if at > 0 {
 		fork.ForkDisplayIndex = forkDisplayOffset(history[:at], fork.ForkRowID)
 		// A deletion after a partial fork point can already have shifted
 		// earlier rows in the parent. Index that case on demand.
-		if fork.ForkRowID != "" && (full || meta.GenUISequence == 0) {
-			fork.ForkHistoryEpoch, fork.ForkGenUISequence = meta.HistoryEpoch, meta.GenUISequence
+		if fork.ForkRowID != "" && (full || meta.SurfaceSequence == 0) {
+			fork.ForkHistoryEpoch, fork.ForkSurfaceSequence = meta.HistoryEpoch, meta.SurfaceSequence
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -191,8 +191,11 @@ func forkDisplayOffset(records []transcript.Record, id string) int {
 	for i, r := range records {
 		if d := r.Presentation; d != nil && d.Epoch != "" {
 			offset -= len(d.Deleted)
-			for _, card := range d.Created {
-				if genui.CardMessageID(card.InstanceID) == id {
+			for _, surface := range d.Surfaces {
+				if !surface.Created {
+					continue
+				}
+				if a2ui.MessageID(surface.SurfaceID) == id {
 					return max(0, offset)
 				}
 				offset++

@@ -30,9 +30,21 @@ function parseTimestamp(dateRaw: number | string | Date) {
   return dayjs(dateRaw)
 }
 
-export function formatMessageTime(dateRaw: number | string | Date): string {
+export function formatMessageTime(
+  dateRaw: number | string | Date,
+  locale?: string,
+) {
   const date = parseTimestamp(dateRaw)
-  return date.isValid() ? date.format("MMM D, YYYY, h:mm A") : ""
+  if (!date.isValid()) return { short: "", full: "" }
+  const short = date.isSame(dayjs(), "day")
+    ? "HH:mm"
+    : date.isSame(dayjs(), "year")
+      ? "MM-DD HH:mm"
+      : "YYYY-MM-DD HH:mm"
+  return {
+    short: date.format(short),
+    full: date.toDate().toLocaleString(locale),
+  }
 }
 
 export function usePicoChat() {

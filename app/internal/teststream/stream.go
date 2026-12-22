@@ -15,7 +15,7 @@ func Welcome(ws *websocket.Conn) bool {
 		return false
 	}
 	hello, e := p.DecodePayload[p.ClientHelloPayload](f)
-	if e != nil || hello.ProtocolVersion != p.StreamProtocolVersion || !hello.Capabilities.HasGenUI() {
+	if e != nil || hello.ProtocolVersion != p.StreamProtocolVersion || !hello.Capabilities.HasA2UI() {
 		return false
 	}
 	return ws.WriteJSON(p.MustStreamFrame(p.FrameServerHello, f.SessionID, "", p.ServerHelloPayload{

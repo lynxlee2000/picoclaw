@@ -8,10 +8,10 @@ import (
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
@@ -54,7 +54,7 @@ func TestAppWriteApproval(t *testing.T) {
 	origin.Channel = "pico"
 	origin.ChatID = "pico:busy"
 	origin.Capabilities = bus.NativeClientCapabilities()
-	origin.Interaction = &bus.Interaction{Kind: "mcp_app", Name: "tools/call", MCPServer: "local", MCPTool: "write", MCPArguments: "{}", Revision: 2}
+	origin.Interaction = &bus.Interaction{Name: "tools/call", MCPServer: "local", MCPTool: "write", MCPArguments: "{}", Revision: "2"}
 	msg := bus.InboundMessage{Context: origin, Channel: origin.Channel, ChatID: origin.ChatID, MessageID: "call"}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -91,7 +91,7 @@ func TestAppWriteApproval(t *testing.T) {
 func TestAppOverlayAndStop(t *testing.T) {
 	al, _, origin, cleanup := newExecApprovalTestLoop(t)
 	defer cleanup()
-	origin.AppContext = &bus.AppModelContext{TargetID: "app", InstanceID: "instance", Revision: 2, Content: `{"data":"private"}`}
+	origin.AppContext = &bus.AppModelContext{TargetID: "app", SurfaceID: "instance", Revision: "2", Content: `{"data":"private"}`}
 	msg := bus.NormalizeInboundMessage(bus.InboundMessage{Content: "/stop", Context: origin})
 	if _, ok := al.matchStopCommand(msg, "session"); !ok {
 		t.Fatal("stop ignored")
@@ -124,7 +124,7 @@ func TestAppEarlyCompletion(t *testing.T) {
 	ch.checks = make(chan bus.Interaction, 8)
 	al.channelManager = &appTestManager{mgr, ch}
 	origin.Channel, origin.ChatID = "pico", "pico:busy"
-	origin.Interaction = &bus.Interaction{MCPServer: "local", Revision: 1}
+	origin.Interaction = &bus.Interaction{MCPServer: "local", Revision: "1"}
 	msg := bus.NormalizeInboundMessage(bus.InboundMessage{Context: origin})
 	req := sessionRequest{msg: msg}
 	check := func() {
@@ -200,14 +200,14 @@ func TestAppAfterToolAndLargeResult(t *testing.T) {
 	agent.Tools.Register(readTool)
 	origin.Channel, origin.ChatID = "pico", "pico:busy"
 	origin.Capabilities = bus.NativeClientCapabilities()
-	origin.Interaction = &bus.Interaction{MCPServer: "local", MCPTool: "read", MCPArguments: "{}", Revision: 2}
+	origin.Interaction = &bus.Interaction{MCPServer: "local", MCPTool: "read", MCPArguments: "{}", Revision: "2"}
 	msg := bus.NormalizeInboundMessage(bus.InboundMessage{Context: origin})
 	al.handleAppCall(t.Context(), agent, msg, processOptions{})
 	raw, ok := (<-ch.responses).(json.RawMessage)
 	if !ok || !json.Valid(raw) || strings.Contains(string(raw), secret) || len(hook.seen) != 1 || strings.Contains(<-hook.seen, secret) {
 		t.Fatal("missing hook or unfiltered result")
 	}
-	server.text = strings.Repeat("x", genui.MaxCardDataBytes+1)
+	server.text = strings.Repeat("x", a2ui.MaxMessageBytes+1)
 	al.handleAppCall(t.Context(), agent, msg, processOptions{})
 	if got := <-ch.responses; got != bus.AppRPCError("Tool result exceeds size limit") {
 		t.Fatal(got)
@@ -221,15 +221,18 @@ func TestAppPresentationRedactsBeforeSend(t *testing.T) {
 	al.cfg.ModelList = config.SecureModelList{&config.ModelConfig{ModelName: "demo", APIKeys: config.SimpleSecureStrings(secret)}}
 	al.cfg.Tools.FilterSensitiveData = true
 	args := map[string]any{"input": secret}
-	meta := &genui.MCPAppMeta{ToolInput: args, ToolResult: map[string]any{"content": []any{map[string]any{"text": secret}}}}
-	batch := &genui.Batch{Operations: []genui.Op{{Canvas: &genui.CanvasDoc{MCPApp: meta}}}}
-	if err := al.sendAppPresentation(toolshared.WithToolContext(t.Context(), "pico", "pico:demo"), batch, "view"); err != nil {
+	wire, err := json.Marshal(map[string]any{"version": "1.0", "createSurface": map[string]any{"surfaceId": "test", "catalogId": a2ui.BasicCatalog, "components": []any{map[string]any{"id": "root", "component": "Text", "text": secret}}, "dataModel": map[string]any{"input": args, "result": map[string]any{"content": []any{map[string]any{"text": secret}}}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	batch := &a2ui.Delivery{MCP: &a2ui.MCPResource{Server: "local", Tool: "read", URI: "ui://app/view"}, Messages: []a2ui.Message{wire}}
+	if err := al.sendExternalPresentation(toolshared.WithToolContext(t.Context(), "pico", "pico:demo"), batch, "view"); err != nil {
 		t.Fatal(err)
 	}
 	select {
 	case out := <-mgr.sent:
 		raw, err := json.Marshal(out.Presentation)
-		if err != nil || strings.Contains(string(raw), secret) || args["input"] != secret {
+		if err != nil || strings.Contains(string(raw), secret) || args["input"] != secret || !strings.Contains(string(batch.Messages[0]), secret) {
 			t.Fatal(err, string(raw))
 		}
 	default:
@@ -286,7 +289,7 @@ func TestAppContextQueuedBehindActiveTurn(t *testing.T) {
 		t.Fatal(ctx.Err())
 	}
 	msg.Content = "ordinary input"
-	msg.Context.AppContext = &bus.AppModelContext{TargetID: "app", InstanceID: "one", Revision: 2, Content: `{"value":"ephemeral-marker"}`}
+	msg.Context.AppContext = &bus.AppModelContext{TargetID: "app", SurfaceID: "one", Revision: "2", Content: `{"value":"ephemeral-marker"}`}
 	al.acceptRequest(ctx, msg)
 	close(p.releaseFirstCall)
 	var key string
@@ -333,7 +336,7 @@ func TestAppReadOnlyHintStillRequiresHostApproval(t *testing.T) {
 	origin.Channel = "pico"
 	origin.ChatID = "pico:busy"
 	origin.Capabilities = bus.NativeClientCapabilities()
-	origin.Interaction = &bus.Interaction{Kind: "mcp_app", Name: "tools/call", MCPServer: "local", MCPTool: "peek", MCPArguments: "{}", Revision: 2}
+	origin.Interaction = &bus.Interaction{Name: "tools/call", MCPServer: "local", MCPTool: "peek", MCPArguments: "{}", Revision: "2"}
 	msg := bus.InboundMessage{Context: origin, Channel: origin.Channel, ChatID: origin.ChatID, MessageID: "call-ro"}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

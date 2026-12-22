@@ -124,7 +124,7 @@ func TestBackgroundApprovalStaysWithSourceChat(t *testing.T) {
 		}}
 	}
 	source := newChat("source")
-	source.cardRequests = map[string]cardRequest{"card": {id: "click", acked: true}}
+	source.cardRequests = map[string]string{"card": "click"}
 	node.sending = map[string]*conversation{"source": source}
 	s.chat = newChat("current")
 	approvalFrame, _ := protocol.NewActivityFrame(protocol.EventActivitySnapshot, "source", "", "a", protocol.ActivityApproval, protocol.ApprovalActivityContent{Token: "task", Command: "test"})

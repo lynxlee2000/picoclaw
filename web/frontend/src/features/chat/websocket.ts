@@ -12,7 +12,7 @@ function reconnectDelay(attempt: number) {
 export function createPicoSocket(
   query: string,
   onMessage: (message: StreamFrame) => void,
-  onState: (state: ConnectionState) => void,
+  onState: (state: ConnectionState, activeSurfaceIds?: string[]) => void,
 ) {
   let socket: WebSocket | null = null
   let state: ConnectionState = "disconnected"
@@ -28,10 +28,10 @@ export function createPicoSocket(
     handshakeTimer = undefined
   }
 
-  function setState(next: ConnectionState) {
+  function setState(next: ConnectionState, activeSurfaceIds?: string[]) {
     if (state === next) return
     state = next
-    onState(next)
+    onState(next, activeSurfaceIds)
   }
 
   function resetRetry() {
@@ -121,7 +121,7 @@ export function createPicoSocket(
         clearHandshakeTimer()
         connectedAt = Date.now()
         attempts = 0
-        setState("connected")
+        setState("connected", message.payload.activeSurfaceIds)
         return
       }
       if (/^[A-Z]/.test(message.type)) {

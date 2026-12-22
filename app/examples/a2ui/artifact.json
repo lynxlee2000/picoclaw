@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "artifact",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "demo"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Revenue by quarter"
+      },
+      {
+        "id": "demo",
+        "component": "Html",
+        "source": "<style>body{padding:8%;color:var(--text)}output{display:block;font-size:3rem;margin:1em 0}meter{width:100%;height:32px}</style><h2>Revenue · USD</h2><select><option value='72'>Q1</option><option value='86'>Q2</option><option value='94'>Q3</option></select><output></output><meter max='100'></meter><script>const q=document.querySelector('select');q.onchange=()=>{document.querySelector('output').textContent='$'+q.value+'k';document.querySelector('meter').value=q.value};q.onchange()</script>",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

@@ -11,7 +11,7 @@ import (
 type (
 	ApprovalMode        = bus.ApprovalMode
 	ToolActivityCap     = bus.ToolActivityCap
-	GenUIClientCap      = bus.GenUIClientCap
+	A2UICapabilities    = bus.A2UICapabilities
 	MultimodalClientCap = bus.MultimodalClientCap
 	ClientCapabilities  = bus.ClientCapabilities
 )
@@ -92,14 +92,14 @@ type AgentHITLCap struct {
 }
 
 type AgentExtensions struct {
-	Steering          bool            `json:"steering,omitempty"`
-	IdempotentSend    bool            `json:"idempotentSend,omitempty"`
-	LiveOutput        bool            `json:"liveOutput,omitempty"`
-	ToolFeedback      bool            `json:"toolFeedback,omitempty"`
-	HistoryPagination bool            `json:"historyPagination,omitempty"`
-	Fork              bool            `json:"fork,omitempty"`
-	ExactTurnStop     bool            `json:"exactTurnStop,omitempty"`
-	GenUI             *GenUIClientCap `json:"genui,omitempty"`
+	Steering          bool              `json:"steering,omitempty"`
+	IdempotentSend    bool              `json:"idempotentSend,omitempty"`
+	LiveOutput        bool              `json:"liveOutput,omitempty"`
+	ToolFeedback      bool              `json:"toolFeedback,omitempty"`
+	HistoryPagination bool              `json:"historyPagination,omitempty"`
+	Fork              bool              `json:"fork,omitempty"`
+	ExactTurnStop     bool              `json:"exactTurnStop,omitempty"`
+	A2UI              *A2UICapabilities `json:"a2uiRendererCapabilities,omitempty"`
 }
 
 func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities {
@@ -117,7 +117,7 @@ func DefaultAgentCapabilities(version string, streaming bool) AgentCapabilities 
 		HumanInTheLoop: &AgentHITLCap{Approvals: true},
 		Custom: AgentExtensions{
 			Steering: true, IdempotentSend: true, LiveOutput: true, ToolFeedback: true,
-			HistoryPagination: true, Fork: true, ExactTurnStop: true, GenUI: bus.DefaultGenUI(),
+			HistoryPagination: true, Fork: true, ExactTurnStop: true, A2UI: bus.DefaultA2UI(),
 		},
 	}
 }
@@ -148,30 +148,13 @@ func NegotiateCapabilities(client ClientCapabilities, server AgentCapabilities) 
 	if server.HumanInTheLoop == nil || !server.HumanInTheLoop.Approvals {
 		out.Approvals = ApprovalNone
 	}
-	if out.GenUI != nil {
-		if server.Custom.GenUI == nil {
-			out.GenUI = nil
+	if out.A2UI != nil {
+		if server.Custom.A2UI == nil {
+			out.A2UI = nil
 		} else {
-			out.GenUI.Card = out.GenUI.Card && server.Custom.GenUI.Card
-			out.GenUI.Canvas = intersectStrings(out.GenUI.Canvas, server.Custom.GenUI.Canvas)
-			g, s := out.GenUI, server.Custom.GenUI
-			g.Protocols = intersectStrings(g.Protocols, s.Protocols)
-			if out.A2UIOnly() {
-				g.Card = s.Card
-				g.Canvas = nil
-			}
-			g.InlineCanvas = len(g.Canvas) > 0 && g.InlineCanvas && s.InlineCanvas
-			g.SplitStage = len(g.Canvas) > 0 && g.SplitStage && s.SplitStage
-			g.MCPApps = slices.Contains(g.Canvas, "html") && g.MCPApps && s.MCPApps && slices.Contains(g.Protocols, "mcp-apps/1.0")
-			if !g.MCPApps {
-				g.Protocols = slices.DeleteFunc(g.Protocols, func(v string) bool { return v == "mcp-apps/1.0" })
-			}
-			g.Libs = intersectStrings(g.Libs, s.Libs)
-			if len(g.Canvas) == 0 {
-				g.Libs = nil
-			}
-			if !out.HasGenUI() {
-				out.GenUI = nil
+			out.A2UI.V1.SupportedCatalogIDs = intersectStrings(out.A2UI.V1.SupportedCatalogIDs, server.Custom.A2UI.V1.SupportedCatalogIDs)
+			if !out.HasA2UI() {
+				out.A2UI = nil
 			}
 		}
 	}

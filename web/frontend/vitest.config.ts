@@ -22,6 +22,7 @@ export default defineConfig({
     },
   },
   test: {
+    server: { deps: { inline: ["@copilotkit/react-core"] } },
     environment: "jsdom",
     provide: { gatewayRuns: runs },
     setupFiles: ["./src/test/setup.ts"],

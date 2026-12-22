@@ -36,7 +36,7 @@ type journalIndex struct {
 	anchors       func() map[string]int
 	groups        []recordGroup
 	batch         transcript.Groups
-	cards         transcript.DeliveryIndex
+	surfaces      transcript.DeliveryIndex
 	displayTotal  int
 	thoughts      int
 	preview       string
@@ -48,7 +48,7 @@ type recordPosition struct {
 	offset  int64
 	size    int
 	index   int
-	card    int // one-based index into cards.Rows, zero for ordinary entries
+	surface int // one-based index into surfaces.Rows, zero for ordinary entries
 	display int
 	group   bool
 	replyID string
@@ -180,17 +180,17 @@ func (r *TranscriptReader) withIndex(
 }
 
 // The tail of an append-only file cannot change a previous group except
-// when a card is removed. Only those operations need to rebuild offsets.
+// when a surface is removed. Only those operations need to rebuild offsets.
 func (idx *journalIndex) scan(ctx context.Context, f *os.File, base int64) error {
 	start := len(idx.records)
 	skip := idx.skip
 	if base != 0 {
 		skip = 0
 	}
-	sharedCards := base != 0
+	sharedSurfaces := base != 0
 	source := io.NewSectionReader(f, base, idx.file.Size()-base)
 	_, err := scanOffsets(ctx, source, skip, func(_ int, pos int64, data []byte) error {
-		var rec transcript.CaptionRecord
+		var rec transcript.Record
 		if err := json.Unmarshal(data, &rec); err != nil {
 			log.Printf("memory: skipping corrupt record at byte %d in %s: %v", base+pos, filepath.Base(f.Name()), err)
 			return nil
@@ -199,11 +199,11 @@ func (idx *journalIndex) scan(ctx context.Context, f *os.File, base int64) error
 			return nil
 		}
 		if d := rec.Presentation; d != nil && d.Epoch != "" {
-			if sharedCards {
-				idx.cards = idx.cards.Clone()
-				sharedCards = false
+			if sharedSurfaces {
+				idx.surfaces = idx.surfaces.Clone()
+				sharedSurfaces = false
 			}
-			if start > 0 && len(d.Deleted)+len(d.Evicted) > 0 {
+			if start > 0 && len(d.Deleted) > 0 {
 				start = 0
 				idx.groups = nil
 				idx.displayTotal = 0
@@ -225,20 +225,20 @@ func (idx *journalIndex) scan(ctx context.Context, f *os.File, base int64) error
 	return nil
 }
 
-func (idx *journalIndex) add(rec transcript.CaptionRecord, offset int64, size int) error {
+func (idx *journalIndex) add(rec transcript.Record, offset int64, size int) error {
 	n := idx.next
 	idx.next++
 	if rec.Role == "user" && rec.ID != "" {
 		idx.inputIDs = append(idx.inputIDs, rec.ID)
 	}
 	if d := rec.Presentation; d != nil && d.Epoch != "" {
-		start := len(idx.cards.Rows)
-		if err := idx.cards.Append(n, rec); err != nil {
+		start := len(idx.surfaces.Rows)
+		if err := idx.surfaces.Append(n, rec); err != nil {
 			return err
 		}
-		for i := start; i < len(idx.cards.Rows); i++ {
-			group := i == start && idx.batch.Starts(idx.cards.Rows[i])
-			idx.records = append(idx.records, recordPosition{index: n, card: i + 1, display: 1, group: group})
+		for i := start; i < len(idx.surfaces.Rows); i++ {
+			group := i == start && idx.batch.Starts(idx.surfaces.Rows[i])
+			idx.records = append(idx.records, recordPosition{index: n, surface: i + 1, display: 1, group: group})
 		}
 		return nil
 	}
@@ -269,9 +269,9 @@ func (idx *journalIndex) groupRows(from int) {
 	for i := from; i < len(idx.records); i++ {
 		p := idx.records[i]
 		start = start || p.group
-		if p.card != 0 {
-			row := idx.cards.Rows[p.card-1]
-			if row.CardID == "" && row.Content == "" {
+		if p.surface != 0 {
+			row := idx.surfaces.Rows[p.surface-1]
+			if row.SurfaceID == "" && row.Content == "" {
 				continue
 			}
 		}
@@ -284,13 +284,13 @@ func (idx *journalIndex) groupRows(from int) {
 }
 
 // visitReplies walks display positions without reading the journal. A
-// removed card no longer occupies a row. Evicted cards retain a caption.
+// removed surface no longer occupies a row. Evicted surfaces retain a caption.
 func (idx *journalIndex) visitReplies(visit func(record int, id string, display int) bool) {
 	offset := 0
 	for _, p := range idx.records {
-		if p.card != 0 {
-			row := idx.cards.Rows[p.card-1]
-			if row.CardID == "" && row.Content == "" {
+		if p.surface != 0 {
+			row := idx.surfaces.Rows[p.surface-1]
+			if row.SurfaceID == "" && row.Content == "" {
 				continue
 			}
 			if !visit(p.index, row.ID, offset) {
@@ -323,10 +323,10 @@ func (idx *journalIndex) replyOffsets() map[string]int {
 }
 
 // ForkPosition resolves a stored fork anchor in the current parent. Plain
-// appends preserve the original offset. Rewrites and card edits may move it.
+// appends preserve the original offset. Rewrites and surface edits may move it.
 func (r *TranscriptReader) ForkPosition(ctx context.Context, dir string, parent, fork SessionMeta) (int, error) {
 	if fork.ForkHistoryEpoch != "" && fork.ForkHistoryEpoch == parent.HistoryEpoch &&
-		fork.ForkGenUISequence == parent.GenUISequence {
+		fork.ForkSurfaceSequence == parent.SurfaceSequence {
 		return fork.ForkDisplayIndex, nil
 	}
 	var position int
@@ -350,7 +350,7 @@ func (r *TranscriptReader) ForkPosition(ctx context.Context, dir string, parent,
 
 func (idx *journalIndex) readPage(ctx context.Context, f *os.File, before, limit int) (transcript.Page, error) {
 	page := transcript.Page{
-		Cursor:        idx.cards.Cursor,
+		Cursor:        idx.surfaces.Cursor,
 		DisplayTotal:  idx.displayTotal,
 		ContextTokens: idx.contextTokens,
 		ContextModel:  idx.contextModel,
@@ -375,9 +375,9 @@ func (idx *journalIndex) readPage(ctx context.Context, f *os.File, before, limit
 		if err := ctx.Err(); err != nil {
 			return transcript.Page{}, err
 		}
-		if p.card != 0 {
-			row := idx.cards.Rows[p.card-1]
-			if row.CardID != "" || row.Content != "" {
+		if p.surface != 0 {
+			row := idx.surfaces.Rows[p.surface-1]
+			if row.SurfaceID != "" || row.Content != "" {
 				page.Rows = append(page.Rows, row)
 			}
 			continue
@@ -389,7 +389,7 @@ func (idx *journalIndex) readPage(ctx context.Context, f *os.File, before, limit
 		if _, err := f.ReadAt(buf, p.offset); err != nil {
 			return transcript.Page{}, err
 		}
-		var rec transcript.CaptionRecord
+		var rec transcript.Record
 		if err := json.Unmarshal(buf, &rec); err != nil {
 			return transcript.Page{}, err
 		}

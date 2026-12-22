@@ -189,7 +189,7 @@ func (c *PicoChannel) publishRequest(
 	inbound.Attachments = []protocoltypes.Attachment{}
 	inbound.Context.Capabilities = pc.caps.Clone()
 	if sessionID != pc.sessionID {
-		inbound.Context.Capabilities = inbound.Context.Capabilities.WithoutGenUI()
+		inbound.Context.Capabilities = inbound.Context.Capabilities.WithoutA2UI()
 	}
 	if !c.IsAllowedSender(inbound.Sender) {
 		return "delivery_failed", "message was not accepted"
@@ -211,17 +211,21 @@ func (c *PicoChannel) publishRequest(
 		}
 	}()
 	if msg.Type == protocol.FrameInteractionSubmit {
-		if !pc.caps.HasGenUI() {
+		if !pc.caps.HasA2UI() {
 			return protocol.ErrInvalidCard, "Card actions require a subscribed connection"
 		}
-		code, detail = c.prepareConnectionInteraction(pc, action.Kind, action.Event, &inbound)
+		code, detail = c.prepareConnectionInteraction(pc, action, &inbound)
+		if ev := inbound.Context.Interaction; receipt != nil && ev != nil && ev.MCPServer == "" && ev.Name != "ui/message" && ev.Name != "ui/update-model-context" {
+			c.messageIDs.bindSurface(receipt, ev.SurfaceID, ev.Revision)
+		}
 	} else {
 		code, detail = c.prepareChat(input, &inbound)
 	}
 	if code != "" {
 		return code, detail
 	}
-	if ev := inbound.Context.Interaction; ev != nil && ev.Kind == "mcp_app" && ev.Name != "tools/call" && ev.Name != "ui/message" {
+	if ev := inbound.Context.Interaction; ev != nil && ev.Name == "ui/update-model-context" && inbound.Content == "" {
+		// completeAction defers the notification until finishReceipt closes the ACK barrier.
 		c.FinishInteraction(inbound.ChatID, msg.ID)
 		return "", ""
 	}
@@ -231,14 +235,14 @@ func (c *PicoChannel) publishRequest(
 		var instanceID string
 		if ev := inbound.Context.Interaction; ev != nil {
 			if ev.MCPServer == "" {
-				instanceID = ev.InstanceID
+				instanceID = ev.SurfaceID
 			} else {
 				instanceID = "\x00skip"
 			}
 		}
 		if instanceID != "\x00skip" {
 			if a := pc.peekAppContext(instanceID); a != nil {
-				if ev := inbound.Context.Interaction; ev == nil || (ev.InstanceID == a.InstanceID && ev.Revision == a.Revision) {
+				if ev := inbound.Context.Interaction; ev == nil || (ev.SurfaceID == a.SurfaceID && ev.Revision == a.Revision) {
 					inbound.Context.AppContext = a
 				}
 			}

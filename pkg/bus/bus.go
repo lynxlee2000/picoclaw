@@ -87,23 +87,6 @@ type ReasoningStreamer interface {
 	FinalizeReasoning(ctx context.Context, content string) error
 }
 
-// GenUIPreviewEvent describes an ephemeral progressive-rendering update for an
-// in-flight render_card tool call. It is never persisted to transcript snapshots.
-type GenUIPreviewEvent struct {
-	PreviewID                            string
-	ToolCallID                           string
-	Kind, Title, CanvasChunk, CanvasKind string
-	State                                string // "streaming" or "clear"
-	Revision                             uint64
-	Card                                 any
-}
-
-// GenUIPreviewStreamer pushes ephemeral GenUI preview snapshots while a model is
-// still streaming render_card arguments.
-type GenUIPreviewStreamer interface {
-	UpdateGenUIPreview(ctx context.Context, event GenUIPreviewEvent) error
-}
-
 type InboundReservation interface{ Release() }
 
 type ReserveInbound func(InboundMessage) (InboundReservation, error)

@@ -191,7 +191,7 @@ func inheritForkMeta(dir string, meta *memory.SessionMeta) {
 			meta.ForkIndex = aliasMeta.ForkIndex
 			meta.ForkDisplayIndex = aliasMeta.ForkDisplayIndex
 			meta.ForkHistoryEpoch = aliasMeta.ForkHistoryEpoch
-			meta.ForkGenUISequence = aliasMeta.ForkGenUISequence
+			meta.ForkSurfaceSequence = aliasMeta.ForkSurfaceSequence
 			meta.ForkRowID = aliasMeta.ForkRowID
 			meta.ForkTitle = aliasMeta.ForkTitle
 			meta.ForkDepth = aliasMeta.ForkDepth

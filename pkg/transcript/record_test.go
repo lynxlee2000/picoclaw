@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
@@ -23,7 +23,7 @@ func TestStoppedReplySeparatesModelContextFromDisplayedText(t *testing.T) {
 			t.Fatalf("expected a single terminal status: %s", raw)
 		}
 		var stored Record
-		var indexed CaptionRecord
+		var indexed Record
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			t.Fatal(err)
 		}
@@ -53,7 +53,7 @@ func TestModelOnlyTerminalPreservesOnlyPublicMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	var full Record
-	var indexed CaptionRecord
+	var indexed Record
 	for _, record := range []interface{ ForTranscript(int) (Row, bool) }{&full, &indexed} {
 		if err := json.Unmarshal(raw, record); err != nil {
 			t.Fatal(err)
@@ -107,7 +107,7 @@ func TestTerminalRecordsKeepPrivateContextOutOfChat(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stored Record
-		var indexed CaptionRecord
+		var indexed Record
 		if err := json.Unmarshal(raw, &stored); err != nil {
 			t.Fatal(err)
 		}
@@ -125,7 +125,7 @@ func TestTerminalRecordsKeepPrivateContextOutOfChat(t *testing.T) {
 			}
 			continue
 		}
-		if !sent || !strings.Contains(msg.Content, cardStopNote) || strings.Contains(msg.Content, "withdrawn") ||
+		if !sent || !strings.Contains(msg.Content, surfaceStopNote) || strings.Contains(msg.Content, "withdrawn") ||
 			row.Content != "partial" || len(row.CancelledInputIDs) != 1 || row.CancelledInputIDs[0] != "withdrawn" {
 			t.Fatalf("wrong interruption projection: %+v", row)
 		}
@@ -181,12 +181,35 @@ func TestRecordVisibilitySurvivesSerialization(t *testing.T) {
 		t.Fatal("a literal user message was hidden")
 	}
 	out := Output{CreatedAt: time.Now(), Text: "visible fallback"}
-	_, delivered, err := out.Apply(genui.Snapshot{})
+	_, delivered, err := out.Apply(a2ui.State{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	row, visible := delivered.ForTranscript(5)
 	if _, ok = delivered.ForModel(); ok || !visible || row.Content != out.Text {
 		t.Fatal("fallback has the wrong audience")
+	}
+}
+
+func TestRecreatedSurfaceDoesNotRetainDeletedVersions(t *testing.T) {
+	create := a2ui.Message(`{"version":"1.0","createSurface":{"surfaceId":"demo"}}`)
+	remove := a2ui.Message(`{"version":"1.0","deleteSurface":{"surfaceId":"demo"}}`)
+	state, first, err := (Output{Messages: []a2ui.Message{create}}).Apply(a2ui.State{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, replaced, err := (Output{Messages: []a2ui.Message{remove, create}}).Apply(state)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var replay Replay
+	for _, record := range []Record{first, replaced} {
+		if err := replay.Append(record.Presentation); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, ok := replay.State().Find("demo")
+	if !ok || got.Revision != live.Surfaces[0].Revision || len(got.Versions) != 0 {
+		t.Fatalf("unexpected replay %+v", got)
 	}
 }

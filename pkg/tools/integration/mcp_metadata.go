@@ -3,7 +3,7 @@ package integrationtools
 import (
 	"encoding/json"
 
-	"github.com/sipeed/picoclaw/pkg/genui/adapters/mcpapp"
+	"github.com/sipeed/picoclaw/pkg/mcpapp"
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 

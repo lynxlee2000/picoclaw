@@ -23,7 +23,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	toolDefsForCall []providers.ToolDefinition,
 ) (*providers.LLMResponse, bool, error) {
 	exec.streamingPublisher = nil
-	exec.genuiPreviews = nil
 	exec.streamingFallback = false
 	if !p.configuredStreamingEligible(ts, exec) {
 		return nil, false, nil
@@ -88,11 +87,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		}
 		lastChunkAt = now
 	}
-	var previewTracker *genuiPreviewTracker
-	if ts.depth == 0 {
-		previewTracker = newGenUIPreviewTracker(streamer, ts.replyRecordID())
-	}
-
 	var response *providers.LLMResponse
 	var streamErr error
 	streamStart := time.Now()
@@ -113,9 +107,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 				if strings.TrimSpace(chunk.Content) != "" {
 					publisher.Update(ctx, chunk.Content)
 				}
-				if previewTracker != nil && len(chunk.ToolCallDeltas) > 0 {
-					previewTracker.Observe(ctx, chunk.ToolCallDeltas)
-				}
 			},
 		)
 	} else {
@@ -135,9 +126,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	recordProviderDuration(response, time.Since(streamStart))
 	logConfiguredStreamingSummary(ts, exec, chunkCount, firstChunkAt, lastChunkAt, streamErr)
 	if ts.hardAbortRequested() {
-		if previewTracker != nil {
-			previewTracker.ClearRemaining(context.Background())
-		}
 		// A stop cancels the model. Do not start a fallback request.
 		if ts.stoppedByUser() {
 			exec.streamingPublisher = publisher
@@ -146,9 +134,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 	}
 	if streamErr == nil {
 		if updateErr := publisher.Err(); updateErr != nil {
-			if previewTracker != nil {
-				previewTracker.ClearRemaining(context.Background())
-			}
 			logFields := map[string]any{
 				"agent_id": ts.agent.ID,
 				"channel":  ts.channel,
@@ -176,9 +161,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 		}
 	}
 	if streamErr != nil {
-		if previewTracker != nil {
-			previewTracker.ClearRemaining(context.Background())
-		}
 		if !publisher.Published() {
 			logger.WarnCF("agent", "ChatStream failed before visible output; retrying with Chat", map[string]any{
 				"agent_id": ts.agent.ID,
@@ -222,16 +204,6 @@ func (p *Pipeline) tryConfiguredStreamingLLM(
 			ts.recordTTFT(firstTokenAt.Sub(streamStart))
 		}
 		exec.streamingPublisher = publisher
-		if previewTracker != nil {
-			if len(response.ToolCalls) > 0 {
-				previewTracker.Flush(ctx)
-				exec.genuiPreviews = previewTracker
-			} else {
-				previewTracker.ClearRemaining(context.Background())
-			}
-		}
-	} else if previewTracker != nil {
-		previewTracker.ClearRemaining(context.Background())
 	}
 
 	return response, true, nil

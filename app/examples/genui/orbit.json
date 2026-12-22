@@ -1,5 +1,0 @@
-{
- "id":"orbit","instanceId":"orbit","revision":1,"kind":"canvas","title":"Elliptic orbit","fallback":"The Sun lies at one focus.",
- "canvas":{"kind":"svg","placement":"inline","chrome":"frameless","maxHeight":240,"summary":"The Sun lies at one focus.",
- "source":"<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><ellipse cx='180' cy='100' rx='150' ry='90' fill='none' stroke='#6688aa' stroke-width='2'/><circle cx='60' cy='100' r='19' fill='#efa132'/><circle cx='330' cy='100' r='9' fill='#3981df'/></svg>"}
-}

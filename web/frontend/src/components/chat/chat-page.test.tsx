@@ -7,7 +7,6 @@ import {
   chatDraftsAtom,
   pendingScrollTargetAtom,
   sessionRunningAtom,
-  sessionStartedAtAtom,
   sessionTitlesAtom,
   splitConversationsAtom,
   splitSessionStatesAtom,
@@ -81,17 +80,19 @@ vi.mock("@/components/chat/file-preview-panel", () => ({
   ),
 }))
 
-vi.mock("@/components/chat/assistant-message", async (importOriginal) => {
+vi.mock("@/components/chat/copilot-transcript", async (importOriginal) => {
   const actual =
-    await importOriginal<typeof import("@/components/chat/assistant-message")>()
+    await importOriginal<
+      typeof import("@/components/chat/copilot-transcript")
+    >()
   const React = await import("react")
   return {
     ...actual,
-    AssistantMessage: React.memo(function SpyAssistantMessage(
-      props: React.ComponentProps<typeof actual.AssistantMessage>,
+    ChatMessageList: React.memo(function SpyChatMessageList(
+      props: React.ComponentProps<typeof actual.ChatMessageList>,
     ) {
       assistantRenderSpy(props)
-      return <actual.AssistantMessage {...props} />
+      return <actual.ChatMessageList {...props} />
     }),
   }
 })
@@ -117,7 +118,6 @@ beforeEach(() => {
   store.set(splitSessionStatesAtom, {})
   store.set(sessionTitlesAtom, {})
   store.set(sessionRunningAtom, {})
-  store.set(sessionStartedAtAtom, {})
   store.set(pendingScrollTargetAtom, null)
   updateChatStore({
     activeSessionId: "session-active",
@@ -174,7 +174,7 @@ describe("ChatPage architectural invariants", () => {
     )
   })
 
-  it("does not re-render AssistantMessage on composer keystrokes and resolves filePathAliases from full toolCall.input", () => {
+  it("does not re-render ChatMessageList on composer keystrokes and resolves filePathAliases from full toolCall.input", () => {
     const fullInput = JSON.stringify({
       content: "x".repeat(400),
       path: "src/components/chat/chat-page.tsx",
@@ -215,7 +215,7 @@ describe("ChatPage architectural invariants", () => {
     expect(getSessionHistory).not.toHaveBeenCalled()
 
     // Full toolCall.input populated the file alias so clicking chat-page.tsx opens the full path.
-    fireEvent.click(screen.getByRole("button", { name: "chat-page.tsx" }))
+    fireEvent.click(screen.getByRole("link", { name: "chat-page.tsx" }))
     expect(screen.getByTestId("file-preview")).toHaveTextContent(
       "src/components/chat/chat-page.tsx",
     )

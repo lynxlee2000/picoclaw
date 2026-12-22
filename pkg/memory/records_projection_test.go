@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/genui"
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
@@ -79,20 +79,19 @@ func TestCompactionPreservesDisplayAndLivePresentations(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	canvas := func(text string, op genui.Op) genui.Item {
+	canvas := func(text string, op []a2ui.Message) a2ui.Surface {
 		t.Helper()
 		view, err := s.Present(ctx, key, nil, &transcript.Output{
-			CreatedAt: time.Now(), Text: text, Operations: []genui.Op{op},
+			CreatedAt: time.Now(), Text: text, Messages: op,
 		})
-		if err != nil || len(view.Items) != 2 {
+		if err != nil || len(view.Surfaces) != 2 {
 			t.Fatalf("canvas: %+v %v", view, err)
 		}
-		return view.Items[1]
+		return view.Surfaces[1]
 	}
 	add("user", "first")
-	card := presentTestCard(t, s, key, "form", "choose", true).Items[0]
-	doc := canvas("draft", genui.Op{Kind: genui.OpUpsertCanvas, ID: "doc",
-		Canvas: &genui.CanvasDoc{Kind: genui.CanvasHTML, Source: "v1"}})
+	card := presentTestCard(t, s, key, "form", "choose", true).Surfaces[0]
+	doc := canvas("draft", surfaceMessages("doc", "v1", true))
 	add("assistant", "ready")
 	add("user", "second")
 	add("assistant", "done")
@@ -104,7 +103,7 @@ func TestCompactionPreservesDisplayAndLivePresentations(t *testing.T) {
 			t.Fatalf("model: %+v %v", history, err)
 		}
 		view, err := s.Present(ctx, key, nil, nil)
-		if err != nil || len(view.Items) != 2 || view.Items[0].Fallback != cardText || view.Items[1].Fallback != canvasText {
+		if err != nil || len(view.Surfaces) != 2 || view.Surfaces[0].Fallback != cardText || view.Surfaces[1].Fallback != canvasText {
 			t.Fatalf("view: %+v %v", view, err)
 		}
 		want := []string{"first", cardText, canvasText, "ready", "second", "done", "latest"}
@@ -115,7 +114,7 @@ func TestCompactionPreservesDisplayAndLivePresentations(t *testing.T) {
 		}
 		rows, _, err := ReadTranscript(s.dir, key, meta.Skip)
 		if err != nil || !reflect.DeepEqual(rows, page.Rows) ||
-			rows[1].CardID != view.Items[0].InstanceID || rows[2].CardID != view.Items[1].InstanceID {
+			rows[1].SurfaceID != view.Surfaces[0].SurfaceID || rows[2].SurfaceID != view.Surfaces[1].SurfaceID {
 			t.Fatalf("transcript=%+v page=%+v err=%v", rows, page, err)
 		}
 		for i, text := range want {
@@ -139,9 +138,8 @@ func TestCompactionPreservesDisplayAndLivePresentations(t *testing.T) {
 	compact()
 	check(key, 3, "choose", "draft")
 	updated := presentTestCard(t, s, key, "form", "chosen", false)
-	patched := canvas("final", genui.Op{Kind: genui.OpPatchCanvas, ID: "doc",
-		Edits: []genui.Edit{{OldText: "v1", NewText: "v2"}}})
-	if updated.Items[0].InstanceID != card.InstanceID || patched.InstanceID != doc.InstanceID || patched.Canvas.Source != "v2" {
+	patched := canvas("final", surfaceMessages("doc", "v2", false))
+	if updated.Surfaces[0].SurfaceID != card.SurfaceID || patched.SurfaceID != doc.SurfaceID || patched.DataModel()["label"] != "v2" {
 		t.Fatal("updates did not patch the original instances")
 	}
 	compact()

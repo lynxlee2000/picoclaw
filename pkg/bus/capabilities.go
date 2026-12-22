@@ -1,8 +1,11 @@
 package bus
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 )
 
 // ApprovalMode describes how a client or channel renders execution approvals.
@@ -22,15 +25,11 @@ type ToolActivityCap struct {
 	Feedback   bool `json:"feedback,omitempty"`
 }
 
-// GenUIClientCap declares native declarative card support.
-type GenUIClientCap struct {
-	Libs         []string `json:"libs,omitempty"`
-	InlineCanvas bool     `json:"inlineCanvas,omitempty"`
-	SplitStage   bool     `json:"splitStage,omitempty"`
-	MCPApps      bool     `json:"mcpApps,omitempty"`
-	Protocols    []string `json:"protocols,omitempty"`
-	Card         bool     `json:"card,omitempty"`
-	Canvas       []string `json:"canvas,omitempty"`
+type RendererV1 struct {
+	SupportedCatalogIDs []string `json:"supportedCatalogIds"`
+}
+type A2UICapabilities struct {
+	V1 RendererV1 `json:"1.0"`
 }
 
 // MultimodalClientCap declares which non-text assistant media modalities the
@@ -58,16 +57,18 @@ type ClientCapabilities struct {
 	Reasoning    bool                `json:"reasoning,omitempty"`
 	ToolActivity ToolActivityCap     `json:"tool_activity,omitempty"`
 	Approvals    ApprovalMode        `json:"approvals,omitempty"`
-	GenUI        *GenUIClientCap     `json:"genui,omitempty"`
+	A2UI         *A2UICapabilities   `json:"a2uiRendererCapabilities,omitempty"`
 	Multimodal   MultimodalClientCap `json:"multimodal,omitempty"`
 	EphemeralUI  []string            `json:"ephemeral_ui,omitempty"`
 	Steering     bool                `json:"steering,omitempty"`
 	Attachments  bool                `json:"attachments,omitempty"`
 }
 
-// HasGenUI reports whether the client accepts native GenUI cards.
-func (c ClientCapabilities) HasGenUI() bool {
-	return c.GenUI != nil && (c.GenUI.Card || len(c.GenUI.Canvas) > 0)
+func (c ClientCapabilities) HasA2UI() bool {
+	return c.A2UI != nil && len(c.A2UI.V1.SupportedCatalogIDs) > 0
+}
+func (c ClientCapabilities) SupportsCatalog(id string) bool {
+	return c.A2UI != nil && slices.Contains(c.A2UI.V1.SupportedCatalogIDs, id)
 }
 
 // SupportsEphemeral reports whether the client opted into the given ephemeral
@@ -103,7 +104,7 @@ func (c ClientCapabilities) HasStructuredActivity() bool {
 		c.ToolActivity.LiveOutput ||
 		c.ToolActivity.Feedback ||
 		c.Approvals == ApprovalInteractive ||
-		c.HasGenUI()
+		c.HasA2UI()
 }
 
 // IsZero reports whether no capabilities were declared.
@@ -112,7 +113,7 @@ func (c ClientCapabilities) IsZero() bool {
 		!c.Reasoning &&
 		c.ToolActivity == (ToolActivityCap{}) &&
 		c.Approvals == "" &&
-		c.GenUI == nil &&
+		c.A2UI == nil &&
 		c.Multimodal == (MultimodalClientCap{}) &&
 		len(c.EphemeralUI) == 0 &&
 		!c.Steering &&
@@ -122,21 +123,19 @@ func (c ClientCapabilities) IsZero() bool {
 // Clone returns a deep copy of slice and pointer fields.
 func (c ClientCapabilities) Clone() ClientCapabilities {
 	out := c
-	if c.GenUI != nil {
-		cp := *c.GenUI
-		cp.Libs = slices.Clone(c.GenUI.Libs)
-		cp.Protocols = slices.Clone(c.GenUI.Protocols)
-		cp.Canvas = slices.Clone(c.GenUI.Canvas)
-		out.GenUI = &cp
+	if c.A2UI != nil {
+		cp := *c.A2UI
+		cp.V1.SupportedCatalogIDs = slices.Clone(c.A2UI.V1.SupportedCatalogIDs)
+		out.A2UI = &cp
 	}
 	out.EphemeralUI = slices.Clone(c.EphemeralUI)
 	return out
 }
 
-// WithoutGenUI returns a copy with native GenUI disabled (e.g. for NoHistory turns).
-func (c ClientCapabilities) WithoutGenUI() ClientCapabilities {
+// WithoutA2UI returns a copy with native A2UI disabled (e.g. for NoHistory turns).
+func (c ClientCapabilities) WithoutA2UI() ClientCapabilities {
 	out := c.Clone()
-	out.GenUI = nil
+	out.A2UI = nil
 	return out
 }
 
@@ -153,7 +152,7 @@ func NativeClientCapabilities() ClientCapabilities {
 			Feedback:   true,
 		},
 		Approvals: ApprovalInteractive,
-		GenUI:     DefaultGenUI(),
+		A2UI:      DefaultA2UI(),
 		Multimodal: MultimodalClientCap{
 			Image: true,
 			Audio: true,
@@ -171,12 +170,7 @@ func NativeClientCapabilities() ClientCapabilities {
 	}
 }
 
-// WebClientCapabilities mirrors the web hello including the sandboxed canvas runtime.
-func WebClientCapabilities() ClientCapabilities {
-	c := NativeClientCapabilities()
-	c.GenUI.Protocols = []string{"genui/3", "mcp-apps/1.0"}
-	return c
-}
+func WebClientCapabilities() ClientCapabilities { return NativeClientCapabilities() }
 
 // TextOnlyCapabilities returns a minimal capability set suitable for simple
 // text bridges or peer relays.
@@ -186,24 +180,14 @@ func TextOnlyCapabilities() ClientCapabilities {
 	}
 }
 
-// SupportsGenUI checks a specific presentation against negotiated capabilities.
-func (c ClientCapabilities) SupportsGenUI(kind, canvasKind string) bool {
-	if c.GenUI == nil {
-		return false
-	}
-	switch kind {
-	case "card":
-		return c.GenUI.Card
-	case "canvas":
-		return slices.Contains(c.GenUI.Canvas, canvasKind)
-	}
-	return false
+func DefaultA2UI() *A2UICapabilities {
+	return &A2UICapabilities{V1: RendererV1{SupportedCatalogIDs: []string{a2ui.BasicCatalog, a2ui.CustomCatalog, a2ui.MCPCatalog, a2ui.LegacyCustomCatalog}}}
 }
 
-func DefaultGenUI() *GenUIClientCap {
-	return &GenUIClientCap{MCPApps: true, Protocols: []string{"genui/3", "a2ui/1.0", "mcp-apps/1.0"}, Libs: []string{"ui", "lucide", "chart", "katex", "mermaid", "d3"}, Card: true, InlineCanvas: true, SplitStage: true, Canvas: []string{"html", "svg", "mermaid"}}
-}
-
-func (c ClientCapabilities) A2UIOnly() bool {
-	return c.GenUI != nil && slices.Contains(c.GenUI.Protocols, "a2ui/1.0") && !slices.Contains(c.GenUI.Protocols, "genui/3")
+func (c *A2UICapabilities) UnmarshalJSON(raw []byte) error {
+	if e := a2ui.ValidateRenderer(raw); e != nil {
+		return e
+	}
+	type wire A2UICapabilities
+	return json.Unmarshal(raw, (*wire)(c))
 }

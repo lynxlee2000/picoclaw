@@ -15,13 +15,13 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
-	genuiui "github.com/sipeed/picoclaw/app/internal/ui/genui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	native "github.com/sipeed/picoclaw/app/internal/ui/surface"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
+
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
 
@@ -51,7 +51,7 @@ type conversationUI struct {
 	expandedTurns      map[turnKey]bool
 	rows               []timelineRow
 	sources            map[any]*sourceView
-	surfaces           map[string]*genuiui.State
+	surfaces           map[string]*native.State
 	list               ui.ListState
 	failovers          map[any]bool
 	openStatsKey       any
@@ -63,7 +63,7 @@ func newConversationUI() conversationUI {
 	return conversationUI{
 		list:     ui.ListState{FollowEnd: true},
 		sent:     make(map[string]sentMessage),
-		surfaces: make(map[string]*genuiui.State),
+		surfaces: make(map[string]*native.State),
 	}
 }
 
@@ -94,9 +94,9 @@ type Pane struct {
 	// MessageSlots can replace or augment individual parts of a message.
 	MessageSlots func(store.ChatMessage, message.Slots) message.Slots
 
-	// CanvasHost renders interactive HTML/SVG/Mermaid canvases directly inline inside chat messages.
-	CanvasHost interface {
-		genuiui.CanvasHost
+	// WebHost renders interactive HTML/SVG/Mermaid canvases directly inline inside chat messages.
+	WebHost interface {
+		native.WebHost
 		Reset()
 		Prune(string)
 	}
@@ -209,8 +209,8 @@ func (p *Pane) Update(change store.Change) {
 	snapshot.Messages = slices.DeleteFunc(snapshot.Messages, func(m *store.ChatMessage) bool {
 		return m.ApprovalCard != nil && m.ApprovalCard.Status == "approved"
 	})
-	if p.CanvasHost != nil && canvasSessionChanged(p.snapshot, snapshot) {
-		p.CanvasHost.Reset()
+	if p.WebHost != nil && canvasSessionChanged(p.snapshot, snapshot) {
+		p.WebHost.Reset()
 	}
 	p.bind(snapshot)
 	for _, gone := range change.Retired {
@@ -351,23 +351,23 @@ func (p *Pane) bind(snapshot store.Snapshot) {
 // when the last card disappears and the timeline is no longer built.
 func (p *Pane) syncCards(snapshot store.Snapshot) {
 	for _, m := range snapshot.Messages {
-		card := m.GenUIItem
+		card := m.Surface
 		if card == nil {
 			continue
 		}
-		id := card.InstanceID
+		id := card.SurfaceID
 		state := p.ui.surfaces[id]
 		if state == nil {
-			state = &genuiui.State{}
+			state = &native.State{}
 			p.ui.surfaces[id] = state
 		}
 		state.Update(card)
 	}
 	for id := range p.ui.surfaces {
-		if snapshot.CardRetired(id) {
+		if snapshot.SurfaceRetired(id) {
 			delete(p.ui.surfaces, id)
-			if p.CanvasHost != nil {
-				p.CanvasHost.Prune(id)
+			if p.WebHost != nil {
+				p.WebHost.Prune(id)
 			}
 		}
 	}
@@ -505,7 +505,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		switch {
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
-		case errors.Is(snapshot.CardError, genui.ErrStaleAction):
+		case errors.Is(snapshot.CardError, store.ErrStaleAction):
 			ui.Text(c, l.ChatCardExpired()).TextColor(t.Danger).Role(ui.RoleStatus)
 		case snapshot.CardError != nil:
 			ui.Text(c, l.ChatCardUnavailable()).TextColor(t.Danger).Role(ui.RoleStatus)

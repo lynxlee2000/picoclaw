@@ -319,17 +319,17 @@ func TestHistoryDurationSharedAcrossSegments(t *testing.T) {
 func TestHistoryUsesCardTurnIDsWithoutInferringOwnership(t *testing.T) {
 	page := protocol.SessionDetail{
 		Messages: []protocol.Message{
-			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "before"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{SurfaceID: "before"}},
 			{Role: "user", Content: "first", MessageMetadata: protocol.MessageMetadata{TurnID: "one"}},
-			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "canvas"}},
-			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "card"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{SurfaceID: "canvas"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{SurfaceID: "card"}},
 			{
 				Role:            "assistant",
 				MessageMetadata: protocol.MessageMetadata{TurnID: "one", TurnStatus: protocol.TurnCompleted},
 			},
-			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "between"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{SurfaceID: "between"}},
 			{Role: "user", Content: "second", MessageMetadata: protocol.MessageMetadata{TurnID: "two"}},
-			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{CardID: "after"}},
+			{Role: "assistant", MessageMetadata: protocol.MessageMetadata{SurfaceID: "after"}},
 		},
 	}
 	rows, _ := historyMessages(page, "pico")

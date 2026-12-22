@@ -36,6 +36,7 @@ type webHistory struct {
 
 func projectHistory(rows []transcript.Row, thoughts bool) webHistory {
 	view := sessionview.Options{
+		A2UI:             true,
 		Thoughts:         thoughts,
 		Tools:            true,
 		ToolExplanations: true,

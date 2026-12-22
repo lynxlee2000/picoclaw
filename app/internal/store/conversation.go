@@ -6,12 +6,11 @@ import (
 	"errors"
 	"slices"
 	"strings"
-	"sync"
+
 	"time"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 )
 
 type conversation struct {
@@ -21,26 +20,22 @@ type conversation struct {
 	cancel  context.CancelFunc
 	stream  *client.ChatStream
 	messageTimeline
-	cardMu        sync.Mutex // Serializes card projections without blocking UI snapshots.
-	pendingStage  string
-	stageID       string
-	stageRevision uint64
-	cards         genui.Snapshot
-	cardError     error
-	cardRequests  map[string]cardRequest
-	activeCards   cardIndex
-	cardPreviews  map[string]cardPreview
-	turnCardSeq   uint64
-	activity      []ActivityStep
-	usage         ContextUsage
-	stop          *pendingStop
-	turnID        string
-	turns         map[string]Turn
-	workingSince  time.Time
-	compactionID  string
-	connected     bool
-	err           error
-	history       historyWindow
+	stageID                            string
+	surfaces                           surfaceIndex
+	surfaceManifest                    bool
+	cardError                          error
+	cardRequests                       map[string]string
+	surfaceChanges, turnSurfaceChanges uint64
+	activity                           []ActivityStep
+	usage                              ContextUsage
+	stop                               *pendingStop
+	turnID                             string
+	turns                              map[string]Turn
+	workingSince                       time.Time
+	compactionID                       string
+	connected                          bool
+	err                                error
+	history                            historyWindow
 }
 
 // MainChatID is the stable Pico conversation on each Gateway. It uses normal
@@ -191,6 +186,7 @@ func (s *AppStore) attachChatLocked(chat *conversation) {
 		if chat.gateway == node && chat.ctx.Err() == nil {
 			chat.connected, chat.err = err == nil, err
 			if err != nil {
+				chat.surfaceManifest = false
 				chat.pauseTurn()
 			}
 		}
@@ -348,11 +344,11 @@ func (s *AppStore) sendChatRequest(chat *conversation, req client.ChatRequest, r
 	return id, err
 }
 
-func (s *AppStore) SendGenUIEvent(msg genui.ClientEvent) (string, error) {
+func (s *AppStore) SendAction(msg client.Action) (string, error) {
 	if strings.TrimSpace(msg.Name) == "" {
-		return "", errors.New("genui action is empty")
+		return "", errors.New("surface action is empty")
 	}
-	request, err := client.PrepareGenUIEvent(msg)
+	request, err := client.PrepareAction(msg)
 	if err != nil {
 		return "", err
 	}
@@ -362,12 +358,12 @@ func (s *AppStore) SendGenUIEvent(msg genui.ClientEvent) (string, error) {
 		s.mu.Unlock()
 		return "", errors.New("conversation is unavailable for sending")
 	}
-	if err := chat.cards.CheckEvent(msg); err != nil {
+	instance := msg.SurfaceID
+	if current := chat.surfaces[instance]; current == nil || current.Revision != msg.Revision {
 		s.mu.Unlock()
-		return "", err
+		return "", ErrStaleAction
 	}
-	instance := msg.InstanceID
-	if msg.Origin == genui.OriginMCPApp {
+	if msg.MCP {
 		// MCP App RPC calls carry independent JSON-RPC IDs and may run concurrently;
 		// never collapse them onto single-flight card debounce.
 		chat.cardError = nil
@@ -380,15 +376,15 @@ func (s *AppStore) SendGenUIEvent(msg genui.ClientEvent) (string, error) {
 	}
 	if previous, ok := chat.cardRequests[instance]; ok {
 		s.mu.Unlock()
-		return previous.id, nil
+		return previous, nil
 	}
 	chat.cardError = nil
 	id, err := chat.stream.Enqueue(request, false)
 	if err == nil {
 		if chat.cardRequests == nil {
-			chat.cardRequests = make(map[string]cardRequest)
+			chat.cardRequests = make(map[string]string)
 		}
-		chat.cardRequests[instance] = cardRequest{id: id}
+		chat.cardRequests[instance] = id
 	}
 	s.mu.Unlock()
 	if err == nil {

@@ -82,14 +82,14 @@ var toolCatalog = []ToolSpec{
 		Description: "React to a message on channels that support reactions.",
 	},
 	{
-		Name:        "render_card",
+		Name:        "render_a2ui",
 		Category:    "communication",
-		Description: "Render or update an interactive Card inline in supported clients.",
+		Description: "Create, update and delete A2UI surfaces.",
 	},
 	{
-		Name:        "render_canvas",
+		Name:        "read_a2ui_catalog",
 		Category:    "communication",
-		Description: "Render or update an interactive Canvas inline in supported clients.",
+		Description: "Read an A2UI catalog supported by the active renderer.",
 	},
 	{
 		Name:        "send_file",
@@ -268,10 +268,10 @@ func (t *ToolsConfig) toolEnabledFlag(name string) *bool {
 		return &t.Message.Enabled
 	case "reaction":
 		return &t.Reaction.Enabled
-	case "render_card":
-		return &t.RenderCard.Enabled
-	case "render_canvas":
-		return &t.RenderCanvas.Enabled
+	case "render_a2ui":
+		return &t.RenderA2UI.Enabled
+	case "read_a2ui_catalog":
+		return &t.ReadA2UICatalog.Enabled
 	case "read_file":
 		return &t.ReadFile.Enabled
 	case "search_files":

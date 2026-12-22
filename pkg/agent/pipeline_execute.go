@@ -109,13 +109,6 @@ func (p *Pipeline) ExecuteTools(
 ) (ToolControl, error) {
 	al := p.al
 	normalizedToolCalls := exec.normalizedToolCalls
-	defer func() {
-		if exec.genuiPreviews != nil {
-			exec.genuiPreviews.ClearRemaining(context.Background())
-			exec.genuiPreviews = nil
-		}
-	}()
-
 	ts.setPhase(TurnPhaseTools)
 	batch := &toolBatch{
 		id:        exec.toolBatchID,

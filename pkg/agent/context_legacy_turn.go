@@ -111,9 +111,6 @@ func (m *legacyContextManager) summarizeActiveTurn(
 		return false
 	}
 	warnSessionStoreError(sessionKey, "save", agent.Sessions.Save(ctx, sessionKey))
-	if hasCardCall(middle) {
-		ts.summarizedCardCall.Store(true)
-	}
 	ts.replacePersistedMessages(kept)
 
 	m.al.emitEvent(

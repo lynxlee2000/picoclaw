@@ -1139,7 +1139,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 					Function:     &providers.FunctionCall{Name: "read_file", Arguments: `{"path":"docs.md"}`},
 					ExtraContent: &providers.ExtraContent{ToolFeedbackExplanation: "private metadata"},
 				},
-				{ID: "ui", Function: &providers.FunctionCall{Name: "render_card", Arguments: "private UI"}},
+				{ID: "ui", Function: &providers.FunctionCall{Name: "render_a2ui", Arguments: "private UI"}},
 			}},
 		}
 		if err := store.SetHistory(t.Context(), key, history); err != nil {
@@ -1207,7 +1207,7 @@ func TestSessionDetailPicoToolProjection(t *testing.T) {
 			}
 			if tc.tools {
 				if len(a.ToolCalls) != 2 ||
-					a.ToolCalls[1].Name != "render_card" || a.ToolCalls[1].Arguments != "{}" ||
+					a.ToolCalls[1].Name != "render_a2ui" || a.ToolCalls[1].Arguments != "{}" ||
 					a.ToolCalls[0].ID != protocol.ToolCallID(a.ID, "call", 0) ||
 					a.ToolCalls[0].Name != "read_file" ||
 					a.ToolCalls[0].Arguments != `{"path":"docs.md"}` ||

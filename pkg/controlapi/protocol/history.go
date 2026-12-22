@@ -84,8 +84,8 @@ func (d SessionDetail) HistoryParts(rich bool) []HistoryPart {
 			clear(pending)
 		}
 		id := m.ID
-		if m.CardID != "" || strings.TrimSpace(m.Content) != "" ||
-			rich && (len(m.Attachments) > 0 || len(m.Media) > 0) {
+		if m.SurfaceID != "" || strings.TrimSpace(m.Content) != "" ||
+			rich && len(m.Attachments) > 0 {
 			parts = append(parts, HistoryPart{Source: i, ID: id, Content: m.Content})
 		}
 		if !rich || m.Role != "assistant" || len(m.ToolCalls) == 0 {

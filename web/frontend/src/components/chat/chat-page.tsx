@@ -1,8 +1,5 @@
 import {
-  IconActivity,
-  IconAlertTriangle,
   IconArrowBackUp,
-  IconChevronDown,
   IconGitFork,
   IconLayoutColumns,
   IconLayoutDashboard,
@@ -16,11 +13,8 @@ import type { TFunction } from "i18next"
 import { useAtom, useAtomValue } from "jotai"
 import {
   type ChangeEvent,
-  Children,
   type ClipboardEvent,
   type DragEvent,
-  type ReactNode,
-  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -32,27 +26,17 @@ import { toast } from "sonner"
 
 import type { ModelInfo } from "@/api/models"
 import { forkSession } from "@/api/sessions"
-import { ApprovalMessage } from "@/components/chat/approval-message"
-import { AssistantMessage } from "@/components/chat/assistant-message"
 import {
   ChatComposer,
   type ChatInputDisabledReason,
 } from "@/components/chat/chat-composer"
 import { ChatEmptyState } from "@/components/chat/chat-empty-state"
-import { CompactionIndicator } from "@/components/chat/compaction-indicator"
 import { ConversationNavigator } from "@/components/chat/conversation-navigator"
 import { FilePreviewPanel } from "@/components/chat/file-preview-panel"
 import { ModelSelector } from "@/components/chat/model-selector"
 import { ScrollToBottomButton } from "@/components/chat/scroll-to-bottom-button"
-import { TypingIndicator } from "@/components/chat/typing-indicator"
-import { UserMessage } from "@/components/chat/user-message"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -62,15 +46,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import {
-  type ChatRenderItem,
-  buildChatRenderItems,
-} from "@/features/chat/activity-groups"
 import { isExecApprovalReply } from "@/features/chat/approval"
-import {
-  resendCancelledMessage,
-  submitInteraction,
-} from "@/features/chat/controller"
 import {
   type PendingFollowUp,
   enqueuePendingFollowUp,
@@ -89,14 +65,11 @@ import {
   removeSplitConversation,
   splitGroupKey,
 } from "@/features/chat/split-groups"
-import { getToolCallRawInput } from "@/features/chat/tool-calls"
 import {
   type ConversationUsageStats,
   lastReplyCacheHitRate,
-  lastTurnWorkedMs,
   summarizeConversationUsage,
 } from "@/features/chat/usage"
-import { GenUIView } from "@/features/genui/StageDrawer"
 import { useChatModels } from "@/hooks/use-chat-models"
 import { useGateway } from "@/hooks/use-gateway"
 import { usePicoChat } from "@/hooks/use-pico-chat"
@@ -120,16 +93,16 @@ import {
   getChatState,
   pendingScrollTargetAtom,
   sessionRunningAtom,
-  sessionStartedAtAtom,
   sessionTitlesAtom,
   splitConversationsAtom,
   splitLayoutSizesAtom,
   splitLayoutsAtom,
   splitSessionStatesAtom,
   updateChatDraft,
-  updateSessionState,
 } from "@/store/chat"
 import type { GatewayState } from "@/store/gateway"
+
+import { ChatMessageList } from "./copilot-transcript"
 
 const SPLIT_LAYOUTS: Array<{
   value: SplitLayout
@@ -152,65 +125,6 @@ let pendingFollowUpCounter = 0
 function createPendingFollowUpId() {
   pendingFollowUpCounter += 1
   return `follow-up-${Date.now()}-${pendingFollowUpCounter}`
-}
-
-function AssistantActivityGroup({
-  label,
-  status,
-  children,
-  isActive,
-  hasModelFailover = false,
-}: {
-  label: string
-  status?: ReactNode
-  children: ReactNode
-  isActive: boolean
-  hasModelFailover?: boolean
-}) {
-  const [open, setOpen] = useState(false)
-  useEffect(() => {
-    if (!isActive) setOpen(false)
-  }, [isActive])
-  const hasDetails = Children.count(children) > 0
-
-  return (
-    <Collapsible
-      open={isActive || open}
-      onOpenChange={setOpen}
-      className="group/activity bg-card/30 w-full overflow-hidden rounded-xl border"
-    >
-      {hasDetails ? (
-        <CollapsibleTrigger className="text-muted-foreground hover:text-foreground focus-visible:ring-ring flex w-full min-w-0 items-center gap-2 rounded-xl px-3 py-2.5 text-left text-[13px] focus-visible:ring-2 focus-visible:outline-none">
-          {status ?? (
-            <span className="flex min-w-0 flex-1 items-center gap-1.5 py-0.5 text-[12px] leading-4">
-              {hasModelFailover ? (
-                <IconAlertTriangle
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
-                />
-              ) : (
-                <IconActivity
-                  aria-hidden="true"
-                  className="size-3.5 shrink-0"
-                />
-              )}
-              <span className="truncate">{label}</span>
-            </span>
-          )}
-          <IconChevronDown className="size-3.5 shrink-0 transition-transform group-data-[state=open]/activity:rotate-180" />
-        </CollapsibleTrigger>
-      ) : (
-        <div className="flex min-w-0 flex-1 items-center px-3 py-2.5 text-[13px] leading-5">
-          {status}
-        </div>
-      )}
-      {hasDetails && (
-        <CollapsibleContent>
-          <div className="space-y-0.75 px-2 pb-2">{children}</div>
-        </CollapsibleContent>
-      )}
-    </Collapsible>
-  )
 }
 
 type SplitAxis = "columns" | "rows"
@@ -552,437 +466,6 @@ function resolveChatInputDisabledReason({
   return null
 }
 
-function buildFilePathAliasesByMessage(
-  renderedMessages: readonly ChatMessage[],
-): Map<string, Record<string, string>> {
-  const aliasesByMessage = new Map<string, Record<string, string>>()
-  let currentAliases: Record<string, string> | undefined
-
-  for (const message of renderedMessages) {
-    if (message.role !== "assistant") continue
-    let nextAliases: Record<string, string> | undefined
-    for (const toolCall of message.toolCalls ?? []) {
-      const rawArgs = getToolCallRawInput(toolCall)
-      if (!rawArgs) continue
-      try {
-        const args: unknown = JSON.parse(rawArgs)
-        if (!args || typeof args !== "object") continue
-        const path = (args as { path?: unknown }).path
-        if (typeof path !== "string") continue
-        const filename = path.replaceAll("\\", "/").split("/").at(-1)
-        if (!filename) continue
-        if (!nextAliases) {
-          nextAliases = { ...(currentAliases ?? {}) }
-        }
-        nextAliases[filename] = path
-      } catch {
-        // Ignore malformed tool arguments while building file links.
-      }
-    }
-    if (nextAliases) {
-      currentAliases = nextAliases
-    }
-    if (currentAliases) {
-      aliasesByMessage.set(message.id, currentAliases)
-    }
-  }
-
-  return aliasesByMessage
-}
-
-function buildVisibleMessages(renderedMessages: readonly ChatMessage[]) {
-  const messagesToRender: {
-    message: ChatMessage
-    offset: number
-    toolName?: string
-  }[] = []
-
-  renderedMessages.forEach((message, offset) => {
-    const firstToolName =
-      message.kind === "tool_calls"
-        ? message.toolCalls?.[0]?.function?.name?.trim()
-        : undefined
-    const toolName =
-      firstToolName &&
-      message.toolCalls?.every(
-        (call) => call.function?.name?.trim() === firstToolName,
-      )
-        ? firstToolName
-        : undefined
-    const previous = messagesToRender.at(-1)
-
-    if (
-      toolName &&
-      previous?.toolName === toolName &&
-      previous.message.turnId === message.turnId &&
-      previous.message.parentMessageId === message.parentMessageId
-    ) {
-      previous.message = {
-        ...previous.message,
-        toolCalls: [
-          ...(previous.message.toolCalls ?? []),
-          ...(message.toolCalls ?? []),
-        ],
-      }
-    } else {
-      messagesToRender.push({ message, offset, toolName })
-    }
-  })
-
-  return messagesToRender
-}
-
-interface ChatMessageRowProps {
-  message: ChatMessage
-  messageOffset: number
-  historyStart: number
-  sessionId: string
-  activityChild?: boolean
-  defaultModelName: string
-  filePathAliases?: Record<string, string>
-  onOpenFile: (path: string) => void
-  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
-  onRespondApproval: (
-    sessionId: string,
-    action: "approve" | "deny",
-    token: string,
-  ) => boolean
-}
-
-const ChatMessageRow = memo(function ChatMessageRow({
-  message: msg,
-  messageOffset,
-  historyStart,
-  sessionId,
-  activityChild = false,
-  defaultModelName,
-  filePathAliases,
-  onOpenFile,
-  onFork,
-  onRespondApproval,
-}: ChatMessageRowProps) {
-  const messageIndex = msg.historyIndex ?? historyStart + messageOffset
-  const forkMessageId =
-    msg.id && !msg.id.startsWith("hist-") && !msg.id.startsWith("pico-")
-      ? msg.id
-      : undefined
-  const canFork =
-    msg.role === "assistant" && (!msg.kind || msg.kind === "normal")
-  const approval = msg.kind === "approval" ? msg.approval : undefined
-  const approvalToken = approval?.token
-
-  const handleInteraction = useCallback(
-    (event: Parameters<typeof submitInteraction>[1]) =>
-      submitInteraction(sessionId, event),
-    [sessionId],
-  )
-  useEffect(() => {
-    if (!msg.autoExpand) return
-    updateSessionState(sessionId, (prev) => ({
-      messages: prev.messages.map((row) =>
-        row.id === msg.id ? { ...row, autoExpand: false } : row,
-      ),
-    }))
-  }, [sessionId, msg.id, msg.autoExpand])
-
-  const handleForkMessage = useCallback(() => {
-    onFork(sessionId, messageIndex, forkMessageId)
-  }, [onFork, sessionId, messageIndex, forkMessageId])
-
-  const handleApprove = useCallback(
-    () =>
-      approvalToken
-        ? onRespondApproval(sessionId, "approve", approvalToken)
-        : false,
-    [onRespondApproval, sessionId, approvalToken],
-  )
-
-  const handleDeny = useCallback(
-    () =>
-      approvalToken
-        ? onRespondApproval(sessionId, "deny", approvalToken)
-        : false,
-    [onRespondApproval, sessionId, approvalToken],
-  )
-
-  return (
-    <div
-      data-chat-index={messageIndex}
-      data-chat-role={msg.role}
-      data-chat-kind={msg.kind ?? "normal"}
-      data-chat-preview={msg.content.replace(/\s+/g, " ").trim().slice(0, 80)}
-      className={`group flex w-full flex-col ${activityChild ? "gap-0" : "gap-1"}`}
-    >
-      {msg.genui ? (
-        <GenUIView
-          key={msg.genui.instanceId}
-          item={msg.genui}
-          preview={msg.preview}
-          pending={!!msg.interactionId}
-          autoExpand={msg.autoExpand}
-          sessionId={sessionId}
-          onAction={handleInteraction}
-        />
-      ) : msg.role === "assistant" ? (
-        approval ? (
-          <ApprovalMessage
-            approval={approval}
-            onApprove={handleApprove}
-            onDeny={handleDeny}
-          />
-        ) : (
-          <AssistantMessage
-            activityChild={activityChild}
-            content={msg.content}
-            attachments={msg.attachments}
-            kind={msg.kind}
-            modelName={msg.modelName}
-            isDefaultModel={
-              Boolean(msg.modelName) && msg.modelName === defaultModelName
-            }
-            onOpenFile={onOpenFile}
-            filePathAliases={filePathAliases}
-            onFork={canFork ? handleForkMessage : undefined}
-            toolCalls={msg.toolCalls}
-            failover={msg.failover}
-            timestamp={msg.timestamp}
-            usage={msg.usage}
-          />
-        )
-      ) : (
-        <UserMessage
-          content={msg.content}
-          attachments={msg.attachments}
-          timestamp={msg.timestamp}
-          unconfirmed={msg.delivery === "unconfirmed"}
-          onResend={
-            msg.delivery === "cancelled"
-              ? () => resendCancelledMessage(sessionId, msg.id)
-              : undefined
-          }
-        />
-      )}
-    </div>
-  )
-})
-
-interface ChatMessageListProps {
-  messages: ChatMessage[]
-  sessionId: string
-  historyStart: number
-  isTyping: boolean
-  isCompacting: boolean
-  compactionMarkers: CompactionMarker[]
-  typingStartedAt?: number
-  defaultModelName: string
-  onOpenFile: (path: string) => void
-  onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
-  onRespondApproval: (
-    sessionId: string,
-    action: "approve" | "deny",
-    token: string,
-  ) => boolean
-  t: TFunction
-}
-
-const ChatMessageList = memo(function ChatMessageList({
-  messages: renderedMessages,
-  sessionId,
-  historyStart: start,
-  isTyping,
-  isCompacting,
-  compactionMarkers: completedCompactions,
-  typingStartedAt,
-  defaultModelName,
-  onOpenFile,
-  onFork,
-  onRespondApproval,
-  t,
-}: ChatMessageListProps) {
-  const filePathAliasesByMessage = useMemo(
-    () => buildFilePathAliasesByMessage(renderedMessages),
-    [renderedMessages],
-  )
-  const visibleMessages = useMemo(
-    () => buildVisibleMessages(renderedMessages),
-    [renderedMessages],
-  )
-  const baseRenderItems = useMemo(
-    () => buildChatRenderItems(visibleMessages),
-    [visibleMessages],
-  )
-  const lastUserIndex = useMemo(
-    () =>
-      visibleMessages.reduce(
-        (lastIndex, { message }, index) =>
-          message.role === "user" &&
-          !message.control &&
-          message.delivery !== "cancelled"
-            ? index
-            : lastIndex,
-        -1,
-      ),
-    [visibleMessages],
-  )
-  const workedDurationMs = useMemo(
-    () => lastTurnWorkedMs(renderedMessages),
-    [renderedMessages],
-  )
-
-  const turnKey =
-    visibleMessages[lastUserIndex]?.message.id ?? `session-${sessionId}`
-  const renderItems: Array<ChatRenderItem | { type: "compaction" }> =
-    baseRenderItems.map((item) => {
-      if (item.type !== "activity") return item
-      const kinds = new Set(item.items.map(({ message }) => message.kind))
-      return {
-        ...item,
-        label:
-          [
-            kinds.has("thought") ? t("chat.reasoningLabel") : "",
-            kinds.has("tool_calls") || kinds.has("tool_feedback")
-              ? t("chat.toolCallsLabel")
-              : "",
-            kinds.has("model_failover") ? t("chat.modelFailoverLabel") : "",
-          ]
-            .filter(Boolean)
-            .join(" · ") || t("chat.workLabel"),
-      }
-    })
-
-  let statusActivityIndex = renderItems.reduce(
-    (lastIndex, item, index) =>
-      item.type === "activity" && item.startIndex > lastUserIndex
-        ? index
-        : lastIndex,
-    -1,
-  )
-  // While compacting, the divider below conveys progress on its own. Avoid
-  // also mounting an empty "Working for…" row so the transcript matches the
-  // single centered compaction indicator.
-  if (
-    statusActivityIndex < 0 &&
-    (lastUserIndex >= 0 || isTyping) &&
-    !isCompacting
-  ) {
-    renderItems.push({
-      type: "activity",
-      items: [],
-      label: "",
-      startIndex: visibleMessages.length,
-    })
-    statusActivityIndex = renderItems.length - 1
-  }
-  if (isCompacting) {
-    renderItems.push({ type: "compaction" })
-  }
-
-  const markersByAnchor = new Map<string, CompactionMarker[]>()
-  const markersAtTop: CompactionMarker[] = []
-  for (const marker of completedCompactions) {
-    if (marker.afterMessageId) {
-      const anchored = markersByAnchor.get(marker.afterMessageId) ?? []
-      anchored.push(marker)
-      markersByAnchor.set(marker.afterMessageId, anchored)
-    } else {
-      markersAtTop.push(marker)
-    }
-  }
-
-  const renderedNodes: React.ReactNode[] = markersAtTop.map((marker) => (
-    <CompactionIndicator key={marker.id} phase="completed" />
-  ))
-  const pushMarkersAfterMessages = (messageIds: string[]) => {
-    for (const messageId of messageIds) {
-      const anchored = markersByAnchor.get(messageId)
-      if (!anchored) continue
-      for (const marker of anchored) {
-        renderedNodes.push(
-          <CompactionIndicator key={marker.id} phase="completed" />,
-        )
-      }
-    }
-  }
-
-  const renderRow = (
-    { message: msg, offset: messageOffset }: (typeof visibleMessages)[number],
-    activityChild = false,
-  ) => (
-    <ChatMessageRow
-      key={msg.id}
-      message={msg}
-      messageOffset={messageOffset}
-      historyStart={start}
-      sessionId={sessionId}
-      activityChild={activityChild}
-      defaultModelName={defaultModelName}
-      filePathAliases={filePathAliasesByMessage.get(msg.id)}
-      onOpenFile={onOpenFile}
-      onFork={onFork}
-      onRespondApproval={onRespondApproval}
-    />
-  )
-
-  renderItems.forEach((item, index) => {
-    if (item.type === "message") {
-      renderedNodes.push(renderRow(item.item))
-      pushMarkersAfterMessages([item.item.message.id])
-      return
-    }
-    if (item.type === "compaction") {
-      renderedNodes.push(
-        <CompactionIndicator key={`compaction-${sessionId}`} phase="running" />,
-      )
-      return
-    }
-
-    const isStatusGroup = index === statusActivityIndex
-    const firstMessageId = item.items[0]?.message.id ?? turnKey
-    const reasoningCount = item.items.filter(
-      ({ message }) => message.kind === "thought",
-    ).length
-    const toolCount = item.items.reduce(
-      (total, { message }) =>
-        total +
-        (message.kind === "tool_calls" ? (message.toolCalls?.length ?? 0) : 0),
-      0,
-    )
-    const hasModelFailover = item.items.some(
-      ({ message }) => message.kind === "model_failover",
-    )
-    renderedNodes.push(
-      <AssistantActivityGroup
-        key={
-          isStatusGroup ? `activity-${turnKey}` : `activity-${firstMessageId}`
-        }
-        label={item.label}
-        hasModelFailover={hasModelFailover}
-        isActive={
-          isTyping && (isStatusGroup || item.startIndex > lastUserIndex)
-        }
-        status={
-          isStatusGroup && !isCompacting ? (
-            <TypingIndicator
-              key={sessionId}
-              isTyping={isTyping}
-              fallbackLabel={item.label}
-              reasoningCount={reasoningCount}
-              toolCount={toolCount}
-              startedAt={typingStartedAt}
-              workedDurationMs={isStatusGroup ? workedDurationMs : undefined}
-            />
-          ) : undefined
-        }
-      >
-        {item.items.map((activityItem) => renderRow(activityItem, true))}
-      </AssistantActivityGroup>,
-    )
-    pushMarkersAfterMessages(item.items.map(({ message }) => message.id))
-  })
-
-  return <>{renderedNodes}</>
-})
-
 interface SplitConversationViewProps {
   sessions: string[]
   layout: SplitLayout
@@ -1003,7 +486,6 @@ interface SplitConversationViewProps {
     action: "approve" | "deny",
     token: string,
   ) => boolean
-  sessionStartedAt: Record<string, number>
   onActivate: (sessionId: string) => void
   onRemove: (sessionId: string) => void
   onScroll: (event: React.UIEvent<HTMLDivElement>) => void
@@ -1027,7 +509,6 @@ function SplitConversationView({
   onOpenFile,
   onFork,
   onRespondApproval,
-  sessionStartedAt,
   onActivate,
   onRemove,
   onScroll,
@@ -1087,7 +568,6 @@ function SplitConversationView({
                 ? compactionMarkers
                 : (splitState?.compactionMarkers ?? [])
             }
-            typingStartedAt={sessionStartedAt[sessionId]}
             defaultModelName={defaultModelName}
             onOpenFile={onOpenFile}
             onFork={onFork}
@@ -1131,7 +611,6 @@ interface SplitConversationPaneProps {
   isTyping: boolean
   isCompacting: boolean
   compactionMarkers: CompactionMarker[]
-  typingStartedAt?: number
   defaultModelName: string
   onOpenFile: (path: string) => void
   onFork: (sessionId: string, messageIndex: number, messageId?: string) => void
@@ -1161,7 +640,6 @@ function SplitConversationPane({
   isTyping,
   isCompacting,
   compactionMarkers,
-  typingStartedAt,
   defaultModelName,
   onOpenFile,
   onFork,
@@ -1256,12 +734,10 @@ function SplitConversationPane({
               isTyping={isTyping}
               isCompacting={isCompacting}
               compactionMarkers={compactionMarkers}
-              typingStartedAt={typingStartedAt}
               defaultModelName={defaultModelName}
               onOpenFile={onOpenFile}
               onFork={onFork}
               onRespondApproval={onRespondApproval}
-              t={t}
             />
           </div>
         )}
@@ -1677,7 +1153,6 @@ export function ChatPage() {
   const sessionTitles = useAtomValue(sessionTitlesAtom)
   const splitSessionStates = useAtomValue(splitSessionStatesAtom)
   const sessionRunning = useAtomValue(sessionRunningAtom)
-  const sessionStartedAt = useAtomValue(sessionStartedAtAtom)
 
   const {
     messages,
@@ -2079,7 +1554,6 @@ export function ChatPage() {
                 onOpenFile={handleOpenFile}
                 onFork={handleFork}
                 onRespondApproval={respondToExecApproval}
-                sessionStartedAt={sessionStartedAt}
                 onActivate={handleActivateSplitPane}
                 onRemove={handleRemoveSplitPane}
                 onScroll={handleScroll}
@@ -2093,7 +1567,7 @@ export function ChatPage() {
                 ref={scrollRef}
                 data-session-scroll={activeSessionId}
                 onScroll={handleScroll}
-                className="chat-scroll-fade min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto px-4 md:px-8 lg:px-24 xl:px-48"
+                className="chat-scroll-fade min-h-0 flex-1 [scrollbar-gutter:stable] overflow-y-auto px-4 md:px-8 lg:px-12"
               >
                 <div className="mx-auto flex w-full max-w-[49.5rem] flex-col gap-8">
                   {messages.length === 0 &&
@@ -2108,12 +1582,10 @@ export function ChatPage() {
                     isTyping={isTyping}
                     isCompacting={isCompacting}
                     compactionMarkers={compactionMarkers}
-                    typingStartedAt={sessionStartedAt[activeSessionId]}
                     defaultModelName={defaultModelName}
                     onOpenFile={handleOpenFile}
                     onFork={handleFork}
                     onRespondApproval={respondToExecApproval}
-                    t={t}
                   />
                 </div>
               </div>

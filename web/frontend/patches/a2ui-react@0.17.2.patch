@@ -1,0 +1,10 @@
+diff --git a/index.d.ts b/index.d.ts
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -1,5 +1,5 @@
+ import * as react from 'react';
+ import react__default, { ComponentType } from 'react';
+ import { ComponentApi, ComponentContext, A2uiMetadata, ComponentNode, SurfaceModel, NodeProps, Signal, ResolveA2uiProps, InferredComponentApiSchemaType, MarkdownRenderer } from '@a2ui/web_core';
+-import { ZodTypeAny } from 'zod';
++import { ZodTypeAny } from 'zod/v3';
+ import { WebComponentImplementation } from '@a2ui/web_core/universal/host';

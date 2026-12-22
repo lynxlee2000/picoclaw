@@ -123,6 +123,21 @@ func (p *traceModel) respond(ctx context.Context, emit func(providers.StreamChun
 			r.Content += transcript.MessageSplitMarker + "Part two"
 		}
 	}
+	if p.scenario == "a2ui" && p.invocation <= 2 {
+		message := `{"version":"1.0","createSurface":{"surfaceId":"report","components":[{"id":"root","component":"Text","text":{"@path":"/title"}}],"dataModel":{"title":"Draft"}}}`
+		if p.invocation == 2 {
+			message = `{"version":"1.0","updateDataModel":{"surfaceId":"report","path":"/title","value":"Confirmed"}}`
+		}
+		args := map[string]any{"text": "Report", "messages": []any{json.RawMessage(message)}}
+		raw, _ := json.Marshal(args)
+		var input map[string]any
+		if err := json.Unmarshal(raw, &input); err != nil {
+			return nil, err
+		}
+		r.ToolCalls[0].Name = "render_a2ui"
+		r.ToolCalls[0].Function = &providers.FunctionCall{Name: "render_a2ui", Arguments: string(raw)}
+		r.ToolCalls[0].Arguments = input
+	}
 	if p.scenario == "send-file" && p.invocation == 1 {
 		r.ToolCalls[0].Name = "send_file"
 		r.ToolCalls[0].Function.Name = "send_file"
@@ -199,7 +214,7 @@ func TestAGUIRun(t *testing.T) {
 	for _, scenario := range []string{
 		"stream", "nonstream", "split", "split-nonstream", "parallel", "keyless",
 		"stream-only", "tool-only", "resume", "split-resume", "split-steer",
-		"limit", "send-file", "loop", "error", "cancel",
+		"limit", "send-file", "loop", "error", "cancel", "a2ui",
 	} {
 		t.Run(scenario, func(t *testing.T) {
 			model := &traceModel{scenario: scenario, resume: make(chan struct{})}
@@ -484,6 +499,21 @@ func TestAGUIRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			result.History = detail.Messages
+			if scenario == "a2ui" {
+				n := 0
+				for _, m := range result.History {
+					if m.A2UI == nil {
+						continue
+					}
+					n++
+					if m.SurfaceID != "report" || len(m.A2UI.Versions) != 1 || !strings.Contains(string(m.A2UI.Operations[0]), "Confirmed") {
+						t.Fatalf("wrong restored activity: %v", m.A2UI)
+					}
+				}
+				if n != 1 {
+					t.Fatalf("wanted one updated surface, got %d", n)
+				}
+			}
 			if scenario == "loop" {
 				thoughts := 0
 				for _, m := range result.History {

@@ -530,3 +530,53 @@ func TestChatStreamHandshakeTimeoutRecovers(t *testing.T) {
 		t.Fatalf("expected recovery after handshake timeout: got=%+v attempts=%d", got, attempts.Load())
 	}
 }
+
+func TestReconnectFiltersRetiredActions(t *testing.T) {
+	incoming := make(chan protocol.StreamFrame, 3)
+	welcome := make(chan protocol.StreamFrame, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		ws, e := upgrader.Upgrade(w, r, nil)
+		if e != nil {
+			return
+		}
+		defer ws.Close()
+		var f protocol.StreamFrame
+		if ws.ReadJSON(&f) != nil {
+			return
+		}
+		ids := []string{"alive"}
+		if ws.WriteJSON(protocol.MustStreamFrame(protocol.FrameServerHello, "chat", "", protocol.ServerHelloPayload{ProtocolVersion: protocol.StreamProtocolVersion, ActiveSurfaceIDs: &ids})) != nil {
+			return
+		}
+		for {
+			var row protocol.StreamFrame
+			if ws.ReadJSON(&row) != nil {
+				return
+			}
+			incoming <- row
+		}
+	}))
+	defer server.Close()
+	var pending []PreparedChatRequest
+	for _, id := range []string{"retired", "alive"} {
+		req, e := PrepareAction(Action{SurfaceID: id, Revision: "v1", Name: "select", Source: "submit", RequestID: id})
+		if e != nil {
+			t.Fatal(e)
+		}
+		pending = append(pending, req)
+	}
+	stream := newClient(t, server.URL).Chat(t.Context(), "chat", func(f protocol.StreamFrame) { welcome <- f }, nil, pending...)
+	defer stream.Close()
+	hello, e := protocol.DecodePayload[protocol.ServerHelloPayload](waitFor(t, welcome))
+	if e != nil || hello.ActiveSurfaceIDs == nil || len(*hello.ActiveSurfaceIDs) != 1 || (*hello.ActiveSurfaceIDs)[0] != "alive" {
+		t.Fatal(hello, e)
+	}
+	probe, e := enqueueChat(stream, ChatRequest{Content: "probe"})
+	if e != nil {
+		t.Fatal(e)
+	}
+	if first, second := waitFor(t, incoming), waitFor(t, incoming); first.ID != "alive" || second.ID != probe {
+		t.Fatal(first, second)
+	}
+}

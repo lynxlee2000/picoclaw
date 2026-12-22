@@ -205,7 +205,7 @@ func TestClientChannel_ReceivesServerMessage(t *testing.T) {
 	_, err = ch.Send(ctx, bus.OutboundMessage{
 		ChatID:  "pico_client:sess-echo",
 		Content: "card fallback",
-		Context: bus.InboundContext{Raw: map[string]string{bus.MessageKindKey: MessageKindGenUI}},
+		Context: bus.InboundContext{Raw: map[string]string{bus.MessageKindKey: MessageKindA2UI}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -448,8 +448,8 @@ func TestBridgePreservesIndependentDeliveriesAcrossModelSteps(t *testing.T) {
 			"room",
 			"q",
 			"card",
-			protocol.ActivityGenUIDelta,
-			protocol.GenUIDeltaContent{Fallback: caption},
+			protocol.ActivityA2UISurface,
+			protocol.A2UISurfaceContent{Fallback: caption},
 		)
 		if err != nil {
 			t.Fatal(err)

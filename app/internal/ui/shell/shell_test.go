@@ -328,10 +328,10 @@ type testStage struct {
 	consumed bool
 }
 
-func (s *testStage) ActiveID() string         { return s.id }
-func (s *testStage) ConsumeStageRequest(bool) { s.consumed = true }
-func (s *testStage) Suspend()                 {}
-func (s *testStage) Close()                   { s.id = "" }
+func (s *testStage) ActiveID() string { s.consumed = true; return s.id }
+
+func (s *testStage) Suspend() {}
+func (s *testStage) Close()   { s.id = "" }
 func (s *testStage) View(c *ui.Context, _ theme.Palette, full *bool, closeStage func()) {
 	ui.Column(c).Fill().Children(func() {
 		if ui.Button(c, "Expand stage").Clicked() {

@@ -16,12 +16,9 @@ Scroll to the top of a conversation and choose **Load earlier messages** for ano
 
 ## Interactive cards and attachments
 
-PicoBot advertises native cards and HTML, SVG and Mermaid canvases in its GenUI hello capabilities. Enable `tools.render_card.enabled` and `tools.render_canvas.enabled` in the Gateway configuration. Ask for a mortgage calculator to try local bindings or an interactive diagram to try Canvas. The [offline gallery](examples/genui/README.md) runs with `go run -tags goolm ./examples/genui` from this directory.
+PicoBot advertises the A2UI 1.0 Basic, PicoClaw and MCP catalogs. The Gateway's `render_a2ui` tool emits standard messages. The [offline gallery](examples/a2ui/README.md) runs with `go run -tags goolm ./examples/a2ui` from this directory.
 
-- `render_card` displays an inline native card. Calculations, filters and validation run locally. Use ↗ to expand the card in Stage.
-- `render_canvas` adds an entry in chat and opens Stage beside chat or in a compact sheet. Select a version to inspect earlier work. Stage uses an untrusted WebView, an offline content security policy and bundled assets. If the WebView is unavailable, Stage displays the source.
-
-A temporary `genui-preview` becomes a committed `genui-delta` in place. Reconnecting restores saved items from a `genui-snapshot`. Submitting a form or a Canvas action sends `interaction.submit` with `kind: "genui"`. The Gateway checks the displayed revision before starting another turn under the usual approval rules.
+The native renderer handles layouts, controls and data bindings. Use the expand icon at the top right to open Stage. HTML, Mermaid and McpApp components have page-scoped untrusted WebViews. Only authorized MCP applications can request tool access. The host bundles the MCP Apps SDK for offline use. To rebuild the host after changing its JavaScript, run `pnpm install --frozen-lockfile` and `pnpm run build` in `internal/ui/stage/host`.
 
 Saved uploads appear alongside the original message text. The client fetches previews through the authenticated Gateway connection. See the [Pico protocol](../docs/reference/gateway-api.md#interactive-cards) for message types and limits.
 

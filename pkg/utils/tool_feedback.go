@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
-const ToolFeedbackContinuationHint = "Continuing the current task."
+const ToolFeedbackContinuationHint = transcript.ContinuationHint
 
 func FormatArgsJSON(args map[string]any, prettyPrint, disableEscapeHTML bool) string {
 	// Normalize nil to empty map for consistent output

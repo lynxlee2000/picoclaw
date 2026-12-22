@@ -273,10 +273,10 @@ func TestFullStackFailedTurnAfterSuccessfulTool(t *testing.T) {
 	}
 }
 
-func TestFullStackCanvasTurnID(t *testing.T) {
+func TestFullStackSurfaceTurnID(t *testing.T) {
 	p := &genScript{
-		tool: "render_canvas", narration: "I will render the forecast.", inputs: make(chan string, 1), release: make(chan struct{}),
-		first: `{"id":"weather","title":"Weather","kind":"html","fallback_text":"Forecast","source":"<h1>Rain</h1>"}`,
+		tool: "render_a2ui", narration: "I will render the forecast.", inputs: make(chan string, 1), release: make(chan struct{}),
+		first: `{"text":"Forecast","messages":[{"version":"1.0","createSurface":{"catalogId":"https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","surfaceId":"weather","components":[{"id":"root","component":"Text","text":"Rain"}]}}]}`,
 	}
 	close(p.release)
 	f, local, _ := newFullStackChat(t, p)
@@ -284,7 +284,7 @@ func TestFullStackCanvasTurnID(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	item := committedDemo(t, f, 1)
+	item := committedDemo(t, f, "")
 	for _, stage := range []string{"live", "history"} {
 		if stage == "history" {
 			reopenTurn(t, f)
@@ -293,7 +293,7 @@ func TestFullStackCanvasTurnID(t *testing.T) {
 			t.Fatalf("%s: narration outside work", stage)
 		}
 		f.openWork(t)
-		if !f.HasText(p.narration) || !f.HasText("render_canvas") {
+		if !f.HasText(p.narration) || !f.HasText("render_a2ui") {
 			t.Fatalf("%s: missing renderer step: %q", stage, f.Texts())
 		}
 	}
@@ -311,7 +311,7 @@ func TestFullStackCanvasTurnID(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, m := range page.Messages {
-		if m.CardID == item.InstanceID {
+		if m.SurfaceID == item.SurfaceID {
 			if m.TurnID != id {
 				t.Fatalf("stored canvas turn = %q, want %q", m.TurnID, id)
 			}

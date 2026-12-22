@@ -1,4 +1,20 @@
 {
+  "a2ui": {
+    "retry": "Could not send. Your input was kept. Please submit again.",
+    "history": "Version history",
+    "current": "Current",
+    "version": "Version {{number}}",
+    "readOnly": "Read-only · embedded apps disabled",
+    "preview": "Preview",
+    "source": "Source",
+    "export": "Export JSON",
+    "previous": "Previous page",
+    "next": "Next page",
+    "expand": "Expand view",
+    "collapse": "Collapse view",
+    "error": "Cannot display this A2UI surface.",
+    "search": "Search table"
+  },
   "navigation": {
     "chat": "Chat",
     "model_group": "Models",
@@ -84,6 +100,9 @@
     },
     "compacting": "Compacting...",
     "contextCompacted": "Context compacted",
+    "toolsUsed_one": "Used {{count}} tool",
+    "toolsUsed_other": "Used {{count}} tools",
+    "toolsWorking": "Working",
     "workLabel": "Work",
     "reasoningLabel": "Reasoning",
     "toolCallsLabel": "Tool calls",

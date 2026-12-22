@@ -117,7 +117,7 @@ func isReply(m *store.ChatMessage) bool {
 		return false
 	}
 	switch m.Kind {
-	case "assistant", "normal", "voice", "artifact", "genui":
+	case "assistant", "normal", "voice", "artifact", "a2ui":
 		return true
 	}
 	return false
@@ -125,7 +125,7 @@ func isReply(m *store.ChatMessage) bool {
 
 func hasReplyContent(m *store.ChatMessage) bool {
 	return isReply(m) && (strings.TrimSpace(m.Text) != "" || len(m.Media) > 0 ||
-		m.ArtifactCard != nil || m.GenUIItem != nil)
+		m.ArtifactCard != nil || m.Surface != nil)
 }
 
 // Keep each delivery's position and selection, but put the actions after
@@ -140,11 +140,11 @@ func attachReplyFooter(rows []timelineRow, turn store.Turn) {
 			continue
 		}
 		last = &rows[i]
-		if !m.Done || m.GenUIStreaming {
+		if !m.Done {
 			return
 		}
 		// A rendered card's accessibility fallback is not a text reply.
-		if m.GenUIItem == nil && strings.TrimSpace(m.Text) != "" {
+		if m.Surface == nil && strings.TrimSpace(m.Text) != "" {
 			parts = append(parts, m.Text)
 		}
 		footer.sources = append(footer.sources, m.Sources...)
@@ -205,7 +205,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		switch m.Kind {
 		case "assistant", "normal", "voice", "artifact":
 			answered = m.Done && isReply(m)
-		case "genui":
+		case "a2ui":
 			// A native card can be the only visible delivery. It may also
 			// arrive mid-turn, so wait for the execution's own receipt.
 			answered = answered || m.Done && state.Status == protocol.TurnCompleted
@@ -294,7 +294,7 @@ func elapsedBetween(start, end time.Time) int64 {
 
 func isPlainText(m *store.ChatMessage) bool {
 	return (m.Kind == "assistant" || m.Kind == "normal") && m.Tag == "" && len(m.Media) == 0 && m.ArtifactCard == nil &&
-		m.GenUIItem == nil
+		m.Surface == nil
 }
 
 // Once the turn settles, group its work by message kind so new tool

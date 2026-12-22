@@ -1,0 +1,854 @@
+{
+  "createSurface": {
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "children": [
+          "hero",
+          "crumb",
+          "tabs"
+        ],
+        "component": "Column",
+        "id": "root"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Hero",
+        "id": "hero",
+        "subtitle": "18 种基础组件 · 39 种 PicoClaw v2 扩展组件",
+        "title": "A2UI 组件展厅"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Breadcrumbs",
+        "id": "crumb",
+        "items": [
+          "PicoClaw",
+          "A2UI",
+          "组件展厅"
+        ]
+      },
+      {
+        "component": "Tabs",
+        "id": "tabs",
+        "tabs": [
+          {
+            "child": "basic",
+            "title": "基础与媒体"
+          },
+          {
+            "child": "layout",
+            "title": "布局与浮层"
+          },
+          {
+            "child": "viz",
+            "title": "指标与图表"
+          },
+          {
+            "child": "records",
+            "title": "数据与记录"
+          },
+          {
+            "child": "drawing",
+            "title": "代码与绘图"
+          },
+          {
+            "child": "inputs",
+            "title": "高级输入"
+          }
+        ]
+      },
+      {
+        "children": [
+          "heading",
+          "card",
+          "divider",
+          "nickname",
+          "slider",
+          "check",
+          "choice",
+          "date",
+          "modal",
+          "image",
+          "audio",
+          "video"
+        ],
+        "component": "Column",
+        "id": "basic"
+      },
+      {
+        "children": [
+          "icon",
+          "intro"
+        ],
+        "component": "Row",
+        "id": "heading"
+      },
+      {
+        "component": "Icon",
+        "id": "icon",
+        "name": "check"
+      },
+      {
+        "component": "Text",
+        "id": "intro",
+        "text": "基础控件与媒体播放"
+      },
+      {
+        "child": "list",
+        "component": "Card",
+        "id": "card"
+      },
+      {
+        "children": [
+          "hintA",
+          "hintB"
+        ],
+        "component": "List",
+        "id": "list"
+      },
+      {
+        "component": "Text",
+        "id": "hintA",
+        "text": "① 修改昵称和亮度，再打开预览。"
+      },
+      {
+        "component": "Text",
+        "id": "hintB",
+        "text": "② 切到「指标与图表」和「高级输入」，检查亮度是否同步。"
+      },
+      {
+        "component": "Divider",
+        "id": "divider"
+      },
+      {
+        "component": "TextField",
+        "id": "nickname",
+        "label": "昵称",
+        "value": {
+          "@path": "/name"
+        }
+      },
+      {
+        "component": "Slider",
+        "id": "slider",
+        "label": "亮度",
+        "max": 100,
+        "min": 0,
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "component": "CheckBox",
+        "id": "check",
+        "label": "开启预览辅助",
+        "value": {
+          "@path": "/assist"
+        }
+      },
+      {
+        "component": "ChoicePicker",
+        "id": "choice",
+        "options": [
+          {
+            "label": "海蓝",
+            "value": "blue"
+          },
+          {
+            "label": "紫罗兰",
+            "value": "violet"
+          }
+        ],
+        "value": {
+          "@path": "/theme"
+        }
+      },
+      {
+        "component": "DateTimeInput",
+        "enableDate": true,
+        "enableTime": true,
+        "id": "date",
+        "value": {
+          "@path": "/date"
+        }
+      },
+      {
+        "component": "Modal",
+        "content": "preview",
+        "id": "modal",
+        "trigger": "button"
+      },
+      {
+        "action": {
+          "event": {
+            "name": "galleryPreview"
+          }
+        },
+        "child": "buttonLabel",
+        "component": "Button",
+        "id": "button"
+      },
+      {
+        "component": "Text",
+        "id": "buttonLabel",
+        "text": "打开预览"
+      },
+      {
+        "component": "Text",
+        "id": "preview",
+        "text": {
+          "@call": "formatString",
+          "args": {
+            "value": "昵称：${/name} · 亮度：${/level}%"
+          }
+        }
+      },
+      {
+        "component": "Image",
+        "description": "示例花朵",
+        "id": "image",
+        "url": "https://example.org/image.jpg"
+      },
+      {
+        "component": "AudioPlayer",
+        "id": "audio",
+        "url": "https://example.org/audio.mp3"
+      },
+      {
+        "component": "Video",
+        "id": "video",
+        "url": "https://example.org/video.mp4"
+      },
+      {
+        "children": [
+          "callout",
+          "grid",
+          "split",
+          "acc",
+          "fold",
+          "scroll",
+          "overlay",
+          "popover"
+        ],
+        "component": "Column",
+        "id": "layout"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Callout",
+        "id": "callout",
+        "text": "展开说明、横向滑动，或点开气泡。",
+        "title": "布局与浮层"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "badgeA",
+          "badgeB"
+        ],
+        "cols": 2,
+        "component": "Grid",
+        "id": "grid"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Badge",
+        "id": "badgeA",
+        "text": "已就绪",
+        "tone": "success"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Badge",
+        "id": "badgeB",
+        "text": "模拟数据"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "left",
+          "right"
+        ],
+        "component": "Split",
+        "id": "split",
+        "orientation": "row",
+        "ratio": 0.5
+      },
+      {
+        "component": "Text",
+        "id": "left",
+        "text": "左侧 · 设计"
+      },
+      {
+        "component": "Text",
+        "id": "right",
+        "text": "右侧 · 验证"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "accA",
+          "accB"
+        ],
+        "component": "Accordion",
+        "id": "acc",
+        "items": [
+          {
+            "title": "设计说明"
+          },
+          {
+            "title": "验证说明"
+          }
+        ]
+      },
+      {
+        "component": "Text",
+        "id": "accA",
+        "text": "组件按用途分为六组。"
+      },
+      {
+        "component": "Text",
+        "id": "accB",
+        "text": "输入组件直接更新共享数据。"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "foldText"
+        ],
+        "component": "Collapsible",
+        "id": "fold",
+        "title": "展开折叠区"
+      },
+      {
+        "component": "Text",
+        "id": "foldText",
+        "text": "这是折叠区内容。"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "arrows": true,
+        "children": [
+          "itemA",
+          "itemB",
+          "itemC",
+          "itemD"
+        ],
+        "component": "ScrollRow",
+        "id": "scroll",
+        "width": 270
+      },
+      {
+        "component": "Text",
+        "id": "itemA",
+        "text": "01 · 需求"
+      },
+      {
+        "component": "Text",
+        "id": "itemB",
+        "text": "02 · 原型"
+      },
+      {
+        "component": "Text",
+        "id": "itemC",
+        "text": "03 · 测试"
+      },
+      {
+        "component": "Text",
+        "id": "itemD",
+        "text": "04 · 交付"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "background": "https://example.org/image.jpg",
+        "children": [
+          "overlayText"
+        ],
+        "component": "Overlay",
+        "height": 110,
+        "id": "overlay",
+        "scrim": "dark"
+      },
+      {
+        "component": "Text",
+        "id": "overlayText",
+        "text": "Overlay · 在背景图上叠加内容"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "children": [
+          "popoverText"
+        ],
+        "component": "Popover",
+        "id": "popover",
+        "trigger": "打开气泡"
+      },
+      {
+        "component": "Text",
+        "id": "popoverText",
+        "text": "Popover · 一条临时提示"
+      },
+      {
+        "children": [
+          "metric",
+          "gauge",
+          "meter",
+          "progress",
+          "spark",
+          "chart"
+        ],
+        "component": "Column",
+        "id": "viz"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Metric",
+        "id": "metric",
+        "label": "Metric · 亮度",
+        "unit": "%",
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Gauge",
+        "id": "gauge",
+        "label": "Gauge · 仪表",
+        "max": 100,
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Meter",
+        "id": "meter",
+        "label": "Meter · 刻度",
+        "max": 100,
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Progress",
+        "id": "progress",
+        "label": "Progress · 进度",
+        "max": 100,
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Sparkline",
+        "data": [
+          42,
+          58,
+          49,
+          63,
+          59,
+          74,
+          79
+        ],
+        "id": "spark",
+        "label": "Sparkline · 七日趋势"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Chart",
+        "height": 240,
+        "id": "chart",
+        "kind": "bar",
+        "labels": [
+          "一",
+          "二",
+          "三",
+          "四",
+          "五",
+          "六",
+          "日"
+        ],
+        "series": [
+          {
+            "data": [
+              42,
+              58,
+              49,
+              63,
+              59,
+              74,
+              79
+            ],
+            "name": "访问量"
+          }
+        ],
+        "title": "Chart · 七日访问量"
+      },
+      {
+        "children": [
+          "table",
+          "comparison",
+          "timeline",
+          "kv",
+          "medialist",
+          "tree"
+        ],
+        "component": "Column",
+        "id": "records"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "columns": [
+          {
+            "key": "name",
+            "label": "组件"
+          },
+          {
+            "key": "status",
+            "label": "状态"
+          }
+        ],
+        "component": "Table",
+        "id": "table",
+        "rows": [
+          {
+            "name": "图表",
+            "status": "示例"
+          },
+          {
+            "name": "弹窗",
+            "status": "可交互"
+          },
+          {
+            "name": "日期",
+            "status": "可编辑"
+          }
+        ],
+        "searchable": true,
+        "sortable": true,
+        "title": "Table · 测试记录"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "columns": [
+          {
+            "label": "精简"
+          },
+          {
+            "label": "完整"
+          }
+        ],
+        "component": "Comparison",
+        "id": "comparison",
+        "rows": [
+          {
+            "label": "页数",
+            "values": [
+              3,
+              6
+            ]
+          }
+        ],
+        "title": "Comparison · 方案对比"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Timeline",
+        "id": "timeline",
+        "items": [
+          {
+            "status": "done",
+            "title": "建立数据模型"
+          },
+          {
+            "status": "done",
+            "title": "发布组件展厅"
+          }
+        ],
+        "title": "Timeline · 测试流程"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "KeyValue",
+        "id": "kv",
+        "items": [
+          {
+            "label": "环境",
+            "value": "演示"
+          },
+          {
+            "label": "扩展目录",
+            "value": "PicoClaw v2"
+          }
+        ]
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "MediaList",
+        "id": "medialist",
+        "items": [
+          {
+            "image": "https://example.org/image.jpg",
+            "subtitle": "公开测试图",
+            "title": "花朵"
+          }
+        ]
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Tree",
+        "id": "tree",
+        "items": [
+          {
+            "children": [
+              {
+                "id": "sections",
+                "label": "组件分组"
+              },
+              {
+                "id": "media",
+                "label": "媒体素材"
+              }
+            ],
+            "id": "gallery",
+            "label": "展厅"
+          }
+        ],
+        "searchable": true
+      },
+      {
+        "children": [
+          "code",
+          "diff",
+          "mermaid",
+          "svg",
+          "html",
+          "graphic"
+        ],
+        "component": "Column",
+        "id": "drawing"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "code": "{\n  \"theme\": \"blue\",\n  \"brightness\": 65\n}",
+        "component": "Code",
+        "id": "code",
+        "language": "json",
+        "title": "Code · JSON"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "after": "brightness: 65",
+        "before": "brightness: 35",
+        "component": "Diff",
+        "id": "diff",
+        "title": "Diff · 亮度变化"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Mermaid",
+        "id": "mermaid",
+        "source": "graph LR; A[编辑控件]-->B[更新数据]; B-->C[刷新预览]"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "SVG",
+        "height": 120,
+        "id": "svg",
+        "source": "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 240 100\"><rect x=\"10\" y=\"10\" width=\"220\" height=\"80\" rx=\"18\" fill=\"#1e3a8a\"/><circle cx=\"120\" cy=\"50\" r=\"25\" fill=\"#38bdf8\"/></svg>"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Html",
+        "id": "html",
+        "source": "<strong>Html · 无脚本的静态片段</strong>"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "caption": "Graphic · 原生图元",
+        "component": "Graphic",
+        "elements": [
+          {
+            "fill": "#2563eb",
+            "height": 72,
+            "tag": "rect",
+            "width": 216,
+            "x": 12,
+            "y": 14
+          },
+          {
+            "cx": 120,
+            "cy": 50,
+            "fill": "#5eead4",
+            "r": 24,
+            "tag": "circle"
+          }
+        ],
+        "height": 120,
+        "id": "graphic",
+        "viewBox": "0 0 240 100"
+      },
+      {
+        "children": [
+          "range",
+          "combo",
+          "tokens",
+          "calendar",
+          "number",
+          "rating",
+          "color",
+          "toggle",
+          "switch",
+          "stepper",
+          "summary"
+        ],
+        "component": "Column",
+        "id": "inputs"
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "RangeSlider",
+        "id": "range",
+        "label": "温度区间",
+        "max": 40,
+        "min": 0,
+        "value": {
+          "@path": "/range"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Combobox",
+        "id": "combo",
+        "label": "城市",
+        "options": [
+          "上海",
+          "成都",
+          "深圳"
+        ],
+        "value": {
+          "@path": "/city"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "TokenField",
+        "id": "tokens",
+        "label": "标签（回车添加）",
+        "value": {
+          "@path": "/tokens"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Calendar",
+        "id": "calendar",
+        "label": "日历",
+        "value": {
+          "@path": "/calendar"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "NumberInput",
+        "id": "number",
+        "label": "亮度数值",
+        "max": 100,
+        "min": 0,
+        "step": 1,
+        "value": {
+          "@path": "/level"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Rating",
+        "id": "rating",
+        "label": "给展厅打分",
+        "value": {
+          "@path": "/rating"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "ColorPicker",
+        "id": "color",
+        "label": "强调色",
+        "value": {
+          "@path": "/color"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "ToggleGroup",
+        "id": "toggle",
+        "label": "显示模式",
+        "options": [
+          "紧凑",
+          "舒展"
+        ],
+        "value": {
+          "@path": "/mode"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Switch",
+        "id": "switch",
+        "label": "预览辅助（与基础页复选框联动）",
+        "value": {
+          "@path": "/assist"
+        }
+      },
+      {
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json",
+        "component": "Stepper",
+        "id": "stepper",
+        "label": "数量",
+        "max": 9,
+        "min": 1,
+        "value": {
+          "@path": "/qty"
+        }
+      },
+      {
+        "component": "Text",
+        "id": "summary",
+        "text": {
+          "@call": "formatString",
+          "args": {
+            "value": "亮度 ${/level}% · 数量 ${/qty} · 强调色 ${/color}"
+          }
+        }
+      }
+    ],
+    "dataModel": {
+      "assist": true,
+      "calendar": "2026-12-22",
+      "city": "上海",
+      "color": "#2563eb",
+      "date": "2026-12-22T10:30:00",
+      "level": 65,
+      "mode": "紧凑",
+      "name": "Pico",
+      "qty": 2,
+      "range": [
+        12,
+        28
+      ],
+      "rating": 4,
+      "theme": [
+        "blue"
+      ],
+      "tokens": [
+        "示例",
+        "A2UI"
+      ]
+    },
+    "surfaceId": "catalog-review"
+  },
+  "version": "1.0"
+}

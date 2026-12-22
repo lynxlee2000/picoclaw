@@ -10,10 +10,10 @@ import (
 	"github.com/google/uuid"
 	"github.com/gorilla/websocket"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
@@ -22,7 +22,7 @@ type picoConn struct {
 	outputMu     sync.Mutex
 	output       eventStream
 	appCtxMu     sync.Mutex
-	appContexts  map[string]*bus.AppModelContext // keyed by InstanceID so multiple open apps never overwrite each other
+	appContexts  map[string]*bus.AppModelContext // keyed by SurfaceID so multiple open apps never overwrite each other
 	appCtxLatest string
 	id           string
 	conn         *wsutil.Conn
@@ -30,9 +30,9 @@ type picoConn struct {
 	writer       *wsutil.AsyncConn
 	closed       atomic.Bool
 	caps         protocol.ClientCapabilities
-	textCards    map[string]uint64   // Last published instance revisions, shared by text peers.
-	visibleGenUI map[string]struct{} // InstanceIDs currently visible on this GenUI connection (guarded by view lock).
-	view         *genui.Snapshot     // Standalone channels retain the view only while a client is connected.
+	visible      map[string]string // surface ID to last delivered revision, protected by the session lock
+	textSurfaces map[string]string
+	view         *a2ui.State // Standalone channels retain the view only while a client is connected.
 }
 
 func (pc *picoConn) setAppContext(a *bus.AppModelContext) {
@@ -47,8 +47,8 @@ func (pc *picoConn) setAppContext(a *bus.AppModelContext) {
 	if pc.appContexts == nil {
 		pc.appContexts = make(map[string]*bus.AppModelContext)
 	}
-	pc.appContexts[a.InstanceID] = a
-	pc.appCtxLatest = a.InstanceID
+	pc.appContexts[a.SurfaceID] = a
+	pc.appCtxLatest = a.SurfaceID
 }
 
 func (pc *picoConn) clearAppContexts() {
@@ -107,9 +107,9 @@ func (pc *picoConn) consumeAppContext(a *bus.AppModelContext) {
 	}
 	pc.appCtxMu.Lock()
 	defer pc.appCtxMu.Unlock()
-	if cur, ok := pc.appContexts[a.InstanceID]; ok && cur == a {
-		delete(pc.appContexts, a.InstanceID)
-		if pc.appCtxLatest == a.InstanceID {
+	if cur, ok := pc.appContexts[a.SurfaceID]; ok && cur == a {
+		delete(pc.appContexts, a.SurfaceID)
+		if pc.appCtxLatest == a.SurfaceID {
 			pc.appCtxLatest = ""
 			for id := range pc.appContexts {
 				pc.appCtxLatest = id

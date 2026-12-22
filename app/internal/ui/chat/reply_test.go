@@ -47,15 +47,7 @@ func TestReplyActionsAfterCard(t *testing.T) {
 				protocol.EventActivitySnapshot,
 				"",
 				"q",
-				"card",
-				protocol.ActivityGenUIDelta,
-				protocol.GenUIDeltaContent{
-					Epoch:    "e",
-					Sequence: 1,
-					Operations: json.RawMessage(
-						`[{"kind":"upsert_card","instanceId":"weather","id":"weather","title":"天气","card":{"root":{"type":"Text","props":{"text":"三乡镇有雨"}}}}]`,
-					),
-				},
+				"surface:weather", protocol.ActivityA2UISurface, protocol.A2UISurfaceContent{Revision: "v1", Operations: []json.RawMessage{json.RawMessage(`{"version":"1.0","createSurface":{"surfaceId":"weather","components":[{"id":"root","component":"Text","text":"三乡镇有雨"}]}}`)}},
 			)
 			if err != nil {
 				t.Fatal(err)

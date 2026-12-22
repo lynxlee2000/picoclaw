@@ -1,0 +1,16 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "workbench",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "dataModel": { "snippet": "hello", "replacement": "world" },
+    "components": [
+      { "id": "root", "component": "Column", "children": ["figure", "snippet", "changes", "plans", "media"] },
+      { "id": "figure", "component": "Graphic", "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json", "viewBox": "0 0 80 40", "elements": [{"tag":"circle","cx":20,"cy":20,"r":16,"fill":"#00887a"}] },
+      { "id": "snippet", "component": "Code", "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json", "language":"text", "editable":true, "code":{"@path":"/snippet"} },
+      { "id": "changes", "component": "Diff", "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json", "editable":true, "before":"hello", "after":{"@path":"/replacement"} },
+      { "id": "plans", "component": "Comparison", "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json", "columns":[{"label":"Standard","key":"standard","actionLabel":"Choose","action":{"event":{"name":"choose","context":{"plan":"standard"}}}}],"rows":[{"label":"Seats","values":["2"]}] },
+      { "id": "media", "component": "MediaList", "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json", "items":[{"id":"clip","title":"Sample","label":"Sample","actionLabel":"Select","action":{"event":{"name":"select","context":{"clip":"sample"}}}}] }
+    ]
+  }
+}

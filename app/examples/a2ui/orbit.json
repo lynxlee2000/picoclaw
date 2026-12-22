@@ -1,0 +1,29 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "orbit",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "demo"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Elliptic orbit"
+      },
+      {
+        "id": "demo",
+        "component": "SVG",
+        "source": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 200'><ellipse cx='180' cy='100' rx='150' ry='90' fill='none' stroke='#6688aa' stroke-width='2'/><circle cx='60' cy='100' r='19' fill='#efa132'/><circle cx='330' cy='100' r='9' fill='#3981df'/></svg>",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      }
+    ],
+    "dataModel": {}
+  }
+}

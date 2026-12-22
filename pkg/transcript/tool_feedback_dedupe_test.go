@@ -5,6 +5,7 @@ import "testing"
 func TestDistinctToolExplanation(t *testing.T) {
 	for _, tc := range []struct{ body, explanation, want string }{
 		{"Read file", "Read file", ""},
+		{"", ContinuationHint + ": 测试下a2ui", ""},
 		{" Read file ", "Read\n  file", ""},
 		{"Read file", "Check permissions", "Check permissions"},
 		{"", "Read file", "Read file"},

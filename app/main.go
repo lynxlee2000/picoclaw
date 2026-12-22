@@ -40,11 +40,8 @@ func main() {
 	slots := shell.WithChat(state, pane)
 	appStore.Thumbnails = store.NewThumbnailCache(dataDir)
 	controller := stage.New(appStore)
-	pane.CanvasHost = controller
+	pane.WebHost = controller
 	slots.Stage = controller
-	if err := mygo.Protocol.Handle("canvas", &controller.Protocol); err != nil {
-		log.Fatal(err)
-	}
 	if err := mygo.Protocol.Handle("mcpapp", &controller.Protocol); err != nil {
 		log.Fatal(err)
 	}

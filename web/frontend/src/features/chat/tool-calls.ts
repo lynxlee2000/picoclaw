@@ -78,6 +78,7 @@ export function getToolCallRawInput(toolCall: ChatToolCall): string {
 }
 
 export interface ToolResultPayload {
+  turnId?: string
   state?: string
   toolCallId: string
   output: string
@@ -109,9 +110,12 @@ export function mergeToolResult(
   messages: ChatMessage[],
   result: ToolResultPayload,
 ): ChatMessage[] {
-  const index = messages.findIndex((m) =>
-    m.toolCalls?.some((c) => c.id === result.toolCallId),
-  )
+  let index = messages.length - 1
+  for (; index >= 0; index--) {
+    const row = messages[index]
+    if (result.turnId && row.turnId && row.turnId !== result.turnId) continue
+    if (row.toolCalls?.some((c) => c.id === result.toolCallId)) break
+  }
   if (index < 0) return messages
   const updated = applyToolResult(messages[index], result)
   if (updated === messages[index]) return messages

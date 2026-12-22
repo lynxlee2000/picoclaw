@@ -118,6 +118,7 @@ try {
     "split-steer",
     "limit",
     "send-file",
+    "a2ui",
     "loop",
     "cancel",
     "error",
@@ -129,7 +130,31 @@ try {
     for (const m of history) MessageSchema.parse(m)
     const messages = await check(frames, input)
     if (scenario === "error") assert.equal(messages, undefined)
-    else if (scenario === "send-file") {
+    else if (scenario === "a2ui") {
+      const snapshots = frames.filter(
+        (f) =>
+          f.type === "ACTIVITY_SNAPSHOT" && f.activityType === "a2ui-surface",
+      )
+      assert.equal(snapshots.length, 2)
+      const live = messages.filter(
+        (m) => m.role === "activity" && m.activityType === "a2ui-surface",
+      )
+      const records = history.filter((m) => m.metadata.a2ui)
+      assert.equal(live.length, 1)
+      assert.equal(records.length, 1)
+      assert.equal(live[0].id, records[0].id)
+      assert.deepEqual(live[0].content, records[0].metadata.a2ui)
+      assert.deepEqual(live[0].content, snapshots[1].content)
+      assert.deepEqual(
+        live[0].content.versions[0].a2ui_operations,
+        snapshots[0].content.a2ui_operations,
+      )
+      assert.deepEqual(
+        comparable(messages.filter((m) => m.id !== live[0].id)),
+        comparable(history.filter((m) => m.id !== live[0].id)),
+        scenario,
+      )
+    } else if (scenario === "send-file") {
       // The generic SDK leaves CUSTOM deliveries to the client. Check
       // that the file and the receipt correspond to exactly two extra
       // journal records and neither contributes another assistant text.
@@ -187,6 +212,7 @@ try {
       ),
       "run",
       "src/features/chat/stream-fixtures.test.ts",
+      "src/features/a2ui/surface.test.tsx",
     ],
     {
       cwd: join(repo, "web/frontend"),

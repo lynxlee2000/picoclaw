@@ -12,6 +12,7 @@ import (
 )
 
 type Options struct {
+	A2UI             bool
 	Attachments      bool
 	Thoughts         bool
 	Tools            bool
@@ -107,8 +108,8 @@ func (v Options) Messages(rows []transcript.Row) []protocol.Message {
 			continue
 		}
 		if m.Role == "assistant" && m.Content == "" && len(m.ToolCalls) == 0 && len(m.Attachments) == 0 &&
-			len(m.Media) == 0 &&
-			m.CardID == "" &&
+
+			m.SurfaceID == "" &&
 			m.TurnStatus == "" &&
 			m.Usage == nil &&
 			m.ElapsedMS == 0 {
@@ -122,7 +123,10 @@ func (v Options) Messages(rows []transcript.Row) []protocol.Message {
 func (v Options) message(row transcript.Row) protocol.Message {
 	msg := protocol.Message{
 		ID: row.ID, Role: row.Role, Content: row.Content,
-		MessageMetadata: protocol.MessageMetadata{Index: row.Index, CardID: row.CardID, CreatedAt: row.CreatedAt},
+		MessageMetadata: protocol.MessageMetadata{Index: row.Index, SurfaceID: row.SurfaceID, CreatedAt: row.CreatedAt},
+	}
+	if row.Surface != nil && v.A2UI {
+		msg.A2UI = &protocol.A2UISurfaceContent{Versions: row.Surface.Versions, Operations: row.Surface.Messages, Revision: row.Surface.Revision, Fallback: row.Surface.Fallback}
 	}
 	if v.Thoughts || v.Tools || v.Usage {
 		msg.TurnID = row.TurnID
@@ -134,14 +138,21 @@ func (v Options) message(row transcript.Row) protocol.Message {
 		}
 	}
 	if v.Attachments && (row.Role == "user" || row.Role == "assistant") {
-		if v.PublicURLs {
-			msg.Media = row.Media
-		}
 		if row.Role == "user" {
 			if row.Attachments == nil {
 				msg.NormalizeUploads()
 			} else {
 				msg.Attachments = []protocol.Attachment{}
+			}
+		}
+		if v.PublicURLs {
+			for _, src := range row.Media {
+				switch {
+				case strings.HasPrefix(src, "data:image/"):
+					msg.Attachments = append(msg.Attachments, protocol.Attachment{Type: "image", URL: src})
+				case strings.HasPrefix(src, "data:application/pdf;"):
+					msg.Attachments = append(msg.Attachments, protocol.Attachment{Type: "file", URL: src, Filename: "attachment.pdf", ContentType: "application/pdf"})
+				}
 			}
 		}
 		for _, file := range row.Attachments {

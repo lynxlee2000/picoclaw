@@ -304,16 +304,11 @@ func registerSharedTools(
 			agent.Tools.Register(reactionTool)
 		}
 
-		card, canvas := cfg.Tools.IsToolEnabled("render_card"), cfg.Tools.IsToolEnabled("render_canvas")
-		if card || canvas {
-			agent.Tools.Register(integrationtools.GenUISkillTool{Card: card, Canvas: canvas})
-		}
-		for _, renderTool := range []*integrationtools.RenderTool{integrationtools.NewRenderCardTool(), integrationtools.NewRenderCanvasTool()} {
-			if !cfg.Tools.IsToolEnabled(renderTool.Name()) {
-				continue
+		if cfg.Tools.IsToolEnabled("render_a2ui") {
+			agent.Tools.Register(integrationtools.NewA2UITool(al.sendExternalPresentation))
+			if cfg.Tools.IsToolEnabled("read_a2ui_catalog") {
+				agent.Tools.Register(integrationtools.CatalogTool{})
 			}
-			renderTool.SetSendCallback(al.sendPresentation)
-			agent.Tools.Register(renderTool)
 		}
 		// Send file tool (outbound media via MediaStore — store injected later by SetMediaStore)
 		if cfg.Tools.IsToolEnabled("send_file") {
@@ -419,10 +414,19 @@ func (al *AgentLoop) sendPresentation(ctx context.Context, presentation bus.Pres
 	// Persist the same journal turn ID as the surrounding text and tools.
 	// A reconnect cannot recover it from the live typing indicator.
 	outbound := bus.NewOutboundContext(channel, chatID, "")
+	owner, _ := ctx.Value(surfaceOwnerKey{}).(*surfaceOwner)
 	if ts := turnStateFromContext(ctx); ts != nil && ts.channel == channel && ts.chatID == chatID {
-		outbound.UserRecordID = ts.opts.Dispatch.UserRecordID()
+		owner = ts.deliveryOwner()
 	}
-	return al.sendOutbound(ctx, bus.OutboundMessage{
+	if owner != nil {
+		owner.mu.Lock()
+		defer owner.mu.Unlock()
+		if owner.closed {
+			return context.Canceled
+		}
+		outbound.UserRecordID = owner.turnID
+	}
+	err := al.sendOutbound(ctx, bus.OutboundMessage{
 		Channel:      channel,
 		ChatID:       chatID,
 		Context:      outbound,
@@ -432,4 +436,8 @@ func (al *AgentLoop) sendPresentation(ctx context.Context, presentation bus.Pres
 		SessionKey:   toolshared.ToolSessionKey(ctx),
 		Scope:        toolshared.ToolSessionScope(ctx),
 	})
+	if err == nil && owner != nil {
+		owner.sent = true
+	}
+	return err
 }

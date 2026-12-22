@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from "vitest"
 import { type SessionDetail, getSessionHistory } from "@/api/sessions"
 import { emptyHistory, getChatState, updateChatStore } from "@/store/chat"
 
+import { GatewayAgent } from "./gateway-agent"
 import { loadSessionMessages, mergeHistoryPage } from "./history"
 import { handleStreamFrame } from "./protocol"
 
@@ -70,7 +71,7 @@ describe("record history windows", () => {
     api.mockResolvedValue(page(0, 0, ["card:old", "reply"]))
     const request = loadSessionMessages("thread", { before: 91 })
     const second = loadSessionMessages("other", { before: 91 })
-    deliver("thread", {
+    await deliver("thread", {
       type: "CUSTOM",
       name: "picoclaw.message.retract",
       value: { messageId: "card:old" },
@@ -104,24 +105,31 @@ describe("record history windows", () => {
       ["b", "result"],
       ["a", "final"],
     ]) {
-      deliver("thread", {
-        type: "TOOL_CALL_RESULT",
-        metadata: { state: "done" },
-        messageId: "",
-        toolCallId: id,
-        content: output,
-      })
+      handleStreamFrame(
+        {
+          type: "TOOL_CALL_RESULT",
+          metadata: { state: "done" },
+          messageId: "",
+          toolCallId: id,
+          content: output,
+        },
+        new GatewayAgent({ threadId: "thread" }),
+      )
     }
-    deliver("thread", {
-      type: "ACTIVITY_SNAPSHOT",
-      activityType: "tool_output",
-      messageId: "late",
-      content: {
-        toolCallId: "a",
-        state: "run",
-        content: "stale",
+    handleStreamFrame(
+      {
+        type: "ACTIVITY_SNAPSHOT",
+        activityType: "tool_output",
+        messageId: "late",
+        content: {
+          toolCallId: "a",
+          state: "run",
+          content: "stale",
+        },
       },
-    })
+      new GatewayAgent({ threadId: "thread" }),
+    )
+
     expect(
       (await pending).messages[0].toolCalls?.map((call) => call.output),
     ).toEqual(["final", "result"])
@@ -183,11 +191,11 @@ describe("live message delivery and the journal", () => {
           messages: [],
           history: emptyHistory,
         })
-        deliver(id, ...frames.slice(0, i))
+        await deliver(id, ...frames.slice(0, i))
         const current = getChatState()
         const baseline = timing === "before" ? [] : current.messages
         updateChatStore(mergeHistoryPage(stored, current, baseline))
-        deliver(id, ...frames.slice(i))
+        await deliver(id, ...frames.slice(i))
         expect(
           getChatState().messages.map((m) => m.content),
           "history after frame " + i,
@@ -220,10 +228,10 @@ describe("live message delivery and the journal", () => {
     }
     const delta = { type: "TOOL_CALL_ARGS", toolCallId: "a", delta: args }
     const call = () => getChatState().messages[0].toolCalls?.[0]
-    deliver(id, start, delta)
+    await deliver(id, start, delta)
     expect(call()?.function?.arguments).toBe(args)
     expect(call()?.state).toBe("recorded")
-    deliver(
+    await deliver(
       id,
       {
         type: "TOOL_CALL_RESULT",
@@ -241,7 +249,7 @@ describe("live message delivery and the journal", () => {
     })
   })
 
-  it("keeps a journaled result if the socket stops midway through the arguments", () => {
+  it("keeps a journaled result if the socket stops midway through the arguments", async () => {
     const row = {
       id: "batch:tools",
       turnId: "q",
@@ -278,7 +286,7 @@ describe("live message delivery and the journal", () => {
     expect(merged.messages[0].toolCalls).toEqual([call])
   })
 
-  it("preserves partial output in an active batch until the journal has a result", () => {
+  it("preserves partial output in an active batch until the journal has a result", async () => {
     const row = {
       id: "batch",
       turnId: "running",
@@ -317,7 +325,7 @@ describe("live message delivery and the journal", () => {
     })
     const ids = Array.from({ length: 60 }, (_, i) => "reply:msg-" + i)
     for (const message_id of ids) {
-      deliver(
+      await deliver(
         id,
         {
           type: "TEXT_MESSAGE_CONTENT",
@@ -360,7 +368,7 @@ describe("live message delivery and the journal", () => {
     expect(cleared.messages).toHaveLength(0)
   })
 
-  it("keeps pending sends through transport acknowledgement until history or completion settles them", () => {
+  it("keeps pending sends through transport acknowledgement until history or completion settles them", async () => {
     const sessionId = "pending"
     updateChatStore({
       activeSessionId: sessionId,
@@ -381,12 +389,12 @@ describe("live message delivery and the journal", () => {
       return mergeHistoryPage(empty, state, state.messages).messages
     }
     expect(refresh()[0].delivery).toBe("pending")
-    deliver(sessionId, {
+    await deliver(sessionId, {
       type: "input.ack",
       payload: { client_msg_id: "msg-a" },
     })
     expect(refresh()[0].delivery).toBe("accepted")
-    deliver(sessionId, {
+    await deliver(sessionId, {
       type: "RUN_FINISHED",
       metadata: { turnId: "msg-a" },
       runId: "msg-a",
@@ -516,7 +524,33 @@ it("retains in-flight text on reconnect, then reconciles a terminal record witho
 })
 
 // Exercise the JSON boundary, including intentionally incomplete server events.
-function deliver(session: string, ...frames: unknown[]) {
+async function deliver(session: string, ...frames: unknown[]) {
+  const agent = new GatewayAgent({ threadId: session })
   for (const f of frames)
-    handleStreamFrame(JSON.parse(JSON.stringify(f)), session)
+    await handleStreamFrame(JSON.parse(JSON.stringify(f)), agent)
 }
+
+it("keeps repeated tool IDs separate when reopening multiple turns", async () => {
+  const detail = page(0, 0, ["a", "result-a", "b", "result-b"])
+  for (const i of [0, 2]) {
+    const call = detail.messages[i]
+    const result = detail.messages[i + 1]
+    call.metadata.turnId = result.metadata.turnId = call.id
+    call.content = ""
+    call.toolCalls = [
+      {
+        id: "call_0",
+        type: "function",
+        function: { name: "exec", arguments: "{}" },
+      },
+    ]
+    result.role = "tool"
+    result.toolCallId = "call_0"
+  }
+  vi.mocked(getSessionHistory).mockResolvedValueOnce(detail)
+  const { messages } = await loadSessionMessages("thread")
+  expect(messages.map((m) => m.toolCalls?.[0].output)).toEqual([
+    "result-a",
+    "result-b",
+  ])
+})

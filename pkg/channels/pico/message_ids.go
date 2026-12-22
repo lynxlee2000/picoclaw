@@ -16,14 +16,15 @@ const (
 )
 
 type messageReceipt struct {
-	finishAfterAck bool               // protected by messageIDs.mu
-	admission      bus.InboundReceipt // immutable after done closes, including duplicate ACKs
-	timeout        *time.Timer
-	done           chan struct{}
-	accepted       bool // Read only after done closes.
-	expires        time.Time
-	actionPending  bool // Protected by messageIDs.mu, separate from transport acceptance.
-	cancelled      bool // Acknowledged by the transport but withdrawn before consumption.
+	surfaceID, revision string             // Only blocking form actions are restored after reconnect.
+	finishAfterAck      bool               // protected by messageIDs.mu
+	admission           bus.InboundReceipt // immutable after done closes, including duplicate ACKs
+	timeout             *time.Timer
+	done                chan struct{}
+	accepted            bool // Read only after done closes.
+	expires             time.Time
+	actionPending       bool // Protected by messageIDs.mu, separate from transport acceptance.
+	cancelled           bool // Acknowledged by the transport but withdrawn before consumption.
 }
 
 type messageIDs struct {
@@ -153,12 +154,18 @@ func (m *messageIDs) completeAction(session, id string, expected *messageReceipt
 	return true
 }
 
-func (m *messageIDs) pendingActions(session string) []string {
+func (m *messageIDs) bindSurface(entry *messageReceipt, id, revision string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	entry.surfaceID, entry.revision = id, revision
+}
+func (m *messageIDs) pendingActions(session string) []string { return m.pendingFor(session, "", "") }
+func (m *messageIDs) pendingFor(session, surfaceID, revision string) []string {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var ids []string
 	for id, entry := range m.sessions[session] {
-		if entry.actionPending {
+		if entry.actionPending && (surfaceID == "" || entry.surfaceID == surfaceID && entry.revision == revision) {
 			ids = append(ids, id)
 		}
 	}

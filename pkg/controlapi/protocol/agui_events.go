@@ -3,6 +3,8 @@ package protocol
 import (
 	"encoding/json"
 	"time"
+
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 )
 
 const (
@@ -61,12 +63,10 @@ const (
 
 // Pico activityType discriminators for ACTIVITY_SNAPSHOT / ACTIVITY_DELTA.
 const (
-	ActivityGenUISnapshot = "genui-snapshot"
-	ActivityGenUIDelta    = "genui-delta"
-	ActivityGenUIPreview  = "genui-preview"
-	ActivityApproval      = "approval"
-	ActivityToolOutput    = "tool_output"
-	ActivityToolFeedback  = "tool_feedback"
+	ActivityA2UISurface  = "a2ui-surface"
+	ActivityApproval     = "approval"
+	ActivityToolOutput   = "tool_output"
+	ActivityToolFeedback = "tool_feedback"
 )
 
 // Pico CUSTOM event names for PicoClaw extensions not covered by core AG-UI.
@@ -83,9 +83,9 @@ const (
 
 // Standard rejection and interaction error codes.
 const (
-	ErrInvalidCard      = "invalid_genui"
+	ErrInvalidCard      = "invalid_a2ui"
 	ErrStaleAction      = "stale_action"
-	ErrCardsUnavailable = "genui_unavailable"
+	ErrCardsUnavailable = "a2ui_unavailable"
 )
 
 // Session activity event names carried inside session.activity.
@@ -154,7 +154,8 @@ type ClientHelloPayload struct {
 
 type InteractionSubmitPayload struct {
 	ClientMessageID string          `json:"client_msg_id"`
-	Kind            string          `json:"kind"` // "genui"
+	Kind            string          `json:"kind"`
+	Revision        string          `json:"revision"`
 	Event           json.RawMessage `json:"event"`
 	Stream          *bool           `json:"stream,omitempty"`
 }
@@ -162,6 +163,7 @@ type InteractionSubmitPayload struct {
 // --- Server-to-client control payloads ---
 
 type ServerHelloPayload struct {
+	ActiveSurfaceIDs       *[]string          `json:"activeSurfaceIds,omitempty"`
 	ProtocolVersion        string             `json:"protocol_version"`
 	AgentCapabilities      AgentCapabilities  `json:"agent_capabilities"`
 	NegotiatedCapabilities ClientCapabilities `json:"negotiated_capabilities"`
@@ -423,31 +425,16 @@ type PatchOperation struct {
 
 // Structured content payloads for standard ACTIVITY_* types.
 
-type GenUISnapshotContent struct {
-	Epoch          string          `json:"epoch"`
-	Sequence       uint64          `json:"sequence"`
-	PendingActions []string        `json:"pendingActions"`
-	Items          json.RawMessage `json:"items"`
+type A2UISurfaceContent struct {
+	Versions       []a2ui.Version `json:"versions,omitempty"`
+	PendingActions []string       `json:"pendingActions,omitempty"`
+	Fallback       string         `json:"fallback,omitempty"`
+	Operations     []a2ui.Message `json:"a2ui_operations"`
+	Revision       string         `json:"revision"`
 }
-
-type GenUIDeltaContent struct {
-	Epoch      string          `json:"epoch"`
-	Sequence   uint64          `json:"sequence"`
-	Operations json.RawMessage `json:"ops"`
-	Fallback   string          `json:"fallback,omitempty"`
-	PreviewID  string          `json:"previewId,omitempty"`
-}
-
-type GenUIPreviewContent struct {
-	PreviewID   string          `json:"previewId"`
-	ToolCallID  string          `json:"toolCallId,omitempty"`
-	Kind        string          `json:"kind"`
-	Title       string          `json:"title,omitempty"`
-	CanvasChunk string          `json:"canvasChunk,omitempty"`
-	CanvasKind  string          `json:"canvasKind,omitempty"`
-	State       string          `json:"state"`
-	Revision    uint64          `json:"revision"`
-	Card        json.RawMessage `json:"card,omitempty"`
+type MCPRPCValue struct {
+	RequestID string          `json:"requestId"`
+	Response  json.RawMessage `json:"response"`
 }
 
 type ApprovalActivityContent struct {

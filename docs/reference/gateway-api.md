@@ -62,7 +62,7 @@ The launcher renders separate rows for the thought, reply, tool group and feedba
 
 Revalidate the loaded window on reconnect. Match live updates by ID, keeping their original position. During an active execution, the journal may still be missing streamed text, reasoning or partial tool output. Retain that work until the corresponding result or a terminal record arrives. Refresh from the latest page after a history rewrite or compaction.
 
-When the response contains `history_epoch`, keep it with the page cursor. Appending messages preserves the epoch. A clear, compaction or other rewrite can change it. If a subsequent page has a different epoch, discard the obsolete cursor and reload from the newest page. The separate `card_epoch` and `card_sequence` describe interactive surface revisions.
+When the response contains `history_epoch`, keep it with the page cursor. Appending messages preserves the epoch. A clear, compaction or other rewrite can change it. If a subsequent page has a different epoch, discard the obsolete cursor and reload from the newest page. Each interactive surface has an independent opaque revision in `metadata.a2ui.revision`.
 
 `GET /v1/info` reports the configured Pico instance name in `chat_channel`. Session summaries keep that instance name in `channel` and identify its protocol in `transport`.
 
@@ -167,42 +167,56 @@ A successful run can produce the following events. Routing metadata is abbreviat
 - `RUN_STARTED` opens a run. `metadata.startedAt` gives its start time. `STEP_STARTED` and `STEP_FINISHED` delimit model invocations (`stepName: "model"`) and tool execution (`stepName: "tools"`). A tool step may end the run without another model invocation. A run closes with `RUN_FINISHED` for success or cancellation, or `RUN_ERROR` for failure. Standard token counts appear in the terminal `usage` array. Pico carries timing, extended metrics and withdrawn IDs in `metadata.elapsedMs`, `metadata.metrics` and `metadata.cancelledInputIds`.
 - Append `delta` verbatim for both text and reasoning. Ending a message does not end the run. Reasoning has separate `REASONING_MESSAGE_*` events and lifecycle boundaries. Non-streaming peers receive one whole delta between start and end.
 - A tool belongs to the assistant identified by `parentMessageId`. Join arguments and results by `toolCallId` even when provider IDs repeat. Append argument deltas only until `TOOL_CALL_END`. A call loaded from history already has its complete arguments, even when its result is still pending. Interim text stays in the transcript. Group narration through the last tool call with the work log. Preserve later answer segments, files and cards. If a step ends in a tool call, its narration remains in the work log even when no later answer exists.
-- `ACTIVITY_SNAPSHOT` supplies a complete activity document. `ACTIVITY_DELTA.patch` is an RFC 6902 array targeting that document. Pico updates approval and feedback fields with top-level `add` operations. A `tool_output` snapshot carries the current bounded output. Match interactive approvals by token. On text-only connections, `metadata.tag` identifies projected approvals, media and GenUI captions. The bridge forwards approval prompts immediately and retains independent deliveries across steps. Starting the tools step retires the previous model draft even when no later model call follows.
+- `ACTIVITY_SNAPSHOT` supplies a complete activity document. `ACTIVITY_DELTA.patch` is an RFC 6902 array targeting that document. Pico updates approval and feedback fields with top-level `add` operations. A `tool_output` snapshot carries the current bounded output. Match interactive approvals by token. On text-only connections, `metadata.tag` identifies projected approvals, media and surface captions. The bridge forwards approval prompts immediately and retains independent deliveries across steps. Starting the tools step retires the previous model draft even when no later model call follows.
 - `CUSTOM` carries an application-specific `name` and `value`. Pico uses `picoclaw.media`, `picoclaw.context_usage`, `picoclaw.session_compaction`, `picoclaw.model_failover`, `picoclaw.steering_injected`, `picoclaw.message.replace` and `picoclaw.message.retract`. Apply explicit edits by message ID. Generic consumers must add handlers for these features.
 - Reconnect with the same thread ID. Start a fresh event subscription. A resumed run has `metadata.resumed` set to true, followed by the open step and the accumulated message streams from their beginning. Discard provisional buffers for those IDs before applying the replay. Reconcile committed messages with the history API.
 
 See the [Go protocol types](../../pkg/controlapi/protocol/agui_events.go) and [shared scenarios](../../testdata/protocol-fixtures/scenarios.json). Run `pnpm test:ag-ui` in `web/frontend` to exercise a local Gateway with the official JavaScript SDK.
 
-### Interactive cards
+### Interactive surfaces
 
-GenUI has two tracks. Include `"genui":{"card":true,"canvas":["html","svg","mermaid"]}` in hello capabilities, listing only supported formats. Tool availability depends on the requesting connection and tool profile. Clients without a matching renderer receive fallback text.
-
-#### Restoring and updating a chat
-
-Read `activityType` and `content` directly on activity snapshots. A committed GenUI operation batch is a separate document with its own message ID.
-
-- `ACTIVITY_SNAPSHOT` / `genui-snapshot` replaces the session projection with `epoch`, `sequence`, `items` and outstanding request IDs in `pendingActions`. Each item has a logical `id`, an `instanceId`, a `revision`, a `kind`, fallback text and a card or canvas document.
-- `ACTIVITY_SNAPSHOT` / `genui-preview` carries transient progress keyed by `previewId`. Display the partial card or Canvas building indicator without enabling actions. Discard cleared previews. They never advance the committed sequence.
-- `ACTIVITY_SNAPSHOT` / `genui-delta` commits an ordered batch of `ops` atomically. Apply `upsert_card`, `patch_card`, `upsert_canvas`, `patch_canvas` and `delete` in order. Replace the matching preview when `previewId` is supplied. Ignore duplicates and request a fresh snapshot on an epoch change or sequence gap. Session JSONL presentation records restore committed items on reconnect.
-
-#### Interactions
-
-Local bindings, filters and validation need no round trip. For a validated submit, send an `interaction.submit` frame with a unique ID and this payload, substituting the displayed item's identity and declared event.
+Set `capabilities.a2uiRendererCapabilities` in `client.hello` to the renderer capabilities object.
+The server intersects catalog IDs with its allowlist. On reconnect, `server.hello`
+includes `activeSurfaceIds` for the current subscription. Keep matching rows in place.
+An empty array clears the views. A missing list is not a deletion signal. Catalog IDs are identifiers, never network fetch targets.
 
 ```json
-{"client_msg_id":"req-1","kind":"genui","event":{"id":"quote","instanceId":"instance-1","kind":"card","revision":2,"name":"save","payload":{"qty":3}}}
+{"1.0":{"supportedCatalogIds":["https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json","https://picoclaw.io/a2ui/v2/catalog.json","https://a2ui.org/specification/v1_0/catalogs/mcp/catalog.json","https://picoclaw.io/a2ui/v1/catalog.json"]}}
 ```
 
-The inner kind is `card` or `canvas`. Optional `userMessage` is display text. The Gateway rejects stale instances and revisions with `stale_action`. Accepted events start a turn subject to normal approvals. Keep submissions pending after `input.ack` until the matching `interaction.done`, rejection or item revision change. Reuse request IDs on retries.
+An `ACTIVITY_SNAPSHOT` with `activityType: "a2ui-surface"` replaces one document.
+The stable message ID is `surface:<surfaceId>`. Feed `content.a2ui_operations` to the
+A2UI 1.0 processor. A checkpoint contains a standard createSurface with inline components and data.
+A deleteSurface removes the corresponding view. The opaque `content.revision` belongs to the
+Gateway. Return it unchanged alongside the standard client event, using a fresh timestamp.
+Optional `pendingActions` refers to blocking requests on this surface and revision only.
+Optional `versions` contains up to four read-only checkpoints in newest-first order.
+The current surface remains the only valid target for actions.
 
-#### Authoring and limits
+```json
+{"client_msg_id":"req-1","kind":"a2ui","revision":"revision-from-activity","event":{"version":"1.0","action":{"surfaceId":"quote","sourceComponentId":"send","timestamp":"2026-12-22T06:00:00Z","name":"save","context":{"qty":3}}}}
+```
 
-Both tools require `fallback_text`. See the [GenUI gallery](../../app/examples/genui/README.md) for working documents.
+Submit this payload with `interaction.submit`. Reuse the same request ID only for retries.
+The Gateway verifies the originating session, component, action and current revision.
+The app tool response is correlated by requestId in the `picoclaw.mcp_rpc` custom event.
+The host waits 360 seconds. The Gateway limits the application request to 350 seconds
+including the approval step. A longer approval policy does not extend this limit.
+Third-party apps must configure their own SDK timeout to accommodate approval.
+App resources come only from authorized MCP tools. A generated Html component has no tool access.
 
-- `render_card` accepts a native tree under `card.root` and bindings under `card.data`. Reuse the ID with `mode: "patch"` and `patches` to change data or replace nodes. Limits are 384 nodes, depth 20 and 256 KiB of data.
-- `render_canvas` accepts an ID, title, kind and source up to 512 KiB. Send `edits` with unique `old_text` matches and `new_text` replacements to create a revision. Up to five earlier versions remain available.
-- Stage loads `canvas://<instanceId>/v<revision>/index.html` in an untrusted WebView. The offline CSP blocks remote resources. Stage supplies theme variables and bundled Mermaid. For an interactive canvas, `window.picoclaw.sendAction` posts to `/_pico/action`. The bridge checks the caller page, origin and document token, limits the body to 64 KiB and supplies the displayed identity.
-- A snapshot holds up to 64 items. A batch is limited to 4 MiB and an action payload to 64 KiB.
+Use `read_a2ui_catalog` for supported component definitions. For the PicoClaw
+catalog, request a subset with `components` to include examples and their local
+schema dependencies. Omit the filter for the full catalog.
+
+```json
+{"catalogId":"https://picoclaw.io/a2ui/v2/catalog.json","components":["Code","Graphic"]}
+```
+
+Use `render_a2ui` with
+`messages` and a readable `text` summary. The Gateway accepts up to 128 messages and
+1 MiB per batch, 512 components per surface, 32 active surfaces and 64 KiB per action.
+See [the gallery](../../app/examples/a2ui/README.md) and [schema sources](../../pkg/a2ui/schema/README.md).
 
 ### Saved attachments
 

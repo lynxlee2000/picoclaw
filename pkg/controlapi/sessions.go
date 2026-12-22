@@ -208,13 +208,12 @@ func (s *server) sessionDetail(w http.ResponseWriter, r *http.Request) {
 		SessionSummary: s.sessionSummary(meta),
 		NextBefore:     page.Start,
 		HistoryEpoch:   meta.HistoryEpoch,
-		CardEpoch:      page.Epoch,
-		GenUISequence:  page.Sequence,
 	}
 	caps := channels.SessionCapabilitiesFor(nil, result.ChatTransport())
 	activity := caps.StructuredActivity() && hasScope(principalFrom(r).Device, "chat")
 	query := r.URL.Query()
 	view := sessionview.Options{
+		A2UI:        activity,
 		Attachments: caps.Attachments(),
 		Thoughts:    activity && query.Get("include_thoughts") == "1",
 		Tools:       activity && query.Get("include_tools") == "1",

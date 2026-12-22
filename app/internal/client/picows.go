@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/a2ui"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
-	"github.com/sipeed/picoclaw/pkg/genui"
 	"github.com/sipeed/picoclaw/pkg/wsutil"
 )
 
@@ -24,9 +24,10 @@ var ErrChatFrameTooLarge = errors.New("message exceeds the Gateway's 24 MiB fram
 
 // PreparedChatRequest holds the original ID and wire bytes across reconnects.
 type PreparedChatRequest struct {
-	id   string
-	data []byte
-	held bool // accepted locally while the previous turn's HTTP stop is pending
+	surfaceID string // Only actions have an owning A2UI surface.
+	id        string
+	data      []byte
+	held      bool // accepted locally while the previous turn's HTTP stop is pending
 }
 
 // ChatRequest controls a single message. A nil Stream requests streaming,
@@ -82,6 +83,9 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 		defer cleanup()
 		stream.mu.Lock()
 		stream.conn = conn
+		if ids := welcome.ActiveSurfaceIDs; ids != nil {
+			stream.pending = slices.DeleteFunc(stream.pending, func(f PreparedChatRequest) bool { return f.surfaceID != "" && !slices.Contains(*ids, f.surfaceID) })
+		}
 		for _, frame := range stream.pending {
 			if frame.held {
 				continue
@@ -96,6 +100,10 @@ func (c *GatewayClient) Chat(ctx context.Context, session string, receive func(p
 			stream.conn = nil
 			stream.mu.Unlock()
 		}()
+		// Publish the manifest before history refresh or activity replay.
+		if receive != nil && ctx.Err() == nil && welcome.ActiveSurfaceIDs != nil {
+			receive(reply)
+		}
 		reportSocketStatus(ctx, status, nil)
 		for ctx.Err() == nil {
 			var frame protocol.StreamFrame
@@ -160,22 +168,46 @@ func (s *ChatStream) Connected() bool {
 	return s.conn != nil
 }
 
-func PrepareGenUIEvent(msg genui.ClientEvent) (PreparedChatRequest, error) {
-	id := rand.Text()
-	data, err := json.Marshal(msg)
+type Action struct {
+	RequestID   string         `json:"-"`
+	SurfaceID   string         `json:"surfaceId"`
+	Source      string         `json:"sourceComponentId"`
+	CatalogID   string         `json:"catalogId,omitempty"`
+	Name        string         `json:"name"`
+	UserMessage string         `json:"userMessage,omitempty"`
+	Timestamp   string         `json:"timestamp"`
+	Context     map[string]any `json:"context"`
+	Revision    string         `json:"-"`
+	MCP         bool           `json:"-"`
+}
+
+func PrepareAction(msg Action) (PreparedChatRequest, error) {
+	id := msg.RequestID
+	if id == "" {
+		id = rand.Text()
+	}
+	if msg.SurfaceID == "" || msg.Revision == "" || msg.Source == "" || msg.Name == "" {
+		return PreparedChatRequest{}, errors.New("incomplete action")
+	}
+	msg.Timestamp = time.Now().UTC().Format(time.RFC3339Nano)
+	if msg.Context == nil {
+		msg.Context = map[string]any{}
+	}
+	data, err := json.Marshal(map[string]any{"version": "1.0", "action": msg})
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
-	kind := "genui"
-	if msg.Origin == genui.OriginMCPApp {
-		kind = "mcp_app"
+	if len(data) > a2ui.MaxMessageBytes {
+		return PreparedChatRequest{}, ErrChatFrameTooLarge
 	}
-	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: kind, Event: data})
+	f, err := protocol.NewStreamFrame(protocol.FrameInteractionSubmit, "", "", protocol.InteractionSubmitPayload{ClientMessageID: id, Kind: "a2ui", Revision: msg.Revision, Event: data})
 	if err != nil {
 		return PreparedChatRequest{}, err
 	}
 	f.ID = id
-	return prepareFrame(f)
+	request, err := prepareFrame(f)
+	request.surfaceID = msg.SurfaceID
+	return request, err
 }
 
 func (s *ChatStream) PrepareChatRequest(req ChatRequest) (PreparedChatRequest, error) {

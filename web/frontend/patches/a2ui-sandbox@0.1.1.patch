@@ -1,0 +1,11 @@
+diff --git a/sandboxed_frame_element.js b/sandboxed_frame_element.js
+--- a/sandboxed_frame_element.js
++++ b/sandboxed_frame_element.js
+@@ -136,6 +136,7 @@
+         return html `${error
+             ? html `<div class="a2ui-sandbox-error" role="alert">${error.message}</div>`
+             : nothing}<iframe
++        referrerpolicy="origin"
+         src=${this.sandboxUrl?.href ?? 'about:blank'}
+         title=${this.resolveTitle()}
+         ?hidden=${error !== null}

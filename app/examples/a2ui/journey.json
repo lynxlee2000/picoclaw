@@ -1,0 +1,116 @@
+{
+  "version": "1.0",
+  "createSurface": {
+    "surfaceId": "journey",
+    "catalogId": "https://a2ui.org/specification/v1_0/catalogs/basic/catalog.json",
+    "components": [
+      {
+        "id": "root",
+        "component": "Column",
+        "children": [
+          "title",
+          "c2",
+          "c3",
+          "c4",
+          "c5",
+          "c6",
+          "c7",
+          "c8"
+        ]
+      },
+      {
+        "id": "title",
+        "component": "Text",
+        "text": "Weekend rail pass"
+      },
+      {
+        "id": "c2",
+        "component": "Hero",
+        "title": "Kyoto",
+        "subtitle": "Direct · Friday",
+        "value": "2h 08m",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c3",
+        "component": "Gauge",
+        "label": "Seats left",
+        "value": 62,
+        "unit": "%",
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c4",
+        "component": "KeyValue",
+        "items": [
+          {
+            "label": "Service",
+            "value": "Nozomi 21"
+          }
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c5",
+        "component": "Comparison",
+        "columns": [
+          {
+            "title": "Standard",
+            "price": "¥14,000"
+          },
+          {
+            "title": "Green",
+            "price": "¥18,600"
+          }
+        ],
+        "rows": [],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c6",
+        "component": "MediaList",
+        "items": [
+          {
+            "title": "Station bento",
+            "subtitle": "Collect on platform",
+            "price": "¥980"
+          }
+        ],
+        "@catalogId": "https://picoclaw.io/a2ui/v2/catalog.json"
+      },
+      {
+        "id": "c7",
+        "component": "Button",
+        "child": "add",
+        "action": {
+          "event": {
+            "name": "add",
+            "context": {
+              "seats": {
+                "@path": "/seats"
+              }
+            }
+          }
+        }
+      },
+      {
+        "id": "c8",
+        "component": "Text",
+        "text": {
+          "@call": "formatString",
+          "args": {
+            "value": "Selections ${/seats}"
+          }
+        }
+      },
+      {
+        "id": "add",
+        "component": "Text",
+        "text": "Add"
+      }
+    ],
+    "dataModel": {
+      "seats": 1
+    }
+  }
+}

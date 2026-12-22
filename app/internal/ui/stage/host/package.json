@@ -1,0 +1,15 @@
+{
+  "name": "picobot-mcp-host",
+  "private": true,
+  "scripts": {
+    "build": "esbuild host.js --bundle --platform=browser --target=es2022 --minify --legal-comments=linked --outfile=app.js && gzip -n -f app.js"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "1.7.5",
+    "zod": "4.6.6",
+    "@modelcontextprotocol/sdk": "1.32.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2"
+  }
+}

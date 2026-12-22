@@ -35,9 +35,9 @@ export interface HistoryMessage {
     createdAt?: string
     steered?: boolean
     state?: string
-    cardId?: string
+    surfaceId?: string
+    a2ui?: import("@/features/a2ui/protocol").SurfaceContent
     metrics?: Record<string, unknown>
-    media?: string[]
     attachments?: {
       type?: "image" | "audio" | "video" | "file"
       url: string

@@ -65,13 +65,18 @@ export function recordHistoryDeletion(sessionId: string, id: string) {
   }
 }
 
+function resultKey(id: string, turnId?: string) {
+  return JSON.stringify([turnId || "", id])
+}
+
 export function recordHistoryToolResult(
   sessionId: string,
   update: ToolResultPayload,
 ) {
   for (const load of pendingHistoryLoads.values()) {
     if (load.sessionId !== sessionId) continue
-    const prior = load.changes.results.get(update.toolCallId)?.state
+    const key = resultKey(update.toolCallId, update.turnId)
+    const prior = load.changes.results.get(key)?.state
     if (
       update.state === "run" &&
       prior &&
@@ -79,7 +84,7 @@ export function recordHistoryToolResult(
       prior !== "recorded"
     )
       continue
-    load.changes.results.set(update.toolCallId, update)
+    load.changes.results.set(key, update)
   }
 }
 
@@ -93,7 +98,7 @@ function applyHistoryChanges(
     if (deleted.has(row.id)) continue
     let current = row
     for (const call of row.toolCalls ?? []) {
-      const result = call.id && results.get(call.id)
+      const result = call.id && results.get(resultKey(call.id, row.turnId))
       if (result) current = applyToolResult(current, result)
     }
     messages.push(current)
@@ -102,10 +107,8 @@ function applyHistoryChanges(
 }
 
 function toChatAttachments({
-  media,
   attachments,
 }: {
-  media?: string[]
   attachments?: {
     type?: "image" | "audio" | "video" | "file"
     url: string
@@ -125,38 +128,18 @@ function toChatAttachments({
         }) satisfies ChatAttachment,
     )
 
-  const legacyMediaAttachments = (media ?? []).flatMap<ChatAttachment>(
-    (url) => {
-      if (url.startsWith("data:image/"))
-        return [{ type: "image" as const, url }]
-      if (url.startsWith("data:application/pdf;")) {
-        return [
-          {
-            type: "file" as const,
-            url,
-            filename: "attachment.pdf",
-            contentType: "application/pdf",
-          },
-        ]
-      }
-      return []
-    },
-  )
-
-  const merged = [...(normalizedAttachments ?? []), ...legacyMediaAttachments]
-
-  return merged.length > 0 ? merged : undefined
+  return normalizedAttachments?.length ? normalizedAttachments : undefined
 }
 
 // One assistant message may have both text and calls. Keep the text in
 // its own row so that collapsing work never destroys a delivered answer.
-// Tool results are separate messages and are joined only by toolCallId.
+// Tool results are separate messages and are joined by turn and toolCallId.
 function historyRows(detail: SessionDetail): ChatMessage[] {
   const rows: ChatMessage[] = []
   const results = new Map(
     detail.messages
       .filter((m) => m.role === "tool" && m.toolCallId)
-      .map((m) => [m.toolCallId, m]),
+      .map((m) => [resultKey(m.toolCallId!, m.metadata.turnId), m]),
   )
   for (const m of detail.messages) {
     if (m.role === "tool") continue
@@ -169,11 +152,12 @@ function historyRows(detail: SessionDetail): ChatMessage[] {
       role: m.role === "user" ? ("user" as const) : ("assistant" as const),
     }
     const attachments = toChatAttachments(meta)
-    if (m.content.trim() || attachments?.length || meta.cardId) {
+    if (m.content.trim() || attachments?.length || meta.surfaceId) {
       const usage = parseTokenUsage({ usage: meta.metrics })
       rows.push({
         ...base,
-        id: m.id,
+        id: meta.surfaceId ? "surface:" + meta.surfaceId : m.id,
+        ...(meta.a2ui ? { a2ui: meta.a2ui } : {}),
         historyIndex: detail.start + rows.length,
         kind:
           m.role === "reasoning"
@@ -190,7 +174,9 @@ function historyRows(detail: SessionDetail): ChatMessage[] {
     const calls = parseToolCallsValue(m.toolCalls)
     if (m.role !== "assistant" || !calls?.length) continue
     const toolCalls = calls.map((call) => {
-      const result = call.id ? results.get(call.id) : undefined
+      const result = call.id
+        ? results.get(resultKey(call.id, meta.turnId))
+        : undefined
       // A journaled call has its complete arguments even before the
       // separate tool result is written. Treat it like TOOL_CALL_END.
       return {
@@ -412,11 +398,10 @@ export function mergeHistoryMessages(
       merged.push({ ...row, toolCalls })
       continue
     }
-    if (live?.genui)
+    if (live?.a2ui)
       merged.push({
         ...live,
         historyIndex: row.historyIndex,
-        autoExpand: false,
       })
     else if (
       !live ||
@@ -434,7 +419,7 @@ export function mergeHistoryMessages(
   }
   for (const row of remaining.values()) {
     if (
-      (row.genui && row.historyIndex === undefined) ||
+      (row.a2ui && row.historyIndex === undefined) ||
       direction === "older" ||
       baseline.get(row.id) !== row ||
       localInput(row) ||
@@ -451,10 +436,7 @@ export function mergeHistoryMessages(
 // rows. In-flight edits and local messages retain identity across both paths.
 export function mergeHistoryPage(
   page: SessionHistoryPage,
-  previous: Pick<
-    SplitSessionState,
-    "messages" | "history" | "activeTurnId" | "genui"
-  >,
+  previous: Pick<SplitSessionState, "messages" | "history" | "activeTurnId">,
   atRequest: readonly ChatMessage[],
   direction: "latest" | "older" = "latest",
 ) {
@@ -467,12 +449,7 @@ export function mergeHistoryPage(
     (turn) => turn.turn_id === previous.activeTurnId,
   )
   const merged = mergeHistoryMessages(
-    page.messages.map((row) => {
-      const item = previous.genui?.items?.find(
-        (i) => row.id === "genui:" + i.instanceId,
-      )
-      return item ? { ...row, genui: item } : row
-    }),
+    page.messages,
     previous.messages,
     atRequest,
     direction,

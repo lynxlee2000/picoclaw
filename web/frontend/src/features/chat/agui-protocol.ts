@@ -1,6 +1,10 @@
 import type { AGUIEventByType, AgentCapabilities } from "@ag-ui/core"
 
-import type { ClientEvent, Delta, Preview, Snapshot } from "../genui/types"
+import {
+  type SurfaceAction,
+  type SurfaceContent,
+  capabilities as rendererCapabilities,
+} from "../a2ui/protocol"
 
 // Pico session control version. Run events use AG-UI 1.0.
 export const protocolVersion = "3.0"
@@ -117,16 +121,6 @@ interface ToolActivityCap {
   feedback?: boolean
 }
 
-interface GenUIClientCap {
-  libs?: string[]
-  inlineCanvas?: boolean
-  splitStage?: boolean
-  mcpApps?: boolean
-  protocols?: string[]
-  card?: boolean
-  canvas?: ("html" | "svg" | "mermaid")[]
-}
-
 interface MultimodalClientCap {
   image?: boolean
   audio?: boolean
@@ -139,7 +133,7 @@ interface ClientCapabilities {
   reasoning?: boolean
   tool_activity?: ToolActivityCap
   approvals?: ApprovalMode
-  genui?: GenUIClientCap
+  a2uiRendererCapabilities?: typeof rendererCapabilities
   multimodal?: MultimodalClientCap
   ephemeral_ui?: string[]
   steering?: boolean
@@ -153,12 +147,14 @@ interface ClientHelloPayload {
 
 interface InteractionSubmitPayload {
   client_msg_id: string
-  kind: "genui" | "mcp_app"
-  event: ClientEvent
+  kind: "a2ui"
+  event: SurfaceAction
+  revision: string
   stream?: boolean
 }
 
 interface ServerHelloPayload {
+  activeSurfaceIds?: string[]
   protocol_version: string
   agent_capabilities: AgentCapabilities
   negotiated_capabilities: ClientCapabilities
@@ -249,21 +245,13 @@ type Activity = { messageId: string } & (
   | { activityType: "approval"; content: ApprovalActivityContent }
   | { activityType: "tool_feedback"; content: ToolFeedbackActivityContent }
   | { activityType: "tool_output"; content: ToolOutputActivityContent }
-  | {
-      activityType: "genui-snapshot"
-      content: Snapshot
-    }
-  | { activityType: "genui-delta"; content: Delta }
-  | {
-      activityType: "genui-preview"
-      content: Preview
-    }
+  | { activityType: "a2ui-surface"; content: SurfaceContent }
 )
 
 type Custom =
   | {
       name: "picoclaw.mcp_rpc"
-      value: { instanceId: string; revision: number; response: unknown }
+      value: { requestId: string; response: unknown }
     }
   | { name: "picoclaw.media"; value: MediaEventValue }
   | { name: "picoclaw.context_usage"; value: ChatContextUsage }
@@ -387,15 +375,7 @@ export function clientHello(observer: boolean): StreamFrame {
   const capabilities: ClientCapabilities = observer
     ? { ephemeral_ui: ["session_activity"] }
     : {
-        genui: {
-          mcpApps: true,
-          protocols: ["genui/3", "mcp-apps/1.0"],
-          card: true,
-          canvas: ["html", "svg", "mermaid"],
-          inlineCanvas: true,
-          splitStage: true,
-          libs: ["ui", "lucide", "chart", "katex", "mermaid", "d3"],
-        },
+        a2uiRendererCapabilities: rendererCapabilities,
         streaming: true,
         reasoning: true,
         tool_activity: {

@@ -8,13 +8,13 @@ import {
   getChatState,
   getSplitSessionStates,
   sessionRunningAtom,
-  sessionStartedAtAtom,
   splitConversationsAtom,
   splitSessionStatesAtom,
   updateChatStore,
 } from "@/store/chat"
 import { gatewayAtom } from "@/store/gateway"
 
+import { basicID, customID, legacyCustomID, mcpID } from "../a2ui/protocol"
 import {
   connectChat,
   hydrateActiveSession,
@@ -28,7 +28,12 @@ import {
   switchChatSession,
   teardownChatStore,
 } from "./controller"
-import { clearStoredSessionId, writeStoredSessionId } from "./state"
+import {
+  clearStoredSessionId,
+  getInitialActiveSessionId,
+  readStoredSessionId,
+  writeStoredSessionId,
+} from "./state"
 
 vi.mock("@/api/sessions", () => ({ getSessionHistory: vi.fn() }))
 vi.mock("@/i18n", () => ({ default: { t: (key: string) => key } }))
@@ -58,35 +63,29 @@ class MockSocket {
     MockSocket.instances.push(this)
   }
 
-  open() {
+  open(activeSurfaceIds?: string[]) {
     this.readyState = MockSocket.OPEN
     this.onopen?.()
     const hello = JSON.parse(this.send.mock.calls[0][0])
     expect(hello.type).toBe("client.hello")
-    if (hello.payload.capabilities.genui)
-      expect(hello.payload.capabilities.genui.protocols).not.toContain(
-        "a2ui/1.0",
-      )
-    if (this.url.includes("all_sessions=1"))
+    if (this.url.includes("all_sessions=1")) {
       expect(hello.payload.capabilities.ephemeral_ui).toEqual([
         "session_activity",
       ])
-    if (this.url.includes("all_sessions=1"))
-      expect(hello.payload.capabilities.genui).toBeUndefined()
-    else
-      expect(hello.payload.capabilities.genui.libs).toEqual([
-        "ui",
-        "lucide",
-        "chart",
-        "katex",
-        "mermaid",
-        "d3",
-      ])
+      expect(
+        hello.payload.capabilities.a2uiRendererCapabilities,
+      ).toBeUndefined()
+    } else
+      expect(hello.payload.capabilities.a2uiRendererCapabilities).toEqual({
+        "1.0": {
+          supportedCatalogIds: [basicID, customID, mcpID, legacyCustomID],
+        },
+      })
     this.send.mockClear()
     this.onmessage?.({
       data: JSON.stringify({
         type: "server.hello",
-        payload: { protocol_version: "3.0" },
+        payload: { protocol_version: "3.0", activeSurfaceIds },
       }),
     })
   }
@@ -674,10 +673,6 @@ describe("session ownership", () => {
       "session-a": true,
       "session-b": true,
     })
-    expect(store.get(sessionStartedAtAtom)).toEqual({
-      "session-a": 1700000000000,
-      "session-b": 1700000000000,
-    })
     sessionSockets("session-b")[0].triggerClose()
     expect(store.get(sessionRunningAtom)).toEqual({ "session-a": true })
   })
@@ -902,6 +897,22 @@ describe("input receipts across sockets and panes", () => {
     )
     return socket
   }
+
+  it("persists an initial session only after its first successful send", async () => {
+    const socket = await openSession()
+    clearStoredSessionId()
+    expect(sendChatMessage({ content: " " })).toBe(false)
+    expect(readStoredSessionId()).toBe("")
+    const error = vi.spyOn(console, "error").mockImplementation(() => {})
+    socket.send.mockImplementationOnce(() => {
+      throw Error("offline")
+    })
+    expect(sendChatMessage({ content: "failed" })).toBe(false)
+    expect(readStoredSessionId()).toBe("")
+    error.mockRestore()
+    expect(sendChatMessage({ content: "remember me" })).toBe(true)
+    expect(getInitialActiveSessionId()).toBe("session-a")
+  })
 
   function frame(
     socket: MockSocket,
@@ -1134,53 +1145,58 @@ describe("input receipts across sockets and panes", () => {
   })
 })
 
-it("projects previews and commits, submits current revisions only", async () => {
+it("replaces A2UI surfaces, submits current revisions only", async () => {
   api.mockResolvedValue(detail("session-a", []))
   initializeChatStore()
   await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
   const socket = sessionSockets("session-a")[0]
   socket.open()
-  const deliver = (activityType: string, content: unknown) =>
+  const deliver = (revision: string, remove = false) =>
     socket.onmessage?.({
       data: JSON.stringify({
         type: "ACTIVITY_SNAPSHOT",
-        messageId: activityType,
-        activityType,
-        content,
+        messageId: "surface:demo",
+        activityType: "a2ui-surface",
+        replace: true,
+        content: {
+          revision,
+          a2ui_operations: remove
+            ? [{ version: "1.0", deleteSurface: { surfaceId: "demo" } }]
+            : [
+                {
+                  version: "1.0",
+                  createSurface: {
+                    surfaceId: "demo",
+                    catalogId: basicID,
+                    components: [
+                      {
+                        id: "root",
+                        component: "Button",
+                        child: "txt",
+                        action: { event: { name: "send" } },
+                      },
+                      { id: "txt", component: "Text", text: "Send" },
+                    ],
+                    dataModel: { a: revision === "first" ? 1 : 42 },
+                  },
+                },
+              ],
+        },
       }),
     })
-  const card = {
-    root: {
-      type: "Button",
-      props: { text: "Send" },
-      action: { type: "submit", event: "send" },
+  deliver("first")
+  const event = {
+    version: "1.0" as const,
+    action: {
+      name: "send",
+      context: {},
+      surfaceId: "demo",
+      sourceComponentId: "root",
+      timestamp: new Date().toISOString(),
     },
   }
-  deliver("genui-snapshot", { epoch: "e", sequence: 0, items: [] })
-  deliver("genui-preview", {
-    previewId: "p",
-    state: "streaming",
-    kind: "card",
-    revision: 1,
-    card,
-  })
-  expect(getChatState().messages.at(-1)?.preview).toBe(true)
-  const identity = { instanceId: "a", id: "demo" }
-  deliver("genui-delta", {
-    epoch: "e",
-    sequence: 1,
-    previewId: "p",
-    ops: [{ kind: "upsert_card", ...identity, card }],
-  })
-  expect(getChatState().messages.some((x) => x.preview)).toBe(false)
-  const event = {
-    ...identity,
-    revision: 1,
-    kind: "card" as const,
-    name: "send",
-  }
-  expect(submitInteraction("session-a", event)).toBe(true)
-  expect(submitInteraction("session-a", event)).toBe(false)
+  expect(submitInteraction("session-a", "first", event)).toBe(true)
+  expect(submitInteraction("session-a", "first", event)).toBe(false)
   const request_id = JSON.parse(socket.send.mock.calls.at(-1)![0]).id
   socket.onmessage?.({
     data: JSON.stringify({ type: "interaction.done", payload: { request_id } }),
@@ -1188,26 +1204,18 @@ it("projects previews and commits, submits current revisions only", async () => 
   expect(getChatState().messages.at(-1)?.interactionId).toBeUndefined()
   expect(JSON.parse(socket.send.mock.calls.at(-1)![0])).toMatchObject({
     type: "interaction.submit",
-    payload: { kind: "genui", event },
+    payload: { kind: "a2ui", revision: "first", event },
   })
-  deliver("genui-delta", {
-    epoch: "e",
-    sequence: 2,
-    ops: [
-      { kind: "patch_card", ...identity, patches: [{ path: "/a", value: 42 }] },
-    ],
-  })
-  expect(getChatState().messages.at(-1)?.genui?.card?.data).toEqual({ a: 42 })
-  expect(submitInteraction("session-a", event)).toBe(false)
-  deliver("genui-delta", {
-    epoch: "e",
-    sequence: 3,
-    ops: [{ kind: "delete", ...identity }],
-  })
-  expect(getChatState().messages.some((x) => x.genui)).toBe(false)
+  deliver("second")
+  expect(
+    getChatState().messages.at(-1)?.a2ui?.a2ui_operations[0],
+  ).toMatchObject({ createSurface: { dataModel: { a: 42 } } })
+  expect(submitInteraction("session-a", "first", event)).toBe(false)
+  deliver("deleted", true)
+  expect(getChatState().messages.some((m) => m.a2ui)).toBe(false)
 })
 
-it("forces a new connection on gaps without fallback rows and bounds repeated resyncs", async () => {
+it("forces a new connection on orphan updates without fallback rows and bounds repeated resyncs", async () => {
   api.mockResolvedValue(detail("session-a", []))
   initializeChatStore()
   await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
@@ -1219,12 +1227,19 @@ it("forces a new connection on gaps without fallback rows and bounds repeated re
       socket.onmessage?.({
         data: JSON.stringify({
           type: "ACTIVITY_SNAPSHOT",
-          activityType: "genui-delta",
+          activityType: "a2ui-surface",
           content: {
-            epoch: "gap",
-            sequence: 99,
-            ops: [],
-            fallback: "Orphan",
+            revision: "gap",
+            a2ui_operations: [
+              {
+                version: "1.0",
+                updateDataModel: {
+                  surfaceId: "demo",
+                  path: "/",
+                  value: { text: "Orphan" },
+                },
+              },
+            ],
           },
           messageId: "activity",
         }),
@@ -1251,47 +1266,51 @@ it("allows simultaneous app calls and signals rejection and disconnect", async (
   await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
   const socket = sessionSockets("session-a")[0]
   socket.open()
-  const event = {
-    kind: "canvas" as const,
-    id: "demo",
-    instanceId: "app",
-    revision: 1,
-    name: "tools/call",
-  }
+  const event = (id: number) => ({
+    version: "1.0" as const,
+    action: {
+      surfaceId: "demo",
+      sourceComponentId: "root",
+      name: "read",
+      catalogId: mcpID,
+      context: { id },
+      timestamp: new Date().toISOString(),
+    },
+  })
   socket.onmessage?.({
     data: JSON.stringify({
       type: "ACTIVITY_SNAPSHOT",
-      activityType: "genui-snapshot",
+      messageId: "surface:demo",
+      activityType: "a2ui-surface",
       content: {
-        epoch: "mcp",
-        sequence: 1,
-        items: [
+        revision: "1",
+        a2ui_operations: [
           {
-            ...event,
-            canvas: {
-              kind: "html",
-              source: "",
-              origin: "mcpapp",
-              interactive: true,
+            version: "1.0",
+            createSurface: {
+              surfaceId: "demo",
+              catalogId: basicID,
+              components: [
+                {
+                  id: "root",
+                  component: "McpApp",
+                  "@catalogId": mcpID,
+                  allowedTools: ["read"],
+                  htmlContent: "<div>demo</div>",
+                },
+              ],
             },
           },
         ],
       },
-      messageId: "activity",
     }),
   })
   const failures: unknown[] = []
   const listener = (e: Event) => failures.push((e as CustomEvent).detail)
   window.addEventListener("pico-mcp-failure", listener)
   try {
-    const first = submitInteraction("session-a", {
-      ...event,
-      payload: { id: 1 },
-    })
-    const second = submitInteraction("session-a", {
-      ...event,
-      payload: { id: 2 },
-    })
+    const first = submitInteraction("session-a", "1", event(1))
+    const second = submitInteraction("session-a", "1", event(2))
     expect(typeof first).toBe("string")
     expect(typeof second).toBe("string")
     expect(second).not.toBe(first)
@@ -1308,5 +1327,81 @@ it("allows simultaneous app calls and signals rejection and disconnect", async (
     ])
   } finally {
     window.removeEventListener("pico-mcp-failure", listener)
+  }
+})
+
+it("orders SDK deltas before terminal receipts and drops disconnected work", async () => {
+  api.mockResolvedValue(detail("session-a", []))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  const socket = sessionSockets("session-a")[0]
+  socket.open()
+  const send = (type: string, fields: Record<string, unknown> = {}) =>
+    socket.onmessage?.({ data: JSON.stringify({ type, ...fields }) })
+  const run = { threadId: "session-a", runId: "stream" }
+  send("RUN_STARTED", run)
+  send("TEXT_MESSAGE_START", { messageId: "reply", role: "assistant" })
+  for (const delta of ["one", "two", "two"])
+    send("TEXT_MESSAGE_CONTENT", { messageId: "reply", delta })
+  send("TEXT_MESSAGE_END", { messageId: "reply" })
+  send("RUN_FINISHED", { ...run, outcome: { type: "success" } })
+  await vi.waitFor(() =>
+    expect(getChatState().messages.at(-1)).toMatchObject({
+      id: "reply",
+      content: "onetwotwo",
+      delivery: "live",
+    }),
+  )
+  expect(getChatState().isTyping).toBe(false)
+  send("TEXT_MESSAGE_START", { messageId: "late", role: "assistant" })
+  send("TEXT_MESSAGE_CONTENT", { messageId: "late", delta: "discard" })
+  socket.triggerClose()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  expect(getChatState().messages.some((row) => row.id === "late")).toBe(false)
+})
+
+it("keeps same-revision surfaces across reconnects and honors explicit empty inventories", async () => {
+  const content = {
+    revision: "same",
+    a2ui_operations: [
+      {
+        version: "1.0" as const,
+        createSurface: { surfaceId: "demo", catalogId: basicID },
+      },
+    ],
+  }
+  updateChatStore({
+    messages: [
+      {
+        id: "surface:demo",
+        timestamp: 1,
+        content: "",
+        role: "assistant",
+        a2ui: content,
+      },
+    ],
+  })
+  api.mockReturnValue(new Promise(() => {}))
+  initializeChatStore()
+  await vi.waitFor(() => expect(sessionSockets("session-a")).toHaveLength(1))
+  for (const ids of [undefined, ["demo"], []]) {
+    const socket = sessionSockets("session-a").at(-1)!
+    socket.open(ids)
+    if (ids?.length === 0) {
+      expect(getChatState().messages).toHaveLength(0)
+      break
+    }
+    expect(getChatState().messages[0].a2ui).toBe(content)
+    socket.onmessage?.({
+      data: JSON.stringify({
+        type: "ACTIVITY_SNAPSHOT",
+        activityType: "a2ui-surface",
+        messageId: "surface:demo",
+        content,
+      }),
+    })
+    expect(getChatState().messages[0].a2ui).toBe(content)
+    socket.triggerClose()
+    connectChat()
   }
 })

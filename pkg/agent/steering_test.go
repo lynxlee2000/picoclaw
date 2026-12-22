@@ -1370,7 +1370,7 @@ func TestAgentLoop_Run_SlowVoiceTranscriptionSpanningTurnEndStillContinues(t *te
 	select {
 	case out := <-msgBus.OutboundChan():
 		if out.HistoryID != voice.Context.ReplyRecordID || out.Context.ReplyToMessageID != voice.MessageID ||
-			out.Context.Stream == nil || *out.Context.Stream || !out.Context.Capabilities.HasGenUI() {
+			out.Context.Stream == nil || *out.Context.Stream || !out.Context.Capabilities.HasA2UI() {
 			t.Errorf("follow-up lost its identity or delivery preferences: %+v", out)
 		}
 		if out.Content != "continued response" {
