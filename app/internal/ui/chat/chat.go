@@ -4,14 +4,17 @@ package chat
 import (
 	"context"
 	"errors"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/app/internal/iosnav"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
@@ -81,6 +84,10 @@ func (d *draft) setProblem(problem string) {
 // Pane is window-local. Only the layout state in shell.State is persisted
 // by MyGo, never a pairing code, live client, or editor.
 type Pane struct {
+	ComposerGlass    ui.PlatformView
+	DrawerDepth      float32
+	composerBounds   ui.Handle
+	FloatingComposer bool
 	// PickFiles opens the platform dialog from a worker goroutine.
 	PickFiles func(title string) ([]string, error)
 
@@ -477,8 +484,21 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	for _, s := range p.catalog {
 		s.localize(connected, l)
 	}
+	var bottom, tail float32
+	if p.FloatingComposer {
+		// The strip floats above the home indicator. The keyboard covers it.
+		_, _, inset, _ := c.SafeArea()
+		_, home := iosnav.DrawerInsets(0, inset)
+		// UIKit can retain part of the tab inset while hiding the system
+		// bar. Count only the space not already reserved by the root.
+		bottom = max(t.Space(2), home+58-inset)
+		if inset > 120 {
+			bottom = t.Space(2)
+		}
+		tail = bottom + max(52, p.composerBounds.Bounds(c).H)
+	}
 	if len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0 || snapshot.Typing || snapshot.Usage.Compacting {
-		p.timeline(c, snapshot, l, narrow)
+		p.timeline(c, snapshot, l, narrow, tail)
 	} else {
 		chatColumn(c, narrow).Grow(1).MinHeight(0).Center().Gap(t.Space(3)).Clip().Children(func() {
 			switch {
@@ -501,7 +521,21 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	}
 	// Showing the scroll-to-bottom button must not remount the editor and
 	// take keyboard focus from a disclosure in the timeline.
-	chatColumn(c.Key("composer"), narrow).OnUnmount(p.CancelVoice).MarginTop(t.Space(2)).Gap(t.Space(2)).Children(func() {
+	composerBox := chatColumn(c.Key("composer"), narrow).OnUnmount(p.CancelVoice).Gap(t.Space(2))
+	if p.FloatingComposer {
+		previous := p.composerBounds.Bounds(c).H
+		svc := c.Services()
+		composerBox.Bind(&p.composerBounds).Absolute().Left(0).Bottom(bottom).Draw(func(_ *ui.Painter, r ui.Rect) {
+			// Quotes, previews and wrapping change the space needed by the
+			// last row. Rebuild once the new height has been committed.
+			if r.H != previous {
+				svc.Invalidate()
+			}
+		})
+	} else {
+		composerBox.MarginTop(t.Space(2))
+	}
+	composerBox.Children(func() {
 		switch {
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
@@ -547,8 +581,11 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			content = func(height float32) { p.recordingWaveform(c, l, height) }
 		}
 		if input.View(c, composer.Options{
-			History: p.inputHistory,
-			Label:   l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
+			History:     p.inputHistory,
+			Glass:       p.ComposerGlass,
+			DrawerDepth: p.DrawerDepth,
+			Inline:      runtime.GOOS == "ios" && p.recording == nil && (p.speech == nil || !p.speech.open),
+			Label:       l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
 			Content:        content,
 			TrailingAction: stop,
 			Compact:        narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
@@ -600,7 +637,7 @@ func (p *Pane) openAttachment(item attachment.Preview) {
 
 type earlierRow struct{ before int }
 
-func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, narrow bool) {
+func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, narrow bool, tail float32) {
 	t := c.Theme()
 	// Reuse the projection across clock ticks, scrolling and animations.
 	// Pending approvals can expire without a store event.
@@ -665,13 +702,51 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 				Label(l.ChatWaitingForReply()).MarginStart(t.Space(1)).MarginTop(t.Space(1.5))
 		}
 	}
+	top, _, covered, _ := c.SafeArea()
 	list := ui.List(c, &p.ui.list, rows, func(i int) {
 		col := chatColumn(c, narrow)
+		// Let the first message clear the floating button at the start of
+		// history. This space scrolls away with the row, not the viewport.
+		if i == 0 && p.FloatingComposer {
+			col.PaddingTop(top + theme.CircleSize + t.Space(3))
+		}
 		if i+1 < rows {
 			col.PaddingBottom(timelineGap(t, visible, i))
+		} else if tail > 0 {
+			col.PaddingBottom(tail + t.Space(2))
 		}
 		col.Children(func() { row(i) })
 	}).Grow(1).MinHeight(0).FillWidth().PaddingY(t.Space(2))
+	if p.FloatingComposer {
+		// Extend the scroll viewport, not the buttons, under system chrome.
+		// MyGo already extends a bottom-aligned list below the home indicator.
+		list.MarginTop(-top)
+		if top > 0 {
+			// Fade the rows themselves behind the system clock and icons.
+			_, h := c.Size()
+			if covered > 120 {
+				h -= covered
+			}
+			end := min(.45, (top+t.Space(4))/max(1, h))
+			list.MaskLinearGradient(ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, .10), To: ui.RGB(0, 0, 0), Start: end * .62, End: end})
+			ui.Box(c.Key("timeline-status-blur")).Absolute().Left(0).Right(0).Top(-top).Height(top + 8).
+				PassThrough().Material(glass.Blur{Radius: 9, Mask: &ui.LinearGradient{
+				Angle: 0, From: ui.Transparent, To: ui.RGB(0, 0, 0), End: .65,
+			}})
+		}
+		// Anchor the blur to the floating controls. A taller draft must
+		// not extend the frosted area farther up the message history.
+		_, home := iosnav.DrawerInsets(0, covered)
+		under, height := covered, home+108
+		if covered > 120 {
+			// The keyboard replaces the tab strip.
+			under, height = 0, 64
+		}
+		ui.Box(c.Key("timeline-bottom-blur")).Absolute().Left(0).Right(0).Bottom(-under).Height(height).
+			PassThrough().Material(glass.Blur{Radius: 18, Mask: &ui.LinearGradient{
+			Angle: 180, From: ui.Transparent, To: ui.RGB(0, 0, 0), Start: .12, End: .73,
+		}})
+	}
 	first, last := p.ui.list.Visible()
 	p.media.showImages(p, visible, first, last)
 	p.media.showVideos(p, visible, first, last)
@@ -679,7 +754,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 	if !p.ui.list.AtEnd() {
 		label := l.ChatScrollToBottom()
 		button := ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label).KeepFocus().
-			AttachTo(list, ui.AnchorBottom, ui.AnchorBottom).Bottom(t.Space(2)).
+			AttachTo(list, ui.AnchorBottom, ui.AnchorBottom).Bottom(tail+t.Space(2)).
 			Size(theme.CircleSize, theme.CircleSize).Padding(0).Radius(theme.PillRadius).Center()
 		button.Children(func() { icons.Draw(c, "arrow-down", t.Space(5), t.Text) })
 		if button.Clicked() {

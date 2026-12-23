@@ -102,6 +102,9 @@ func toastInsets(c *ui.Context, s *State, narrow bool) (left, right, top float32
 		return left, 0, top
 	}
 	safeTop, _, _, _ := c.SafeArea()
-	top = safeTop + t.Space(3) + theme.CircleSize + t.Space(2)
+	top = safeTop + t.Space(2)
+	if s.openSettings == nil {
+		top += t.Space(3) + theme.CircleSize
+	}
 	return 0, 0, top
 }

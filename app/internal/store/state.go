@@ -19,6 +19,7 @@ const (
 	TabChat NavTab = iota
 	TabFeed
 	TabExplore
+	TabSettings
 )
 
 type ExploreTab uint8

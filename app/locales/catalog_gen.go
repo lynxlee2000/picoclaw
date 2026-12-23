@@ -544,6 +544,16 @@ func (msgs Messages) ChatASRUnsupported() string {
 	return Catalog.Format(msgs.locale, "chatASRUnsupported", nil)
 }
 
+// ChatTab says "Chat"
+// in the language the app shows.
+func ChatTab() string { return In(i18n.Locale()).ChatTab() }
+
+// ChatTab says "Chat"
+// in the language of msgs.
+func (msgs Messages) ChatTab() string {
+	return Catalog.Format(msgs.locale, "chatTab", nil)
+}
+
 // ChatMain says "Main chat"
 // in the language the app shows.
 func ChatMain() string { return In(i18n.Locale()).ChatMain() }
@@ -1032,6 +1042,56 @@ func RightHint() string { return In(i18n.Locale()).RightHint() }
 // in the language of msgs.
 func (msgs Messages) RightHint() string {
 	return Catalog.Format(msgs.locale, "rightHint", nil)
+}
+
+// DrawerMainChat says "Main chat"
+// in the language the app shows.
+func DrawerMainChat() string { return In(i18n.Locale()).DrawerMainChat() }
+
+// DrawerMainChat says "Main chat"
+// in the language of msgs.
+func (msgs Messages) DrawerMainChat() string {
+	return Catalog.Format(msgs.locale, "drawerMainChat", nil)
+}
+
+// DrawerNew says "New"
+// in the language the app shows.
+func DrawerNew() string { return In(i18n.Locale()).DrawerNew() }
+
+// DrawerNew says "New"
+// in the language of msgs.
+func (msgs Messages) DrawerNew() string {
+	return Catalog.Format(msgs.locale, "drawerNew", nil)
+}
+
+// DrawerSearch says "Search chats"
+// in the language the app shows.
+func DrawerSearch() string { return In(i18n.Locale()).DrawerSearch() }
+
+// DrawerSearch says "Search chats"
+// in the language of msgs.
+func (msgs Messages) DrawerSearch() string {
+	return Catalog.Format(msgs.locale, "drawerSearch", nil)
+}
+
+// DrawerNoResults says "No matching chats"
+// in the language the app shows.
+func DrawerNoResults() string { return In(i18n.Locale()).DrawerNoResults() }
+
+// DrawerNoResults says "No matching chats"
+// in the language of msgs.
+func (msgs Messages) DrawerNoResults() string {
+	return Catalog.Format(msgs.locale, "drawerNoResults", nil)
+}
+
+// CloseMenu says "Close sidebar"
+// in the language the app shows.
+func CloseMenu() string { return In(i18n.Locale()).CloseMenu() }
+
+// CloseMenu says "Close sidebar"
+// in the language of msgs.
+func (msgs Messages) CloseMenu() string {
+	return Catalog.Format(msgs.locale, "closeMenu", nil)
 }
 
 // OpenMenu says "Open sidebar"
@@ -2350,4 +2410,14 @@ func MessageFailoverSkipped() string { return In(i18n.Locale()).MessageFailoverS
 // in the language of msgs.
 func (msgs Messages) MessageFailoverSkipped() string {
 	return Catalog.Format(msgs.locale, "messageFailoverSkipped", nil)
+}
+
+// Settings says "Settings"
+// in the language the app shows.
+func Settings() string { return In(i18n.Locale()).Settings() }
+
+// Settings says "Settings"
+// in the language of msgs.
+func (msgs Messages) Settings() string {
+	return Catalog.Format(msgs.locale, "settings", nil)
 }

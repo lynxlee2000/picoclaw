@@ -390,3 +390,45 @@ func TestToolSweepMovesWithoutChangingLayout(t *testing.T) {
 		}
 	}
 }
+
+func TestFloatingComposerScroll(t *testing.T) {
+	f := newHarness(t, 390, 844, true)
+	f.ready(t)
+	f.pane.FloatingComposer = true
+	state := shell.New()
+	state.UseNativeNavigation(func() {})
+	slots := shell.WithChat(state, f.pane)
+	f.Tester = ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, 390, 844)
+	f.SetLocale("zh-Hans")
+	f.SetInsets(55, 0, 90, 0)
+	for i := range 18 {
+		teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprint(i), true)...)
+	}
+	f.receive(teststream.AssistantText("", "end", "最后一条消息", true)...)
+	f.Frame()
+	checkEnd := func() {
+		t.Helper()
+		f.Frame()
+		end, ok := f.Find("最后一条消息")
+		input := f.bounds(t, ui.RoleTextField, "消息")
+		if !ok || end.Y+end.H > input.Y || !f.pane.ui.list.AtEnd() {
+			t.Fatalf("end=%+v input=%+v atEnd=%v", end, input, f.pane.ui.list.AtEnd())
+		}
+	}
+	checkEnd()
+	list := f.bounds(t, ui.RoleList, "")
+	input := f.bounds(t, ui.RoleTextField, "消息")
+	if list.Y > 1 || list.Y+list.H < input.Y+input.H {
+		t.Fatalf("viewport %+v does not extend behind input %+v", list, input)
+	}
+	f.Scroll(200, 340, 0, -320)
+	f.Advance(time.Second)
+	if f.pane.ui.list.AtEnd() || input != f.bounds(t, ui.RoleTextField, "消息") {
+		t.Fatal("scroll should move history alone")
+	}
+	f.click(t, "回到底部")
+	f.Advance(time.Second)
+	checkEnd()
+	f.SetInsets(55, 0, 330, 0)
+	checkEnd()
+}

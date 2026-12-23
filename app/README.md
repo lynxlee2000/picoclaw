@@ -57,6 +57,34 @@ Type a trigger in the editor. Choose an item with the arrow keys and Enter or Ta
 
 The reusable [composer](internal/ui/composer) stores each selected reference by scope, kind, and ID. Use `Register(trigger, provider)` once per source. Publish new candidate snapshots on the UI thread. Save `Draft()` and call `Restore` after loading the catalog to preserve references. PicoBot's [source registrations](internal/ui/chat/context.go) supply the trigger, localized title, loader, and mapping from a selected ID to the outgoing message.
 
+## Install on a personal iPhone
+
+Run these commands from `app/` on a Mac with Xcode. Sign in to Xcode,
+pair the iPhone, enable Developer Mode and keep it unlocked during installation.
+Use `go tool mygo devices` to find the UDID. Save your team ID and UDID in
+`.mygo/ios.env` (ignored by Git) as two shell assignments.
+
+```sh
+IOS_TEAM=YOUR_TEAM_ID
+IOS_DEVICE=YOUR_IPHONE_UDID
+```
+
+```sh
+./tools/ios/install.sh refresh   # first install or expired profile
+./tools/ios/install.sh           # build, install and launch
+./tools/ios/install.sh build     # signed IPA only
+```
+
+The refresh command lets Xcode register the device and manage the development
+profile using a temporary signing project. Xcode may reuse a valid profile.
+The script prints its expiration date in UTC. If prompted on first launch,
+trust your development identity under Settings → General → VPN & Device Management.
+
+The script stages the app in a temporary sibling directory and writes
+`dist/ios-arm64/picobot-dev-<version>.ipa`. It uses `io.picobot.app.dev`
+and the `picobot_personal` build tag to omit APNs for personal teams.
+Regular iOS distribution builds and Android builds retain push support.
+
 ## Connect to a remote Gateway
 
 Start a current PicoClaw build with the control plane enabled. Enable the Pico channel for chat. The Gateway defaults to a loopback listener. A phone needs a reachable LAN address or an HTTPS endpoint. Use HTTPS when connecting over a network you do not trust.

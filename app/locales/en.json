@@ -51,6 +51,7 @@
   "chatASRUnavailable": "Dictation is temporarily unavailable on the Gateway. Try again later.",
   "chatNoSpeech": "No speech detected.",
   "chatASRUnsupported": "Update your Gateway to use dictation.",
+  "chatTab": "Chat",
   "chatMain": "Main chat",
   "chatNew": "New chat",
   "chatUntitled": "Untitled chat",
@@ -100,6 +101,11 @@
   "contentHint": "Main content slot — ready to design",
   "rightTitle": "Stage",
   "rightHint": "Open a card or canvas from chat",
+  "drawerMainChat": "Main chat",
+  "drawerNew": "New",
+  "drawerSearch": "Search chats",
+  "drawerNoResults": "No matching chats",
+  "closeMenu": "Close sidebar",
   "openMenu": "Open sidebar",
   "toggleRight": "Toggle right panel",
   "hideRight": "Collapse right panel",
@@ -229,5 +235,6 @@
   "messageFailoverSwitched": "Switched to {model}",
   "messageFailoverExhausted": "All fallback models failed",
   "messageFailoverAttempts": "{count} failed attempts",
-  "messageFailoverSkipped": "Skipped"
+  "messageFailoverSkipped": "Skipped",
+  "settings": "Settings"
 }

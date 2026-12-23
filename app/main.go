@@ -6,6 +6,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -63,19 +64,26 @@ func main() {
 		if state.Language != "" {
 			mygo.App.SetLocale(state.Language)
 		}
-		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:                locales.Brand(),
-			Width:                1160,
-			Height:               760,
-			MinWidth:             760,
-			MinHeight:            530,
-			StateKey:             "picobot",
-			TitleBarStyle:        mygo.TitleBarHidden,
-			TitleBarHeight:       theme.TopBarHeight,
-			TrafficLightPosition: &mygo.Point{X: 12, Y: 14},
-			BackgroundColor:      "light-dark(#fcfcfd, #17171a)",
-			Content:              ui.View(func(c *ui.Context) { shell.View(c, state, slots) }),
-		})
+		var win *mygo.Window
+		var invalidate func()
+		if runtime.GOOS == "ios" {
+			win, invalidate = newIOSTabs(state, slots, pane)
+		} else {
+			win = mygo.NewWindow(mygo.WindowOptions{
+				Title:                locales.Brand(),
+				Width:                1160,
+				Height:               760,
+				MinWidth:             760,
+				MinHeight:            530,
+				StateKey:             "picobot",
+				TitleBarStyle:        mygo.TitleBarHidden,
+				TitleBarHeight:       theme.TopBarHeight,
+				TrafficLightPosition: &mygo.Point{X: 12, Y: 14},
+				BackgroundColor:      "light-dark(#fcfcfd, #17171a)",
+				Content:              ui.View(func(c *ui.Context) { shell.View(c, state, slots) }),
+			})
+			invalidate = win.Invalidate
+		}
 		if err := controller.Attach(win); err != nil {
 			log.Print(err)
 		}
@@ -84,7 +92,7 @@ func main() {
 		win.OnHide(cancelVoice)
 		win.OnMinimize(cancelVoice)
 		appStore.Dispatch = win.Update
-		appStore.Notify = func(change store.Change) { pane.Update(change); win.Invalidate() }
+		appStore.Notify = func(change store.Change) { pane.Update(change); invalidate() }
 		pane.PickFiles = func(title string) ([]string, error) {
 			return mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: title, Multiple: true})
 		}

@@ -3,6 +3,7 @@ package composer
 import (
 	"strings"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
@@ -11,9 +12,11 @@ import (
 // Options contains only frame-local presentation and input policy. Leave
 // SubmitLabel empty to use the editor without a submit button.
 type Options struct {
+	DrawerDepth                                         float32
+	Glass                                               ui.PlatformView
 	Label, Placeholder, EmptyText, SubmitLabel          string
 	Compact, AutoFocus, EnterSends, CanSubmit, ReadOnly bool
-	HasAttachments                                      bool
+	HasAttachments, Inline                              bool
 	Quote, Preview                                      func()
 	Content                                             func(height float32)
 	LeadingAction, TrailingMeta, TrailingAction         func(size float32)
@@ -137,54 +140,98 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 				c.picker(ctx, o, q, items, i)
 			}
 		}
-		box := ui.Column(ctx.Key("editor")).FillWidth().Gap(t.Space(1.5)).
-			Padding(t.Space(2.5), t.Space(2.5), t.Space(2)).
-			Background(t.Surface).Border(1, t.Border).Radius(t.Radius + t.Space(1))
-		if box.FocusWithin() {
-			box.BorderColor(t.Accent.Alpha(.7))
+		var box ui.Element
+		if o.Glass != nil {
+			// UIKit sits below the Metal surface. Sample the scrolling timeline
+			// here and blend the native lens below it, keeping text at full opacity.
+			box = ui.Column(ctx.Key("editor")).FillWidth().Radius(26).
+				Material(glass.Glass{Style: glass.Clear}).Opacity(1-.96*o.DrawerDepth).
+				Border(.75, ui.Transparent).BorderLinearGradient(ui.LinearGradient{
+				Angle: 155, From: ui.RGBA(255, 255, 255, .45), To: ui.RGBA(255, 255, 255, .08),
+			})
+		} else {
+			box = ui.Column(ctx.Key("editor")).FillWidth().Background(t.Surface).Border(1, t.Border).Radius(t.Radius + t.Space(1))
+			if o.Inline {
+				box.Radius(t.Space(6.5))
+			}
+			if box.FocusWithin() {
+				box.BorderColor(t.Accent.Alpha(.7))
+			}
 		}
 		box.Children(func() {
-			if o.Quote != nil {
-				o.Quote()
+			if o.Glass != nil {
+				ui.NativeView(ctx.Key("native-glass"), o.Glass).Absolute().Left(0).Top(0).Right(0).Bottom(0).
+					ZIndex(-1).Radius(26).Opacity(.38).PassThrough()
 			}
-			if o.Preview != nil {
-				o.Preview()
+			body := ui.Column(ctx).FillWidth().Gap(t.Space(1.5)).Padding(t.Space(2.5), t.Space(2.5), t.Space(2))
+			if o.Inline {
+				body.Padding(t.Space(1))
 			}
-			editorHeight := t.Rem(2.8)
-			buttonSize := t.Space(9)
-			if o.Compact {
-				editorHeight = t.Rem(2.4)
-				buttonSize = t.Space(11)
-			}
-			if o.Content != nil {
-				o.Content(editorHeight)
-			} else {
-				edit := richtext.EditorBase(ctx, c.doc, richtext.EditorOptions{
-					Label: o.Label, Placeholder: o.Placeholder, NoMarkdown: true, ReadOnly: o.ReadOnly,
-					OnKey:     func(k ui.Key, mods ui.Modifiers) bool { return c.key(k, mods, o, svc) },
-					OnCommand: func(name string) bool { return c.clipboard(svc, name, o) },
-				}).Bind(&c.editor).FillWidth().Height(editorHeight).Padding(0, t.Space(1))
-				if o.AutoFocus {
-					edit.AutoFocus()
+			body.Children(func() {
+				if o.Quote != nil {
+					o.Quote()
 				}
-			}
-			if o.LeadingAction != nil || o.TrailingMeta != nil || o.TrailingAction != nil || o.SubmitLabel != "" {
-				ui.Row(ctx.Key("actions")).FillWidth().AlignItems(ui.Center).Gap(t.Space(1.5)).Children(func() {
-					if o.LeadingAction != nil {
-						o.LeadingAction(buttonSize)
+				if o.Preview != nil {
+					o.Preview()
+				}
+				editorHeight := t.Rem(2.8)
+				buttonSize := t.Space(9)
+				if o.Compact {
+					editorHeight = t.Rem(2.4)
+					buttonSize = t.Space(11)
+				}
+				editor := func() {
+					if o.Inline {
+						// The editor paints from the top. Center its measured lines in
+						// the action row, without moving the first glyph on input.
+						editorHeight = t.Rem(1.6)
+						if h, ok := c.doc.ContentHeight(); ok {
+							editorHeight = min(t.Rem(6.4), max(editorHeight, h))
+						}
 					}
-					ui.Spacer(ctx)
-					if o.TrailingMeta != nil {
-						o.TrailingMeta(buttonSize)
+					if o.Content != nil {
+						o.Content(editorHeight)
+					} else {
+						edit := richtext.EditorBase(ctx, c.doc, richtext.EditorOptions{
+							Label: o.Label, Placeholder: o.Placeholder, NoMarkdown: true, ReadOnly: o.ReadOnly,
+							OnKey:     func(k ui.Key, mods ui.Modifiers) bool { return c.key(k, mods, o, svc) },
+							OnCommand: func(name string) bool { return c.clipboard(svc, name, o) },
+						}).Bind(&c.editor).FillWidth().Height(editorHeight).Padding(0, t.Space(1))
+						if o.AutoFocus {
+							edit.AutoFocus()
+						}
 					}
-					if o.TrailingAction != nil {
-						o.TrailingAction(buttonSize)
+
+				}
+				if !o.Inline {
+					editor()
+				}
+				if o.Inline || o.LeadingAction != nil || o.TrailingMeta != nil || o.TrailingAction != nil || o.SubmitLabel != "" {
+					row := ui.Row(ctx.Key("actions")).FillWidth().AlignItems(ui.Center).Gap(t.Space(1.5))
+					if o.Inline {
+						row.Gap(0).MinHeight(buttonSize)
 					}
-					if o.SubmitLabel != "" && (o.TrailingAction == nil || canSend) && sendButton(ctx, o.SubmitLabel, buttonSize, canSend) {
-						c.submit = true
-					}
-				})
-			}
+					row.Children(func() {
+						if o.LeadingAction != nil {
+							o.LeadingAction(buttonSize)
+						}
+						if o.Inline {
+							ui.Box(ctx).Grow(1).MinWidth(0).Children(editor)
+						} else {
+							ui.Spacer(ctx)
+						}
+						if o.TrailingMeta != nil {
+							o.TrailingMeta(buttonSize)
+						}
+						if o.TrailingAction != nil {
+							o.TrailingAction(buttonSize)
+						}
+						if o.SubmitLabel != "" && (canSend || !o.Inline && o.TrailingAction == nil) && sendButton(ctx, o.SubmitLabel, buttonSize, canSend) {
+							c.submit = true
+						}
+					})
+				}
+			})
 		})
 	})
 	submit := c.submit

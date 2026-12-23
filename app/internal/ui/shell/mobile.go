@@ -4,11 +4,17 @@ import (
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+	"github.com/sipeed/picoclaw/app/internal/iosnav"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
+
+// UseNativeNavigation delegates the mobile bars and settings route to the host.
+func (s *State) UseNativeNavigation(openSettings func()) {
+	s.openSettings = openSettings
+}
 
 func mobileDockHeight(t *ui.Theme) float32 {
 	return theme.CircleSize + t.Space(7)
@@ -30,18 +36,38 @@ func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 			if slots.Content != nil {
 				slots.Content(c, p, true)
 			}
+			// Paint above the scroll viewport, below drawers and sheets.
+			// Only the button itself takes touches.
+			if s.openSettings != nil && s.Tab != store.TabSettings {
+				menu := circleIconButton(c, p, "menu", l.OpenMenu()).Absolute().Left(t.Space(4)).Top(t.Space(2)).
+					Material(glass.Glass{}).Background(p.Surface.Alpha(.86))
+				if menu.Clicked() {
+					s.DrawerOpen = true
+				}
+			}
 		})
-		if mobileDockVisible(t, s, contentHeight) {
+		if s.openSettings == nil && mobileDockVisible(t, s, contentHeight) {
 			ui.Row(c).FillWidth().Justify(ui.Center).Padding(t.Space(1.5), t.Space(3), t.Space(3)).Children(func() {
 				mobileDock(c, p, s)
 			})
 		}
 	})
-	mobile.Drawer(c, &s.DrawerOpen, mobile.DrawerOptions{Width: theme.LeftWidth}, func() {
+	sidebar := func() {
 		if slots.Left != nil {
-			slots.Left(c, p, true)
+			sidebarPalette := p
+			if s.openSettings != nil {
+				sidebarPalette.Bg = ui.Transparent
+			}
+			slots.Left(c, sidebarPalette, true)
 		}
-	})
+	}
+	if s.openSettings != nil {
+		if s.Tab != store.TabSettings && !s.SheetOpen {
+			nativeBarDrawer(c, s, sidebar)
+		}
+	} else {
+		mobile.Drawer(c, &s.DrawerOpen, mobile.DrawerOptions{Width: theme.LeftWidth}, sidebar)
+	}
 	wasOpen := s.SheetOpen
 	if slots.Right != nil {
 		mobile.Sheet(c, &s.SheetOpen, mobile.SheetOptions{
@@ -81,4 +107,132 @@ func mobileDock(c *ui.Context, p theme.Palette, s *State) {
 			}
 		}
 	})
+}
+
+type drawerMotion struct {
+	offset                    ui.Point
+	width                     float32
+	mounted, opening, closing bool
+}
+
+// Cover the chat edge to edge. Only the controls need safe-area padding.
+func nativeBarDrawer(c *ui.Context, s *State, content func()) {
+	d := &s.drawer
+	if !s.DrawerOpen && !s.swiping && !d.mounted {
+		return
+	}
+	t := c.Theme()
+	top, right, bottom, left := c.SafeArea()
+	top, bottom = iosnav.DrawerInsets(top, bottom)
+	w, _ := c.Size()
+	if w <= 0 {
+		return
+	}
+	hidden := -w
+	// Draggable stores its snap target in points. A dismiss fling can
+	// still be heading for the old edge when the window rotates.
+	if d.width > 0 && d.offset.X == -d.width {
+		d.offset.X = hidden
+	}
+	d.width = w
+	if !d.mounted {
+		d.mounted, d.opening = true, true
+		d.offset.X = hidden
+	}
+	ui.Overlay(c, func() {
+		back := ui.Box(c).Absolute().Top(0).Bottom(0).Left(0).Right(0).Modal()
+		if back.Clicked() || back.OverlayShortcut(0, ui.KeyEscape) {
+			s.DrawerOpen = false
+		}
+		if !s.swiping && !s.DrawerOpen && !d.opening {
+			d.offset.X = hidden
+			d.closing = true
+		} else if d.closing {
+			d.offset.X = 0
+			d.closing = false
+		}
+		back.Children(func() {
+			panel := ui.Column(c).Absolute().Top(0).Bottom(0).Left(0).Width(w).Padding(top, right, bottom, left).
+				Clip().Role(ui.RoleDialog)
+			bounds := ui.Rect{X: hidden, W: -hidden}
+			fraction := s.swipeProgress
+			if s.swiping {
+				d.offset.X = hidden * (1 - fraction)
+				panel.Left(d.offset.X)
+				d.opening = true
+			} else {
+				panel.Draggable(&d.offset, ui.DraggableOptions{Axis: ui.Horizontal, Bounds: &bounds, Rigid: true, Snap: ui.Nearest(ui.Point{}, ui.Point{X: hidden})})
+				fraction = min(1, max(0, 1-panel.DragOffset().X/hidden))
+			}
+			s.drawerProgress = fraction * fraction * (3 - 2*fraction)
+			panel.Children(func() {
+				content()
+				// Keep the right edge available even above a scrolling list.
+				if ui.ButtonBase(c.Key("dismiss-drawer")).Absolute().Top(top + 72).Right(0).Bottom(80 + bottom).Width(44).Label(locales.In(c.Locale()).CloseMenu()).Clicked() {
+					s.DrawerOpen = false
+				}
+			})
+			// Unclaimed taps on the panel dismiss it, including gaps between rows.
+			if panel.Clicked() {
+				s.DrawerOpen = false
+			}
+			// Blur behind the overlay rather than rasterizing the chat tree.
+			// A rasterized subtree cannot preserve the UIKit glass cutout.
+			if s.drawerProgress > 0 {
+				// Keep the mask in screen coordinates. Its alpha varies only
+				// the blur radius (18–4.5 pt at full travel), not the tint.
+				back.Material(glass.Blur{
+					Radius: 18 * s.drawerProgress,
+					Mask: &ui.LinearGradient{
+						Angle: 90, From: ui.RGB(0, 0, 0), To: ui.RGBA(0, 0, 0, .25),
+					},
+				})
+			}
+			panel.Opacity(min(1, fraction*1.6))
+			scrim := ui.RGB(0, 0, 0)
+			if !t.Dark {
+				scrim = ui.RGB(255, 255, 255)
+			}
+			back.Background(scrim.Alpha(.58 * s.drawerProgress))
+			if s.swiping {
+				return
+			}
+			if d.opening {
+				d.offset.X = hidden
+				if s.DrawerOpen {
+					d.offset.X = 0
+				}
+				d.opening = false
+				c.AnimationFrame()
+			} else if !panel.Dragging() && d.offset.X < 0 && fraction < .002 {
+				s.DrawerOpen = false
+				s.drawerProgress = 0
+				*d = drawerMotion{}
+				c.AnimationFrame()
+			}
+		})
+	})
+}
+
+// DrawerProgress includes the closing animation, after the user dismissed the panel.
+func (s *State) DrawerProgress() float32 { return s.drawerProgress }
+
+// ResetDrawer cancels a gesture when another view takes over navigation.
+func (s *State) ResetDrawer() {
+	s.drawer = drawerMotion{}
+	s.DrawerOpen, s.swiping = false, false
+	s.drawerProgress, s.swipeProgress = 0, 0
+}
+
+// SwipeDrawer follows UIKit's horizontal pan, then lets the drawer spring
+// from the last displayed offset to the chosen edge.
+func (s *State) SwipeDrawer(progress float32, ended, commit bool) {
+	if s.Tab != store.TabChat || s.SheetOpen || s.full || s.DrawerOpen || (ended && !s.swiping) {
+		return
+	}
+	s.swiping = !ended
+	s.swipeProgress = min(1, max(0, progress))
+	if ended {
+		s.DrawerOpen = commit
+	}
 }

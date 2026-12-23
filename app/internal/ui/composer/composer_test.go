@@ -301,3 +301,75 @@ func TestHistoryRespectsEditorNavigation(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineComposerTouchAndKeyboard(t *testing.T) {
+	c := editor("phone")
+	sent := false
+	tt := ui.NewTester(func(ctx *ui.Context) {
+		if c.View(ctx, composer.Options{
+			Inline: true, Compact: true, CanSubmit: true, Label: "Message", SubmitLabel: "Send",
+			LeadingAction: func(size float32) { ui.ButtonBase(ctx).Label("Attach").Size(size, size) },
+			TrailingMeta:  func(size float32) { ui.ButtonBase(ctx).Label("Mic").Size(size, size) },
+		}) {
+			sent = true
+		}
+	}, 320, 240)
+	tt.UsePointer(ui.PointerTouch, 1)
+	tt.Frame()
+	if _, ok := tt.Find("Send"); ok {
+		t.Fatal("empty draft shows send")
+	}
+	if err := tt.Click("Message"); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := tt.Find("Message")
+	tt.Type("你好")
+	single, ok := tt.Find("Message")
+	if !ok || single.Y != before.Y || single.H != before.H {
+		t.Fatalf("editor moved on first input: %+v -> %+v", before, single)
+	}
+	tt.Key(0, ui.KeyEnter)
+	tt.Type("第二行")
+	multi, _ := tt.Find("Message")
+	if multi.H <= single.H {
+		t.Fatalf("editor did not grow: %+v -> %+v", single, multi)
+	}
+	if sent || c.Draft().String() != "你好\n第二行" {
+		t.Fatalf("draft=%q sent=%v", c.Draft().String(), sent)
+	}
+	if err := tt.Click("Send"); err != nil || !sent {
+		t.Fatalf("send=%v error=%v", sent, err)
+	}
+}
+
+type testGlass struct{ frames int }
+
+func (g *testGlass) NativeView() uintptr {
+	g.frames++
+	return 1
+}
+
+func TestDrawerKeepsGlassAndDraft(t *testing.T) {
+	c := editor("phone")
+	glass := &testGlass{}
+	var depth float32
+	tt := ui.NewTester(func(ctx *ui.Context) {
+		c.View(ctx, composer.Options{Label: "Message", Inline: true, Compact: true, Glass: glass, DrawerDepth: depth})
+	}, 390, 200)
+	tt.Frame()
+	if err := tt.Click("Message"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("草稿")
+	for _, depth = range []float32{.1, .5, 1, .5, .1, 0} {
+		before := glass.frames
+		tt.Frame()
+		if glass.frames == before {
+			t.Fatalf("glass missing at %v", depth)
+		}
+	}
+	tt.Type("继续")
+	if got := c.Draft().String(); got != "草稿继续" {
+		t.Fatalf("draft after drawer: %q", got)
+	}
+}

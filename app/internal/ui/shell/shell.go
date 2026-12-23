@@ -10,6 +10,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/motion"
+	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
@@ -38,6 +39,11 @@ type Slots struct {
 
 // State holds only shell-level layout and navigation state.
 type State struct {
+	openSettings    func() // Set when UIKit owns the navigation bars and stack.
+	drawer          drawerMotion
+	drawerProgress  float32
+	swiping         bool
+	swipeProgress   float32
 	stageID         string
 	full, wasNarrow bool
 	Tab             store.NavTab
@@ -97,7 +103,7 @@ func View(c *ui.Context, s *State, slots Slots) {
 	}
 	t, p := theme.Build(effectiveDark(c, s))
 	w, _ := c.Size()
-	narrow := Mobile || (w > 0 && w < theme.NarrowWidth)
+	narrow := s.openSettings != nil || Mobile || (w > 0 && w < theme.NarrowWidth)
 	var fullscreen func()
 	if stage := slots.Stage; stage != nil {
 		id := stage.ActiveID()
@@ -133,6 +139,10 @@ func View(c *ui.Context, s *State, slots Slots) {
 			s.full = false
 		}
 		s.stageID, s.wasNarrow = id, narrow
+	}
+	// A sheet or full-screen Stage can interrupt UIKit before the pan ends.
+	if s.openSettings != nil && (s.SheetOpen || s.full) {
+		s.ResetDrawer()
 	}
 	ui.Themed(c, t).Fill().Background(p.Bg).Children(func() {
 		if fullscreen != nil {
@@ -184,10 +194,37 @@ func WithChat(s *State, chat Chat) Slots {
 				})
 				return
 			}
-			ui.Column(c).Fill().Background(p.Bg).Padding(t.Space(4), 0, t.Space(3)).Gap(t.Space(3)).Children(func() {
-				ui.Text(c, l.Brand()).FontSize(t.Rem(1.15)).Bold().TextColor(p.Text).PaddingX(t.Space(4))
+			drawer := ui.Column(c).Fill().Padding(t.Space(4), 0, t.Space(3)).Gap(t.Space(3))
+			if s.openSettings == nil {
+				drawer.Background(p.Bg)
+			}
+			drawer.Children(func() {
+				if s.openSettings == nil {
+					ui.Text(c, l.Brand()).FontSize(t.Rem(1.15)).Bold().TextColor(p.Text).PaddingX(t.Space(4))
+					ui.Divider(c).MarginX(t.Space(3))
+				}
+				ui.Column(c).Grow(1).MinHeight(0).FillWidth().Children(sidebar)
 				ui.Divider(c).MarginX(t.Space(3))
-				sidebar()
+				navigation.Group(c.Key("drawer-settings"), p, func(style navigation.Style) {
+					active := s.Tab == store.TabSettings
+					btn := ui.ButtonBase(c.Key("mobile-settings")).FillWidth().MinHeight(theme.CircleSize).
+						PaddingX(t.Space(3)).AccessSelected(active).Label(l.Settings())
+					iconColor := style(btn, active)
+					btn.Children(func() {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2.5)).Children(func() {
+							icons.Draw(c, "settings", t.Space(4.5), iconColor)
+							ui.Text(c, l.Settings()).FontSize(t.Rem(0.95)).TextColor(iconColor)
+						})
+					})
+					if btn.Clicked() {
+						s.DrawerOpen = false
+						if s.openSettings != nil {
+							s.openSettings()
+						} else {
+							s.Tab = store.TabSettings
+						}
+					}
+				}).FillWidth().PaddingX(t.Space(3))
 			})
 		},
 		Content: func(c *ui.Context, p theme.Palette, narrow bool) {
@@ -198,6 +235,8 @@ func WithChat(s *State, chat Chat) Slots {
 				title = l.Feed()
 			case store.TabExplore:
 				title = l.Explore()
+			case store.TabSettings:
+				title = l.Settings()
 			}
 			body := func() {
 				content := ui.Column(c).Grow(1).MinHeight(0).FillWidth()
@@ -209,6 +248,15 @@ func WithChat(s *State, chat Chat) Slots {
 					return
 				}
 				content.PaddingX(t.Space(4)).Children(func() {
+					if s.openSettings != nil && (s.Tab == store.TabFeed || s.Tab == store.TabExplore) {
+						if s.Tab == store.TabExplore {
+							title = l.ExploreCompact()
+						}
+						ui.Row(c).FillWidth().PaddingLeft(theme.CircleSize + t.Space(3)).PaddingTop(t.Space(2)).MinHeight(theme.CircleSize + t.Space(2)).AlignItems(ui.Center).Children(func() {
+							ui.Text(c, title).FontSize(t.Rem(2.15)).Bold().TextColor(p.Text)
+						})
+						return
+					}
 					slotPlaceholder(c, p, title, l.ContentHint())
 				})
 			}
@@ -221,6 +269,10 @@ func WithChat(s *State, chat Chat) Slots {
 				})
 				return
 			}
+			if s.openSettings != nil {
+				ui.Column(c).Fill().Background(p.Bg).Children(body)
+				return
+			}
 			ui.Column(c).Fill().Background(p.Bg).PaddingY(t.Space(3)).Gap(t.Space(3)).Children(func() {
 				ui.Row(c).FillWidth().PaddingX(t.Space(4)).AlignItems(ui.Center).Children(func() {
 					if circleIconButton(c, p, "menu", l.OpenMenu()).Clicked() {
@@ -229,6 +281,10 @@ func WithChat(s *State, chat Chat) Slots {
 					if s.Tab == store.TabChat && chat != nil {
 						ui.Row(c).Grow(1).MinWidth(0).Center().Padding(0, t.Space(2)).Children(func() {
 							ui.Text(c, chat.Title(l)).Bold().SingleLine().Ellipsis("…")
+						})
+					} else if s.Tab == store.TabSettings {
+						ui.Row(c).Grow(1).MinWidth(0).Center().Padding(0, t.Space(2)).Children(func() {
+							ui.Text(c, title).Bold().SingleLine().Ellipsis("…")
 						})
 					} else {
 						ui.Spacer(c)

@@ -12,6 +12,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/shell"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
+	"github.com/sipeed/picoclaw/app/locales"
 )
 
 func TestSkeletonDesktopAndNarrow(t *testing.T) {
@@ -399,5 +400,239 @@ func TestStageSheetOutsideTapCloses(t *testing.T) {
 	tt.Frame()
 	if stub.id != "" || state.SheetOpen {
 		t.Fatal("outside tap left stage open")
+	}
+}
+
+func TestNativeNavigationKeepsDrawerWithoutDuplicateBars(t *testing.T) {
+	s := shell.New()
+	opened := 0
+	s.UseNativeNavigation(func() { opened++ })
+	slots := shell.DefaultSlots(s)
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+	tt.SetLocale("en")
+	tt.Frame()
+	if _, ok := tt.Find("Explore"); ok {
+		t.Fatal("custom dock rendered under native tabs")
+	}
+	menu, ok := tt.AccessByRole(ui.RoleButton, locales.In("en").OpenMenu())
+	if !ok || menu.Bounds.X > 24 {
+		t.Fatalf("missing left menu: %+v", menu.Bounds)
+	}
+	tt.FingerDown(menu.Bounds.X+10, menu.Bounds.Y+10)
+	tt.FingerUp(menu.Bounds.X+10, menu.Bounds.Y+10)
+	tt.Frame()
+	if !s.DrawerOpen {
+		t.Fatal("left menu did not open drawer")
+	}
+	open := func() {
+		s.DrawerOpen = true
+		tt.Frame()
+		tt.Advance(time.Second)
+	}
+	open()
+	tt.Key(0, ui.KeyEscape)
+	tt.Frame()
+	if s.DrawerOpen {
+		t.Fatal("Escape left drawer open")
+	}
+	tt.Advance(time.Second)
+	open()
+	button, ok := tt.AccessByRole(ui.RoleButton, locales.In("en").Settings())
+	if !ok {
+		t.Fatal("missing settings button")
+	}
+	b := button.Bounds
+	tt.FingerDown(b.X+b.W/2, b.Y+b.H/2)
+	tt.FingerUp(b.X+b.W/2, b.Y+b.H/2)
+	tt.Frame()
+	if opened != 1 || s.DrawerOpen || s.Tab != store.TabChat {
+		t.Fatalf("settings pushes=%d drawer=%v tab=%v", opened, s.DrawerOpen, s.Tab)
+	}
+}
+
+func TestNativeDrawerMotion(t *testing.T) {
+	s := shell.New()
+	s.UseNativeNavigation(func() {})
+	slots := shell.DefaultSlots(s)
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+	tt.SetLocale("en")
+	tt.UsePointer(ui.PointerTouch, 1)
+	tt.Frame()
+	open := func() {
+		s.DrawerOpen = true
+		tt.Frame()
+		tt.Advance(time.Second)
+		b, ok := tt.Find("Settings")
+		if !ok || b.W < 350 || b.Y+b.H >= 844 {
+			t.Fatalf("drawer did not settle: %+v", b)
+		}
+	}
+	checkClosed := func() {
+		tt.Advance(time.Second)
+		if _, ok := tt.Find("Settings"); s.DrawerOpen || ok {
+			t.Fatal("drawer still present after dismissal")
+		}
+	}
+	open()
+	tt.FingerDown(375, 310)
+	tt.FingerUp(375, 310)
+	checkClosed()
+	open()
+	tt.FingerDown(265, 400)
+	for i := 1; i <= 10; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(float32(265-i*25), 400)
+	}
+	tt.FingerUp(15, 400)
+	checkClosed()
+	open()
+	s.DrawerOpen = false
+	tt.Frame()
+	tt.Advance(80 * time.Millisecond)
+	open()
+}
+
+// The same horizontal edge should gain contrast from left to right across the
+// screen. A uniform blur or a reversed mask breaks this ordering.
+func TestDrawerProgressiveBlur(t *testing.T) {
+	s := shell.New()
+	s.UseNativeNavigation(func() {})
+	slots := shell.Slots{Content: func(c *ui.Context, _ theme.Palette, _ bool) {
+		ui.Column(c).Fill().Children(func() {
+			ui.Box(c).FillWidth().Grow(1).Background(ui.RGB(0, 0, 0))
+			ui.Box(c).FillWidth().Grow(1).Background(ui.RGB(255, 255, 255))
+		})
+	}}
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 320, 200)
+	tt.SetDark(true)
+	tt.Frame()
+	s.DrawerOpen = true
+	tt.Frame()
+	tt.Advance(time.Second)
+	img := tt.Image()
+	contrast := func(x int) int { return int(img.RGBAAt(x, 106).R) - int(img.RGBAAt(x, 93).R) }
+	left, mid, right := contrast(48), contrast(160), contrast(272)
+	if left >= mid || mid >= right {
+		t.Fatalf("left-to-right contrast: %d, %d, %d", left, mid, right)
+	}
+}
+
+func TestFloatingMenuDoesNotReserveHeader(t *testing.T) {
+	state := shell.New()
+	state.UseNativeNavigation(func() {})
+	slots := shell.Slots{Content: func(c *ui.Context, p theme.Palette, narrow bool) {
+		ui.Scroll(c).Fill().Children(func() {
+			ui.Column(c).FillWidth().Children(func() {
+				ui.Text(c, "first").Height(100)
+				ui.Text(c, "second").Height(100)
+				ui.Box(c).Height(1100)
+			})
+		})
+	}}
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, 390, 844)
+	tt.SetLocale("en")
+	tt.UsePointer(ui.PointerTouch, 1)
+	tt.Frame()
+	menu := func() ui.Rect {
+		item, ok := tt.AccessByRole(ui.RoleButton, locales.In("en").OpenMenu())
+		if !ok {
+			t.Fatal("missing menu")
+		}
+		return item.Bounds
+	}
+	start := menu()
+	first, ok := tt.Find("first")
+	if !ok || first.Y > start.Y {
+		t.Fatalf("content begins below floating menu: %+v, %+v", first, start)
+	}
+	tt.Scroll(200, 240, 0, 100)
+	tt.Advance(time.Second)
+	second, ok := tt.Find("second")
+	if !ok || second.Y > start.Y || menu() != start {
+		t.Fatalf("scroll moved menu or left header gap: %+v %+v", second, menu())
+	}
+	tt.FingerDown(start.X+20, start.Y+20)
+	tt.FingerUp(start.X+20, start.Y+20)
+	tt.Frame()
+	if !state.DrawerOpen {
+		t.Fatal("menu missed tap after scroll")
+	}
+}
+
+func TestChatSwipeOpensDrawer(t *testing.T) {
+	for _, commit := range []bool{false, true} {
+		s := shell.New()
+		s.UseNativeNavigation(func() {})
+		slots := shell.DefaultSlots(s)
+		tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+		tt.Frame()
+		s.SwipeDrawer(.5, false, false)
+		tt.Frame()
+		if math.Abs(float64(s.DrawerProgress()-.5)) > .01 {
+			t.Fatalf("half swipe at %v", s.DrawerProgress())
+		}
+		s.SwipeDrawer(.5, true, commit)
+		tt.Frame()
+		tt.Advance(time.Second)
+		if s.DrawerOpen != commit || (s.DrawerProgress() > .99) != commit {
+			t.Fatalf("commit %v open %v progress %v", commit, s.DrawerOpen, s.DrawerProgress())
+		}
+	}
+}
+
+func TestNativeDrawerInterruptedBySheet(t *testing.T) {
+	s := shell.New()
+	s.UseNativeNavigation(func() {})
+	slots := shell.DefaultSlots(s)
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+	tt.Frame()
+	s.SwipeDrawer(.5, false, false)
+	tt.Frame()
+	s.SheetOpen = true
+	tt.Frame()
+	s.SwipeDrawer(.7, true, true)
+	s.SheetOpen = false
+	tt.Frame()
+	tt.Advance(time.Second)
+	if s.DrawerOpen || s.DrawerProgress() != 0 {
+		t.Fatalf("interrupted drawer still visible at %v", s.DrawerProgress())
+	}
+}
+
+func TestNativeSettingsUsesStackNavigation(t *testing.T) {
+	s := shell.New()
+	s.Tab = store.TabSettings
+	s.UseNativeNavigation(func() {})
+	slots := shell.DefaultSlots(s)
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+	tt.SetLocale("en")
+	tt.Frame()
+	if _, ok := tt.AccessByRole(ui.RoleButton, locales.In("en").OpenMenu()); ok {
+		t.Fatal("pushed settings page exposes a duplicate drawer")
+	}
+}
+
+func TestNativeDrawerRotationDuringDismissal(t *testing.T) {
+	s := shell.New()
+	s.UseNativeNavigation(func() {})
+	slots := shell.DefaultSlots(s)
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 390, 844)
+	tt.UsePointer(ui.PointerTouch, 1)
+	tt.Frame()
+	s.DrawerOpen = true
+	tt.Frame()
+	tt.Advance(time.Second)
+	tt.FingerDown(310, 400)
+	for i := 1; i <= 10; i++ {
+		tt.Advance(16 * time.Millisecond)
+		tt.FingerMove(float32(310-i*25), 400)
+	}
+	tt.FingerUp(60, 400)
+	tt.SetSize(844, 390)
+	tt.SetInsets(0, 47, 21, 47)
+	tt.Frame()
+	tt.Advance(time.Second)
+	if s.DrawerOpen || s.DrawerProgress() != 0 {
+		t.Fatalf("drawer stuck after rotation at %v", s.DrawerProgress())
 	}
 }

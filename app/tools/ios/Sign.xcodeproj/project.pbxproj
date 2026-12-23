@@ -1,0 +1,12 @@
+// !$*UTF8*$!
+{archiveVersion = 1; classes = {}; objectVersion = 56; objects = {
+A001 = {isa = PBXProject; buildConfigurationList = A002; compatibilityVersion = "Xcode 14.0"; mainGroup = A003; targets = (A004,);};
+A002 = {isa = XCConfigurationList; buildConfigurations = (A005,); defaultConfigurationName = Debug;};
+A003 = {isa = PBXGroup; children = (A006,); sourceTree = "<group>";};
+A004 = {isa = PBXNativeTarget; buildConfigurationList = A007; buildPhases = (A009,); buildRules = (); dependencies = (); name = Sign; productName = Sign; productReference = A006; productType = "com.apple.product-type.application";};
+A005 = {isa = XCBuildConfiguration; buildSettings = {ALWAYS_SEARCH_USER_PATHS = NO; SDKROOT = iphoneos; IPHONEOS_DEPLOYMENT_TARGET = 17.0;}; name = Debug;};
+A006 = {isa = PBXFileReference; explicitFileType = wrapper.application; path = Sign.app; sourceTree = BUILT_PRODUCTS_DIR;};
+A007 = {isa = XCConfigurationList; buildConfigurations = (A008,); defaultConfigurationName = Debug;};
+A008 = {isa = XCBuildConfiguration; buildSettings = {CODE_SIGN_STYLE = Automatic; GENERATE_INFOPLIST_FILE = YES; PRODUCT_NAME = Sign;}; name = Debug;};
+A009 = {isa = PBXSourcesBuildPhase; files = ();};
+}; rootObject = A001;}

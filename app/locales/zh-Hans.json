@@ -51,6 +51,7 @@
   "chatASRUnavailable": "Gateway 语音识别暂时不可用，请稍后重试。",
   "chatNoSpeech": "未识别到语音",
   "chatASRUnsupported": "请升级 Gateway 以使用语音转写。",
+  "chatTab": "聊天",
   "chatMain": "主会话",
   "chatNew": "新建会话",
   "chatUntitled": "未命名会话",
@@ -100,6 +101,11 @@
   "contentHint": "中间内容区插槽 · 待重新设计",
   "rightTitle": "舞台",
   "rightHint": "从聊天中打开卡片或画布",
+  "drawerMainChat": "主对话",
+  "drawerNew": "新建",
+  "drawerSearch": "搜索聊天",
+  "drawerNoResults": "没有匹配的聊天",
+  "closeMenu": "关闭侧边栏",
   "openMenu": "打开侧边栏",
   "toggleRight": "展开或收起右侧栏",
   "hideRight": "收起右侧栏",
@@ -229,5 +235,6 @@
   "messageFailoverSwitched": "已切换至 {model}",
   "messageFailoverExhausted": "所有备选模型均调用失败",
   "messageFailoverAttempts": "{count} 次尝试失败",
-  "messageFailoverSkipped": "已跳过"
+  "messageFailoverSkipped": "已跳过",
+  "settings": "设置"
 }

@@ -1,0 +1,174 @@
+package main
+
+import (
+	"bytes"
+	"image/png"
+	"log"
+
+	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/iosnav"
+	"github.com/sipeed/picoclaw/app/internal/store"
+	"github.com/sipeed/picoclaw/app/internal/ui/chat"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
+	"github.com/sipeed/picoclaw/app/internal/ui/shell"
+	"github.com/sipeed/picoclaw/app/internal/ui/theme"
+	"github.com/sipeed/picoclaw/app/locales"
+)
+
+// Each UIKit tab retains its own view tree. Only chat owns the Gateway
+// callbacks and Stage. Appearance preferences live on the persisted state.
+func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.Window, func()) {
+	pane.FloatingComposer = true
+	var tabs *mygo.Tabs
+	var openSettings func()
+	var settingsWin *mygo.Window
+	var settingsTab int
+	var roots []*mygo.Window
+	var states []*shell.State
+	didSelect := func(i int) {
+		for _, s := range states {
+			s.ResetDrawer()
+		}
+		if i != 0 {
+			pane.CancelVoice()
+		}
+		iosnav.SetDrawerProgress(0)
+		roots[i].Invalidate()
+	}
+	selectTab := func(i int) {
+		tabs.Select(i)
+		// Programmatic selection does not fire Tabs.OnSelect.
+		didSelect(i)
+	}
+	newPage := func(s *shell.State, content shell.Slots, title string) *mygo.Window {
+		var pending func()
+		if s.Tab != store.TabSettings {
+			content.Left = func(c *ui.Context, palette theme.Palette, _ bool) {
+				pane.Drawer(c, palette, s.DrawerProgress(), func(tab store.NavTab) {
+					s.DrawerOpen = false
+					pending = func() {
+						if tab == store.TabSettings {
+							openSettings()
+							return
+						}
+						for i, target := range states {
+							if target.Tab == tab {
+								selectTab(i)
+								return
+							}
+						}
+					}
+				})
+			}
+		}
+
+		var drawerProgress float32
+		var win *mygo.Window
+		win = mygo.NewWindow(mygo.WindowOptions{
+			Hidden: true, Title: title, BackgroundColor: "light-dark(#fcfcfd, #17171a)",
+			Content: ui.View(func(c *ui.Context) {
+				s.ThemeMode = state.ThemeMode
+				if s == state {
+					pane.DrawerDepth = s.DrawerProgress()
+				}
+				shell.View(c, s, content)
+				if drawerProgress != s.DrawerProgress() {
+					if tabs != nil && roots[tabs.Selected()] != win {
+						pending = nil
+						drawerProgress = 0
+						return
+					}
+					drawerProgress = s.DrawerProgress()
+					iosnav.SetDrawerProgress(drawerProgress)
+					if drawerProgress == 0 && pending != nil {
+						action := pending
+						pending = nil
+						action()
+					}
+				}
+			}),
+		})
+		if s.Tab == store.TabSettings {
+			win.OnClosed(mygo.App.OnLocaleChanged(func(string) { win.SetTitle(locales.Settings()) }))
+		}
+		win.OnFocus(func() {
+			iosnav.SetDrawerProgress(s.DrawerProgress())
+			win.Invalidate()
+		})
+		return win
+	}
+
+	openSettings = func() {
+		if settingsWin != nil {
+			selectTab(settingsTab)
+			return
+		}
+		pane.CancelVoice()
+		settingsTab = tabs.Selected()
+		s := shell.New()
+		s.Tab = store.TabSettings
+		s.UseNativeNavigation(openSettings)
+		settingsWin = newPage(s, shell.DefaultSlots(s), locales.Settings())
+		settingsWin.OnClosed(func() {
+			settingsWin = nil
+			roots[settingsTab].Invalidate()
+		})
+		roots[settingsTab].Push(settingsWin)
+	}
+
+	var items []mygo.TabItem
+	for _, tab := range navigation.Destinations(locales.In(mygo.App.Locale())) {
+		s, content := state, slots
+		if tab.Tab != store.TabChat {
+			s = shell.New()
+			s.Tab = tab.Tab
+			content = shell.DefaultSlots(s)
+		}
+		s.UseNativeNavigation(openSettings)
+		win := newPage(s, content, "")
+		roots = append(roots, win)
+		states = append(states, s)
+		// MyGo decodes template icons at 3x. An empty title keeps the
+		// native navigation bar hidden at the root, including after a pop.
+		var icon bytes.Buffer
+		if err := png.Encode(&icon, icons.SVG(tab.Icon).Image(75, 75, nil)); err != nil {
+			log.Fatal(err)
+		}
+		items = append(items, mygo.TabItem{Icon: icon.Bytes(), Window: win})
+	}
+	var err error
+	tabs, err = mygo.NewTabs(items...)
+	if err != nil {
+		log.Fatal(err)
+	}
+	tabs.OnSelect(didSelect)
+	iosnav.OnChatSwipe(func(progress float32, ended, commit bool) {
+		roots[0].Update(func() {
+			if tabs.Selected() == 0 {
+				state.SwipeDrawer(progress, ended, commit)
+			}
+		})
+	})
+	updateLabels := func(locale string) {
+		for i, tab := range navigation.Destinations(locales.In(locale)) {
+			iosnav.SetTabLabel(i, tab.Label)
+		}
+	}
+	updateLabels(mygo.App.Locale())
+	mygo.App.OnLocaleChanged(updateLabels)
+	// UIKit can be waiting for MyGo's startup event to return. Create
+	// the backing view off the Go event loop, then publish it to chat.
+	go func() {
+		if glass := iosnav.ComposerGlass(); glass != nil {
+			roots[0].Update(func() { pane.ComposerGlass = glass })
+		}
+	}()
+	return roots[0], func() {
+		roots[0].Invalidate()
+		if i := tabs.Selected(); i != 0 && states[i].DrawerOpen {
+			roots[i].Invalidate()
+		}
+	}
+}

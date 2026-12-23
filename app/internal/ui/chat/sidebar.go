@@ -39,50 +39,17 @@ func chatTitle(l locales.Messages, session protocol.SessionSummary) string {
 // Sidebar is shared by the desktop sidebar and the narrow window's drawer.
 func (p *Pane) Sidebar(c *ui.Context, palette theme.Palette, narrow bool) bool {
 	t, l := c.Theme(), locales.In(c.Locale())
-	var (
-		gateway, selected string
-		sessions          []protocol.SessionSummary
-	)
-	if p.sidebarReady {
-		gateway, selected = p.sidebarGateway, p.sidebarSelected
-		sessions = slices.Clone(p.sidebarSessions)
-	} else {
-		gateway, selected, sessions = p.store.ChatSessions()
-	}
+	gateway, selected, sessions := p.sidebarData()
 	gutter := t.Space(3)
 	create := ui.Button(c, l.ChatNew()).AlignSelf(ui.Stretch).MarginX(gutter).Disabled(gateway == "" || p.connecting)
 	if narrow {
 		create.MinHeight(theme.CircleSize)
 	}
-	unlisted := func(id string) bool {
-		return id != "" && id != store.MainChatID && !slices.ContainsFunc(sessions, func(s protocol.SessionSummary) bool { return s.ChatID == id })
-	}
 	if create.Clicked() {
-		if unlisted(selected) && !p.input.sending {
-			return true
-		}
-		// Resume an unsent draft through New Chat.
-		for key, d := range p.drafts {
-			if key.gateway == gateway && d.sessionKey == "" && !d.sending && unlisted(key.chat) {
-				p.connectFailed = p.store.OpenSession(gateway, protocol.SessionSummary{Channel: "pico", ChatID: key.chat}) != nil
-				return !p.connectFailed
-			}
-		}
-		p.connectFailed = p.store.NewChat(gateway) != nil
-		return !p.connectFailed
+		return p.createChat(gateway, selected, sessions)
 	}
 	if gateway == "" || p.connecting {
 		return false
-	}
-	var drafts []protocol.SessionSummary
-	for key, draft := range p.drafts {
-		if key.gateway == gateway && draft.sessionKey != "" && key.chat != selected && unlisted(key.chat) {
-			drafts = append(drafts, protocol.SessionSummary{Channel: "pico", ChatID: key.chat, Title: draft.title})
-		}
-	}
-	if len(drafts) > 0 {
-		slices.SortFunc(drafts, func(a, b protocol.SessionSummary) int { return strings.Compare(a.ChatID, b.ChatID) })
-		sessions = append(drafts, sessions...)
 	}
 	sidebar := ui.Sidebar(c, &selected, func() {
 		navigation.Group(c, palette, func(style navigation.Style) {
@@ -106,6 +73,55 @@ func (p *Pane) Sidebar(c *ui.Context, palette theme.Palette, narrow bool) bool {
 	if !sidebar.Changed() {
 		return false
 	}
+	return p.selectChat(gateway, selected, sessions)
+}
+
+func (p *Pane) sidebarData() (string, string, []protocol.SessionSummary) {
+	var (
+		gateway, selected string
+		sessions          []protocol.SessionSummary
+	)
+	if p.sidebarReady {
+		gateway, selected = p.sidebarGateway, p.sidebarSelected
+		// Read only. Any draft rows are prepended into their own slice.
+		sessions = p.sidebarSessions
+	} else {
+		gateway, selected, sessions = p.store.ChatSessions()
+	}
+	var drafts []protocol.SessionSummary
+	for key, draft := range p.drafts {
+		if key.gateway == gateway && draft.sessionKey != "" && key.chat != selected && unlistedChat(sessions, key.chat) {
+			drafts = append(drafts, protocol.SessionSummary{Channel: "pico", ChatID: key.chat, Title: draft.title})
+		}
+	}
+	if len(drafts) > 0 {
+		slices.SortFunc(drafts, func(a, b protocol.SessionSummary) int { return strings.Compare(a.ChatID, b.ChatID) })
+		sessions = append(drafts, sessions...)
+	}
+	return gateway, selected, sessions
+}
+
+func unlistedChat(sessions []protocol.SessionSummary, id string) bool {
+	return id != "" && id != store.MainChatID && !slices.ContainsFunc(sessions, func(s protocol.SessionSummary) bool { return s.ChatID == id })
+}
+
+func (p *Pane) createChat(gateway, selected string, sessions []protocol.SessionSummary) bool {
+
+	if unlistedChat(sessions, selected) && !p.input.sending {
+		return true
+	}
+	// Resume an unsent draft through New Chat.
+	for key, d := range p.drafts {
+		if key.gateway == gateway && d.sessionKey == "" && !d.sending && unlistedChat(sessions, key.chat) {
+			p.connectFailed = p.store.OpenSession(gateway, protocol.SessionSummary{Channel: "pico", ChatID: key.chat}) != nil
+			return !p.connectFailed
+		}
+	}
+	p.connectFailed = p.store.NewChat(gateway) != nil
+	return !p.connectFailed
+}
+
+func (p *Pane) selectChat(gateway, selected string, sessions []protocol.SessionSummary) bool {
 	if selected == store.MainChatID {
 		p.connectFailed = p.store.OpenMainChat(gateway) != nil
 		return !p.connectFailed
