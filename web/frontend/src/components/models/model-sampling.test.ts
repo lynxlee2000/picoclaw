@@ -12,7 +12,7 @@ describe("validateModelSampling", () => {
       }),
     ).toEqual({
       ok: true,
-      payload: { max_tokens: 0, temperature: null, context_window: 0 },
+      payload: { max_tokens: null, temperature: null, context_window: null },
     })
   })
 
@@ -38,7 +38,7 @@ describe("validateModelSampling", () => {
       }),
     ).toEqual({
       ok: true,
-      payload: { max_tokens: 0, temperature: 0, context_window: 0 },
+      payload: { max_tokens: null, temperature: 0, context_window: null },
     })
   })
 

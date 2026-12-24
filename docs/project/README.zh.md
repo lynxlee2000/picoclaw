@@ -200,7 +200,7 @@ picoclaw-launcher
 > picoclaw-launcher -public
 > ```
 
-**开始使用：** 打开 Web UI，然后 **1)** 配置 Provider（填入你的 LLM API Key）→ **2)** 配置渠道（例如 Telegram）→ **3)** 启动网关 → **4)** 开始聊天。
+打开 Web UI，启动网关后创建供应商账号、启用模型并设为默认，即可开始聊天。按需配置 Telegram 等渠道。
 
 详细文档请参阅 [Web UI 与 Launcher 指南](https://afjcjsbx.github.io/picoclaw/guides/webui.html)。
 
@@ -217,10 +217,7 @@ cd picoclaw
 docker compose -f docker/docker-compose.yml --profile launcher up
 # 容器打印 "First-run setup complete." 后停止。
 
-# 3. 填写 API Key
-vim docker/data/config.json
-
-# 4. 启动
+# 3. 启动后从 Web UI 添加供应商和模型
 docker compose -f docker/docker-compose.yml --profile launcher up -d
 # 打开 http://localhost:18800
 ```
@@ -253,80 +250,15 @@ macOS 可能会在首次启动时拦截 `picoclaw-launcher`，因为它从互联
 
 </details>
 
-## Providers
+## 模型供应商
 
-<details>
-<summary><b>30+ 支持的 LLM Provider 与配置</b></summary>
+网关支持空配置启动。请在 Web 的模型管理页或 PicoBot 的「设置 → 模型供应商」创建账号，拉取目录或手动添加上游模型。检查用途、启用模型，再明确选择默认对话模型。支持的协议和授权方式以当前网关提供的选项为准。
 
-PicoClaw 通过 `model_list` 配置支持 30+ LLM Provider。使用 `protocol/model` 格式：
+本版只使用 `model_registry` 和网关生成的 ID。升级后需重新创建旧账号、密钥绑定和模型选择。相同地址和相同名称也可分别使用不同的账号。原有通道设置和历史会话保留。
 
-| Provider | 协议 | API Key | 备注 |
-|----------|----------|---------|-------|
-| [OpenAI](https://platform.openai.com/api-keys) | `openai/` | 必填 | GPT-5.4、GPT-4o、o3 等 |
-| [Anthropic](https://console.anthropic.com/settings/keys) | `anthropic/` | 必填 | Claude Opus 4.6、Sonnet 4.6 等 |
-| [Google Gemini](https://aistudio.google.com/apikey) | `gemini/` | 必填 | Gemini 3 Flash、2.5 Pro 等 |
-| [OpenRouter](https://openrouter.ai/keys) | `openrouter/` | 必填 | 200+ 模型，统一 API |
-| [智谱 (GLM)](https://open.bigmodel.cn/usercenter/proj-mgmt/apikeys) | `zhipu/` | 必填 | GLM-4.7、GLM-5 等 |
-| [DeepSeek](https://platform.deepseek.com/api_keys) | `deepseek/` | 必填 | DeepSeek-V3、DeepSeek-R1 |
-| [火山引擎](https://console.volcengine.com) | `volcengine/` | 必填 | 豆包、Ark 系列模型 |
-| [Qwen](https://dashscope.console.aliyun.com/apiKey) | `qwen/` | 必填 | Qwen3、Qwen-Max 等 |
-| [Groq](https://console.groq.com/keys) | `groq/` | 必填 | 快速推理（Llama、Mixtral） |
-| [Moonshot (Kimi)](https://platform.moonshot.cn/console/api-keys) | `moonshot/` | 必填 | Kimi 系列模型 |
-| [Minimax](https://platform.minimaxi.com/user-center/basic-information/interface-key) | `minimax/` | 必填 | MiniMax 系列模型 |
-| [Mistral](https://console.mistral.ai/api-keys) | `mistral/` | 必填 | Mistral Large、Codestral |
-| [NVIDIA NIM](https://build.nvidia.com/) | `nvidia/` | 必填 | NVIDIA 托管模型 |
-| [Cerebras](https://cloud.cerebras.ai/) | `cerebras/` | 必填 | 快速推理 |
-| [NEAR AI Cloud](https://near.ai/) | `nearai/` | 必填 | TEE 推理，兼容 OpenAI |
-| [Novita AI](https://novita.ai/) | `novita/` | 必填 | 多种开源模型 |
-| [小米 MiMo](https://platform.xiaomimimo.com/) | `mimo/` | 必填 | MiMo 系列模型 |
-| [Ollama](https://ollama.com/) | `ollama/` | 无需 | 本地模型，自托管 |
-| [vLLM](https://docs.vllm.ai/) | `vllm/` | 无需 | 本地部署，兼容 OpenAI |
-| [LiteLLM](https://docs.litellm.ai/) | `litellm/` | 视情况 | 100+ Provider 代理 |
-| [Azure OpenAI](https://portal.azure.com/) | `azure/` | API Key 或 Entra ID** | 企业级 Azure 部署 |
-| [GitHub Copilot](https://github.com/features/copilot) | `github-copilot/` | OAuth | 设备码登录 |
-| [Antigravity](https://console.cloud.google.com/) | `antigravity/` | OAuth | Google Cloud AI |
-| [AWS Bedrock](https://console.aws.amazon.com/bedrock)* | `bedrock/` | AWS 凭证 | AWS 上的 Claude、Llama、Mistral |
-
-> \* AWS Bedrock 需要构建标签：`go build -tags bedrock`。将 `api_base` 设置为区域名称（例如 `us-east-1`），即可在所有 AWS 分区（aws、aws-cn、aws-us-gov）中自动解析端点。如果改用完整端点 URL，则还必须通过环境变量或 AWS config/profile 配置 `AWS_REGION`。
->
-> \*\* Azure OpenAI 在设置了 `api_key` 时使用该值。如果省略 `api_key`，Provider 会通过 `DefaultAzureCredential`（环境变量、工作负载身份、托管身份、Azure CLI 等）回退到 Microsoft Entra ID。Entra ID 路径需要构建标签：`go build -tags azidentity`。
-
-<details>
-<summary><b>本地部署（Ollama、vLLM 等）</b></summary>
-
-**Ollama：**
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "local-llama",
-      "model": "ollama/llama3.1:8b",
-      "api_base": "http://localhost:11434/v1"
-    }
-  ]
-}
-```
-
-**vLLM：**
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "local-vllm",
-      "model": "vllm/your-model",
-      "api_base": "http://localhost:8000/v1"
-    }
-  ]
-}
-```
-
-完整的 Provider 配置详情请参阅 [Providers 与模型](https://afjcjsbx.github.io/picoclaw/guides/providers.html)。
-
-</details>
-
-</details>
+- [模型注册表与本地部署](../guides/model-registry.zh.md)
+- [供应商协议与用途](../guides/providers.zh.md)
+- [命令行操作](../reference/cli.md#model)
 
 ## Channels
 
@@ -531,7 +463,7 @@ PicoClaw 通过 `cron` 工具支持定时提醒和重复任务：
 | [插件 CLI](https://afjcjsbx.github.io/picoclaw/reference/plugins-cli.html) | 添加、列出、验证、搭建、测试和删除插件条目 |
 | [MCP Server CLI](https://afjcjsbx.github.io/picoclaw/reference/mcp-cli.html) | 添加、列出、测试、编辑和删除 MCP 服务器条目 |
 | [定时任务与 Cron 作业](https://afjcjsbx.github.io/picoclaw/reference/cron.html) | Cron 调度类型、投递模式、命令门控、任务存储 |
-| [Providers 与模型](https://afjcjsbx.github.io/picoclaw/guides/providers.html) | 30+ LLM Provider、模型路由、`model_list` 配置 |
+| [Providers 与模型](https://afjcjsbx.github.io/picoclaw/guides/providers.html) | 供应商账号、模型注册表和路由 |
 | [Spawn 与异步任务](https://afjcjsbx.github.io/picoclaw/guides/spawn-tasks.html) | 快速任务、使用 spawn 的长任务、异步子智能体编排 |
 | [Hooks](https://afjcjsbx.github.io/picoclaw/architecture/hooks/) | 事件驱动 Hook 系统：观察者、拦截器、审批 Hook |
 | [Steering](https://afjcjsbx.github.io/picoclaw/architecture/steering.html) | 在工具调用之间向运行中的智能体循环注入消息 |

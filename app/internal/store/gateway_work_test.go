@@ -57,7 +57,7 @@ func TestReplacedGatewayRetiresPendingWork(t *testing.T) {
 		t.Fatal("download did not start")
 	}
 	called := false
-	s.Transcribe(ctx, original, []byte{1, 2}, "local", func(string, SpeechProblem) { called = true })
+	s.Transcribe(ctx, original, []byte{1, 2}, "local", "selection", func(string, SpeechProblem) { called = true })
 	var late func()
 	select {
 	case late = <-queue:

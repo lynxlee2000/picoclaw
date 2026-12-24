@@ -41,23 +41,19 @@ func TestSensitiveNameMatchesTokenOnlyAsWholeWord(t *testing.T) {
 func TestSensitiveValuesSkipsMaxTokensField(t *testing.T) {
 	const modelKey = "oc_sk_test_key_1234567890"
 	const settingValue = "max_completion_tokens"
-	path := filepath.Join(t.TempDir(), "config.json")
-	body := `{
-		"version": 3,
-		"model_list": [{
-			"model_name": "test",
-			"model": "openai/gpt-4",
-			"api_keys": ["` + modelKey + `"],
-			"max_tokens_field": "` + settingValue + `"
-		}]
-	}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	path, fixture := registryFixture(t)
+	maxField := settingValue
+	fixture.ModelRegistry.Models[0].Params.MaxTokensField = &maxField
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "model.key"), []byte(modelKey), 0600); err != nil {
+		t.Fatal(err)
 	}
-
+	fixture.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"file://model.key"}}
+	if err := SaveConfig(path, fixture); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := LoadConfig(path)
 	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
+		t.Fatal(err)
 	}
 
 	values := cfg.SensitiveValues()

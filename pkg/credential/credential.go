@@ -341,3 +341,22 @@ func findDefaultSSHKey() string {
 	}
 	return ""
 }
+
+// CanEncrypt reports storage readiness without exposing the location or contents
+// of the configured key. Encrypt remains authoritative if the store changes.
+func CanEncrypt() bool {
+	if PassphraseProvider() == "" {
+		return false
+	}
+	path := pickSSHKeyPath("")
+	if path == "" || !allowedSSHKeyPath(path) {
+		return false
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	return err == nil && st.Mode().IsRegular() && st.Size() > 0
+}

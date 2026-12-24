@@ -17,26 +17,19 @@ import (
 func TestSensitiveValuesCollectsConfiguredCredentials(t *testing.T) {
 	const modelKey = "plain-model-key-abc123"
 	const headerSecret = "Bearer custom-header-secret"
-	path := filepath.Join(t.TempDir(), "config.json")
-	body := `{
-		"version": 3,
-		"model_list": [{
-			"model_name": "test",
-			"model": "openai/gpt-4",
-			"auth_method": "oauth",
-			"api_keys": ["` + modelKey + `"],
-			"custom_headers": {"Authorization": "` + headerSecret + `"}
-		}]
-	}`
-	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-		t.Fatalf("WriteFile: %v", err)
+	path, base := registryFixture(t)
+	if err := os.WriteFile(filepath.Join(filepath.Dir(path), "account.key"), []byte(modelKey), 0600); err != nil {
+		t.Fatal(err)
 	}
-
+	base.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"file://account.key"}}
+	base.Tools.MCP.Servers = map[string]MCPServerConfig{"test": {Headers: map[string]string{"Authorization": headerSecret}}}
+	if err := SaveConfig(path, base); err != nil {
+		t.Fatal(err)
+	}
 	cfg, err := LoadConfig(path)
 	if err != nil {
-		t.Fatalf("LoadConfig: %v", err)
+		t.Fatal(err)
 	}
-
 	values := strings.Join(cfg.SensitiveValues(), "\n")
 	if !strings.Contains(values, modelKey) {
 		t.Fatalf("model API key missing from SensitiveValues")

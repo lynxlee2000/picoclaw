@@ -118,6 +118,8 @@ func NewHTTPClient(proxy string) *http.Client {
 	client := &http.Client{
 		Timeout:   DefaultRequestTimeout,
 		Transport: newBoundedTransport(),
+		// Never replay a prompt or credentials to a redirect target.
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 	if proxy != "" {
 		parsed, err := url.Parse(proxy)

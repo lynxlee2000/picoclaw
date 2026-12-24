@@ -1,11 +1,12 @@
 package protocol
 
 const (
-	TranscriptionRoute  = "/v1/audio/transcriptions"
-	AudioStatusRoute    = "/v1/audio/status"
-	AudioModelsRoute    = "/v1/audio/models"
-	AudioProviderHeader = "X-PicoClaw-ASR-Provider"
-	AudioModelEvent     = "audio.model.updated"
+	TranscriptionRoute   = "/v1/audio/transcriptions"
+	AudioStatusRoute     = "/v1/audio/status"
+	AudioModelsRoute     = "/v1/audio/models"
+	AudioProviderHeader  = "X-PicoClaw-ASR-Provider"
+	AudioSelectionHeader = "X-PicoClaw-ASR-Selection"
+	AudioModelEvent      = "audio.model.updated"
 )
 
 // AudioModel is also the payload of audio.model.updated. It never contains
@@ -41,6 +42,7 @@ type AudioModelEntry struct {
 
 // AudioSettings is the subset of Gateway voice settings editable in PicoBot.
 type AudioSettings struct {
+	CloudModel         string `json:"model_name"`
 	Provider           string `json:"provider"`
 	Model              string `json:"model"`
 	Device             string `json:"device"`
@@ -49,6 +51,8 @@ type AudioSettings struct {
 }
 
 type AudioStatus struct {
+	SelectionRevision string `json:"selection_revision"`
+	AccountID         string `json:"provider_id,omitempty"`
 	AudioModel
 	Provider  string        `json:"provider"`
 	Settings  AudioSettings `json:"settings"`
@@ -68,8 +72,9 @@ func (s AudioStatus) LocalModel() AudioModel {
 // distinguish an explicit false from a setting the client did not edit.
 type AudioConfigPatch struct {
 	Voice struct {
-		Provider *string `json:"provider,omitempty"`
-		Local    struct {
+		Provider   *string `json:"provider,omitempty"`
+		CloudModel *string `json:"model_name,omitempty"`
+		Local      struct {
 			Model              *string `json:"model,omitempty"`
 			Device             *string `json:"device,omitempty"`
 			IdleTimeoutSeconds *int    `json:"idle_timeout_seconds,omitempty"`
@@ -80,6 +85,9 @@ type AudioConfigPatch struct {
 
 func (next AudioSettings) PatchFrom(before AudioSettings) AudioConfigPatch {
 	var patch AudioConfigPatch
+	if before.CloudModel != next.CloudModel {
+		patch.Voice.CloudModel = &next.CloudModel
+	}
 	if before.Provider != next.Provider {
 		patch.Voice.Provider = &next.Provider
 	}

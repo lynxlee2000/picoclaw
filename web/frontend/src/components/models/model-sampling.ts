@@ -1,11 +1,3 @@
-/**
- * Parsing helpers for the per-model sampling fields.
- *
- * Empty fields inherit the matching agents.defaults value. The backend expects
- * an explicit 0 for max_tokens/context_window and null for temperature to clear
- * a per-model override.
- */
-
 export interface ModelSamplingForm {
   maxTokens: string
   temperature: string
@@ -13,9 +5,9 @@ export interface ModelSamplingForm {
 }
 
 export interface ModelSamplingPayload {
-  max_tokens: number
+  max_tokens: number | null
   temperature: number | null
-  context_window: number
+  context_window: number | null
 }
 
 export type ModelSamplingField = keyof ModelSamplingForm
@@ -67,9 +59,9 @@ export function validateModelSampling(
   return {
     ok: true,
     payload: {
-      max_tokens: maxTokens.value ?? 0,
+      max_tokens: maxTokens.value,
       temperature: temperature.value,
-      context_window: contextWindow.value ?? 0,
+      context_window: contextWindow.value,
     },
   }
 }

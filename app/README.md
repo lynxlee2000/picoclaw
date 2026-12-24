@@ -1,8 +1,24 @@
 # PicoBot
 
+<img src="resources/PicoBot.svg" alt="PicoBot" width="64">
+
 PicoBot is the MyGo client for PicoClaw Gateway. On desktop it opens chat directly and attaches to the local Gateway or starts one in the background. Mobile restores a paired Gateway or lets you pair the device.
 
 When PicoBot starts the Gateway, the Web launcher can use the same local instance for chat. Quit PicoBot to stop that instance. If PicoBot connected to an existing standalone Gateway, quitting the app leaves it running.
+
+## Settings
+
+Open the gear at the bottom of the desktop rail or choose **Settings** in the phone drawer. Desktop windows at least 1024 DIPs wide show navigation beside the selected page. Press `/` to search settings from the desktop menu. Phones and narrower windows keep the search and scroll position when returning from a detail page. On iOS, the tab strip returns when you leave Settings.
+
+General and chat preferences are local to this installation. Pick a language, appearance, accent, send shortcut, streaming display and tool visibility without editing the Gateway. Login startup and minimize-to-tray controls appear only when available. Closing a tray-enabled window hides it. Use **Quit** to exit.
+
+For a first conversation, add a provider account, fetch its catalog or add a model manually, review its capabilities, enable the model and explicitly select a default. A Gateway without a default remains available for pairing and configuration. **This release requires new model configuration.** See [account setup and credentials](../docs/guides/model-registry.md) or [中文版](../docs/guides/model-registry.zh.md).
+
+Expand a provider to see its models. Search reveals matches across accounts. Use **More actions** to test a connection, add a model manually or preview deletion. Open a model's name to review its capabilities. Provider marks from the supplied [LobeHub Icons](https://github.com/lobehub/lobe-icons) artwork are bundled locally. Custom endpoints have a generic server icon.
+
+**Voice input** shows the actual installation state on the connected Gateway. Choose **Auto**, **Local** or **Cloud**. Once the local model is installed, its **More actions** menu offers loading, unloading and removal. Automatic selection evaluates the chosen cloud account or searches configured accounts in order. An unavailable selection can fall back to local before sending audio in Auto. A failed cloud request is not silently sent elsewhere. Once recording starts, a changed destination requires a new recording.
+
+Regenerate the app and Android foreground icons from the bundled SVG with `go run -tags goolm ./tools/render-icon` in this directory.
 
 ## Main chat
 
@@ -33,13 +49,13 @@ MyGo disables cgo by default on desktop. Without `CGO_ENABLED=1`, the build omit
 
 ## Add context to a message
 
-Chat streams by default. For a single complete response, call `AppStore.SendChatRequest` with `client.ChatRequest.Stream` pointing to `false`. This only affects the current request. See the [Pico WebSocket protocol](../docs/reference/gateway-api.md#pico-websocket-protocol) for channel and provider requirements.
+Chat displays replies as they arrive by default. **Settings → Chat → Stream replies** changes presentation while retaining incoming events and history. For a single complete response, call `AppStore.SendChatRequest` with `client.ChatRequest.Stream` pointing to `false`. This only affects the current request. See the [Pico WebSocket protocol](../docs/reference/gateway-api.md#pico-websocket-protocol) for channel and provider requirements.
 
 PicoBot shows **Working for …** directly below your question, above the steps and streamed answer. When several prompts start a turn together, one timer follows the group. When the reply finishes, **Worked for …** shows the duration in the same position, including for plain text replies. Sending a follow-up keeps the current timer running. If the agent takes the follow-up after earlier steps, its later steps appear under **Continued for …**. A follow-up that starts its own turn gets a separate timer.
 
 Reasoning streams in place and folds under **Reasoning** when the answer or a tool starts. If there are steps to show, the arrow beside the duration expands reasoning, progress text and tool activity. All final answer segments stay visible when the steps collapse. Copy and quote use the same answer in either state. Click or tap the heading, or press Enter or Space, to show the steps in their original order. Stopping before any output leaves just your question in the conversation.
 
-Tool calls stay visible during execution. Expand a finished turn to inspect failed, denied or incomplete calls. Interactive cards and files stay visible. A turn you stop stays open until the next turn. Gateway failures have a separate failure label. Expand a tool row to inspect its arguments and result. Each block has its own copy action. **Sources** lists the distinct HTTP and HTTPS references in a finished answer. Open a title to follow the link, or copy the URL without visiting the site.
+With **Show tool calls** on, tool calls stay visible during execution. Turning it off preserves history, errors and approvals. Expand a finished turn to inspect failed, denied or incomplete calls. Interactive cards and files stay visible. A turn you stop stays open until the next turn. Gateway failures have a separate failure label. Expand a tool row to inspect its arguments and result. Each block has its own copy action. **Sources** lists the distinct HTTP and HTTPS references in a finished answer. Open a title to follow the link, or copy the URL without visiting the site.
 
 Each reply has one set of actions below its last text, card or attachment. **Copy message** and **Quote message** use the original Markdown from all answer segments, excluding progress text. Selecting part of an answer offers both actions for just the selection. Your own messages have copy and quote buttons below the bubble. On wide desktop windows, hover over an earlier message or focus its controls to reveal them. The quote stays above the editor as part of that conversation’s draft. Remove it with the close button, or send it with a follow-up. PicoBot sends a Markdown blockquote so other clients and the agent can read the same excerpt.
 
@@ -93,7 +109,7 @@ An existing Pico token can authenticate during migration. A Gateway without one 
 
 ## Dictation and stopping replies
 
-Tap the microphone next to **Send** to dictate. If no speech service is configured, the connected Gateway automatically downloads Qwen3-ASR 0.6B and Silero VAD on first use. Starting the download requires Gateway admin access. Download progress appears next to the microphone. Leave the progress bar visible to start recording when ready. Tap the microphone again, click elsewhere or press Escape to keep downloading in the background without starting a recording. The ring around the microphone still shows progress. Tap **×** (Cancel download) beside the percentage to stop the shared download and remove unfinished files. Local dictation then works offline without an API key. A phone still needs to reach its paired Gateway.
+Tap the microphone next to **Send** to dictate. If the selected Gateway needs Qwen3-ASR 0.6B and Silero VAD, an administrator must confirm the download and its size in the microphone prompt or in **Settings → Voice input**. Canceling that prompt neither downloads nor records. Download progress appears next to the microphone. Leave the progress bar visible to start recording when ready. Tap the microphone again, click elsewhere or press Escape to keep downloading in the background without starting a recording. The ring around the microphone still shows progress. Tap **×** (Cancel download) beside the percentage to stop the shared download and remove unfinished files. Local dictation then works offline without an API key. A phone still needs to reach its paired Gateway.
 
 Tap the check mark to transcribe, or the cross to discard. Recording also ends and starts transcription automatically at five minutes. Edit or undo the text inserted at the caret. Only **Send** submits the draft to the agent. The paperclip still sends audio attachments. Retry keeps the same recording in memory until success or cancellation. Switching conversations discards pending dictation.
 
@@ -103,7 +119,7 @@ You can switch chats and return to the original conversation to choose **Resend*
 
 With history enabled, the Gateway keeps the original request, steering the agent consumed, tool results and the partial reply. The next request includes this progress and an interruption notice. A reply already being committed finishes normally. **Not run** means the tool never started. **Stopped** means the tool was interrupted and its effects may be incomplete. A tool that finishes during cancellation keeps its actual result. Check file changes and other external effects before asking the agent to retry or undo a step.
 
-The default `auto` mode uses a configured speech service first, including the existing `voice.model_name`, Whisper and ElevenLabs paths. The `local` mode keeps recordings on the Gateway. A failed local request never uses a cloud provider. See the [configuration guide](../docs/guides/configuration.md#picobot-dictation).
+The default `auto` mode uses eligible transcription models. Set `voice.model_name` to an internal model ID to pin one cloud model, or leave it empty for automatic selection. The `local` mode keeps recordings on the Gateway. A failed local request never uses a cloud provider. See the [configuration guide](../docs/guides/configuration.md#picobot-dictation).
 
 Desktop installers built with `tools/package-desktop` include the verified [transcribe.cpp v0.6.0](https://github.com/handy-computer/transcribe.cpp/releases/tag/v0.6.0) libraries and licenses. Standalone and development Gateways fetch the pinned archive on first install. Only developers building the recording client need a C compiler and `CGO_ENABLED=1` for malgo. Mobile builds already enable cgo.
 
@@ -137,7 +153,7 @@ The desktop packaging command defaults to the build machine. Use `-platform wind
 
 ### Optional live dictation test
 
-From `app/`, supply a canonical mono PCM16 WAV at 16 kHz, such as [Google FLEURS Chinese test item 1906](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/samples/fleurs-zh.wav). The test uses a real embedded Gateway and MyGo's headless tester, replacing the hardware capture boundary with the WAV. It starts without speech files or a chat model, starts the download by clicking the microphone, checks for an empty history after dictation, edits the transcript and confirms the send. Use a fresh test directory and allow about 1 GiB of free space.
+From `app/`, supply a canonical mono PCM16 WAV at 16 kHz, such as [Google FLEURS Chinese test item 1906](https://github.com/handy-computer/transcribe.cpp/blob/v0.6.0/samples/fleurs-zh.wav). The test uses a real embedded Gateway and MyGo's headless tester, replacing the hardware capture boundary with the WAV. It starts without speech files or a chat model. It clicks the microphone, verifies that recording and download wait for confirmation, then approves the download. It checks that dictation leaves the history empty and sending stays disabled. It then registers an isolated loopback test endpoint, explicitly selects its chat model, sends the edited text and verifies both messages in Gateway history. Use a fresh test directory and allow about 1 GiB of free space.
 
 ```sh
 export PICOBOT_ASR_TEST_HOME="$(mktemp -d)"

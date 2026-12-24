@@ -70,14 +70,14 @@ func defaultRecorder() recordFunc {
 }
 
 type recording struct {
-	provider string
-	ctx      context.Context
-	audio    []byte
-	cancel   context.CancelFunc
-	finish   chan struct{}
-	active   bool
-	started  time.Time
-	wave     *composer.Waveform
+	provider, selection string
+	ctx                 context.Context
+	audio               []byte
+	cancel              context.CancelFunc
+	finish              chan struct{}
+	active              bool
+	started             time.Time
+	wave                *composer.Waveform
 }
 
 // CancelRecording runs on the UI thread. Ignore late callbacks from an old
@@ -89,10 +89,10 @@ func (p *Pane) CancelRecording() {
 	}
 }
 
-func (p *Pane) startRecording(l locales.Messages, provider string) {
+func (p *Pane) startRecording(l locales.Messages, provider, selection string) {
 	ctx, cancel := context.WithCancel(p.ctx)
 	finish := make(chan struct{})
-	r := &recording{ctx: ctx, cancel: cancel, finish: finish, provider: provider, wave: composer.NewWaveform()}
+	r := &recording{ctx: ctx, cancel: cancel, finish: finish, provider: provider, selection: selection, wave: composer.NewWaveform()}
 	p.recording = r
 	record := p.record
 	go func() {
@@ -128,7 +128,7 @@ func (p *Pane) startRecording(l locales.Messages, provider string) {
 // A cancelled or replaced recording must never insert its result into the
 // current draft. Failures dismiss recording and surface a brief toast.
 func (p *Pane) transcribe(r *recording, l locales.Messages) {
-	p.store.Transcribe(r.ctx, p.gateway, r.audio, r.provider, func(text string, problem store.SpeechProblem) {
+	p.store.Transcribe(r.ctx, p.gateway, r.audio, r.provider, r.selection, func(text string, problem store.SpeechProblem) {
 		if p.recording != r {
 			return
 		}

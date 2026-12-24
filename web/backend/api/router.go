@@ -6,12 +6,14 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/memory"
 	"github.com/sipeed/picoclaw/web/backend/launcherconfig"
 )
 
 // Handler serves HTTP API requests.
 type Handler struct {
+	management                 *controlapi.Management
 	directory                  atomic.Pointer[sessionDirectory]
 	transcripts                memory.TranscriptReader
 	configPath                 string
@@ -26,10 +28,8 @@ type Handler struct {
 	debug                      bool
 	// Serializes model-related config writes. Other config endpoints still
 	// coordinate their own load-modify-save cycles.
-	configMu    sync.Mutex
-	oauthMu     sync.Mutex
-	oauthFlows  map[string]*oauthFlow
-	oauthState  map[string]string
+	configMu sync.Mutex
+
 	weixinMu    sync.Mutex
 	weixinFlows map[string]*weixinFlow
 	wecomMu     sync.Mutex
@@ -38,14 +38,13 @@ type Handler struct {
 
 // NewHandler creates an instance of the API handler.
 func NewHandler(configPath string) *Handler {
-	return &Handler{
+	return &Handler{management: controlapi.NewManagement(configPath, gatewayReloadTarget),
 		configPath:                 configPath,
 		serverPort:                 launcherconfig.DefaultPort,
 		serverAllowLocalhostBypass: launcherconfig.Default().AllowLocalhostBypass,
-		oauthFlows:                 make(map[string]*oauthFlow),
-		oauthState:                 make(map[string]string),
-		weixinFlows:                make(map[string]*weixinFlow),
-		wecomFlows:                 make(map[string]*wecomFlow),
+
+		weixinFlows: make(map[string]*weixinFlow),
+		wecomFlows:  make(map[string]*wecomFlow),
 	}
 }
 
@@ -93,10 +92,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	h.registerSessionRoutes(mux)
 	h.registerFileRoutes(mux)
 
-	// OAuth login and credential management
-	h.registerOAuthRoutes(mux)
-
-	// Model list management
+	// Dashboard authentication is enforced by the launcher middleware.
 	h.registerModelRoutes(mux)
 
 	// Channel catalog (for frontend navigation/config pages)

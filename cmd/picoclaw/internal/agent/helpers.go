@@ -56,13 +56,10 @@ func agentCmd(message, sessionKey, model string, debug bool) error {
 		cfg.Agents.Defaults.ModelName = model
 	}
 
-	provider, modelID, err := providers.CreateProvider(cfg)
+	provider, _, err := providers.CreateProvider(cfg)
 	if err != nil {
 		return fmt.Errorf("error creating provider: %w", err)
 	}
-
-	// Use the resolved model ID from provider creation, unless the name is a model_list alias
-	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	msgBus := bus.NewMessageBus()
 	defer msgBus.Close()

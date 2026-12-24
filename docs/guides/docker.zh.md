@@ -89,34 +89,15 @@ picoclaw onboard
   "agents": {
     "defaults": {
       "workspace": "~/.picoclaw/workspace",
-      "model_name": "gpt-5.4",
-      "max_tokens": 8192,
-      "temperature": 0.7,
       "max_tool_iterations": 20
     }
   },
-  "model_list": [
-    {
-      "model_name": "ark-code-latest",
-      "provider": "volcengine",
-      "model": "ark-code-latest",
-      "api_keys": ["sk-your-api-key"],
-      "api_base":"https://ark.cn-beijing.volces.com/api/coding/v3"
-    },
-    {
-      "model_name": "gpt-5.4",
-      "provider": "openai",
-      "model": "gpt-5.4",
-      "api_keys": ["your-api-key"],
-      "request_timeout": 300
-    },
-    {
-      "model_name": "claude-sonnet-4.6",
-      "provider": "anthropic",
-      "model": "claude-sonnet-4.6",
-      "api_keys": ["your-anthropic-key"]
-    }
-  ],
+  "model_registry": {
+    "schema_version": 1,
+    "providers": [],
+    "models": [],
+    "global_params": {"max_tokens": 8192, "temperature": 0.7}
+  },
   "tools": {
     "web": {
       "enabled": true,
@@ -151,8 +132,7 @@ picoclaw onboard
 }
 ```
 
-> **新功能**: `model_list` 配置格式支持零代码添加 provider。详见[模型配置](providers.zh.md#模型配置-model_list)章节。
-> `request_timeout` 为可选项，单位为秒。若省略或设置为 `<= 0`，PicoClaw 使用默认超时（120 秒）。
+> 网关可使用空注册表启动。进入 Web 创建账号、授权和启用模型。参考[模型注册表](model-registry.zh.md)。
 
 **3. 获取 API Key**
 

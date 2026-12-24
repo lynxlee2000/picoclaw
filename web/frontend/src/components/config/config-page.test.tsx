@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { toast } from "sonner"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
@@ -19,6 +19,7 @@ import { refreshGatewayState } from "@/store/gateway"
 import { ConfigPage } from "./config-page"
 import { ExecSection } from "./config-sections"
 import { EMPTY_FORM } from "./form-model"
+import { RawConfigPage } from "./raw-config-page"
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
@@ -117,7 +118,7 @@ beforeEach(() => {
   vi.mocked(launcherFetch).mockResolvedValue(
     new Response(JSON.stringify(BASE_CONFIG), {
       status: 200,
-      headers: { "Content-Type": "application/json" },
+      headers: { "Content-Type": "application/json", ETag: "config-v1" },
     }),
   )
   vi.mocked(getAppConfig).mockResolvedValue(BASE_CONFIG)
@@ -128,11 +129,9 @@ beforeEach(() => {
   vi.mocked(postLauncherDashboardSetup).mockResolvedValue({ ok: true })
   vi.mocked(getModels).mockResolvedValue({
     default_model: "",
-    default_provider: "",
+    etag: "fixture",
     fallback_chain: [],
-    provider_options: [],
     models: [],
-    total: 0,
   })
   vi.mocked(getSystemVersionInfo).mockResolvedValue({
     version: "1.0.0",
@@ -293,5 +292,56 @@ describe("ExecSection.testPatterns", () => {
     expect(
       screen.queryByText("pages.config.pattern_detector_result_no_match"),
     ).not.toBeInTheDocument()
+  })
+})
+
+describe("configuration editor revisions", () => {
+  it("keeps the original ETag through a background refresh and does not retry a stale PUT", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const headers = new Headers()
+    vi.mocked(launcherFetch).mockImplementation(async (_url, options) => {
+      if (options?.method === "PUT") {
+        headers.set(
+          "If-Match",
+          new Headers(options.headers).get("If-Match") ?? "",
+        )
+        return new Response('{"error":"config_changed"}', {
+          status: 412,
+          headers: { ETag: "latest" },
+        })
+      }
+      return new Response('{"value":"initial"}', {
+        status: 200,
+        headers: { ETag: "original" },
+      })
+    })
+    render(
+      <QueryClientProvider client={client}>
+        <RawConfigPage />
+      </QueryClientProvider>,
+    )
+    const input = await screen.findByRole("textbox")
+    const draft = JSON.stringify({ value: "draft" })
+    fireEvent.change(input, { target: { value: draft } })
+    await act(async () => {
+      client.setQueryData(["config", "editor"], {
+        value: { value: "remote" },
+        etag: "latest",
+      })
+    })
+    expect(input).toHaveValue(draft)
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }))
+    await waitFor(() =>
+      expect(toast.error).toHaveBeenCalledWith("registry.conflict"),
+    )
+    expect(headers.get("If-Match")).toBe("original")
+    expect(input).toHaveValue(draft)
+    expect(
+      vi
+        .mocked(launcherFetch)
+        .mock.calls.filter(([, init]) => init?.method === "PUT"),
+    ).toHaveLength(1)
   })
 })

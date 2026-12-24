@@ -6,15 +6,15 @@ import (
 	"testing"
 )
 
-func TestVoiceCompatibility(t *testing.T) {
-	var old VoiceConfig
+func TestVoiceDefaultsAndValidation(t *testing.T) {
+	var input VoiceConfig
 	if err := json.Unmarshal(
 		[]byte(`{"model_name":"my-asr","tts_model_name":"my-tts","echo_transcription":true}`),
-		&old,
+		&input,
 	); err != nil {
 		t.Fatal(err)
 	}
-	v := old.Effective()
+	v := input.Effective()
 	if v.Provider != "auto" || v.ModelName != "my-asr" || v.TTSModelName != "my-tts" || !v.EchoTranscription ||
 		v.Local.Model != DefaultSpeechModel || v.Local.Device != "auto" || v.Local.IdleTimeoutSeconds != 300 || !*v.Local.VADEnabled {
 		t.Fatal(v)
@@ -43,5 +43,27 @@ func TestVoiceCompatibility(t *testing.T) {
 	if v.Provider != "local" || v.Local.Device != "cpu" || *v.Local.VADEnabled || v.Local.IdleTimeoutSeconds != 90 ||
 		v.Local.DownloadMirror != "https://mirror.example/hf" {
 		t.Fatal(v)
+	}
+}
+
+func TestVoiceExplicitTimeoutBounds(t *testing.T) {
+	for _, test := range []struct {
+		input     string
+		effective int
+	}{
+		{`{}`, 300}, {`{"idle_timeout_seconds":1}`, 1}, {`{"idle_timeout_seconds":86400}`, 86400},
+		{`{"idle_timeout_seconds":0}`, 0}, {`{"idle_timeout_seconds":86401}`, 0},
+		{`{"idle_timeout_seconds":-1}`, 0}, {`{"idle_timeout_seconds":1.5}`, 0},
+		{`{"idle_timeout_seconds":null}`, 0}, {`{"idle_timeout_seconds":"60"}`, 0},
+	} {
+		var v VoiceConfig
+		err := json.Unmarshal([]byte(`{"local":`+test.input+`}`), &v)
+		if test.effective == 0 {
+			if err == nil {
+				t.Errorf("accepted %s", test.input)
+			}
+		} else if err != nil || v.Effective().Local.IdleTimeoutSeconds != test.effective {
+			t.Errorf("timeout %s: effective=%d err=%v", test.input, v.Effective().Local.IdleTimeoutSeconds, err)
+		}
 	}
 }

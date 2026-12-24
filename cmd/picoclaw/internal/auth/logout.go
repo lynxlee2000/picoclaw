@@ -14,7 +14,8 @@ func newLogoutCommand() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVarP(&provider, "provider", "p", "", "Provider to logout from (openai, anthropic); empty = all")
+	cmd.Flags().StringVarP(&provider, "provider", "p", "", "OAuth account ID from picoclaw model")
 
+	_ = cmd.MarkFlagRequired("provider")
 	return cmd
 }

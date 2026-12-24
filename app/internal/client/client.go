@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -24,9 +25,11 @@ type GatewayClient struct {
 }
 
 type APIError struct {
-	Status  int
-	Code    string
-	Message string
+	Field      string
+	References []config.ModelReference
+	Status     int
+	Code       string
+	Message    string
 }
 
 func (e *APIError) Error() string {
@@ -41,9 +44,13 @@ func (e *APIError) Error() string {
 }
 
 func readAPIError(res *http.Response) error {
-	var body protocol.APIErrorBody
+	var body struct {
+		protocol.APIErrorBody
+		Field      string                  `json:"field"`
+		References []config.ModelReference `json:"references"`
+	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body)
-	return &APIError{Status: res.StatusCode, Code: body.Error, Message: body.Message}
+	return &APIError{Status: res.StatusCode, Code: body.Error, Message: body.Message, Field: body.Field, References: body.References}
 }
 
 func authority(u *url.URL) string {
@@ -370,7 +377,7 @@ func (c *GatewayClient) ListCommands(ctx context.Context) ([]protocol.SlashComma
 }
 
 // Transcribe pins the provider selected before capture, including on retries.
-func (c *GatewayClient) Transcribe(ctx context.Context, wav []byte, provider string) (string, error) {
+func (c *GatewayClient) Transcribe(ctx context.Context, wav []byte, provider, selection string) (string, error) {
 	if provider != "local" && provider != "cloud" {
 		return "", errors.New("invalid dictation provider")
 	}
@@ -383,6 +390,7 @@ func (c *GatewayClient) Transcribe(ctx context.Context, wav []byte, provider str
 	c.authorize(req)
 	req.Header.Set("Content-Type", "audio/wav")
 	req.Header.Set(protocol.AudioProviderHeader, provider)
+	req.Header.Set(protocol.AudioSelectionHeader, selection)
 	transport := http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	res, err := transport.Do(req)
 	if err != nil {

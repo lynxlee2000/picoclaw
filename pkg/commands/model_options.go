@@ -39,7 +39,7 @@ func CollectModelOptions(cfg *config.Config) []ModelOption {
 	options := make([]ModelOption, 0, len(cfg.ModelList))
 	seen := make(map[string]struct{}, len(cfg.ModelList))
 	for _, model := range cfg.ModelList {
-		if model == nil || model.IsVirtual() {
+		if model == nil || providers.UseProblem(model, config.PurposeChat) != "" {
 			continue
 		}
 

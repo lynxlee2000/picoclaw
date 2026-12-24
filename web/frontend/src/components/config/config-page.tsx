@@ -6,9 +6,9 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { getAppConfig, patchAppConfig, resetAppConfig } from "@/api/channels"
-import { launcherFetch } from "@/api/http"
 import { postLauncherDashboardSetup } from "@/api/launcher-auth"
-import { getModels } from "@/api/models"
+import { getModels, modelLabel } from "@/api/models"
+import { isSettingsConflict, readEditorConfig } from "@/api/settings"
 import {
   getAutoStartStatus,
   getLauncherConfig,
@@ -68,19 +68,15 @@ export function ConfigPage() {
   const [saving, setSaving] = useState(false)
   const [showFactoryResetDialog, setShowFactoryResetDialog] = useState(false)
 
+  const [baseRevision, setBaseRevision] = useState("")
+  const configDirty = JSON.stringify(form) !== JSON.stringify(baseline)
   const { data, isLoading, error } = useQuery({
-    queryKey: ["config"],
+    queryKey: ["config", "editor"],
     queryFn: async () => {
       const controller = new AbortController()
       const timer = setTimeout(() => controller.abort(), 5000)
       try {
-        const res = await launcherFetch("/api/config", {
-          signal: controller.signal,
-        })
-        if (!res.ok) {
-          throw new Error("Failed to load config")
-        }
-        return res.json()
+        return await readEditorConfig(controller.signal)
       } finally {
         clearTimeout(timer)
       }
@@ -118,11 +114,12 @@ export function ConfigPage() {
   })
 
   useEffect(() => {
-    if (!data) return
-    const parsed = buildFormFromConfig(data)
+    if (!data || configDirty || data.etag === baseRevision) return
+    const parsed = buildFormFromConfig(data.value)
+    setBaseRevision(data.etag)
     setForm(parsed)
     setBaseline(parsed)
-  }, [data])
+  }, [data, configDirty, baseRevision])
 
   useEffect(() => {
     if (!launcherConfig) return
@@ -148,16 +145,16 @@ export function ConfigPage() {
   }, [autoStartStatus])
 
   const primaryModelName = (modelsData?.default_model ?? "").trim()
-  const allModelNames = Array.from(
-    new Set(
-      (modelsData?.models ?? [])
-        .filter((model) => !model.is_virtual)
-        .map((model) => model.model_name.trim())
-        .filter((name) => name !== ""),
-    ),
-  ).sort((a, b) => a.localeCompare(b))
-  const auxiliaryModelNames = allModelNames.filter(
-    (name) => name !== primaryModelName,
+  const models = modelsData?.models ?? []
+  const namesFor = (purpose: "chat" | "vision" | "image_generation") =>
+    models
+      .filter((m) => m.enabled && m.eligible.includes(purpose))
+      .map((m) => m.model_id)
+  const allModelNames = namesFor("image_generation")
+  const auxiliaryModelNames = namesFor("chat")
+  const visionModelNames = namesFor("vision")
+  const labels = Object.fromEntries(
+    models.map((m) => [m.model_id, modelLabel(m)]),
   )
 
   useEffect(() => {
@@ -167,7 +164,6 @@ export function ConfigPage() {
     document.getElementById(targetId)?.scrollIntoView({ behavior: "smooth" })
   }, [isLoading])
 
-  const configDirty = JSON.stringify(form) !== JSON.stringify(baseline)
   const launcherSettingsDirty =
     launcherForm.port !== launcherBaseline.port ||
     launcherForm.publicAccess !== launcherBaseline.publicAccess ||
@@ -220,7 +216,7 @@ export function ConfigPage() {
 
   const handleFactoryReset = async () => {
     try {
-      await resetAppConfig()
+      await resetAppConfig(baseRevision)
       const fresh = await getAppConfig()
       const parsed = buildFormFromConfig(fresh)
       setForm(parsed)
@@ -271,7 +267,7 @@ export function ConfigPage() {
       const configPatch = configDirty ? buildConfigPatch(form) : null
 
       if (configPatch) {
-        await patchAppConfig(configPatch)
+        await patchAppConfig(configPatch, baseRevision)
         configPatched = true
         setBaseline(form)
         queryClient.invalidateQueries({ queryKey: ["config"] })
@@ -336,6 +332,11 @@ export function ConfigPage() {
         gateway?.restartRequired === true,
       )
     } catch (err) {
+      if (isSettingsConflict(err)) {
+        toast.error(t("registry.conflict"))
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        return
+      }
       if (configPatched && !refreshedGateway) {
         await refreshGatewayState({ force: true }).catch(() => {})
       }
@@ -447,6 +448,8 @@ export function ConfigPage() {
                   form={form}
                   onFieldChange={updateField}
                   modelNames={auxiliaryModelNames}
+                  visionModelNames={visionModelNames}
+                  labels={labels}
                   allModelNames={allModelNames}
                   primaryModelName={primaryModelName}
                   modelsLoading={isModelsLoading}

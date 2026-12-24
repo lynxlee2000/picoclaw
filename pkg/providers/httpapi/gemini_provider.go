@@ -288,9 +288,6 @@ func (p *GeminiProvider) buildRequestBody(
 func normalizeGeminiModel(model string) string {
 	model = strings.TrimSpace(model)
 	model = strings.TrimPrefix(model, "models/")
-	if _, modelID, found := strings.Cut(model, "/"); found && modelID != "" {
-		return modelID
-	}
 	if model == "" {
 		return geminiDefaultModel
 	}

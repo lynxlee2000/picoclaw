@@ -23,10 +23,10 @@ func (s *server) transcribe(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusUnsupportedMediaType, "expected_wav")
 		return
 	}
-	source := s.dictationProvider(s.options.Agent.GetConfig().Voice.Effective())
+	source := s.dictationProvider()
 	// Bind a recording to the provider shown before capture, including on
 	// retries after a config reload. Never reroute local audio to a cloud API.
-	if r.Header.Get(protocol.AudioProviderHeader) != source.status.Provider {
+	if r.Header.Get(protocol.AudioProviderHeader) != source.status.Provider || r.Header.Get(protocol.AudioSelectionHeader) != source.status.SelectionRevision {
 		problem(w, http.StatusConflict, "asr_provider_changed")
 		return
 	}
@@ -45,6 +45,10 @@ func (s *server) transcribe(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil || !wav.Valid(data) {
 		problem(w, http.StatusBadRequest, "invalid_audio")
+		return
+	}
+	if s.dictationProvider().status.SelectionRevision != source.status.SelectionRevision {
+		problem(w, http.StatusConflict, "asr_provider_changed")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Minute)

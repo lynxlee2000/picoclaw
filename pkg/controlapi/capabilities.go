@@ -76,19 +76,9 @@ func (s *server) mountCapabilities(mux *http.ServeMux) {
 		respond(w, http.StatusOK, map[string]any{"active": active, "assessment": result})
 	})
 	s.mountModelCatalog(mux)
-	mux.HandleFunc(
-		"GET /v1/skills",
-		func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.skillsLoader().ListSkills()) },
-	)
-	mux.HandleFunc("GET /v1/skills/{name}", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		content, ok := s.skillsLoader().LoadSkill(name)
-		if !ok {
-			problem(w, http.StatusNotFound, "skill_not_found")
-			return
-		}
-		respond(w, http.StatusOK, map[string]string{"name": name, "content": content})
-	})
+	mux.HandleFunc("GET /v1/skills", s.listManagedSkills)
+	mux.HandleFunc("GET /v1/skills/{name}", s.skillContent)
+	mux.HandleFunc("PATCH /v1/skills/{name}/enabled", s.enableSkill)
 	mux.HandleFunc("GET /v1/skills/search", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.options.Agent.GetConfig()
 		if !cfg.Tools.FindSkills.Enabled {
@@ -122,7 +112,7 @@ func (s *server) patchConfig(w http.ResponseWriter, r *http.Request, patch map[s
 		if err != nil {
 			return nil, err
 		}
-		return config.ParseControlConfigSnapshot(data, security)
+		return config.ParseControlConfigSnapshot(s.config.path, data, security)
 	})
 }
 
@@ -169,6 +159,9 @@ func (s *server) toggleTool(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *server) skillsLoader() *skills.SkillsLoader {
+	if agent := s.options.Agent.GetRegistry().GetDefaultAgent(); agent != nil && agent.ContextBuilder != nil {
+		return agent.ContextBuilder.SkillsLoader()
+	}
 	return skills.NewSkillsLoader(
 		s.options.Agent.GetConfig().WorkspacePath(),
 		filepath.Join(s.options.Home, "skills"),

@@ -91,7 +91,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	}
 	if t.config == nil || t.modelName == "" {
 		return toolshared.ErrorResult(
-			"configure tools.image_generate.model_name with an image generation model from model_list",
+			"configure tools.image_generate.model_name with an enabled image generation model ID",
 		)
 	}
 	store := t.getMediaStore()
@@ -106,16 +106,22 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	if err != nil {
 		return toolshared.ErrorResult(err.Error())
 	}
-	if modelCfg.APIKey() == "" {
+	if reason := providers.UseProblem(modelCfg, config.PurposeImage); reason != "" {
+		return toolshared.ErrorResult("image generation model: " + reason)
+	}
+	if modelCfg.APIKey() == "" && modelCfg.AuthMethod != "none" {
 		return toolshared.ErrorResult(fmt.Sprintf("model %q has no API key configured", t.modelName))
 	}
 	protocol, modelID := providers.ExtractProtocol(modelCfg)
-	if strings.HasPrefix(strings.ToLower(modelID), protocol+"/") {
+	if modelCfg.Account == nil && strings.HasPrefix(strings.ToLower(modelID), protocol+"/") {
 		modelID = modelID[len(protocol)+1:]
 	}
 	apiBase := providers.ResolveAPIBase(modelCfg)
 	client := common.NewHTTPClient(modelCfg.Proxy)
 	client.Timeout = 3 * time.Minute
+	if modelCfg.RequestTimeout > 0 {
+		client.Timeout = time.Duration(modelCfg.RequestTimeout) * time.Second
+	}
 	if client.Transport != nil {
 		defer client.CloseIdleConnections()
 	}
@@ -128,7 +134,10 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 		return toolshared.ErrorResult("aspect_ratio must be square, landscape, or portrait")
 	}
 
-	apiKey := modelCfg.APIKey()
+	if err := modelCfg.CheckBinding(config.PurposeImage); err != nil {
+		return toolshared.ErrorResult(err.Error())
+	}
+	apiKey := modelCfg.RequestKey()
 	var generate func(dst io.Writer) error
 	switch protocol {
 	case "openai":
@@ -375,17 +384,7 @@ func (t *ImageGenerateTool) postJSON(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		// Only a short snippet of an error body is useful, and it ends up in the
-		// tool result the LLM sees, so never buffer the whole thing.
-		snippet, readErr := io.ReadAll(io.LimitReader(resp.Body, maxErrorBodyBytes+1))
-		if readErr != nil {
-			return nil, fmt.Errorf("image model returned HTTP %d", resp.StatusCode)
-		}
-		return nil, fmt.Errorf(
-			"image model returned HTTP %d: %s",
-			resp.StatusCode,
-			errorBodySnippet(snippet, maxErrorBodyBytes),
-		)
+		return nil, fmt.Errorf("image model returned HTTP %d", resp.StatusCode)
 	}
 	// Bound the buffered response to what a base64-encoded image within the
 	// configured media limit can occupy, instead of always reading a fixed

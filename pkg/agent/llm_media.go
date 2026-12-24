@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
@@ -53,22 +54,22 @@ func visionUnsupportedModelError(modelName string, imageModelConfigured bool) er
 	if imageModelConfigured {
 		if modelName != "" {
 			return fmt.Errorf(
-				"selected vision model %q does not support image input; update agents.defaults.image_model to a multimodal model",
+				"selected vision model %q does not support image input; update agents.defaults.auxiliary.vision to a multimodal model",
 				modelName,
 			)
 		}
 		return fmt.Errorf(
-			"selected vision model does not support image input; update agents.defaults.image_model to a multimodal model",
+			"selected vision model does not support image input; update agents.defaults.auxiliary.vision to a multimodal model",
 		)
 	}
 	if modelName != "" {
 		return fmt.Errorf(
-			"active model %q does not support image input; configure agents.defaults.image_model with a multimodal model",
+			"active model %q does not support image input; configure agents.defaults.auxiliary.vision with a multimodal model",
 			modelName,
 		)
 	}
 	return fmt.Errorf(
-		"the active model does not support image input; configure agents.defaults.image_model with a multimodal model",
+		"the active model does not support image input; configure agents.defaults.auxiliary.vision with a multimodal model",
 	)
 }
 
@@ -100,6 +101,14 @@ func (p *Pipeline) routeMediaTurn(ts *turnState, exec *turnExecution) error {
 	if p == nil || ts == nil || ts.agent == nil || exec == nil || exec.imageRouteDisabled ||
 		!messagesContainCurrentTurnMediaTurn(currentTurnMessages(exec.callMessages, exec.currentTurnStart)) {
 		return nil
+	}
+
+	if p.Cfg.HasRegistry() {
+		// A saved vision choice can become invalid after catalog refresh or
+		// logout. Reject it before the base model or any fallback is invoked.
+		if selected := p.Cfg.Agents.Defaults.GetImageModel(); selected != "" && !providers.Eligible(p.Cfg, selected, config.PurposeVision) {
+			return fmt.Errorf("selected vision model %q is unavailable, update agents.defaults.auxiliary.vision", selected)
+		}
 	}
 
 	var targetCandidates []providers.FallbackCandidate

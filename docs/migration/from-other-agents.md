@@ -70,7 +70,7 @@ If the agent cannot run locally, clone both repositories into a scratch director
 | Scheduled jobs | `workspace/cron/jobs.json` (managed with `picoclaw cron`) |
 | Sessions and runtime state | `workspace/sessions/` and `workspace/state/` (not portable from another agent) |
 
-`PICOCLAW_HOME` relocates the PicoClaw data directory. `PICOCLAW_CONFIG` points at a specific configuration file. See the [Configuration Guide](../guides/configuration.md) for the full layout and the [Providers & Models Guide](../guides/providers.md) for `model_list`.
+`PICOCLAW_HOME` relocates the PicoClaw data directory. `PICOCLAW_CONFIG` points at a specific configuration file. See the [Configuration Guide](../guides/configuration.md) for the full layout and the [model registry guide](../guides/model-registry.md) for provider accounts.
 
 ### OpenClaw (source)
 
@@ -135,7 +135,7 @@ Use this table to sanity-check the agent's inventory. The final authority is the
 
 | Area | PicoClaw destination | Notes |
 | --- | --- | --- |
-| Model providers, models, fallbacks | `model_list` plus `agents.defaults.model` | Use the [Providers & Models Guide](../guides/providers.md). API keys belong in `.security.yml`. |
+| Model providers, models, fallbacks | `model_registry` plus `agents.defaults.model_name` | Create accounts and select the new IDs using the [registry guide](../guides/model-registry.md). |
 | Chat channels | `channel_list` | Enable only the channels you use and re-enter tokens securely. See [Chat Apps](../guides/chat-apps.md). |
 | Agent identity and instructions | `workspace/AGENT.md`, `workspace/SOUL.md`, `workspace/IDENTITY.md` | `AGENTS.md` is accepted as a legacy name; prefer `AGENT.md`. Frontmatter controls per-agent tools and skills. |
 | User profile | `workspace/USER.md` | PicoClaw injects it through the memory block and enforces a character limit. |

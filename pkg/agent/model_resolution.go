@@ -25,6 +25,10 @@ func modelConfigResolutionKey(defaultProvider string, mc *config.ModelConfig) st
 	if mc == nil {
 		return ""
 	}
+	if mc.Account != nil {
+		// Runtime identity contains no credentials or credential-derived data.
+		return fmt.Sprintf("registry:%s:%d:%s", mc.Account.ID, mc.Account.Generation, mc.ModelName)
+	}
 	provider, modelID := modelProviderAndIDForResolution(defaultProvider, mc)
 	apiKeys := make([]string, len(mc.APIKeys))
 	for i := range mc.APIKeys {
@@ -134,39 +138,7 @@ func lookupModelConfigByRef(cfg *config.Config, raw string, defaultProvider ...s
 		return mc
 	}
 
-	resolved, err := providers.ResolveModelConfig(cfg, raw)
-	if err != nil {
-		return nil
-	}
-	for _, modelCfg := range cfg.ModelList {
-		if modelConfigsResolveToSameEntry(
-			modelCfg,
-			resolved,
-			cfg.Agents.Defaults.Provider,
-		) {
-			return resolved
-		}
-	}
 	return nil
-}
-
-func modelConfigsResolveToSameEntry(
-	left,
-	right *config.ModelConfig,
-	defaultProvider string,
-) bool {
-	if left == nil || right == nil || left.IsVirtual() {
-		return false
-	}
-	leftProvider, leftModel := modelProviderAndIDForResolution(defaultProvider, left)
-	rightProvider, rightModel := providers.ExtractProtocol(right)
-	return left.ModelName == right.ModelName &&
-		providers.ModelKey(leftProvider, leftModel) == providers.ModelKey(rightProvider, rightModel) &&
-		left.APIBase == right.APIBase &&
-		left.APIKey() == right.APIKey() &&
-		left.Enabled == right.Enabled &&
-		left.AuthMethod == right.AuthMethod &&
-		left.ConnectMode == right.ConnectMode
 }
 
 func resolveModelCandidate(
@@ -186,7 +158,7 @@ func resolveModelCandidate(
 			return providers.FallbackCandidate{}, false
 		}
 		for index, modelCfg := range cfg.ModelList {
-			if modelCfg == mc || modelConfigsResolveToSameEntry(modelCfg, mc, defaultProvider) {
+			if modelCfg == mc {
 				candidate.ConfigIndex = index + 1
 				candidate.ConfigKey = modelConfigResolutionKey(defaultProvider, modelCfg)
 				break
@@ -195,6 +167,9 @@ func resolveModelCandidate(
 		return candidate, true
 	}
 
+	if cfg.HasRegistry() {
+		return providers.FallbackCandidate{}, false
+	}
 	ref := providers.ParseModelRef(raw, defaultProvider)
 	if ref == nil {
 		return providers.FallbackCandidate{}, false
@@ -213,6 +188,18 @@ func resolveModelCandidates(
 	primary string,
 	fallbacks []string,
 ) []providers.FallbackCandidate {
+	return resolveCandidatesForPurpose(cfg, defaultProvider, primary, fallbacks, config.PurposeChat)
+}
+
+func resolveCandidatesForPurpose(
+	cfg *config.Config,
+	defaultProvider, primary string,
+	fallbacks []string,
+	purpose string,
+) []providers.FallbackCandidate {
+	if cfg.HasRegistry() {
+		return registeredCandidates(cfg, primary, fallbacks, purpose)
+	}
 	seen := make(map[string]bool)
 	candidates := make([]providers.FallbackCandidate, 0, 1+len(fallbacks))
 
@@ -254,9 +241,42 @@ func resolveModelCandidates(
 	return candidates
 }
 
+// The explicit chain comes first. Each model may name further chat fallbacks.
+// Resolve those breadth first, once per ID, without adding chat fallbacks to
+// vision requests. An invalid primary never promotes another account.
+func registeredCandidates(cfg *config.Config, primary string, fallbacks []string, purpose string) []providers.FallbackCandidate {
+	if !providers.Eligible(cfg, primary, purpose) {
+		return nil
+	}
+	pending := append([]string{primary}, fallbacks...)
+	seen := make(map[string]bool)
+	var candidates []providers.FallbackCandidate
+	for len(pending) != 0 {
+		id := pending[0]
+		pending = pending[1:]
+		if seen[id] {
+			continue
+		}
+		seen[id] = true
+		mc, err := cfg.GetModelConfig(id)
+		if err != nil || providers.UseProblem(mc, purpose) != "" {
+			continue
+		}
+		candidate, ok := resolveModelCandidate(cfg, "", id)
+		if !ok {
+			continue
+		}
+		candidates = append(candidates, candidate)
+		if purpose == config.PurposeChat {
+			pending = append(pending, mc.Fallbacks...)
+		}
+	}
+	return candidates
+}
+
 // fallbackNeedsConfiguredProvider reports whether a fallback candidate cannot
-// inherit the primary provider and therefore needs its own model_list entry or
-// provider template to be executable. Unresolved bare references otherwise
+// inherit an injected provider and therefore needs its own configuration.
+// Unresolved bare references otherwise
 // become phantom candidates prefixed with the default provider, which fail
 // before any request is sent.
 func fallbackNeedsConfiguredProvider(
@@ -327,6 +347,9 @@ func resolveActiveModelConfig(
 		candidate := candidates[0]
 		if modelCfg, err := resolvedCandidateModelConfig(cfg, candidate, workspace); err == nil {
 			return modelCfg
+		}
+		if cfg.HasRegistry() {
+			return nil
 		}
 		identityKey := strings.TrimSpace(candidate.IdentityKey)
 		if identityKey != "" {

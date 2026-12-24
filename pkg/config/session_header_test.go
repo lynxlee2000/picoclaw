@@ -36,22 +36,11 @@ func TestModelConfigValidateSessionHeader(t *testing.T) {
 	}
 }
 
-func TestExpandMultiKeyModelsPreservesSessionHeader(t *testing.T) {
-	models := []*ModelConfig{{
-		ModelName:     "zen",
-		Provider:      "openai",
-		Model:         "gpt-5.4",
-		SessionHeader: "x-opencode-session",
-	}}
-	models[0].APIKeys = SimpleSecureStrings("key-1", "key-2")
-
-	expanded := expandMultiKeyModels(models)
-	if len(expanded) != 2 {
-		t.Fatalf("expandMultiKeyModels() returned %d entries, want 2", len(expanded))
-	}
-	for _, m := range expanded {
-		if m.SessionHeader != "x-opencode-session" {
-			t.Fatalf("entry %q lost session header: got %q", m.ModelName, m.SessionHeader)
+func TestMultiKeySelectionPreservesSessionHeader(t *testing.T) {
+	m := &ModelConfig{ModelName: "m", Provider: "openai", Model: "upstream", SessionHeader: "x-opencode-session", Account: &RuntimeAccount{ID: "p"}, APIKeys: SimpleSecureStrings("key-1", "key-2")}
+	for _, want := range []string{"key-1", "key-2", "key-1"} {
+		if m.RequestKey() != want || m.SessionHeader != "x-opencode-session" {
+			t.Fatal("dispatch mutated model settings")
 		}
 	}
 }

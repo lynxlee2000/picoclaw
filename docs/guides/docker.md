@@ -89,34 +89,15 @@ picoclaw onboard
   "agents": {
     "defaults": {
       "workspace": "~/.picoclaw/workspace",
-      "model_name": "gpt-5.4",
-      "max_tokens": 8192,
-      "temperature": 0.7,
       "max_tool_iterations": 20
     }
   },
-  "model_list": [
-    {
-      "model_name": "ark-code-latest",
-      "provider": "volcengine",
-      "model": "ark-code-latest",
-      "api_keys": ["sk-your-api-key"],
-      "api_base":"https://ark.cn-beijing.volces.com/api/coding/v3"
-    },
-    {
-      "model_name": "gpt-5.4",
-      "provider": "openai",
-      "model": "gpt-5.4",
-      "api_keys": ["your-api-key"],
-      "request_timeout": 300
-    },
-    {
-      "model_name": "claude-sonnet-4.6",
-      "provider": "anthropic",
-      "model": "claude-sonnet-4.6",
-      "api_keys": ["your-anthropic-key"]
-    }
-  ],
+  "model_registry": {
+    "schema_version": 1,
+    "providers": [],
+    "models": [],
+    "global_params": {"max_tokens": 8192, "temperature": 0.7}
+  },
   "tools": {
     "web": {
       "enabled": true,
@@ -151,8 +132,7 @@ picoclaw onboard
 }
 ```
 
-> **New**: The `model_list` configuration format allows zero-code provider addition. See [Model Configuration](providers.md#model-configuration-model_list) for details.
-> `request_timeout` is optional and uses seconds. If omitted or set to `<= 0`, PicoClaw uses the default timeout (120s).
+> Start with the empty registry shown above. Use the Web launcher to configure an account and select a model. See the [registry guide](model-registry.md).
 
 **3. Get API Keys**
 

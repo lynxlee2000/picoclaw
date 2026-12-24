@@ -1094,13 +1094,13 @@ func TestBuildRequestBody_NonClaudeIgnoresCacheControl(t *testing.T) {
 	}
 }
 
-func TestBuildRequestBody_NormalizesClaudeModelID(t *testing.T) {
+func TestBuildRequestBody_PreservesUpstreamModelID(t *testing.T) {
 	for _, tc := range []struct {
 		model string
 		want  string
 	}{
-		{model: "claude-sonnet-4.6", want: "claude-sonnet-4-6"},
-		{model: "anthropic/claude-opus-4.6", want: "anthropic/claude-opus-4-6"},
+		{model: "claude-sonnet-4.6", want: "claude-sonnet-4.6"},
+		{model: "anthropic/claude-opus-4.6", want: "anthropic/claude-opus-4.6"},
 		{model: "qwen3.5-coder", want: "qwen3.5-coder"},
 	} {
 		t.Run(tc.model, func(t *testing.T) {
@@ -1381,8 +1381,8 @@ func TestProvider_ChatStreamingWithThinkingAndTools(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Errorf("decoding request: %v", err)
 		}
-		if got := body["model"]; got != "claude-sonnet-4-6" {
-			t.Errorf("model = %v, want claude-sonnet-4-6", got)
+		if got := body["model"]; got != "claude-sonnet-4.6" {
+			t.Errorf("model = %v, want claude-sonnet-4.6", got)
 		}
 		writeSSE(
 			w,

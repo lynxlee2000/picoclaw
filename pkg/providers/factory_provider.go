@@ -90,6 +90,9 @@ func ExtractProtocol(cfg *config.ModelConfig) (protocol, modelID string) {
 	}
 
 	model := strings.TrimSpace(cfg.Model)
+	if cfg.Account != nil {
+		return NormalizeProvider(cfg.Provider), model
+	}
 	if provider := strings.TrimSpace(cfg.Provider); provider != "" {
 		protocol = NormalizeProvider(provider)
 		return protocol, normalizeExplicitModelID(protocol, model)
@@ -127,7 +130,7 @@ func ResolveAPIBase(cfg *config.ModelConfig) string {
 // Azure OpenAI, Amazon Bedrock, Anthropic (including messages), and various CLI/compatibility shims.
 // See the switch on protocol in this function for the authoritative list.
 // Returns the provider, the effective model ID from ExtractProtocol, and any error.
-func CreateProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, error) {
+func createProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, error) {
 	if cfg == nil {
 		return nil, "", fmt.Errorf("config is nil")
 	}

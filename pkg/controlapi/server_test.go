@@ -421,6 +421,8 @@ func TestControlConfigRevisionsAndReload(t *testing.T) {
 	h := localControlHeaders()
 	revision := controlRequest(t, cp, "GET", "/v1/config", "", h, 200).Header().Get("ETag")
 	controlRequest(t, cp, "PUT", "/v1/config", "{}", h, 428)
+	controlRequest(t, cp, "PATCH", "/v1/config", "{}", h, 428)
+	h.Set("If-Match", revision)
 	next := controlRequest(
 		t,
 		cp,
@@ -447,7 +449,7 @@ func TestControlConfigRevisionsAndReload(t *testing.T) {
 			t.Fatalf("conflict omitted the current revision: %+v, %v", conflict, err)
 		}
 	}
-	controlRequest(t, cp, "PUT", "/v1/subagents", `{"new_client_field":true}`, h, 200)
+	controlRequest(t, cp, "PUT", "/v1/subagents", `{"new_client_field":true}`, editHeaders(t, cp), 200)
 	controlRequest(t, cp, "PUT", "/v1/subagents?expected_version=0", "{}", h, 412)
 	controlRequest(t, cp, "PUT", "/v1/subagents", "{} {}", h, 400)
 	controlRequest(t, cp, "POST", "/v1/config/reload", "", h, 202)
@@ -593,6 +595,7 @@ func TestControlWorkspaceSkillsAndLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.Set("Content-Type", writer.FormDataContentType())
+	h.Set("If-Match", editHeaders(t, cp).Get("If-Match"))
 	controlRequest(t, cp, "POST", "/v1/skills/import", multipartBody.String(), h, 201)
 	if _, err := os.Stat(filepath.Join(workspace, "skills", "sample", "SKILL.md")); err != nil {
 		t.Fatal(err)
@@ -1002,7 +1005,7 @@ func TestControlChannelBindUsesCurrentConfig(t *testing.T) {
 	options := controlOptions(t, testProvider{}, nil)
 	cp := registerControlTest(t, options)
 	controlRequest(t, cp, "GET", "/v1/config", "", localControlHeaders(), 200)
-	controlRequest(t, cp, "PATCH", "/v1/config", `{"gateway":{"log_level":"debug"}}`, localControlHeaders(), 200)
+	controlRequest(t, cp, "PATCH", "/v1/config", `{"gateway":{"log_level":"debug"}}`, editHeaders(t, cp), 200)
 	s := &server{options: options, config: configStore{path: options.ConfigPath}}
 	if err := s.bindChannel(config.ChannelWeCom, "account", "channel-token"); err != nil {
 		t.Fatal(err)
@@ -1074,39 +1077,30 @@ func TestControlCatalogQueryRedirectAndDiagnostics(t *testing.T) {
 	defer upstream.Close()
 
 	cp := registerControlTest(t, controlOptions(t, testProvider{}, nil))
-	fetch := func(path string, status int) *httptest.ResponseRecorder {
-		t.Helper()
-		body, err := json.Marshal(
-			map[string]string{
-				"provider": "openai",
-				"api_base": upstream.URL + path + "?api-version=2025-01-01",
-				"api_key":  apiKey,
-			},
-		)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return controlRequest(t, cp, "POST", "/v1/models/fetch", string(body), localControlHeaders(), status)
+	controlRequest(t, cp, "POST", "/v1/models/fetch", "{}", localControlHeaders(), 404)
+	ctx := t.Context()
+	entries, err := upstreamModels(ctx, "openai", upstream.URL+"/v1?api-version=2025-01-01", apiKey)
+	if err != nil || len(entries) != 1 || entries[0].ID != "upstream-model" {
+		t.Fatalf("redirected model was missing: %v %v", entries, err)
 	}
-	if res := fetch("/v1", 200); !strings.Contains(res.Body.String(), "upstream-model") {
-		t.Fatalf("redirected model was missing: %s", res.Body)
-	}
-	res := fetch("/failure", 502)
-	var detail protocol.APIErrorBody
-	if err := json.Unmarshal(
-		res.Body.Bytes(),
-		&detail,
-	); err != nil || !strings.Contains(detail.Message, "upstream rejected") ||
-		strings.Contains(detail.Message, apiKey) {
-		t.Fatalf("unexpected provider diagnostic: %+v, %v", detail, err)
+	_, err = upstreamModels(ctx, "openai", upstream.URL+"/failure?api-version=2025-01-01", apiKey)
+	if err == nil || strings.Contains(err.Error(), apiKey) || strings.Contains(err.Error(), "upstream rejected") {
+		t.Fatalf("unexpected diagnostic: %v", err)
 	}
 }
 
 func TestOAuthCallbackUsesForwardedHTTPS(t *testing.T) {
+	keyPath := filepath.Join(t.TempDir(), "test-material")
+	if err := os.WriteFile(keyPath, []byte("test"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "only-for-test")
+	t.Setenv("PICOCLAW_SSH_KEY_PATH", keyPath)
 	cp := registerControlTest(t, controlOptions(t, testProvider{}, nil))
-	h := localControlHeaders()
+	pid := registryRequest(t, cp, "POST", "providers", map[string]string{"name": "OAuth", "protocol": "openai", "auth_type": "oauth"}, 200).Header().Get("X-PicoClaw-Resource-ID")
+	h := editHeaders(t, cp)
 	h.Set("X-Forwarded-Proto", "https")
-	res := controlRequest(t, cp, "POST", "/v1/oauth/login", `{"provider":"openai","method":"browser"}`, h, 201)
+	res := controlRequest(t, cp, "POST", "/v1/oauth/login", `{"provider_id":"`+pid+`","method":"browser"}`, h, 201)
 	var flow struct {
 		AuthURL string `json:"auth_url"`
 	}

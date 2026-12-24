@@ -102,9 +102,8 @@ skills:
 		require.NotNil(t, cfg)
 
 		// Verify model API key from config.json takes precedence
-		assert.Equal(t, 1, len(cfg.ModelList))
-		assert.Equal(t, "test-model", cfg.ModelList[0].ModelName)
-		assert.Equal(t, "sk-from-security-yml", cfg.ModelList[0].APIKey())
+		assert.Empty(t, cfg.ModelList)
+		assert.Empty(t, cfg.ProviderSecrets)
 
 		// Verify channel token from config.json takes precedence
 		var tgTokenCfg *TelegramSettings
@@ -115,7 +114,7 @@ skills:
 		}
 		assert.Equal(t, "token-from-security-yml", tgTokenCfg.Token.String())
 
-		assert.Equal(t, "sk-from-security-yml", cfg.ModelList[0].APIKeys[0].String())
+		assert.Empty(t, cfg.ModelRegistry.Models)
 
 		// Verify web tool API key from config.json takes precedence
 		assert.Equal(t, "BSA-from-config-json-direct", cfg.Tools.Web.Brave.APIKey())
@@ -160,13 +159,8 @@ func TestSecurityConfigWithAPIKeysArray(t *testing.T) {
 		cfg, err := LoadConfig(configPath)
 		require.NoError(t, err)
 
-		t.Logf("Config: %+v", cfg.ModelList)
-		for _, m := range cfg.ModelList {
-			t.Logf("Model: %+v", m)
-		}
-		// Verify multi-key expansion works
-		assert.Equal(t, 3, len(cfg.ModelList))
-		assert.Equal(t, "multi-key-model", cfg.ModelList[2].ModelName)
+		assert.Empty(t, cfg.ModelList)
+		assert.Empty(t, cfg.ProviderSecrets)
 	})
 }
 
@@ -211,12 +205,8 @@ func TestAllSecurityKeysAccessible(t *testing.T) {
 		configPath := filepath.Join(tmpDir, "config.json")
 		configContent := `{
   "version": 3,
-  "model_list": [
-    {
-      "model_name": "test-model-1",
-      "model": "openai/test-model-1"
-    }
-  ],
+  "model_registry": {"schema_version":1,"providers":[{"provider_id":"test-account","protocol":"openai","api_base":"https://example.org","auth_type":"api_key","name":"test"}],
+  "models":[{"model_id":"test-model-1","provider_id":"test-account","upstream_id":"upstream","enabled":true}]},
   "channel_list": {
     "telegram": {
       "type": "telegram",
@@ -326,8 +316,8 @@ func TestAllSecurityKeysAccessible(t *testing.T) {
 
 		// Create .security.yml with file:// references and plaintext values
 		securityPath := filepath.Join(tmpDir, SecurityConfigFile)
-		securityContent := `model_list:
-  test-model-1:
+		securityContent := `provider_secrets:
+  test-account:
     api_keys:
       - "file://model_api_key.txt"
 

@@ -3456,7 +3456,7 @@ func TestProcessMessage_SwitchModelRejectsUnknownAlias(t *testing.T) {
 		ChatID:   "chat1",
 		Content:  "/switch model to missing",
 	})
-	if switchResp != `model "missing" not found in model_list or providers` {
+	if switchResp != `unknown or disabled model ID "missing"` {
 		t.Fatalf("unexpected /switch error reply: %q", switchResp)
 	}
 
@@ -3501,36 +3501,26 @@ func TestProcessMessage_SwitchModelRoutesSubsequentRequestsToSelectedProvider(t 
 	)
 	defer remoteServer.Close()
 
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				Workspace:         tmpDir,
-				Provider:          "openai",
-				ModelName:         "local",
-				MaxTokens:         4096,
-				MaxToolIterations: 10,
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "local",
-				Model:     "openai/Qwen3.5-35B-A3B",
-				APIBase:   localServer.URL,
-				APIKeys:   config.SimpleSecureStrings("local-key"),
-			},
-			{
-				ModelName: "deepseek",
-				Model:     "openrouter/deepseek/deepseek-v3.2",
-				APIBase:   remoteServer.URL,
-				APIKeys:   config.SimpleSecureStrings("remote-key"),
-			},
-			{
-				ModelName: "deepseek",
-				Model:     "openrouter/deepseek/deepseek-v3.2",
-				APIBase:   remoteServer.URL,
-				APIKeys:   config.SimpleSecureStrings("remote-key-secondary"),
-			},
-		},
+	cfg := config.DefaultConfig()
+	cfg.Agents.Defaults.Workspace = tmpDir
+	cfg.Agents.Defaults.ModelName = "local"
+	cfg.Agents.Defaults.MaxToolIterations = 10
+	cfg.ModelRegistry.Providers = []config.ProviderAccount{
+		{ID: "p-local", Name: "local", Protocol: "openai", APIBase: localServer.URL, AuthType: "none"},
+		{ID: "p-remote", Name: "remote", Protocol: "openrouter", APIBase: remoteServer.URL, AuthType: "api_key"},
+	}
+	cfg.ModelRegistry.Models = []config.RegisteredModel{
+		{ID: "local", ProviderID: "p-local", UpstreamID: "Qwen3.5-35B-A3B", Enabled: true, Upstream: config.PurposeEvidence{"chat": true}},
+		{ID: "deepseek", ProviderID: "p-remote", UpstreamID: "deepseek/deepseek-v3.2", Enabled: true, Upstream: config.PurposeEvidence{"chat": true}},
+	}
+	for _, key := range []string{"primary", "secondary"} {
+		if err := os.WriteFile(filepath.Join(tmpDir, key), []byte("remote-"+key), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.ProviderSecrets = map[string]config.ProviderSecret{"p-remote": {Keys: []string{"file://primary", "file://secondary"}}}
+	if err := cfg.BindRegistry(filepath.Join(tmpDir, "config.json")); err != nil {
+		t.Fatal(err)
 	}
 
 	msgBus := bus.NewMessageBus()
@@ -3594,11 +3584,11 @@ func TestProcessMessage_SwitchModelRoutesSubsequentRequestsToSelectedProvider(t 
 	if remoteCalls != 1 {
 		t.Fatalf("remote calls after switch = %d, want 1", remoteCalls)
 	}
-	if remoteModel != "deepseek-v3.2" {
+	if remoteModel != "deepseek/deepseek-v3.2" {
 		t.Fatalf(
 			"remote model after switch = %q, want %q",
 			remoteModel,
-			"deepseek-v3.2",
+			"deepseek/deepseek-v3.2",
 		)
 	}
 }
@@ -4935,7 +4925,7 @@ func TestAgentLoop_UserAttachmentRoutesToImageModelAfterMediaResolution(t *testi
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},
@@ -5043,7 +5033,7 @@ func TestAgentLoop_TextFollowUpAfterUserAttachmentStaysOnTextModel(t *testing.T)
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},
@@ -5136,7 +5126,7 @@ func TestAgentLoop_GenericImagePlaceholderDoesNotRouteToImageModel(t *testing.T)
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},
@@ -5205,7 +5195,7 @@ func TestAgentLoop_TextFollowUpAfterLoadImageStaysOnTextModel(t *testing.T) {
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},
@@ -5324,7 +5314,7 @@ func TestAgentLoop_LoadImageFollowUpRoutesToImageModel(t *testing.T) {
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},

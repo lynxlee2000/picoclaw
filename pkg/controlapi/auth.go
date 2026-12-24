@@ -203,11 +203,13 @@ func requestScopes(r *http.Request) []string {
 	switch {
 	case path == "/v1/auth/devices" || (strings.HasPrefix(path, "/v1/auth/devices/") && r.Method == http.MethodDelete):
 		return []string{"admin"}
+	case strings.HasPrefix(path, "/v1/oauth/") || strings.HasSuffix(path, "/impact") || strings.HasPrefix(path, "/v1/config/operations/"):
+		return []string{"admin"}
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
-		if path == protocol.AudioStatusRoute {
-			return []string{"read", "chat"}
+		if path == protocol.AudioStatusRoute || path == "/v1/auth/me" || path == "/v1/info" {
+			return []string{"read", "chat", "admin"}
 		}
-		return []string{"read"}
+		return []string{"read", "admin"}
 	case strings.HasPrefix(path, "/v1/approvals/"):
 		return []string{"approve"}
 	case path == protocol.TranscriptionRoute:

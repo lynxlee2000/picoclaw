@@ -224,49 +224,11 @@ Backups are created in the same directory as your config file:
 
 **Alternative**: Manually edit `config.json` and change `"version": 3` to `"version": 2`. This works because V3 changes are primarily code-level safety improvements, not structural schema changes.
 
-## Example Migration
+## Model registry version
 
-### Scenario: Adding a new field with default value
+The account registry has its own `model_registry.schema_version`. It starts at 1 within top-level configuration version 3. Updates increment `config_revision`, including changes to account credentials alone.
 
-Old config (version 3):
-```json
-{
-  "version": 3,
-  "model_list": [
-    {
-      "model_name": "gpt-5.4",
-      "model": "openai/gpt-5.4"
-    }
-  ]
-}
-```
-
-Migration to version 3:
-```go
-func (c *configV2) Migrate() (*Config, error) {
-    migrated := &c.Config
-    migrated.Version = 3
-
-    // Add new field with default value if not set
-    // ...
-
-    return migrated, nil
-}
-```
-
-New config (version 3):
-```json
-{
-  "version": 3,
-  "model_list": [
-    {
-      "model_name": "gpt-5.4",
-      "model": "openai/gpt-5.4",
-      "new_option": true
-    }
-  ]
-}
-```
+Older model settings have no conversion path. After upgrading, [configure accounts and model selections again](../guides/model-registry.md). The channel migration described above does not create model accounts.
 
 ## Troubleshooting
 

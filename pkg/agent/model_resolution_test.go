@@ -158,7 +158,7 @@ func TestResolveModelCandidatesKeepsSameProviderBareFallback(t *testing.T) {
 	}
 }
 
-func TestResolveModelCandidatesKeepsFallbackResolvedByProviderTemplate(t *testing.T) {
+func TestResolveModelCandidatesRejectsUnregisteredFallback(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{Defaults: config.AgentDefaults{Provider: "openai"}},
 		ModelList: []*config.ModelConfig{
@@ -178,11 +178,8 @@ func TestResolveModelCandidatesKeepsFallbackResolvedByProviderTemplate(t *testin
 	}
 
 	candidates := resolveModelCandidates(cfg, "openai", "gemini-primary", []string{"gpt-4o-mini"})
-	if len(candidates) != 2 {
-		t.Fatalf("len(candidates) = %d, want 2: %#v", len(candidates), candidates)
-	}
-	if candidates[1].Provider != "openai" || candidates[1].Model != "gpt-4o-mini" {
-		t.Fatalf("fallback = %s/%s, want openai/gpt-4o-mini", candidates[1].Provider, candidates[1].Model)
+	if len(candidates) != 1 || candidates[0].DisplayName != "gemini-primary" {
+		t.Fatalf("unexpected model candidates: %#v", candidates)
 	}
 }
 
@@ -214,10 +211,7 @@ func TestResolveActiveModelConfig_DoesNotFallbackToOpenAIForDefaultProviderCandi
 	}
 }
 
-// An entry whose model_name differs from its upstream model ID must still be
-// found after the startup path has swapped in the name CreateProvider returned:
-// otherwise the agent resolves the bare ID under the default provider and
-// ignores the entry's per-model settings.
+// Provider creation must preserve the stable selection and its streaming setting.
 func TestActiveModelConfigSurvivesProviderCreationWithAlias(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.ModelName = "glm"
@@ -237,7 +231,6 @@ func TestActiveModelConfigSurvivesProviderCreationWithAlias(t *testing.T) {
 	if modelID != "glm-5.3-flash" {
 		t.Fatalf("CreateProvider() model ID = %q, want the upstream ID", modelID)
 	}
-	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	candidates := resolveModelCandidates(cfg, cfg.Agents.Defaults.Provider, cfg.Agents.Defaults.ModelName, nil)
 	if len(candidates) != 1 || candidates[0].Provider != "opencode-go" {

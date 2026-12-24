@@ -88,7 +88,7 @@ func TestAgentLoop_ImageModelFailureFallsBackToBaseModel(t *testing.T) {
 			Defaults: config.AgentDefaults{
 				Workspace:         workspace,
 				ModelName:         "text-model",
-				ImageModel:        "vision-model",
+				Auxiliary:         config.AuxiliaryModels{Vision: "vision-model"},
 				MaxTokens:         4096,
 				MaxToolIterations: 3,
 			},

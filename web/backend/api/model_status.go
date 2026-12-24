@@ -25,17 +25,6 @@ const (
 	modelProbeCacheTTL  = 30 * time.Second
 )
 
-const (
-	modelStatusAvailable    = "available"
-	modelStatusUnconfigured = "unconfigured"
-	modelStatusUnreachable  = "unreachable"
-)
-
-type modelConfigurationSummary struct {
-	Available bool
-	Status    string
-}
-
 var (
 	probeTCPServiceFunc            = probeTCPService
 	probeOllamaModelFunc           = probeOllamaModel
@@ -63,98 +52,6 @@ func resetModelProbeCache() {
 	modelProbeState.mu.Lock()
 	modelProbeState.entries = map[string]modelProbeCacheEntry{}
 	modelProbeState.mu.Unlock()
-}
-
-func hasModelConfiguration(m *config.ModelConfig) bool {
-	protocol := modelProtocol(m)
-	authMethod := strings.ToLower(strings.TrimSpace(m.AuthMethod))
-	apiKey := strings.TrimSpace(m.APIKey())
-
-	usesStoredAuth := authMethod == "oauth" || authMethod == "token"
-	if usesStoredAuth {
-		if configured, checked := hasStoredOAuthCredential(m); checked {
-			return configured
-		}
-	}
-
-	if authMethod == "" && providerUsesImplicitOAuth(protocol) {
-		if configured, checked := hasStoredOAuthCredential(m); checked {
-			return configured
-		}
-	}
-
-	if providerUsesAmbientCredentials(protocol) {
-		return true
-	}
-
-	if requiresRuntimeProbe(m) {
-		return true
-	}
-
-	if apiKey != "" {
-		return true
-	}
-	if usesStoredAuth {
-		return false
-	}
-	apiBase := strings.TrimSpace(m.APIBase)
-	if apiBase == "" {
-		return false
-	}
-	switch providers.NormalizeProvider(protocol) {
-	case "anthropic", "anthropic-messages", "alibaba-coding-anthropic":
-		return false
-	}
-	defaultBase := providers.DefaultAPIBaseForProtocol(protocol)
-	return defaultBase == "" ||
-		normalizeAPIBaseForCompare(apiBase) != normalizeAPIBaseForCompare(defaultBase)
-}
-
-func hasStoredOAuthCredential(m *config.ModelConfig) (bool, bool) {
-	provider, ok := oauthProviderForModel(m)
-	if !ok {
-		return false, false
-	}
-	cred, err := oauthGetCredential(provider)
-	if err != nil || cred == nil {
-		return false, true
-	}
-	return strings.TrimSpace(cred.AccessToken) != "" || strings.TrimSpace(cred.RefreshToken) != "", true
-}
-
-func providerUsesImplicitOAuth(protocol string) bool {
-	switch protocol {
-	case "antigravity":
-		return true
-	default:
-		return false
-	}
-}
-
-func providerUsesAmbientCredentials(protocol string) bool {
-	switch protocol {
-	case "bedrock":
-		// Bedrock relies on the AWS SDK credential chain instead of an explicit
-		// API key stored in ModelConfig. We cannot reliably preflight every AWS
-		// credential source here, so avoid misclassifying valid environments as
-		// "unconfigured" and defer concrete credential failures to runtime.
-		return true
-	default:
-		return false
-	}
-}
-
-func modelConfigurationStatus(m *config.ModelConfig) modelConfigurationSummary {
-	if !hasModelConfiguration(m) {
-		return modelConfigurationSummary{Available: false, Status: modelStatusUnconfigured}
-	}
-	if requiresRuntimeProbe(m) {
-		if probeLocalModelAvailability(m) {
-			return modelConfigurationSummary{Available: true, Status: modelStatusAvailable}
-		}
-		return modelConfigurationSummary{Available: false, Status: modelStatusUnreachable}
-	}
-	return modelConfigurationSummary{Available: true, Status: modelStatusAvailable}
 }
 
 func requiresRuntimeProbe(m *config.ModelConfig) bool {
@@ -306,19 +203,6 @@ func normalizeModelProbeAPIBase(raw string) string {
 	}
 
 	return u.String()
-}
-
-func oauthProviderForModel(m *config.ModelConfig) (string, bool) {
-	switch modelProtocol(m) {
-	case "openai":
-		return oauthProviderOpenAI, true
-	case "anthropic":
-		return oauthProviderAnthropic, true
-	case "antigravity":
-		return oauthProviderGoogleAntigravity, true
-	default:
-		return "", false
-	}
 }
 
 func modelProtocol(m *config.ModelConfig) string {

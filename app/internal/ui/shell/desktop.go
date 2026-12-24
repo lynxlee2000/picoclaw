@@ -2,10 +2,10 @@ package shell
 
 import (
 	"github.com/egoist/mygo/ui"
-	"github.com/sipeed/picoclaw/app/internal/ui/icons"
-	"github.com/sipeed/picoclaw/app/internal/ui/motion"
+	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
+	"github.com/sipeed/picoclaw/app/locales"
 )
 
 func desktopView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
@@ -15,7 +15,7 @@ func desktopView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 		dividerTop = desktopTopBandHeight(bar)
 	}
 	ui.Row(c).Fill().Children(func() {
-		desktopRail(c, p, s, bar)
+		desktopRail(c, p, s)
 		ui.Column(c).Width(1).FillHeight().Background(p.Bg).Padding(dividerTop, 0, 0, 0).DragWindow().Children(func() {
 			ui.Box(c).Grow(1).FillWidth().Background(p.Line)
 		})
@@ -50,33 +50,41 @@ func desktopView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 	})
 }
 
-func desktopRail(c *ui.Context, p theme.Palette, s *State, bar ui.TitleBar) {
+func desktopRail(c *ui.Context, p theme.Palette, s *State) {
 	t := c.Theme()
-	topClear := max(bar.Bottom+8, float32(16))
+	topClear := max(navigation.WindowInset(c), t.Space(4))
 
-	ui.Column(c).Width(theme.RailWidth).FillHeight().AlignItems(ui.Center).Background(p.Bg).
-		DragWindow().Children(func() {
-		// Equal Grow(1) spacers keep the three icon buttons centered vertically.
+	navigation.Group(c.Key("rail-buttons"), p, func(style navigation.Style) {
+		button := func(tab tabItem) ui.Element {
+			selected := s.Tab == tab.id
+			btn := ui.ButtonBase(c.Key(tab.id)).Size(theme.RailBtnSize, theme.RailBtnSize).
+				Center().AccessSelected(selected).Label(tab.label).Tooltip(tab.label)
+			ink := style(btn, selected)
+			btn.Children(func() { navigation.DrawIcon(c, btn, tab.icon, ink) })
+			return btn
+		}
+
+		// Equal spacers keep the main destinations centered. The settings
+		// entry stays at the bottom and participates in the same highlight.
 		ui.Box(c).Grow(1).FillWidth().MinHeight(topClear)
-
-		navigation.Group(c.Key("rail-buttons"), p, func(style navigation.Style) {
+		ui.Column(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 			for _, tab := range navTabs(c) {
-				active := s.Tab == tab.id
-				btn := ui.ButtonBase(c.Key(tab.id)).Size(theme.RailBtnSize, theme.RailBtnSize).
-					Center().AccessSelected(active).Label(tab.label).Tooltip(tab.label)
-				iconColor := style(btn, active)
-				btn.Children(func() {
-					motion.PressScale(btn, icons.Draw(c, tab.icon, t.Space(4.5), iconColor), iconPressScale)
-				})
-				if btn.Clicked() {
+				if button(tab).Clicked() {
 					s.Tab = tab.id
 					s.DrawerOpen = false
 				}
 			}
-		}).AlignItems(ui.Center).Gap(t.Space(2))
-
-		ui.Box(c).Grow(1).FillWidth().MinHeight(topClear)
-	})
+		})
+		ui.Column(c).Grow(1).FillWidth().MinHeight(topClear).Justify(ui.End).AlignItems(ui.Center).Children(func() {
+			if s.activeSettings == nil {
+				return
+			}
+			entry := tabItem{id: store.TabSettings, icon: "settings", label: locales.In(c.Locale()).Settings()}
+			if button(entry).MarginBottom(t.Space(4)).Clicked() {
+				s.enterSettings(s.activeSettings)
+			}
+		})
+	}).Width(theme.RailWidth).FillHeight().AlignItems(ui.Center).DragWindow()
 }
 
 func desktopTopBandHeight(bar ui.TitleBar) float32 {

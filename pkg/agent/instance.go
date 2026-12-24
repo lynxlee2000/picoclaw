@@ -267,6 +267,7 @@ func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaul
 			defaults.RestrictToWorkspace,
 			defaults.AllowReadOutsideWorkspace,
 		)
+	contextBuilder.skillsLoader.WithDisabled(cfg.DisabledSkills)
 	spawnAllowedByDefinition := agentToolAllowlist == nil
 	for _, name := range agentToolAllowlist {
 		if strings.EqualFold(strings.TrimSpace(name), "spawn") {
@@ -329,11 +330,12 @@ func newAgentInstance(agentCfg *config.AgentConfig, defaults *config.AgentDefaul
 	} else if !usesInjectedPrimary {
 		provider = resolvePrimaryProviderForAgent(cfg, workspace, agentID, model, provider)
 	}
-	imageCandidates := resolveModelCandidates(
+	imageCandidates := resolveCandidatesForPurpose(
 		cfg,
 		defaults.Provider,
 		defaults.GetImageModel(),
 		defaults.ImageModelFallbacks,
+		config.PurposeVision,
 	)
 
 	runtimeBuilder := newModelRuntimeBuilder(cfg, defaults, workspace, nil)
@@ -443,7 +445,7 @@ func populateCandidateProviders(
 		mc, err := resolvedCandidateModelConfig(cfg, candidate, workspace)
 		if err != nil {
 			logger.WarnCF("agent",
-				"fallback provider: no model_list entry found; will inherit primary provider credentials",
+				"fallback model ID is unavailable",
 				map[string]any{"name": candidate.DisplayName, "error": err.Error()})
 			continue
 		}
@@ -458,6 +460,9 @@ func populateCandidateProviders(
 			p = &unavailableLLMProvider{model: candidate.Model, err: err}
 		}
 		out[key] = p
+		if mc.Account != nil {
+			continue
+		}
 		runtimeKey := providers.ModelKey(candidate.Provider, candidate.Model)
 		if _, exists := out[runtimeKey]; !exists {
 			out[runtimeKey] = p
@@ -509,7 +514,7 @@ func candidateCanInheritProvider(
 	candidate providers.FallbackCandidate,
 ) bool {
 	modelCfg, err := resolvedCandidateModelConfig(cfg, candidate, workspace)
-	return err == nil &&
+	return err == nil && modelCfg.Account == nil &&
 		strings.TrimSpace(modelCfg.APIBase) == "" &&
 		modelCfg.APIKey() == "" &&
 		strings.TrimSpace(modelCfg.AuthMethod) == "" &&
@@ -521,9 +526,19 @@ func resolvedCandidateModelConfig(
 	candidate providers.FallbackCandidate,
 	workspace string,
 ) (*config.ModelConfig, error) {
+	if cfg.HasRegistry() {
+		// Never resolve an old or unbound candidate by position, upstream name or protocol.
+		id := modelAliasFromCandidateIdentityKey(candidate.IdentityKey)
+		mc, err := cfg.GetModelConfig(id)
+		if err != nil || mc.Account == nil || candidate.ConfigKey != modelConfigResolutionKey("", mc) ||
+			mc.Provider != candidate.Provider || mc.Model != candidate.Model {
+			return nil, fmt.Errorf("model selection is no longer valid")
+		}
+		return resolvedCandidateModelConfigClone(mc, candidate, workspace), nil
+	}
 	if candidate.ConfigIndex > 0 && candidate.ConfigIndex <= len(cfg.ModelList) {
 		modelCfg := cfg.ModelList[candidate.ConfigIndex-1]
-		if modelCfg != nil && !modelCfg.IsVirtual() &&
+		if modelCfg != nil &&
 			(candidate.ConfigKey == "" ||
 				modelConfigResolutionKey(cfg.Agents.Defaults.Provider, modelCfg) == candidate.ConfigKey) {
 			return resolvedCandidateModelConfigClone(modelCfg, candidate, workspace), nil
@@ -531,7 +546,7 @@ func resolvedCandidateModelConfig(
 	}
 	if candidate.ConfigKey != "" {
 		for _, modelCfg := range cfg.ModelList {
-			if modelCfg == nil || modelCfg.IsVirtual() ||
+			if modelCfg == nil ||
 				modelConfigResolutionKey(cfg.Agents.Defaults.Provider, modelCfg) != candidate.ConfigKey {
 				continue
 			}
@@ -540,7 +555,7 @@ func resolvedCandidateModelConfig(
 	}
 	alias := modelAliasFromCandidateIdentityKey(candidate.IdentityKey)
 	for _, modelCfg := range cfg.ModelList {
-		if modelCfg == nil || modelCfg.IsVirtual() {
+		if modelCfg == nil {
 			continue
 		}
 		if alias != "" && modelCfg.ModelName != alias {
@@ -591,9 +606,15 @@ func resolvePrimaryProviderForAgent(
 
 	modelCfg, err := resolvedRuntimeModelConfig(cfg, model, workspace)
 	if err != nil {
+		if cfg.HasRegistry() {
+			return &unavailableLLMProvider{model: model, err: err}
+		}
 		return fallback
 	}
 
+	if reason := providers.UseProblem(modelCfg, config.PurposeChat); reason != "" {
+		return &unavailableLLMProvider{model: model, err: fmt.Errorf("model unavailable: %s", reason)}
+	}
 	resolvedProvider, _, err := providers.CreateProviderFromConfig(modelCfg)
 	if err != nil {
 		logger.WarnCF("agent", "Primary model provider init failed",
@@ -620,7 +641,7 @@ func resolvePrimaryProviderForCandidate(
 	candidate providers.FallbackCandidate,
 	fallback providers.LLMProvider,
 ) providers.LLMProvider {
-	if candidate.ConfigKey == "" && candidate.ConfigIndex == 0 {
+	if !cfg.HasRegistry() && candidate.ConfigKey == "" && candidate.ConfigIndex == 0 {
 		return fallback
 	}
 	modelCfg, err := resolvedCandidateModelConfig(cfg, candidate, workspace)

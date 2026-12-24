@@ -114,7 +114,7 @@ Interact with the agent directly. Without `-m`, it starts an interactive termina
 
 ```bash
 picoclaw agent
-picoclaw agent -m "Summarize today's cron output" --model claude-sonnet-4.6
+picoclaw agent -m "Summarize today's cron output" --model MODEL_ID
 picoclaw agent -s my-project -m "What changed in the workspace?"
 ```
 
@@ -137,43 +137,39 @@ picoclaw gateway -E --host 0.0.0.0
 
 ## Model
 
-Shows or changes the default model.
+Run `picoclaw model` to list registered accounts, internal model IDs, enabled purposes and the current default. The Gateway can start with no models. See the [registry guide](../guides/model-registry.md) for credential setup and capability rules.
 
-- `picoclaw model` — show the current default model.
-- `picoclaw model <model_name>` — set the default model.
-- `picoclaw model local-model` — special value for a local vLLM server (default `localhost:8000`, no API key required).
-
-```bash
-picoclaw model                      # Show current default
-picoclaw model gpt-5.2              # Set default model
-picoclaw model local-model          # Use a local vLLM server
-```
+| Command | Effect |
+| --- | --- |
+| `model provider NAME PROTOCOL [--api-base URL] [--auth api_key\|none\|oauth]` | Create an account without registering a model. |
+| `model keys PROVIDER_ID` | Replace the entire group with the key in `PICOCLAW_MODEL_API_KEY`. Supply it through a private environment. |
+| `model keys PROVIDER_ID --clear` | Clear the key group explicitly. |
+| `model refresh PROVIDER_ID` | Refresh one catalog. Added models start disabled. Existing IDs, switches and parameters stay in place. |
+| `model declare MODEL_ID PURPOSE DOCUMENT` | Cite documentation for an unknown capability. An explicit denial or missing adapter blocks the declaration. |
+| `model enable MODEL_ID` and `model disable MODEL_ID` | Change the enable switch. Release references before disabling a model. |
+| `model MODEL_ID` | Select an eligible default chat model. |
+| `model clear` | Remove the chat default and its ordered fallback list. |
 
 ### Model add
 
-Adds a model entry by querying an OpenAI-compatible endpoint (`GET <api-base>/models`) and sets it as default. If `--model` is omitted, available models are listed and you pick one interactively; when provided, the entry is written without contacting the server.
-
-| Flag | Description |
-| --- | --- |
-| `-b, --api-base` | API base URL (required), e.g. `https://api.openai.com/v1` |
-| `-k, --api-key` | API key (required) |
-| `-m, --model` | Model id; skips the interactive picker and the network call |
-| `-n, --name` | Local alias written to `model_list` and used as the default model name (default `custom-prefer`) |
-| `--type` | Endpoint type; only `openai-compatible` is supported today |
+Use `--provider-id` to add an exact upstream ID to an existing account. For a new OpenAI-compatible account, use `--api-base` and supply the key through `PICOCLAW_MODEL_API_KEY`, or choose `--no-auth` for a keyless endpoint. A new account without `--model` fetches its catalog and shows an interactive picker for the returned IDs. This never enables a model or sets the default automatically.
 
 ```bash
-picoclaw model add --api-base https://api.openai.com/v1 --api-key sk-...
-picoclaw model add -b http://localhost:8000/v1 -k dummy -m my-model -n local
+picoclaw model add --provider-id PROVIDER_ID --model Vendor/Case
+picoclaw model add --api-base http://127.0.0.1:8000/v1 --no-auth --model Vendor/Case --name Local
+picoclaw model
+picoclaw model enable MODEL_ID
+picoclaw model MODEL_ID
 ```
 
 ## Auth
 
-Manages credentials and channel QR flows. Providers and `model_list` setup are covered in [Providers & Model Configuration](../guides/providers.md).
+Manages credentials and channel QR flows. Use the registered provider ID from `picoclaw model` for OAuth.
 
 | Subcommand | Purpose |
 | --- | --- |
 | `auth login` | Login via OAuth or paste a token |
-| `auth logout` | Remove stored credentials (`-p, --provider` for one provider; empty = all) |
+| `auth logout` | Sign out of one OAuth account with `--provider PROVIDER_ID` |
 | `auth status` | Show current auth status |
 | `auth models` | Show available models for the authenticated providers |
 | `auth wecom` | Scan a WeCom QR code and configure `channels.wecom` (`--timeout`, default 5m) |
@@ -183,7 +179,7 @@ Manages credentials and channel QR flows. Providers and `model_list` setup are c
 
 | Flag | Description |
 | --- | --- |
-| `-p, --provider` | Provider to login with (`openai`, `anthropic`, `google-antigravity`, `antigravity`) |
+| `-p, --provider` | ID of an OAuth account registered for the desired protocol |
 | `--device-code` | Use the device code flow (for headless environments) |
 | `--no-browser` | Do not auto-open a browser during OAuth login |
 | `--setup-token` | Use the setup-token flow for Anthropic (from `claude setup-token`) |
@@ -197,8 +193,8 @@ Manages credentials and channel QR flows. Providers and `model_list` setup are c
 | `--base-url` | `https://ilinkai.weixin.qq.com/` | iLink API base URL |
 
 ```bash
-picoclaw auth login --provider anthropic
-picoclaw auth login --provider openai --device-code
+picoclaw auth login --provider PROVIDER_ID
+picoclaw auth login --provider PROVIDER_ID --device-code
 picoclaw auth wecom
 picoclaw auth weixin --timeout 300
 picoclaw auth weixin --proxy http://localhost:7890

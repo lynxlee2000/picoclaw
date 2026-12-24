@@ -18,7 +18,12 @@ var configPath = ""
 func initTest(t *testing.T) {
 	tmpDir := t.TempDir()
 	configPath = filepath.Join(tmpDir, "config.json")
-	_ = os.Setenv("PICOCLAW_CONFIG", configPath)
+	t.Setenv("PICOCLAW_CONFIG", configPath)
+	t.Setenv(config.EnvHome, tmpDir)
+	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "fixture")
+	key := filepath.Join(tmpDir, "fixture.key")
+	require.NoError(t, os.WriteFile(key, []byte("test-only material"), 0600))
+	t.Setenv("PICOCLAW_SSH_KEY_PATH", key)
 }
 
 // captureStdout captures stdout during the execution of fn and returns the captured output
@@ -42,7 +47,7 @@ func TestNewModelCommand(t *testing.T) {
 
 	require.NotNil(t, cmd)
 
-	assert.Equal(t, "model [model_name]", cmd.Use)
+	assert.Equal(t, "model [model-id]", cmd.Use)
 	assert.Equal(t, "Show or change the default model", cmd.Short)
 
 	assert.Len(t, cmd.Aliases, 0)
@@ -57,217 +62,41 @@ func TestNewModelCommand(t *testing.T) {
 	assert.Nil(t, cmd.PersistentPostRun)
 }
 
-func TestShowCurrentModel_WithDefaultModel(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "gpt-4",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "gpt-4",
-				Model:     "openai/gpt-4",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "claude-3",
-				Model:     "anthropic/claude-3",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	output := captureStdout(func() {
-		showCurrentModel(cfg)
-	})
-
-	assert.Contains(t, output, "Current default model: gpt-4")
-	assert.Contains(t, output, "Available models in your config:")
-	assert.Contains(t, output, "gpt-4")
-	assert.Contains(t, output, "claude-3")
-}
-
-func TestShowCurrentModel_NoDefaultModel(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "gpt-4",
-				Model:     "openai/gpt-4",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	output := captureStdout(func() {
-		showCurrentModel(cfg)
-	})
-
-	assert.Contains(t, output, "No default model is currently set.")
-	assert.Contains(t, output, "Available models in your config:")
-}
-
-func TestListAvailableModels_Empty(t *testing.T) {
-	cfg := &config.Config{
-		ModelList: []*config.ModelConfig{},
-	}
-
-	output := captureStdout(func() {
-		listAvailableModels(cfg)
-	})
-
-	assert.Contains(t, output, "No models configured in model_list")
-}
-
-func TestListAvailableModels_WithModels(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "gpt-4",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "gpt-4",
-				Model:     "openai/gpt-4",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "claude-3",
-				Model:     "anthropic/claude-3",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{ModelName: "no-key-model", Model: "openai/test"},
-		},
-	}
-
-	output := captureStdout(func() {
-		listAvailableModels(cfg)
-	})
-
-	assert.NotEmpty(t, output)
-	assert.Contains(t, output, "> - gpt-4 (openai/gpt-4)")
-	assert.Contains(t, output, "claude-3 (anthropic/claude-3)")
-	assert.NotContains(t, output, "no-key-model")
-}
-
-func TestSetDefaultModel_ValidModel(t *testing.T) {
+func cliFixture(t *testing.T) *config.Config {
 	initTest(t)
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "old-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "new-model",
-				Model:     "openai/new-model",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "old-model",
-				Model:     "openai/old-model",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
+	c := config.DefaultConfig()
+	c.ModelRegistry.Providers = []config.ProviderAccount{{ID: "provider", Name: "My account", Protocol: "ollama", AuthType: "none", APIBase: "http://127.0.0.1:11434/v1"}}
+	for _, id := range []string{"old-model", "new-model", "disabled"} {
+		c.ModelRegistry.Models = append(c.ModelRegistry.Models, config.RegisteredModel{ID: id, ProviderID: "provider", UpstreamID: "Org/" + id, Name: "Shared label", Enabled: id != "disabled", Upstream: config.PurposeEvidence{"chat": true}})
 	}
-
-	output := captureStdout(func() {
-		err := setDefaultModel(configPath, cfg, "new-model")
-		assert.NoError(t, err)
-	})
-
-	assert.Contains(t, output, "Default model changed from 'old-model' to 'new-model'")
-
-	// Verify config was updated
-	updatedCfg, err := config.LoadConfig(configPath)
-	require.NoError(t, err)
-	assert.Equal(t, "new-model", updatedCfg.Agents.Defaults.ModelName)
+	c.Agents.Defaults.ModelName = "old-model"
+	require.NoError(t, config.SaveConfig(configPath, c))
+	require.NoError(t, c.BindRegistry(configPath))
+	return c
 }
 
-func TestSetDefaultModel_InvalidModel(t *testing.T) {
-	initTest(t)
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "existing-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "existing-model",
-				Model:     "openai/existing",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	assert.Error(t, setDefaultModel(configPath, cfg, "nonexistent-model"))
+func TestShowAndListRegisteredModels(t *testing.T) {
+	empty := captureStdout(func() { showCurrentModel(config.DefaultConfig()) })
+	assert.Contains(t, empty, "No default model")
+	assert.Contains(t, empty, "No models configured")
+	cfg := cliFixture(t)
+	text := captureStdout(func() { showCurrentModel(cfg) })
+	assert.Contains(t, text, "Current default model: old-model")
+	assert.Contains(t, text, "> - old-model (My account / Org/old-model, chat)")
+	assert.Contains(t, text, "  - new-model (My account / Org/new-model, chat)")
+	assert.Contains(t, text, "disabled")
 }
 
-func TestSetDefaultModel_ModelWithoutAPIKey(t *testing.T) {
-	initTest(t)
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "existing-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "existing-model",
-				Model:     "openai/existing",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{ModelName: "no-key-model", Model: "openai/nokey"},
-		},
+func TestSetDefaultModelRejectedSelections(t *testing.T) {
+	c := cliFixture(t)
+	for _, id := range []string{"disabled", "local-model", "missing", "Shared label", "Org/new-model"} {
+		assert.Error(t, setDefaultModel(configPath, c, id))
 	}
-
-	assert.Error(t, setDefaultModel(configPath, cfg, "no-key-model"))
-}
-
-func TestSetDefaultModel_SaveConfigError(t *testing.T) {
-	// Use an invalid path to trigger save error
-	invalidPath := "/nonexistent/directory/config.json"
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "old-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "new-model",
-				Model:     "openai/new-model",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	err := setDefaultModel(invalidPath, cfg, "new-model")
-
-	assert.Error(t, err)
-	assert.Contains(t, err.Error(), "failed to save config")
+	c.ModelRegistry.Providers[0].AuthType = "api_key"
+	require.NoError(t, config.SaveConfig(configPath, c))
+	assert.Error(t, setDefaultModel(configPath, c, "new-model"))
+	invalid := filepath.Join(configPath, "file")
+	assert.Error(t, setDefaultModel(invalid, c, "new-model"))
 }
 
 func TestFormatModelName(t *testing.T) {
@@ -290,119 +119,27 @@ func TestFormatModelName(t *testing.T) {
 	}
 }
 
-func TestModelCommandExecution_Show(t *testing.T) {
-	initTest(t)
-
-	// Create a test config
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "test-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "test-model",
-				Model:     "openai/test",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
+func TestModelCommandExecution(t *testing.T) {
+	cliFixture(t)
+	run := func(args ...string) error {
+		cmd := NewModelCommand()
+		cmd.SetArgs(args)
+		return cmd.Execute()
 	}
-
-	err := config.SaveConfig(configPath, cfg)
+	text := captureStdout(func() { require.NoError(t, run()) })
+	assert.Contains(t, text, "Current default model: old-model")
+	require.NoError(t, run("new-model"))
+	c, err := config.LoadConfig(configPath)
 	require.NoError(t, err)
-
-	cmd := NewModelCommand()
-
-	output := captureStdout(func() {
-		err = cmd.RunE(cmd, []string{})
-		assert.NoError(t, err)
-	})
-
-	assert.Contains(t, output, "Current default model: test-model")
-}
-
-func TestModelCommandExecution_Set(t *testing.T) {
-	initTest(t)
-
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "old-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "old-model",
-				Model:     "openai/old",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "new-model",
-				Model:     "openai/new",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	err := config.SaveConfig(configPath, cfg)
+	assert.Equal(t, "new-model", c.Agents.Defaults.ModelName)
+	assert.Error(t, run("disable", "new-model"))
+	require.NoError(t, run("clear"))
+	require.NoError(t, run("disable", "new-model"))
+	require.NoError(t, run("enable", "disabled"))
+	c, err = config.LoadConfig(configPath)
 	require.NoError(t, err)
-
-	cmd := NewModelCommand()
-
-	output := captureStdout(func() {
-		err = cmd.RunE(cmd, []string{"new-model"})
-		assert.NoError(t, err)
-	})
-
-	assert.Contains(t, output, "Default model changed from 'old-model' to 'new-model'")
-}
-
-func TestModelCommandExecution_TooManyArgs(t *testing.T) {
-	cmd := NewModelCommand()
-
-	err := cmd.RunE(cmd, []string{"model1", "model2"})
-
-	assert.Error(t, err)
-}
-
-func TestListAvailableModels_MarkerLogic(t *testing.T) {
-	cfg := &config.Config{
-		Agents: config.AgentsConfig{
-			Defaults: config.AgentDefaults{
-				ModelName: "middle-model",
-			},
-		},
-		ModelList: []*config.ModelConfig{
-			{
-				ModelName: "first-model",
-				Model:     "openai/first",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "middle-model",
-				Model:     "openai/middle",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-			{
-				ModelName: "last-model",
-				Model:     "openai/last",
-				APIKeys:   config.SecureStrings{config.NewSecureString("test")},
-				Enabled:   true,
-			},
-		},
-	}
-
-	output := captureStdout(func() {
-		listAvailableModels(cfg)
-	})
-
-	assert.Contains(t, output, "  - first-model (openai/first)")
-	assert.Contains(t, output, "> - middle-model (openai/middle)")
-	assert.Contains(t, output, "  - last-model (openai/last)")
+	assert.Empty(t, c.Agents.Defaults.ModelName)
+	assert.True(t, c.ModelRegistry.Model("disabled").Enabled)
+	assert.False(t, c.ModelRegistry.Model("new-model").Enabled)
+	assert.Error(t, run("first", "second"))
 }

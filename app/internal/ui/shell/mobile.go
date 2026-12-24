@@ -7,6 +7,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/iosnav"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
@@ -14,6 +15,25 @@ import (
 // UseNativeNavigation delegates the mobile bars and settings route to the host.
 func (s *State) UseNativeNavigation(openSettings func()) {
 	s.openSettings = openSettings
+}
+
+type (
+	mobileDrawerKickKey struct{}
+	mobileSheetKickKey  struct{}
+)
+
+// MyGo 0.11's mobile.Sheet and mobile.Drawer update their target offset on
+// frame 2 after panel.Draggable without scheduling frame 3. Keep animating
+// across the opening transition so idle windows do not stall off-screen.
+func kickMobileTransition(c *ui.Context, key any, open bool) {
+	type transition struct{ wasOpen, entering bool }
+	st := ui.Local(c.Root(), key, func() transition { return transition{} })
+	opening := open && !st.wasOpen
+	if st.entering {
+		c.AnimationFrame()
+	}
+	st.entering = opening
+	st.wasOpen = open
 }
 
 func mobileDockHeight(t *ui.Theme) float32 {
@@ -39,7 +59,7 @@ func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 			// Paint above the scroll viewport, below drawers and sheets.
 			// Only the button itself takes touches.
 			if s.openSettings != nil && s.Tab != store.TabSettings {
-				menu := circleIconButton(c, p, "menu", l.OpenMenu()).Absolute().Left(t.Space(4)).Top(t.Space(2)).
+				menu := navigation.CircleIconButton(c, p, "menu", l.OpenMenu()).Absolute().Left(t.Space(4)).Top(t.Space(2)).
 					Material(glass.Glass{}).Background(p.Surface.Alpha(.86))
 				if menu.Clicked() {
 					s.DrawerOpen = true
@@ -66,10 +86,12 @@ func mobileView(c *ui.Context, p theme.Palette, s *State, slots Slots) {
 			nativeBarDrawer(c, s, sidebar)
 		}
 	} else {
+		kickMobileTransition(c, mobileDrawerKickKey{}, s.DrawerOpen)
 		mobile.Drawer(c, &s.DrawerOpen, mobile.DrawerOptions{Width: theme.LeftWidth}, sidebar)
 	}
 	wasOpen := s.SheetOpen
 	if slots.Right != nil {
+		kickMobileTransition(c, mobileSheetKickKey{}, s.SheetOpen)
 		mobile.Sheet(c, &s.SheetOpen, mobile.SheetOptions{
 			Detents:    []float32{0.55, 0.9},
 			Background: &p.Surface,

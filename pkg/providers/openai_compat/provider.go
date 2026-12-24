@@ -55,25 +55,6 @@ const (
 	defaultStreamingReadIdleTimeout = 5 * time.Minute
 )
 
-var stripModelPrefixProviders = map[string]struct{}{
-	"litellm":     {},
-	"nearai":      {},
-	"venice":      {},
-	"moonshot":    {},
-	"groq":        {},
-	"ollama":      {},
-	"deepseek":    {},
-	"google":      {},
-	"openrouter":  {},
-	"siliconflow": {},
-	"zhipu":       {},
-	"mistral":     {},
-	"vivgrid":     {},
-	"minimax":     {},
-	"novita":      {},
-	"lmstudio":    {},
-}
-
 func WithMaxTokensField(maxTokensField string) Option {
 	return func(p *Provider) {
 		p.maxTokensField = maxTokensField
@@ -156,7 +137,7 @@ func (p *Provider) nativeSearchEnabled(options map[string]any) bool {
 func (p *Provider) buildRequestBody(
 	messages []Message, tools []ToolDefinition, model string, options map[string]any,
 ) map[string]any {
-	model = normalizeModel(model, p.apiBase)
+	// The Gateway has resolved the protocol. Slashes belong to the upstream ID.
 
 	requestBody := map[string]any{
 		"model": model,
@@ -677,7 +658,7 @@ func (p *Provider) responsesStream(
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
 	p.applyRequestHeaders(req, options)
-	streamClient := &http.Client{Transport: p.httpClient.Transport}
+	streamClient := &http.Client{Transport: p.httpClient.Transport, CheckRedirect: p.httpClient.CheckRedirect}
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
@@ -704,11 +685,11 @@ func (p *Provider) responsesStream(
 			return nil
 		}
 		var payload struct {
-			Type        string        `json:"type"`
-			Delta       string        `json:"delta"`
-			Message     string        `json:"message"` // "error" events carry it top-level
-			OutputIndex int           `json:"output_index"`
-			ItemID      string        `json:"item_id"`
+			Type        string `json:"type"`
+			Delta       string `json:"delta"`
+			Message     string `json:"message"` // "error" events carry it top-level
+			OutputIndex int    `json:"output_index"`
+			ItemID      string `json:"item_id"`
 			Item        *struct {
 				Type   string `json:"type"`
 				ID     string `json:"id"`
@@ -889,7 +870,7 @@ func (p *Provider) ChatStreamEvents(
 	// Use a client without Timeout for streaming — the http.Client.Timeout covers
 	// the entire request lifecycle including body reads, which would kill long streams.
 	// Context cancellation still provides the safety net.
-	streamClient := &http.Client{Transport: p.httpClient.Transport}
+	streamClient := &http.Client{Transport: p.httpClient.Transport, CheckRedirect: p.httpClient.CheckRedirect}
 	resp, err := streamClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)
@@ -1142,24 +1123,6 @@ func parseStreamResponse(
 		FinishReason:     finishReason,
 		Usage:            usage,
 	}, nil
-}
-
-func normalizeModel(model, apiBase string) string {
-	before, after, ok := strings.Cut(model, "/")
-	if !ok {
-		return model
-	}
-
-	if strings.Contains(strings.ToLower(apiBase), "openrouter.ai") {
-		return model
-	}
-
-	prefix := strings.ToLower(before)
-	if _, ok := stripModelPrefixProviders[prefix]; ok {
-		return after
-	}
-
-	return model
 }
 
 func buildToolsList(tools []ToolDefinition, nativeSearch bool) []any {

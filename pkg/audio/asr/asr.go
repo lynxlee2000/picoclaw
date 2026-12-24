@@ -2,7 +2,9 @@ package asr
 
 import (
 	"context"
+	"errors"
 	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
@@ -25,122 +27,112 @@ type TranscriptionResponse struct {
 	Duration float64 `json:"duration,omitempty"`
 }
 
-func supportsAudioTranscription(modelCfg *config.ModelConfig) bool {
-	protocol, _ := providers.ExtractProtocol(modelCfg)
-
-	switch protocol {
-	case "openai", "azure",
-		"litellm", "openrouter", "groq", "zhipu", "gemini", "nvidia",
-		"ollama", "moonshot", "shengsuanyun", "deepseek", "cerebras",
-		"vivgrid", "volcengine", "vllm", "qwen-portal", "qwen-intl", "qwen-us",
-		"mistral", "avian", "minimax", "longcat", "modelscope", "novita",
-		"alibaba-coding", "zai":
-		// These protocols all go through the OpenAI-compatible or Azure provider path in
-		// providers.CreateProviderFromConfig, so they are the only ones that can supply
-		// the audio media payload shape expected by NewAudioModelTranscriber.
-
-		// TODO: Further restrict this by modelID, since not every model under these
-		// protocols supports audio transcription.
-		return true
-	default:
-		return false
-	}
-}
-
-func supportsWhisperTranscription(modelCfg *config.ModelConfig) bool {
-	protocol, _ := providers.ExtractProtocol(modelCfg)
-
-	switch protocol {
-	case "openai", "litellm", "openrouter", "groq", "zhipu", "gemini", "nvidia",
-		"ollama", "moonshot", "shengsuanyun", "deepseek", "cerebras",
-		"vivgrid", "volcengine", "vllm", "qwen-portal", "qwen-intl", "qwen-us",
-		"mistral", "avian", "minimax", "longcat", "modelscope", "novita",
-		"alibaba-coding", "zai", "mimo":
-		return true
-	default:
-		return false
-	}
-}
-
-func whisperModelID(modelCfg *config.ModelConfig) string {
-	if modelCfg == nil || modelCfg.APIKey() == "" {
-		return ""
-	}
-
-	if !supportsWhisperTranscription(modelCfg) {
-		return ""
-	}
-
-	_, modelID := providers.ExtractProtocol(modelCfg)
-	if strings.Contains(strings.ToLower(modelID), "whisper") {
-		return modelID
-	}
-	return ""
-}
-
-func isElevenLabsTranscriptionModel(modelCfg *config.ModelConfig) bool {
-	if modelCfg == nil || modelCfg.APIKey() == "" {
-		return false
-	}
-
-	protocol, _ := providers.ExtractProtocol(modelCfg)
-	return protocol == "elevenlabs"
-}
-
-func transcriberFromModelConfig(modelCfg *config.ModelConfig) Transcriber {
-	if modelCfg == nil {
+func usableTranscriptionConfig(mc *config.ModelConfig) *config.ModelConfig {
+	if mc == nil {
 		return nil
 	}
-
-	if isElevenLabsTranscriptionModel(modelCfg) {
-		_, modelID := providers.ExtractProtocol(modelCfg)
-		return NewElevenLabsTranscriber(modelCfg.APIKey(), modelCfg.APIBase, modelID)
+	if mc.Account != nil {
+		if providers.UseProblem(mc, config.PurposeASR) != "" {
+			return nil
+		}
+		return mc
 	}
-	if modelID := whisperModelID(modelCfg); modelID != "" {
-		return NewWhisperTranscriber(modelCfg)
+	// Selection is read-only. A missing primary key may coexist with a usable secondary.
+	for _, k := range mc.APIKeys {
+		if k != nil && strings.TrimSpace(k.String()) != "" {
+			copy := *mc
+			copy.APIKeys = config.SecureStrings{k}
+			return &copy
+		}
 	}
-	if supportsAudioTranscription(modelCfg) {
-		return NewAudioModelTranscriber(modelCfg)
+	protocol, _ := providers.ExtractProtocol(mc)
+	if mc.AuthMethod == "none" || providers.IsEmptyAPIKeyAllowedForProtocol(protocol) {
+		return mc
 	}
 	return nil
 }
 
-func fallbackTranscriberFromModelConfig(modelCfg *config.ModelConfig) Transcriber {
-	if modelCfg == nil {
+func transcriberFromModelConfig(mc *config.ModelConfig, explicit bool) Transcriber {
+	mc = usableTranscriptionConfig(mc)
+	if mc == nil {
 		return nil
 	}
-
-	if isElevenLabsTranscriptionModel(modelCfg) {
-		_, modelID := providers.ExtractProtocol(modelCfg)
-		return NewElevenLabsTranscriber(modelCfg.APIKey(), modelCfg.APIBase, modelID)
-	}
-	if modelID := whisperModelID(modelCfg); modelID != "" {
-		return NewWhisperTranscriber(modelCfg)
-	}
-	return nil
-}
-
-// DetectTranscriber selects the existing network or audio-model provider.
-// Local dictation has its own Gateway lifecycle and never falls back to this path.
-func DetectTranscriber(cfg *config.Config) Transcriber {
-	if cfg == nil || cfg.Voice.Provider == "local" {
-		return nil
-	}
-
-	if modelName := strings.TrimSpace(cfg.Voice.ModelName); modelName != "" {
-		modelCfg, err := cfg.GetModelConfig(modelName)
-		if err == nil {
-			if tr := transcriberFromModelConfig(modelCfg); tr != nil {
+	protocol, modelID := providers.ExtractProtocol(mc)
+	switch providers.TranscriptionAdapter(protocol, modelID) {
+	case "elevenlabs":
+		if mc.APIKey() != "" {
+			if tr := NewElevenLabsTranscriber(mc.APIKey(), mc.APIBase, modelID); tr != nil {
+				if mc.RequestTimeout > 0 {
+					tr.httpClient.Timeout = time.Duration(mc.RequestTimeout) * time.Second
+				}
+				return tr
+			}
+		}
+	case "whisper":
+		if tr := NewWhisperTranscriber(mc); tr != nil {
+			return tr
+		}
+	case "audio-model":
+		if explicit || mc.Account != nil {
+			if tr := NewAudioModelTranscriber(mc); tr != nil {
 				return tr
 			}
 		}
 	}
+	return nil
+}
 
-	// Fall back to compatibility scanning for legacy auto-detected ASR providers.
+// DetectTranscriber never switches accounts for an explicit selection. Only
+// the Gateway's local dictation path may handle an unavailable auto selection.
+func DetectTranscriber(cfg *config.Config) Transcriber {
+	_, tr := SelectTranscriber(cfg)
+	return tr
+}
+
+type boundTranscriber struct {
+	model  *config.ModelConfig
+	single Transcriber
+}
+
+func (t *boundTranscriber) Name() string { return t.single.Name() }
+func (t *boundTranscriber) Target() (string, string, uint64) {
+	return t.model.ModelName, t.model.Account.ID, t.model.Account.Generation
+}
+func (t *boundTranscriber) Transcribe(ctx context.Context, path string) (*TranscriptionResponse, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := t.model.CheckBinding(config.PurposeASR); err != nil {
+		return nil, err
+	}
+	if len(t.model.APIKeys) < 2 {
+		return t.single.Transcribe(ctx, path)
+	}
+	mc := *t.model
+	mc.APIKeys = config.SecureStrings{mc.APIKeys[mc.Account.Next(len(mc.APIKeys))]}
+	tr := transcriberFromModelConfig(&mc, true)
+	if tr == nil {
+		return nil, errors.New("asr_unavailable")
+	}
+	return tr.Transcribe(ctx, path)
+}
+
+// SelectTranscriber returns the actual model so an auto choice can be pinned before capture.
+func SelectTranscriber(cfg *config.Config) (*config.ModelConfig, Transcriber) {
+	if cfg == nil || cfg.Voice.Provider == "local" {
+		return nil, nil
+	}
+	name := strings.TrimSpace(cfg.Voice.ModelName)
 	for _, mc := range cfg.ModelList {
-		if tr := fallbackTranscriberFromModelConfig(mc); tr != nil {
-			return tr
+		if mc == nil || (name != "" && name != mc.ModelName) {
+			continue
+		}
+		if tr := transcriberFromModelConfig(mc, name != ""); tr != nil {
+			if mc.Account != nil {
+				tr = &boundTranscriber{mc, tr}
+			}
+			return mc, tr
 		}
 	}
-	return nil
+	return nil, nil
 }

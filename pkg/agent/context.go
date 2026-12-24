@@ -1491,3 +1491,6 @@ func (cb *ContextBuilder) GetSkillsInfo() map[string]any {
 		"names":     skillNames,
 	}
 }
+
+// SkillsLoader shares the runtime catalog, including loaded plugin skills, with management.
+func (cb *ContextBuilder) SkillsLoader() *skills.SkillsLoader { return cb.skillsLoader }

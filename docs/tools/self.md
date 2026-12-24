@@ -49,7 +49,7 @@ Returns the effective configuration as JSON. The response has this shape:
 
 `session` is present when the tool runs inside an agent turn. `model` is the model that will serve the next turn; `model_overridden` is true when it comes from `set_model` rather than the configured agent.
 
-The snapshot covers the same configuration PicoClaw is running with, including `agents`, `model_list`, `channel_list`, `tools`, `session`, `gateway`, plugins and hooks.
+The snapshot covers the same configuration PicoClaw is running with, including `agents`, `model_registry`, `channel_list`, `tools`, `session`, `gateway`, plugins and hooks.
 
 #### Redaction
 
@@ -69,7 +69,7 @@ Redaction is best effort for unusual custom plugin payloads. The tool never retu
 {"action": "set_model", "model": "fast-model"}
 ```
 
-`model` must be a `model_name` from `config.model_list`. The change applies to the current session only and starts on the next turn; the turn that calls the tool finishes on its current model.
+`model` must be an enabled chat model ID from `model_registry`. The change applies to the current session only and starts on the next turn; the turn that calls the tool finishes on its current model.
 
 Session model overrides are kept in memory:
 

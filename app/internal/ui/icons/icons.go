@@ -20,6 +20,22 @@ var (
 	glyphMu     sync.RWMutex
 	glyphCache  = map[string]*ui.SVG{}
 	glyphBodies = map[string]string{
+		"sliders":  `<path d="M3 6h4m4 0h10M3 18h10m4 0h4M9 4a2 2 0 1 0 0 4 2 2 0 1 0 0-4M15 16a2 2 0 1 0 0 4 2 2 0 1 0 0-4M3 12h18"/>`,
+		"messages": `<path d="M4 19l1-4a9 8 0 1 1 4 4z M8 10h8m-8 4h5"/>`,
+		"cube":     `<path d="M12 2l9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"/>`,
+		"server":   `<path d="M3 4h18v6H3zM3 14h18v6H3zM6 7h1m-1 10h1"/>`,
+		"plug":     `<path d="M6 4v5m6-5v5M3 9h12v2a6 6 0 0 1-12 0zM9 17v1a3 3 0 0 0 6 0v-2a3 3 0 0 1 3-3h3"/>`,
+		"monitor":  `<path d="M3 4h18v13H3zM8 21h8m-4-4v4"/>`,
+		"palette":  `<path d="M21 11c0 5-7 1-7 5 0 2 3 5-2 5a9 9 0 1 1 9-10zM7 12h.1M9 8h.1M14 7h.1M17 10h.1"/>`,
+
+		"chev-down":    `<path d="M6 9l6 6 6-6"/>`,
+		"book":         `<path d="M12 6Q7 3 2 5v15q5-2 10 1 5-3 10-1V5q-5-2-10 1zm0 0v15"/>`,
+		"folder":       `<path d="M2 7V5h8l2 3h10v12H2z"/>`,
+		"weather":      `<path d="M8 19h10a4 4 0 1 0-1-8 6 6 0 1 0-9 8M3 3l2 2M10 1v2M1 10h2"/>`,
+		"branch":       `<path d="M6 3v12m12-6q0 7-9 8M9 18a3 3 0 1 1-6 0 3 3 0 1 1 6 0M21 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0"/>`,
+		"more":         `<path d="M4 12h.5m7.25 0h.5m7.25 0h.5M4 11a1 1 0 1 0 .1 0M12 11a1 1 0 1 0 .1 0M20 11a1 1 0 1 0 .1 0"/>`,
+		"trash":        `<path d="M3 6h18M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7"/>`,
+		"plus":         `<path d="M12 5v14M5 12h14"/>`,
 		"compose":      `<path d="M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M9 15l1-4L18 3a2 2 0 0 1 3 3l-8 8Z"/>`,
 		"cloud":        `<path d="M6 19a4 4 0 0 1-1-8 7 7 0 0 1 14-1 4.5 4.5 0 0 1-1 9Z"/>`,
 		"rain":         `<path d="M6 14a4 4 0 0 1 0-8 6 6 0 0 1 11 1 4 4 0 0 1 1 8M8 17l-2 4m7-5-2 4m7-3-2 4"/>`,

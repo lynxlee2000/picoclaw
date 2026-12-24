@@ -209,27 +209,15 @@ func TestAuxiliaryCompaction_MissingProviderFallsBackToAgentModel(t *testing.T) 
 	}
 }
 
-func TestAuxiliaryVision_TakesPrecedenceOverImageModel(t *testing.T) {
-	tests := []struct {
-		name       string
-		imageModel string
-		aux        string
-		want       string
-	}{
-		{"legacy image_model only", "vision-model", "", "gpt-4o-vision"},
-		{"auxiliary.vision only", "", "vision-model", "gpt-4o-vision"},
-		{"auxiliary.vision wins", "cheap", "vision-model", "gpt-4o-vision"},
+func TestAuxiliaryVisionResolvesExplicitBinding(t *testing.T) {
+	cfg := auxTestConfig(t, config.AuxiliaryModels{Vision: "vision-model"})
+	agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &auxRecorder{})
+	if len(agent.ImageCandidates) != 1 || agent.ImageCandidates[0].Model != "gpt-4o-vision" {
+		t.Fatalf("ImageCandidates = %+v", agent.ImageCandidates)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			cfg := auxTestConfig(t, config.AuxiliaryModels{Vision: tt.aux})
-			cfg.Agents.Defaults.ImageModel = tt.imageModel
-
-			agent := NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &auxRecorder{})
-
-			if len(agent.ImageCandidates) != 1 || agent.ImageCandidates[0].Model != tt.want {
-				t.Fatalf("ImageCandidates = %+v, want one candidate for %s", agent.ImageCandidates, tt.want)
-			}
-		})
+	cfg.Agents.Defaults.Auxiliary.Vision = ""
+	agent = NewAgentInstance(nil, &cfg.Agents.Defaults, cfg, &auxRecorder{})
+	if len(agent.ImageCandidates) != 0 {
+		t.Fatal("cleared vision binding came back")
 	}
 }

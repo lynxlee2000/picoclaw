@@ -22,6 +22,7 @@ interface SubagentAgentCardProps {
   agent: SubagentAgent
   agents: SubagentAgent[]
   models: string[]
+  modelLabels: Record<string, string>
   configured: boolean
   onChange: (updater: (agent: SubagentAgent) => SubagentAgent) => void
 }
@@ -30,6 +31,7 @@ export function SubagentAgentCard({
   agent,
   agents,
   models,
+  modelLabels,
   configured,
   onChange,
 }: SubagentAgentCardProps) {
@@ -40,13 +42,7 @@ export function SubagentAgentCard({
     ? peers.length
     : agent.allow_agents.filter((id) => id !== "*").length
   const modelValue = agent.subagent_model?.primary ?? INHERIT_MODEL
-  const modelOptions = Array.from(
-    new Set([
-      ...models,
-      ...(agent.subagent_model?.primary ? [agent.subagent_model.primary] : []),
-    ]),
-  )
-
+  const modelOptions = models
   const togglePeer = (peerID: string, checked: boolean) => {
     onChange((current) => {
       const allowed = new Set(current.allow_agents.filter((id) => id !== "*"))
@@ -241,7 +237,7 @@ export function SubagentAgentCard({
                 </SelectItem>
                 {modelOptions.map((model) => (
                   <SelectItem key={model} value={model}>
-                    {model}
+                    {modelLabels[model] ?? model}
                   </SelectItem>
                 ))}
               </SelectContent>

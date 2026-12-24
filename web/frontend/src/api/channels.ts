@@ -1,4 +1,5 @@
 import { launcherFetch } from "@/api/http"
+import { configFetch } from "@/api/settings"
 
 export type ChannelConfig = Record<string, unknown>
 export type AppConfig = Record<string, unknown>
@@ -29,7 +30,9 @@ interface ConfigActionResponse {
 const BASE_URL = ""
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await launcherFetch(`${BASE_URL}${path}`, options)
+  const res = await (
+    path.startsWith("/api/config") ? configFetch : launcherFetch
+  )(`${BASE_URL}${path}`, options)
   if (!res.ok) {
     let message = `API error: ${res.status} ${res.statusText}`
     try {
@@ -46,7 +49,7 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     } catch {
       // Keep default fallback message if response body is not JSON.
     }
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: res.status })
   }
   return res.json() as Promise<T>
 }
@@ -69,17 +72,24 @@ export async function getChannelConfig(
 
 export async function patchAppConfig(
   patch: Record<string, unknown>,
+  revision?: string,
 ): Promise<ConfigActionResponse> {
   return request<ConfigActionResponse>("/api/config", {
     method: "PATCH",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(revision ? { "If-Match": revision } : {}),
+    },
     body: JSON.stringify(patch),
   })
 }
 
-export async function resetAppConfig(): Promise<ConfigActionResponse> {
+export async function resetAppConfig(
+  revision?: string,
+): Promise<ConfigActionResponse> {
   return request<ConfigActionResponse>("/api/config/reset", {
     method: "POST",
+    headers: revision ? { "If-Match": revision } : undefined,
   })
 }
 

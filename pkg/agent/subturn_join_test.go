@@ -83,6 +83,7 @@ func (p *joinProvider) GetDefaultModel() string { return "m-root" }
 func TestSubTurnJoinsAsyncChildren(t *testing.T) {
 	tmp := t.TempDir()
 	cfg := config.DefaultConfig()
+	cfg.ModelRegistry = nil // This test injects one scripted provider for all child agents.
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
 	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
@@ -178,6 +179,7 @@ func TestSubTurnOutlivesChildrenOnIterationCap(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfg := config.DefaultConfig()
+	cfg.ModelRegistry = nil // This test injects one scripted provider for all child agents.
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
 	cfg.Agents.Defaults.SubTurn.MaxDepth = 3
@@ -273,6 +275,7 @@ func TestRootHardAbortCancelsSubTurns(t *testing.T) {
 
 	tmp := t.TempDir()
 	cfg := config.DefaultConfig()
+	cfg.ModelRegistry = nil // This test injects one scripted provider for all child agents.
 	cfg.Agents.Defaults.Workspace = tmp
 	cfg.Agents.Defaults.ModelName = "m-root"
 	cfg.Agents.Defaults.SubTurn.MaxDepth = 3

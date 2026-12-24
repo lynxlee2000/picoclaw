@@ -15,10 +15,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	ppid "github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/web/backend/utils"
 )
 
@@ -344,60 +344,6 @@ func TestStartGatewayLocked_UsesReloadedConfigForBootSignature(t *testing.T) {
 	}
 }
 
-func TestGatewayStartReady_NoDefaultModel(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	h := NewHandler(configPath)
-
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatalf("gatewayStartReady() ready = true, want false")
-	}
-	if reason != "no default model configured" {
-		t.Fatalf("gatewayStartReady() reason = %q, want %q", reason, "no default model configured")
-	}
-}
-
-func TestGatewayStartReady_RejectsASROnlyDefaultModel(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "elevenlabs-asr",
-		Provider:  "elevenlabs",
-		Model:     "scribe_v1",
-		APIKeys:   config.SimpleSecureStrings("sk_elevenlabs_test"),
-	}}
-	cfg.Agents.Defaults.ModelName = "elevenlabs-asr"
-
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatal("gatewayStartReady() ready = true, want false")
-	}
-	if reason != `default model "elevenlabs-asr" is not usable for chat` {
-		t.Fatalf(
-			"gatewayStartReady() reason = %q, want %q",
-			reason,
-			`default model "elevenlabs-asr" is not usable for chat`,
-		)
-	}
-}
-
 func TestLooksLikeGatewayCommandLine(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -567,131 +513,6 @@ func TestEmbeddedGatewayRequiresMatchingHealthPID(t *testing.T) {
 	}
 }
 
-func TestGatewayStartReady_InvalidDefaultModel(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.ModelName = "missing-model"
-	err := config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatalf("gatewayStartReady() ready = true, want false")
-	}
-	if reason == "" {
-		t.Fatalf("gatewayStartReady() reason is empty")
-	}
-}
-
-func TestGatewayStartReady_ValidDefaultModel(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
-	cfg.ModelList[0].SetAPIKey("test-key")
-	err := config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_RejectsInvalidDuplicateAliasEntry(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.ModelName = "shared"
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "shared",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			APIKeys:   config.SimpleSecureStrings("test-key"),
-		},
-		{
-			ModelName: "shared",
-			Provider:  "elevenlabs",
-			Model:     "scribe_v1",
-			APIKeys:   config.SimpleSecureStrings("audio-key"),
-		},
-	}
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatal("gatewayStartReady() ready = true, want false")
-	}
-	if !strings.Contains(reason, "cannot be used as the default chat model") {
-		t.Fatalf("gatewayStartReady() reason = %q, want duplicate alias rejection", reason)
-	}
-}
-
-func TestGatewayStartReady_RawDefaultModelUsesProviderTemplate(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.ModelName = "openrouter/deepseek/deepseek-v3.2"
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "openrouter-template",
-		Model:     "openrouter/auto",
-		APIBase:   "https://openrouter.ai/api/v1",
-	}}
-	cfg.ModelList[0].SetAPIKey("test-key")
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_DefaultModelWithoutCredential(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
-	cfg.ModelList[0].SetAPIKey("")
-	cfg.ModelList[0].AuthMethod = ""
-	err := config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatalf("gatewayStartReady() ready = true, want false")
-	}
-	if !strings.Contains(reason, "no credentials configured") {
-		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "no credentials configured")
-	}
-}
-
 func TestGatewayCommandArgsIncludesDebugFlagWhenEnabled(t *testing.T) {
 	h := NewHandler(filepath.Join(t.TempDir(), "config.json"))
 	h.SetDebug(true)
@@ -703,310 +524,42 @@ func TestGatewayCommandArgsIncludesDebugFlagWhenEnabled(t *testing.T) {
 	}
 }
 
-func TestGatewayStartReady_LocalModelWithoutAPIKey(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		return false
-	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://localhost:8000/v1",
-	}}
-	cfg.Agents.Defaults.ModelName = "local-vllm"
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatalf("gatewayStartReady() ready = true, want false without a running local service")
-	}
-	if !strings.Contains(reason, "not reachable") {
-		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "not reachable")
+func TestGatewayStartReadyAllowsEmptyAndUnusableDefaults(t *testing.T) {
+	for _, id := range []string{"", "unknown", "asr-only", "missing-credential"} {
+		t.Run("default="+id, func(t *testing.T) {
+			cfg := config.DefaultConfig()
+			cfg.Agents.Defaults.ModelName = id
+			cfg.ModelRegistry.Providers = []config.ProviderAccount{{ID: "p", Name: "Gateway", Protocol: "openai", AuthType: "api_key", APIBase: "https://example.org/v1"}}
+			cfg.ModelRegistry.Models = []config.RegisteredModel{
+				{ID: "asr-only", ProviderID: "p", UpstreamID: "asr", Enabled: true, Gateway: config.PurposeEvidence{"transcription": true}},
+				{ID: "missing-credential", ProviderID: "p", UpstreamID: "chat", Enabled: true, Gateway: config.PurposeEvidence{"chat": true}},
+			}
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := config.SaveConfig(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			h := NewHandler(path)
+			ready, reason, err := h.gatewayStartReady()
+			if !ready || err != nil {
+				t.Fatalf("management unavailable: %s %v", reason, err)
+			}
+			cfg, err = config.LoadConfig(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if providers.Eligible(cfg, id, "chat") {
+				t.Fatal("setup-only startup must not enable chat")
+			}
+		})
 	}
 }
-
-func TestGatewayStartReady_LocalModelUnreachableWithReadyFallback(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		return false
+func TestGatewayStartReadyBadRegistry(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"version":3,"model_registry":{"schema_version":42}}`), 0600); err != nil {
+		t.Fatal(err)
 	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "local-vllm",
-			Model:     "vllm/custom-model",
-			APIBase:   "http://localhost:8000/v1",
-		},
-		{
-			ModelName: "remote-fallback",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			APIBase:   "https://api.example.com/v1",
-		},
-	}
-	cfg.ModelList[1].SetAPIKey("remote-key")
-	cfg.Agents.Defaults.ModelName = "local-vllm"
-	cfg.Agents.Defaults.ModelFallbacks = []string{"remote-fallback"}
-	if err = config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true with a ready fallback (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_LocalModelUnreachableWithUnreadyFallback(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		return false
-	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "local-vllm",
-			Model:     "vllm/custom-model",
-			APIBase:   "http://localhost:8000/v1",
-		},
-		{
-			ModelName: "local-fallback",
-			Model:     "lmstudio/custom-model",
-			APIBase:   "http://localhost:1234/v1",
-		},
-	}
-	cfg.Agents.Defaults.ModelName = "local-vllm"
-	cfg.Agents.Defaults.ModelFallbacks = []string{"local-fallback"}
-	if err = config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatal("gatewayStartReady() ready = true, want false when no fallback is reachable")
-	}
-	if !strings.Contains(reason, "not reachable") {
-		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "not reachable")
-	}
-}
-
-func TestGatewayStartReady_LocalModelWithRunningService(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		return apiBase == "http://127.0.0.1:8000/v1" && modelID == "custom-model" && apiKey == ""
-	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "local-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "http://127.0.0.1:8000/v1",
-	}}
-	cfg.Agents.Defaults.ModelName = "local-vllm"
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true with a running local service (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_RemoteVLLMWithAPIKeyDoesNotProbe(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOpenAICompatibleModelFunc = func(apiBase, modelID, apiKey string) bool {
-		t.Fatalf("unexpected OpenAI-compatible probe for %q (%q)", apiBase, modelID)
-		return false
-	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "remote-vllm",
-		Model:     "vllm/custom-model",
-		APIBase:   "https://models.example.com/v1",
-	}}
-	cfg.ModelList[0o0].SetAPIKey("remote-key")
-	cfg.Agents.Defaults.ModelName = "remote-vllm"
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true for remote vllm with api key (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_LocalOllamaUsesDefaultProbeBase(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-	resetModelProbeHooks(t)
-
-	probeOllamaModelFunc = func(apiBase, modelID string) bool {
-		return apiBase == "http://localhost:11434/v1" && modelID == "llama3"
-	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName: "local-ollama",
-		Model:     "ollama/llama3",
-	}}
-	cfg.Agents.Defaults.ModelName = "local-ollama"
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true with default Ollama probe base (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStartReady_OAuthModelRequiresStoredCredential(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
-	defer cleanup()
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	cfg.ModelList = []*config.ModelConfig{{
-		ModelName:  "openai-oauth",
-		Model:      "openai/gpt-5.4",
-		AuthMethod: "oauth",
-	}}
-	cfg.Agents.Defaults.ModelName = "openai-oauth"
-	err = config.SaveConfig(configPath, cfg)
-	if err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	h := NewHandler(configPath)
-	ready, reason, err := h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if ready {
-		t.Fatalf("gatewayStartReady() ready = true, want false without stored credential")
-	}
-	if !strings.Contains(reason, "no credentials configured") {
-		t.Fatalf("gatewayStartReady() reason = %q, want contains %q", reason, "no credentials configured")
-	}
-
-	err = auth.SetCredential(oauthProviderOpenAI, &auth.AuthCredential{
-		AccessToken: "openai-token",
-		Provider:    oauthProviderOpenAI,
-		AuthMethod:  "oauth",
-	})
-	if err != nil {
-		t.Fatalf("SetCredential() error = %v", err)
-	}
-
-	ready, reason, err = h.gatewayStartReady()
-	if err != nil {
-		t.Fatalf("gatewayStartReady() error = %v", err)
-	}
-	if !ready {
-		t.Fatalf("gatewayStartReady() ready = false, want true with stored credential (reason=%q)", reason)
-	}
-}
-
-func TestGatewayStatusIncludesStartConditionWhenNotReady(t *testing.T) {
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	h := NewHandler(configPath)
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/api/gateway/status", nil)
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d", rec.Code, http.StatusOK)
-	}
-
-	var body map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatalf("unmarshal response: %v", err)
-	}
-
-	allowed, ok := body["gateway_start_allowed"].(bool)
-	if !ok {
-		t.Fatalf("gateway_start_allowed missing or not bool: %#v", body["gateway_start_allowed"])
-	}
-	if allowed {
-		t.Fatalf("gateway_start_allowed = true, want false")
-	}
-	if _, ok := body["gateway_start_reason"].(string); !ok {
-		t.Fatalf("gateway_start_reason missing or not string: %#v", body["gateway_start_reason"])
+	if ready, _, err := NewHandler(path).gatewayStartReady(); ready || err == nil {
+		t.Fatal("bad schema accepted")
 	}
 }
 
@@ -1279,7 +832,7 @@ func TestGatewayStatusRequiresRestartAfterDefaultModelChange(t *testing.T) {
 	gatewayProcessMatcher = func(int) (bool, bool) { return true, true }
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.ModelList = append(cfg.ModelList, &config.ModelConfig{
@@ -1361,27 +914,7 @@ func TestGatewayStatusRequiresRestartAfterFallbackOrderChange(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "primary",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			APIKeys:   config.SimpleSecureStrings("sk-primary"),
-		},
-		{
-			ModelName: "backup-a",
-			Provider:  "anthropic",
-			Model:     "claude-sonnet-4.6",
-			APIKeys:   config.SimpleSecureStrings("sk-backup-a"),
-		},
-		{
-			ModelName: "backup-b",
-			Provider:  "gemini",
-			Model:     "gemini-2.5-pro",
-			APIKeys:   config.SimpleSecureStrings("sk-backup-b"),
-		},
-	}
+	cfg := launcherModelFixture(t, "primary", "backup-a", "backup-b")
 	cfg.Agents.Defaults.ModelName = "primary"
 	cfg.Agents.Defaults.ModelFallbacks = []string{"backup-a", "backup-b"}
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -1439,24 +972,24 @@ func TestGatewayStatusRequiresRestartAfterFallbackOrderChange(t *testing.T) {
 	}
 }
 
-func TestModelStreamingSignaturesIncludeRawFallbackOrder(t *testing.T) {
+func TestModelStreamingSignaturesIncludeFallbackOrder(t *testing.T) {
 	cfg := config.DefaultConfig()
 	cfg.ModelList = []*config.ModelConfig{openAIModelConfig("primary")}
 	cfg.Agents.Defaults.ModelName = "primary"
 	cfg.Agents.Defaults.ModelFallbacks = []string{
-		"openrouter/fallback-a",
-		"anthropic/fallback-b",
+		"m_backup_a",
+		"m_backup_b",
 	}
 
 	before := strings.Join(computeModelStreamingSignatures(cfg), "\n")
 	cfg.Agents.Defaults.ModelFallbacks = []string{
-		"anthropic/fallback-b",
-		"openrouter/fallback-a",
+		"m_backup_b",
+		"m_backup_a",
 	}
 	after := strings.Join(computeModelStreamingSignatures(cfg), "\n")
 
 	if before == after {
-		t.Fatalf("raw fallback reorder did not change signatures:\n%s", before)
+		t.Fatalf("fallback reorder did not change signatures:\n%s", before)
 	}
 }
 
@@ -1464,7 +997,7 @@ func TestGatewayStatusRequiresRestartAfterToolChange(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.Tools.WriteFile.Enabled = true
@@ -1527,7 +1060,7 @@ func TestGatewayStatusRequiresRestartAfterChannelChange(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -1593,7 +1126,7 @@ func TestGatewayStatusRequiresRestartAfterDefaultModelStreamingChange(t *testing
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: false}
@@ -1622,7 +1155,8 @@ func TestGatewayStatusRequiresRestartAfterDefaultModelStreamingChange(t *testing
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	updatedCfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
+	on := true
+	updatedCfg.ModelRegistry.Models[0].Params.Streaming = &on
 	if err := config.SaveConfig(configPath, updatedCfg); err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
@@ -1652,476 +1186,53 @@ func TestGatewayStatusRequiresRestartAfterDefaultModelStreamingChange(t *testing
 	}
 }
 
-func TestConfigSignatureIncludesModelStreamingForDefaultModelRef(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList[0].ModelName = "friendly-alias"
-	cfg.ModelList[0].Provider = ""
-	cfg.ModelList[0].Model = "openai/gpt-4o-ref"
-	cfg.Agents.Defaults.ModelName = "openai/gpt-4o-ref"
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: false}
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change when streaming changes for a default model referenced by model ref")
-	}
-}
-
-func TestConfigSignatureIncludesModelStreamingForLoadBalancedAliasEntries(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "lb-alias",
-			Model:     "openai/gpt-4o-primary",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-		{
-			ModelName: "lb-alias",
-			Model:     "openai/gpt-4o-secondary",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.ModelName = "lb-alias"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[1].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change when streaming changes for a load-balanced alias entry")
-	}
-}
-
-func TestConfigSignatureIncludesSlashModelIDForDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "nvidia-model",
-			Provider:  "nvidia",
-			Model:     "z-ai/glm-5.1",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "z-ai/glm-5.1"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for a slash-containing model id on the default provider",
-		)
-	}
-}
-
-func TestConfigSignatureIncludesSupportedPrefixSlashModelIDForDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "openrouter-openai",
-			Provider:  "openrouter",
-			Model:     "openai/gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "openrouter"
-	cfg.Agents.Defaults.ModelName = "openai/gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for a supported-prefix slash model id on the default provider",
-		)
-	}
-}
-
-func TestConfigSignatureIncludesLegacyDefaultProviderPrefixedSlashModelID(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "legacy-openrouter-openai",
-			Model:     "openrouter/openai/gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "openrouter"
-	cfg.Agents.Defaults.ModelName = "openai/gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for a legacy default-provider prefixed slash model id",
-		)
-	}
-}
-
-func TestConfigSignatureIncludesSlashModelIDWithoutProviderFieldForDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "nvidia-model",
-			Model:     "z-ai/glm-5.1",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "z-ai/glm-5.1"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for a default-provider slash model id without provider field",
-		)
-	}
-}
-
-func TestConfigSignatureIncludesUnknownSlashPrefixModelIDWithoutProviderFieldForDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "nvidia-meta",
-			Model:     "meta/llama-3.1-8b",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "meta/llama-3.1-8b"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for unknown-prefix default-provider slash model id",
-		)
-	}
-}
-
-func TestConfigSignatureDashAliasSlashModelIDMatchesProviderAlias(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "zai-model",
-			Provider:  "zai",
-			Model:     "glm-5.1",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "z-ai/glm-5.1"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change when a dash-alias slash ref matches a provider alias")
-	}
-}
-
-func TestConfigSignatureDashAliasSlashModelIDMatchesProviderAliasWithOpenAIDefault(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "zai-model",
-			Provider:  "zai",
-			Model:     "glm-5.1",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "openai"
-	cfg.Agents.Defaults.ModelName = "z-ai/glm-5.1"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when a dash-alias slash ref matches a provider alias with OpenAI default",
-		)
-	}
-}
-
-func TestConfigSignatureProviderAliasRefIgnoresDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "openai-gpt",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "gpt/gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change for a provider alias ref even when default provider differs")
-	}
-}
-
-func TestConfigSignatureExplicitProviderRefIgnoresDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "openai-gpt",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "openai/gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change for an explicit provider ref even when default provider differs")
-	}
-}
-
-func TestConfigSignatureExactModelNameTakesPrecedenceOverResolvedRefs(t *testing.T) {
-	tests := []struct {
-		name                  string
-		defaultProvider       string
-		defaultModelName      string
-		models                []*config.ModelConfig
-		shadowedEntryIndex    int
-		exactModelNameIndex   int
-		shadowedChangeMessage string
-		exactChangeMessage    string
+func TestConfigSignatureFollowsStableReferences(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		set  func(*config.Config, string)
 	}{
-		{
-			name:             "slash model name shadows explicit provider ref",
-			defaultProvider:  "nvidia",
-			defaultModelName: "openai/gpt-4o",
-			models: []*config.ModelConfig{
-				{
-					ModelName: "openai/gpt-4o",
-					Provider:  "nvidia",
-					Model:     "openai/gpt-4o",
-					Streaming: config.ModelStreamingConfig{Enabled: false},
-				},
-				{
-					ModelName: "openai-gpt",
-					Provider:  "openai",
-					Model:     "gpt-4o",
-					Streaming: config.ModelStreamingConfig{Enabled: false},
-				},
-			},
-			shadowedEntryIndex:    1,
-			exactModelNameIndex:   0,
-			shadowedChangeMessage: "config signature should not change when an exact slash model_name shadows an explicit provider ref",
-			exactChangeMessage:    "config signature should change when the exact slash model_name entry changes",
-		},
-		{
-			name:             "bare model name shadows default provider model id",
-			defaultProvider:  "openai",
-			defaultModelName: "gpt-4o",
-			models: []*config.ModelConfig{
-				{
-					ModelName: "gpt-4o",
-					Provider:  "anthropic",
-					Model:     "claude-sonnet",
-					Streaming: config.ModelStreamingConfig{Enabled: false},
-				},
-				{
-					ModelName: "openai-gpt",
-					Provider:  "openai",
-					Model:     "gpt-4o",
-					Streaming: config.ModelStreamingConfig{Enabled: false},
-				},
-			},
-			shadowedEntryIndex:    1,
-			exactModelNameIndex:   0,
-			shadowedChangeMessage: "config signature should not change when an exact bare model_name shadows a default-provider model id",
-			exactChangeMessage:    "config signature should change when the exact bare model_name entry changes",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+		{"default", func(c *config.Config, id string) { c.Agents.Defaults.ModelName = id }},
+		{"fallback", func(c *config.Config, id string) { c.Agents.Defaults.ModelFallbacks = []string{id} }},
+		{"title", func(c *config.Config, id string) { c.Agents.Defaults.Auxiliary.Title = id }},
+		{"vision", func(c *config.Config, id string) { c.Agents.Defaults.Auxiliary.Vision = id }},
+		{"agent", func(c *config.Config, id string) {
+			c.Agents.List = []config.AgentConfig{{Model: &config.AgentModelConfig{Primary: id}}}
+		}},
+		{"subagent", func(c *config.Config, id string) {
+			c.Agents.List = []config.AgentConfig{{Subagents: &config.SubagentsConfig{Model: &config.AgentModelConfig{Primary: id}}}}
+		}},
+		{"voice", func(c *config.Config, id string) { c.Voice.ModelName = id }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			cfg := config.DefaultConfig()
-			cfg.ModelList = tt.models
-			cfg.Agents.Defaults.Provider = tt.defaultProvider
-			cfg.Agents.Defaults.ModelName = tt.defaultModelName
-
+			a := &config.ModelConfig{ModelName: "m_A", Provider: "openai", Model: "vendor/Case", Account: &config.RuntimeAccount{ID: "p_A"}}
+			b := &config.ModelConfig{ModelName: "m_B", Provider: "openai", Model: "vendor/Case", Account: &config.RuntimeAccount{ID: "p_B"}}
+			cfg.ModelList = []*config.ModelConfig{a, b}
+			tc.set(cfg, b.ModelName)
 			before := computeConfigSignature(cfg)
-
-			cfg.ModelList[tt.shadowedEntryIndex].Streaming = config.ModelStreamingConfig{Enabled: true}
-			afterShadowedChange := computeConfigSignature(cfg)
-
-			if before != afterShadowedChange {
-				t.Fatal(tt.shadowedChangeMessage)
+			cfg.ModelList[0], cfg.ModelList[1] = b, a
+			a.Streaming.Enabled = true
+			if before != computeConfigSignature(cfg) {
+				t.Fatal("order or unbound account changed signature")
 			}
-
-			cfg.ModelList[tt.exactModelNameIndex].Streaming = config.ModelStreamingConfig{Enabled: true}
-			afterExactModelNameChange := computeConfigSignature(cfg)
-
-			if before == afterExactModelNameChange {
-				t.Fatal(tt.exactChangeMessage)
+			b.Streaming.Enabled = true
+			after := computeConfigSignature(cfg)
+			if before == after {
+				t.Fatal("streaming change on selected model was ignored")
+			}
+			b.Account.Generation++
+			if after == computeConfigSignature(cfg) {
+				t.Fatal("credential generation was ignored")
+			}
+			for _, invalid := range []string{"vendor/Case", "openai/vendor/Case", "m_b", "Case"} {
+				tc.set(cfg, invalid)
+				before = computeConfigSignature(cfg)
+				b.Streaming.Enabled = !b.Streaming.Enabled
+				if before != computeConfigSignature(cfg) {
+					t.Errorf("bound an upstream name or wrong ID %q", invalid)
+				}
 			}
 		})
-	}
-}
-
-func TestConfigSignatureIncludesLoadBalancedDuplicateEntryIndex(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "lb-alias",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-		{
-			ModelName: "lb-alias",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: true},
-		},
-	}
-	cfg.Agents.Defaults.ModelName = "lb-alias"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming.Enabled = true
-	cfg.ModelList[1].Streaming.Enabled = false
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal("config signature should change when duplicate load-balanced entries swap streaming state")
-	}
-}
-
-func TestConfigSignatureProviderDotAliasRefIgnoresDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "zai-model",
-			Provider:  "zai",
-			Model:     "glm-5.1",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "nvidia"
-	cfg.Agents.Defaults.ModelName = "z.ai/glm-5.1"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change for an explicit dot-alias provider ref even when default provider differs",
-		)
-	}
-}
-
-func TestConfigSignatureIncludesDefaultProviderPrefixedRefWithSplitConfig(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "openai-split",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "openai"
-	cfg.Agents.Defaults.ModelName = "openai/gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	after := computeConfigSignature(cfg)
-
-	if before == after {
-		t.Fatal(
-			"config signature should change when streaming changes for default-provider prefixed ref with split config",
-		)
-	}
-}
-
-func TestConfigSignatureBareModelRefUsesDefaultProviderModelID(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		{
-			ModelName: "azure-alias",
-			Provider:  "azure",
-			Model:     "gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-		{
-			ModelName: "openai-alias",
-			Model:     "openai/gpt-4o",
-			Streaming: config.ModelStreamingConfig{Enabled: false},
-		},
-	}
-	cfg.Agents.Defaults.Provider = "openai"
-	cfg.Agents.Defaults.ModelName = "gpt-4o"
-
-	before := computeConfigSignature(cfg)
-
-	cfg.ModelList[0].Streaming = config.ModelStreamingConfig{Enabled: true}
-	afterExactModelChange := computeConfigSignature(cfg)
-
-	if before != afterExactModelChange {
-		t.Fatal("config signature should not change for a bare model entry on another provider")
-	}
-
-	cfg.ModelList[1].Streaming = config.ModelStreamingConfig{Enabled: true}
-	afterDefaultProviderModelChange := computeConfigSignature(cfg)
-
-	if afterExactModelChange == afterDefaultProviderModelChange {
-		t.Fatal("config signature should change when the default-provider model id changes streaming")
-	}
-}
-
-func TestConfigSignatureChangesWithDefaultProvider(t *testing.T) {
-	cfg := config.DefaultConfig()
-	cfg.Agents.Defaults.Provider = "openai"
-	cfg.Agents.Defaults.ModelName = "gpt-4o"
-	cfg.ModelList = []*config.ModelConfig{{ModelName: "legacy", Model: "gpt-4o"}}
-	before := computeConfigSignature(cfg)
-
-	cfg.Agents.Defaults.Provider = "openrouter"
-	after := computeConfigSignature(cfg)
-	if before == after {
-		t.Fatal("config signature should change when the effective default provider changes")
 	}
 }
 
@@ -2141,7 +1252,7 @@ func TestGatewayStatusRequiresRestartAfterWebSearchConfigChange(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.Tools.Web.Enabled = true
@@ -2205,7 +1316,7 @@ func TestGatewayStatusNoRestartRequiredForNonSensitiveChanges(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	cfg.Agents.Defaults.MaxTokens = 1000
@@ -2268,7 +1379,7 @@ func TestGatewayStatusNoRestartRequiredWhenNotRunning(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -2402,10 +1513,9 @@ func TestGatewayStatusReturnsRestartingDuringRestartGap(t *testing.T) {
 
 func TestGatewayRestartKeepsRunningProcessWhenPreconditionsFail(t *testing.T) {
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
-	cfg.ModelList[0].SetAPIKey("")
-	cfg.ModelList[0].AuthMethod = ""
+	cfg.Gateway.Port = 65536
 	if err := config.SaveConfig(configPath, cfg); err != nil {
 		t.Fatalf("SaveConfig() error = %v", err)
 	}
@@ -2455,7 +1565,7 @@ func TestGatewayRestartKeepsOldProcessWhenItDoesNotExitInTime(t *testing.T) {
 	resetGatewayTestState(t)
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -2561,7 +1671,7 @@ func TestGatewayRestartReturnsErrorStatusWhenReplacementFailsToStart(t *testing.
 	}
 
 	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 	cfg.ModelList[0].SetAPIKey("test-key")
 	if err := config.SaveConfig(configPath, cfg); err != nil {
@@ -2769,38 +1879,5 @@ func TestFindPicoclawBinary_EnvOverride_InvalidPath(t *testing.T) {
 	// Should not return the invalid path; falls back to "picoclaw" or another found path
 	if got == "/nonexistent/picoclaw-binary" {
 		t.Errorf("FindPicoclawBinary() returned invalid env path %q, expected fallback", got)
-	}
-}
-
-func TestModelConfigsMatchingSignatureRef_BareUsesDefaultProvider(t *testing.T) {
-	models := []*config.ModelConfig{
-		{ModelName: "openrouter-model", Provider: "openrouter", Model: "gpt-4o"},
-		{ModelName: "openai-model", Provider: "openai", Model: "gpt-4o"},
-	}
-
-	matches := modelConfigsMatchingSignatureRef(models, "gpt-4o", "openai")
-	if len(matches) != 1 || matches[0].model.ModelName != "openai-model" {
-		t.Fatalf("matches = %#v, want openai-model", matches)
-	}
-}
-
-func TestModelConfigsMatchingSignatureRefUsesResolverScore(t *testing.T) {
-	models := []*config.ModelConfig{
-		{
-			ModelName: "disabled",
-			Provider:  "openrouter",
-			Model:     "target",
-		},
-		{
-			ModelName: "enabled",
-			Provider:  "openrouter",
-			Model:     "target",
-			Enabled:   true,
-		},
-	}
-
-	matches := modelConfigsMatchingSignatureRef(models, "openrouter/target", "openai")
-	if len(matches) != 1 || matches[0].index != 1 {
-		t.Fatalf("matches = %#v, want resolver-selected index 1", matches)
 	}
 }

@@ -46,7 +46,7 @@ type openAITTSAPIError struct {
 }
 
 func (e *openAITTSAPIError) Error() string {
-	return fmt.Sprintf("API error (status %d): %s", e.statusCode, e.body)
+	return fmt.Sprintf("API error (status %d)", e.statusCode)
 }
 
 func NewOpenAITTSProvider(apiKey string, apiBase string, proxyURL string, model string) *OpenAITTSProvider {
@@ -188,7 +188,9 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 
 	req.Header.Set("Content-Type", "application/json")
 	common.SetOpenRouterAttribution(req)
-	req.Header.Set("Authorization", "Bearer "+t.apiKey)
+	if t.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+t.apiKey)
+	}
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {

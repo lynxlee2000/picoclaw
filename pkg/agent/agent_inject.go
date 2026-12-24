@@ -176,3 +176,14 @@ func (al *AgentLoop) GetStartupInfo() map[string]any {
 
 	return info
 }
+
+// DictationRuntime takes both fields under the same lock as the reload swap.
+func (al *AgentLoop) DictationRuntime() (config.VoiceConfig, asr.Transcriber) {
+	al.mu.RLock()
+	defer al.mu.RUnlock()
+	voice := al.cfg.Voice.Effective()
+	if voice.Provider == "local" {
+		return voice, nil
+	}
+	return voice, al.transcriber
+}

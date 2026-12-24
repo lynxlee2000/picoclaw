@@ -88,28 +88,20 @@ describe("buildConfigPatch save contract", () => {
     )
   })
 
-  it("sends context_window as null when cleared and as a number when set", () => {
-    const clearedForm = buildFormFromConfig({
+  it("does not write a second copy of registry parameters", () => {
+    const form = buildFormFromConfig({
       agents: {
         defaults: {
           workspace: "~/.picoclaw/workspace",
-          context_window: 0,
+          context_window: 65536,
+          max_tokens: 128,
         },
       },
     })
-    expect(clearedForm.contextWindow).toBe("")
-
-    const clearedPatch = buildConfigPatch(clearedForm) as {
+    const patch = buildConfigPatch(form) as {
       agents: { defaults: Record<string, unknown> }
     }
-    expect(clearedPatch.agents.defaults.context_window).toBeNull()
-
-    const setPatch = buildConfigPatch({
-      ...clearedForm,
-      contextWindow: "65536",
-    }) as {
-      agents: { defaults: Record<string, unknown> }
-    }
-    expect(setPatch.agents.defaults.context_window).toBe(65536)
+    expect(patch.agents.defaults).not.toHaveProperty("context_window")
+    expect(patch.agents.defaults).not.toHaveProperty("max_tokens")
   })
 })

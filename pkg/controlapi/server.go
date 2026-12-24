@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 
@@ -23,9 +24,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/gateway"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 type server struct {
+	skillMu     sync.Mutex
 	options     gateway.ControlPlaneOptions
 	devices     *deviceStore
 	pairing     pairingManager
@@ -63,6 +66,7 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 	}
 	s.pairing.limit = s.limits.PairingRateLimitPerMin
 	s.config.path = options.ConfigPath
+	s.config.applied = cfg.Revision
 	if !s.requireAuth {
 		logger.Warn("Control plane authentication is disabled")
 	} else if !options.SuppressBootstrapToken && s.legacyToken() == "" {
@@ -83,7 +87,14 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 		return nil, err
 	}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) { respond(w, http.StatusOK, s.info()) })
+	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
+		info := s.info()
+		device := principalFrom(r).Device
+		info.CanReadSettings = hasScope(device, "read", "admin")
+		info.CanManageSettings = hasScope(device, "admin")
+		w.Header().Set("Cache-Control", "no-store")
+		respond(w, http.StatusOK, info)
+	})
 	mux.HandleFunc("GET /v1/auth/me", func(w http.ResponseWriter, r *http.Request) {
 		respond(w, http.StatusOK, principalFrom(r).Device)
 	})
@@ -124,7 +135,7 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 				}
 				w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS")
 				w.Header().
-					Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, "+protocol.AudioProviderHeader)
+					Set("Access-Control-Allow-Headers", "Authorization, Content-Type, If-Match, "+protocol.AudioProviderHeader+", "+protocol.AudioSelectionHeader)
 				w.WriteHeader(http.StatusNoContent)
 				return
 			}
@@ -159,7 +170,8 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 			d, proto, ok := s.authorize(r, legacy, allowQuery, "chat")
 			return proto, func(closeConnection func()) (func(), bool) { return s.devices.attach(d.ID, closeConnection) }, ok
 		},
-		ConfigChanged: func(cfg *config.Config) { s.speech.Reconfigure(speechOptions(cfg)) },
+		ReloadFinished: s.reloadFinished,
+		ConfigChanged:  func(cfg *config.Config) { s.speech.Reconfigure(speechOptions(cfg)) },
 		Close: func() {
 			s.speech.Close()
 			s.events.close()
@@ -229,7 +241,7 @@ func (s *server) info() protocol.GatewayInfo {
 	cfg := s.options.Agent.GetConfig()
 	agentCaps := protocol.DefaultAgentCapabilities(config.GetVersion(), false)
 	agentCaps.Transport.WebSocket = false
-	caps := []string{"events", "feed", "pairing", "approvals", "sessions", "config", "workspace", "audio"}
+	caps := []string{protocol.RegistryCapability, protocol.PinnedSpeechCapability, "skill_enablement.v1", "config_operations.v1", "events", "feed", "pairing", "approvals", "sessions", "config", "workspace", "audio"}
 	if pico := cfg.Channels.GetByType(config.ChannelPico); pico != nil && pico.Enabled {
 		caps = append(caps, "chat")
 		agentCaps.Transport.WebSocket = true
@@ -242,7 +254,8 @@ func (s *server) info() protocol.GatewayInfo {
 		}
 	}
 	return protocol.GatewayInfo{
-		GatewayID: s.id, Version: config.GetVersion(), OwnerName: "Owner",
+		NeedsModel: cfg.HasRegistry() && !providers.Eligible(cfg, cfg.Agents.Defaults.ModelName, config.PurposeChat),
+		GatewayID:  s.id, Version: config.GetVersion(), OwnerName: "Owner",
 		ChatChannel:   cfg.Channels.InstanceName(config.ChannelPico),
 		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps, AgentCapabilities: &agentCaps,
 	}
@@ -275,6 +288,9 @@ func (s *server) problemDetail(w http.ResponseWriter, status int, code, detail s
 }
 
 func (s *server) sanitizeDetail(detail string, secrets ...string) string {
+	if s.options.Agent == nil {
+		return "The local settings operation failed."
+	}
 	if cfg := s.options.Agent.GetConfig(); cfg != nil {
 		detail = cfg.FilterSensitiveData(detail)
 		// HTTP diagnostics redact configured secrets even when LLM filtering is off.
@@ -297,7 +313,20 @@ func (s *server) sanitizeDetail(detail string, secrets ...string) string {
 }
 
 func readJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeRequest(w, r, dst, false)
+}
+
+// Registry writes have a closed schema. An unknown field must not result in
+// a version bump or the appearance that a retired operation succeeded.
+func readRegistryJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
+	return decodeRequest(w, r, dst, true)
+}
+
+func decodeRequest(w http.ResponseWriter, r *http.Request, dst any, strict bool) bool {
 	d := json.NewDecoder(r.Body)
+	if strict {
+		d.DisallowUnknownFields()
+	}
 	err := d.Decode(dst)
 	if err == nil {
 		if err = d.Decode(new(any)); err == io.EOF {

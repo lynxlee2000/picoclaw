@@ -574,46 +574,14 @@ Each SSE message (`data: {...}`) is wrapped in a `response` field:
 
 ## Configuration
 
-### config.json Configuration
+Create an Antigravity OAuth account in the [model registry](../guides/model-registry.md). Each account gets a separate authorization, selected by the returned provider ID. The Gateway does not import shared grants from earlier versions.
 
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gemini-flash",
-      "model": "antigravity/gemini-3-flash",
-      "auth_method": "oauth"
-    }
-  ],
-  "agents": {
-    "defaults": {
-      "model_name": "gemini-flash"
-    }
-  }
-}
+```bash
+picoclaw model provider Work antigravity --auth oauth
+picoclaw auth login --provider PROVIDER_ID
+picoclaw model add --provider-id PROVIDER_ID --model UPSTREAM_ID
+picoclaw model
 ```
-
-### Auth Profile Storage
-
-Auth profiles are stored in `~/.picoclaw/auth.json`:
-
-```json
-{
-  "credentials": {
-    "google-antigravity": {
-      "access_token": "ya29...",
-      "refresh_token": "1//...",
-      "expires_at": "2026-01-01T00:00:00Z",
-      "provider": "google-antigravity",
-      "auth_method": "oauth",
-      "email": "user@example.com",
-      "project_id": "my-project-id"
-    }
-  }
-}
-```
-
----
 
 ## Creating a New Provider in PicoClaw
 
@@ -663,73 +631,19 @@ case "your-provider":
     return NewYourProvider(sel.apiKey, sel.apiBase, sel.proxy), nil
 ```
 
-#### 4. Add Default Config (Optional)
+#### 4. Register the protocol and supported purposes
 
-Add a default entry in `pkg/config/defaults.go`:
+Expose the supported adapters and authentication choices in the Gateway protocol catalog. Keep a fresh registry empty. The user adds models and verifies their purposes through catalog metadata or documentation.
 
-```go
-{
-    ModelName: "your-model",
-    Model:     "your-provider/model-name",
-    APIKey:    "",
-},
-```
-
-#### 5. Add Auth Support (Optional)
-
-If your provider requires OAuth or special authentication, add a case to `cmd/picoclaw/internal/auth/helpers.go`:
-
-```go
-case "your-provider":
-    authLoginYourProvider()
-```
-
-#### 6. Configure via `config.json`
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "your-model",
-      "model": "your-provider/model-name",
-      "api_keys": ["your-api-key"],
-      "api_base": "https://api.your-provider.com/v1"
-    }
-  ]
-}
-```
-
----
-
-## Testing Your Implementation
-
-### CLI Commands
+## Testing your implementation
 
 ```bash
-# Authenticate with a provider
-picoclaw auth login --provider your-provider
-
-# List models (for Antigravity)
+picoclaw auth status
 picoclaw auth models
-
-# Start the gateway
+picoclaw model enable MODEL_ID
+picoclaw model MODEL_ID
 picoclaw gateway
-
-# Run an agent with a specific model
-picoclaw agent -m "Hello" --model your-model
 ```
-
-### Environment Variables for Testing
-
-```bash
-# Override default model
-export PICOCLAW_AGENTS_DEFAULTS_MODEL=your-model
-
-# Override provider settings
-export PICOCLAW_MODEL_LIST='[{"model_name":"your-model","model":"your-provider/model-name","api_keys":["..."]}]'
-```
-
----
 
 ## References
 

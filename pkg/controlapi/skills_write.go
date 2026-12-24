@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 
@@ -16,15 +17,26 @@ import (
 )
 
 func (s *server) mountSkillWrites(mux *http.ServeMux) {
-	var mu sync.Mutex
+	mu := &s.skillMu
 	mux.HandleFunc("DELETE /v1/skills/{name}", func(w http.ResponseWriter, r *http.Request) {
-		name := r.PathValue("name")
-		if skills.ValidateSkillName(name) != nil {
-			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_name", "Provide a valid skill name.")
-			return
-		}
 		mu.Lock()
 		defer mu.Unlock()
+		if !s.skillWriteVersion(w, r) {
+			return
+		}
+		info, ok := s.installedSkill(w, r, true)
+		if !ok {
+			return
+		}
+		if info.Source != "workspace" {
+			problem(w, 403, "workspace_skill_required")
+			return
+		}
+		name := filepath.Base(filepath.Dir(info.Path))
+		if skills.ValidateSkillName(name) != nil {
+			problem(w, 400, "invalid_skill_name")
+			return
+		}
 		root, err := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
 		if err != nil {
 			s.problemDetail(
@@ -37,8 +49,8 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 		}
 		defer root.Close()
 		target := filepath.Join("skills", name)
-		info, err := root.Lstat(target)
-		if err != nil || !info.IsDir() {
+		dir, err := root.Lstat(target)
+		if err != nil || !dir.IsDir() {
 			s.problemDetail(w, http.StatusNotFound, "workspace_skill_not_found", "The workspace skill does not exist.")
 			return
 		}
@@ -55,6 +67,9 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	mux.HandleFunc("POST /v1/skills/install", func(w http.ResponseWriter, r *http.Request) {
+		if !s.skillWriteVersion(w, r) {
+			return
+		}
 		var input struct {
 			Registry string `json:"registry"`
 			Slug     string `json:"slug"`
@@ -86,7 +101,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_name", "Provide a valid skill name.")
 			return
 		}
-		s.stageSkill(w, &mu, name, func(dir string) error {
+		s.stageSkill(w, r, mu, name, func(dir string) error {
 			result, err := registry.DownloadAndInstall(r.Context(), input.Slug, input.Version, dir)
 			if err != nil {
 				return &configError{http.StatusBadGateway, "skill_download_failed"}
@@ -136,7 +151,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_name", "Provide a valid skill name.")
 			return
 		}
-		s.stageSkill(w, &mu, name, func(dir string) error {
+		s.stageSkill(w, r, mu, name, func(dir string) error {
 			if strings.EqualFold(filepath.Ext(header.Filename), ".zip") {
 				archive, err := os.CreateTemp("", "picobot-skill-*.zip")
 				if err != nil {
@@ -164,7 +179,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 	})
 }
 
-func (s *server) stageSkill(w http.ResponseWriter, mu *sync.Mutex, name string, stage func(string) error) {
+func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, name string, stage func(string) error) {
 	root, openErr := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
 	if openErr != nil {
 		s.problemDetail(w, http.StatusServiceUnavailable, "workspace_unavailable", "The workspace could not be opened.")
@@ -215,6 +230,18 @@ func (s *server) stageSkill(w http.ResponseWriter, mu *sync.Mutex, name string, 
 	}
 	mu.Lock()
 	defer mu.Unlock()
+	if !s.skillWriteVersion(w, r) {
+		return
+	}
+	entries := s.skillsLoader().ManagedSkills()
+	if slices.ContainsFunc(entries, func(skill skills.SkillInfo) bool { return strings.EqualFold(skill.Name, name) }) {
+		problem(w, 409, "skill_name_conflict")
+		return
+	}
+	if err := skills.CheckInstall(filepath.Join(root.Name(), skillStage, "SKILL.md"), name); err != nil {
+		problem(w, 400, "invalid_skill_markdown")
+		return
+	}
 	target := filepath.Join("skills", name)
 	if _, err := root.Lstat(target); !errors.Is(err, os.ErrNotExist) {
 		s.problemDetail(

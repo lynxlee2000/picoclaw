@@ -9,11 +9,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strings"
 
 	"gopkg.in/yaml.v3"
-
-	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
 type legacyDiagnosticConfig struct {
@@ -50,40 +47,21 @@ func validateLegacyConfigDiagnostics(data []byte) error {
 	return decodeJSONWithDiagnostics(data, &cfg, "config.json")
 }
 
-func migrateLegacyAgentDefaultsModel(m map[string]any) {
-	agents, ok := m["agents"].(map[string]any)
-	if !ok {
-		return
-	}
-	defaults, ok := agents["defaults"].(map[string]any)
-	if !ok {
-		return
-	}
-	model, hasModel := defaults["model"]
-	if !hasModel {
-		return
-	}
-	if _, hasModelName := defaults["model_name"]; !hasModelName {
-		defaults["model_name"] = model
-	}
-	delete(defaults, "model")
-}
-
 // ParseControlConfig validates a current-version config and loads its companion credentials.
 func ParseControlConfig(data []byte, path string) (*Config, error) {
-	return parseControlConfig(data, func(cfg *Config) error {
+	return parseControlConfig(data, path, func(cfg *Config) error {
 		return loadSecurityConfig(cfg, securityPath(path))
 	})
 }
 
 // ParseControlConfigSnapshot parses the same config and credential bytes used to compute a revision.
-func ParseControlConfigSnapshot(data, security []byte) (*Config, error) {
-	return parseControlConfig(data, func(cfg *Config) error {
-		return mergeSecurityConfig(cfg, security, SecurityConfigFile)
+func ParseControlConfigSnapshot(path string, data, security []byte) (*Config, error) {
+	return parseControlConfig(data, path, func(cfg *Config) error {
+		return mergeSecurityConfig(cfg, security, securityPath(path))
 	})
 }
 
-func parseControlConfig(data []byte, loadSecurity func(*Config) error) (*Config, error) {
+func parseControlConfig(data []byte, path string, loadSecurity func(*Config) error) (*Config, error) {
 	cfg, err := loadConfig(data)
 	if err != nil {
 		return nil, err
@@ -109,7 +87,7 @@ func parseControlConfig(data []byte, loadSecurity func(*Config) error) (*Config,
 	if _, err := normalizeGatewayHostInput(cfg.Gateway.Host); err != nil {
 		return nil, err
 	}
-	return cfg, cfg.ValidateModelList()
+	return cfg, cfg.BindRegistry(path)
 }
 
 func loadConfig(data []byte) (*Config, error) {
@@ -117,22 +95,14 @@ func loadConfig(data []byte) (*Config, error) {
 	evolutionModeExplicit := configObjectHasField(data, "evolution", "mode")
 	evolutionExplicitWithoutMode := configObjectHasTopLevelField(data, "evolution") && !evolutionModeExplicit
 
-	// Pre-scan the JSON to check how many model_list entries the user provided.
-	// Go's JSON decoder reuses existing slice backing-array elements rather than
-	// zero-initializing them, so fields absent from the user's JSON (e.g. api_base)
-	// would silently inherit values from the DefaultConfig template at the same
-	// index position. We only reset cfg.ModelList when the user actually provides
-	// entries; when count is 0 we keep DefaultConfig's built-in list as fallback.
-	var tmp Config
-	if err := decodeJSONWithDiagnostics(data, &tmp, "config.json"); err != nil {
-		return nil, err
-	}
-	if len(tmp.ModelList) > 0 {
-		cfg.ModelList = nil
-	}
-
 	if err := decodeJSONWithDiagnostics(data, cfg, "config.json"); err != nil {
 		return nil, err
+	}
+	if !configObjectHasTopLevelField(data, "model_registry") {
+		// Never resolve a legacy alias against a new account, even if names coincide.
+		cfg.clearObsoleteSelections()
+	} else if cfg.ModelRegistry == nil {
+		return nil, fmt.Errorf("model_registry must be an object")
 	}
 	if evolutionExplicitWithoutMode {
 		cfg.Evolution.Mode = ""
@@ -166,29 +136,6 @@ func configObjectHasField(data []byte, objectField, nestedField string) bool {
 	return ok
 }
 
-func mergeAPIKeys(apiKey string, apiKeys []string) []string {
-	seen := make(map[string]struct{})
-	var all []string
-
-	if k := strings.TrimSpace(apiKey); k != "" {
-		if _, exists := seen[k]; !exists {
-			seen[k] = struct{}{}
-			all = append(all, k)
-		}
-	}
-
-	for _, k := range apiKeys {
-		if trimmed := strings.TrimSpace(k); trimmed != "" {
-			if _, exists := seen[trimmed]; !exists {
-				seen[trimmed] = struct{}{}
-				all = append(all, trimmed)
-			}
-		}
-	}
-
-	return all
-}
-
 func compareInt(v any, expected int) bool {
 	switch val := v.(type) {
 	case int:
@@ -212,7 +159,13 @@ func migrateV2ToV3(m map[string]any) error {
 		return fmt.Errorf("migrateV2ToV3: expected version 2, got %v", m["version"])
 	}
 
-	migrateLegacyAgentDefaultsModel(m)
+	delete(m, "model_list")
+	delete(m, "providers")
+	if agents, ok := m["agents"].(map[string]any); ok {
+		if d, ok := agents["defaults"].(map[string]any); ok {
+			delete(d, "model")
+		}
+	}
 	delete(m, "bindings")
 
 	// Rename channels → channel_list
@@ -321,77 +274,8 @@ func loadConfigMap(path string) (map[string]any, error) {
 		m2["tools"] = m3
 	}
 
-	// Handle model_list merging specially: m1 has array format, m2 has map format
-	if mainML, hasMainML := m1["model_list"]; hasMainML {
-		if secML, hasSecML := m2["model_list"]; hasSecML {
-			if secMap, ok := secML.(map[string]any); ok {
-				// JSON unmarshals arrays as []any, convert to []map[string]any
-				var mainArr []any
-				if rawArr, ok := mainML.([]any); ok {
-					mainArr = make([]any, 0, len(rawArr))
-					for _, item := range rawArr {
-						if mVal, ok := item.(map[string]any); ok {
-							mainArr = append(mainArr, mVal)
-						}
-					}
-				}
-				if len(mainArr) > 0 {
-					// Merge array-style with map-style in-place
-					err = mergeModelListsWithMap(mainArr, secMap)
-					if err != nil {
-						logger.Errorf("mergeModelListsWithMap error: %v", err)
-						return nil, err
-					}
-					m1["model_list"] = mainArr
-				}
-			}
-		}
-	}
-	// Remove model_list from m2 so mergeMap doesn't override the array with map
+	delete(m1, "model_list")
 	delete(m2, "model_list")
-
 	m := mergeMap(m1, m2)
 	return m, nil
-}
-
-// mergeModelListsWithMap merges array-style model_list with map-style security model_list.
-// It generates indexed keys from model_name (like toNameIndex) and uses them
-// to look up security entries, falling back to ModelName if the indexed key doesn't exist.
-func mergeModelListsWithMap(mainML []any, secML map[string]any) error {
-	// Build indexed keys like toNameIndex does
-	indexedKeys := make(map[string]int)
-	countMap := make(map[string]int)
-	for i, m := range mainML {
-		if mVal, ok := m.(map[string]any); ok {
-			if name, hasName := mVal["model_name"]; hasName {
-				nameStr, ok := name.(string)
-				if !ok {
-					return fmt.Errorf("model_name must be a string, got %T", name)
-				}
-				index := countMap[nameStr]
-				indexedKeys[fmt.Sprintf("%s:%d", nameStr, index)] = i
-				if _, ok := indexedKeys[nameStr]; !ok {
-					indexedKeys[nameStr] = i
-				}
-				countMap[nameStr]++
-			} else {
-				return fmt.Errorf("model_name is required: %#v", mVal)
-			}
-		}
-	}
-
-	for k, v := range secML {
-		if i, ok := indexedKeys[k]; ok {
-			if vv, ok := v.(map[string]any); ok {
-				if mVal, ok := mainML[i].(map[string]any); ok {
-					mVal["api_keys"] = vv["api_keys"]
-				}
-			}
-		} else {
-			logger.Warnf("model_name not found in main config: %s", k)
-		}
-		delete(secML, k)
-	}
-
-	return nil
 }

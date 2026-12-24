@@ -37,7 +37,10 @@ type Palette struct {
 	Shadow     ui.Color
 }
 
-func Build(dark bool) (*ui.Theme, Palette) {
+var Accents = []string{"#7056E8", "#4086F5", "#14B89A", "#F1A13C", "#EF749D", "#495368"}
+
+func Build(dark bool) (*ui.Theme, Palette) { return BuildAccent(dark, 0) }
+func BuildAccent(dark bool, index int) (*ui.Theme, Palette) {
 	h := ui.Hex
 	p := Palette{
 		Bg:         h("#fcfcfd"),
@@ -67,10 +70,24 @@ func Build(dark bool) (*ui.Theme, Palette) {
 			Shadow:     ui.RGBA(0, 0, 0, 0.32),
 		}
 	}
+	if index < 0 || index >= len(Accents) {
+		index = 0
+	}
+	p.Brand = h(Accents[index])
+	mix := float32(.84)
+	bias := float32(0)
+	if dark {
+		bias = 40
+	}
+	shade := func(ch uint8) uint8 { return uint8(float32(ch)*mix + bias) }
+	p.Brand2 = ui.RGBA(shade(p.Brand.R), shade(p.Brand.G), shade(p.Brand.B), 1)
 	t.Background, t.Surface, t.SurfaceHover, t.SurfacePressed = p.Bg, p.Surface, p.Surface2, p.Surface2
 	t.Text, t.TextMuted, t.Border = p.Text, p.TextMuted, p.LineStrong
 	t.Accent, t.AccentHover, t.AccentPressed, t.Focus = p.Brand, p.Brand2, p.Brand, p.Brand2
 	t.InactiveAccent, t.AccentText = p.Brand, h("#ffffff")
+	if index == 2 || index == 3 || index == 4 {
+		t.AccentText = h("#17171a")
+	}
 	t.FontSize, t.Radius, t.Spacing = 15, 12, 4
 	return t, p
 }

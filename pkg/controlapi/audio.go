@@ -3,6 +3,7 @@ package controlapi
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -54,19 +55,30 @@ type dictationSource struct {
 	transcribe func(context.Context, []byte) (*asr.TranscriptionResponse, error)
 }
 
-func (s *server) dictationProvider(v config.VoiceConfig) dictationSource {
-	cloud := s.options.Agent.Transcriber()
+func (s *server) dictationProvider() (source dictationSource) {
+	v, cloud := s.options.Agent.DictationRuntime()
+	var generation uint64
+	defer func() {
+		st := &source.status
+		st.Settings = protocol.AudioSettings{Provider: v.Provider, CloudModel: v.ModelName, Model: v.Local.Model, Device: v.Local.Device, IdleTimeoutSeconds: v.Local.IdleTimeoutSeconds, VADEnabled: *v.Local.VADEnabled}
+		st.SelectionRevision = tokenHash(fmt.Sprintf("%s/%s/%s/%s/%s/%d", s.id, v.Provider, st.Provider, st.AccountID, st.ID, generation))
+	}()
 	model := protocol.AudioModel(s.speech.Status())
 	if v.Provider == "local" || (v.Provider == "auto" && cloud == nil) {
-		source := dictationSource{status: protocol.AudioStatus{Provider: "local", AudioModel: model}}
+		source = dictationSource{status: protocol.AudioStatus{Provider: "local", AudioModel: model}}
 		// Avoid holding a recording in the queue behind a long download.
 		if model.Installed || model.Status == local.Verifying {
 			source.transcribe = s.transcribeLocal
 		}
 		return source
 	}
-	source := dictationSource{status: protocol.AudioStatus{Provider: "cloud", Local: &model}}
+	source = dictationSource{status: protocol.AudioStatus{Provider: "cloud", Local: &model}}
 	source.status.ID = v.ModelName
+	if tr, ok := cloud.(interface {
+		Target() (string, string, uint64)
+	}); ok {
+		source.status.ID, source.status.AccountID, generation = tr.Target()
+	}
 	if cloud == nil {
 		source.status.Status, source.status.Error = "failed", "asr_unavailable"
 	} else {
@@ -89,13 +101,8 @@ func (s *server) transcribeLocal(ctx context.Context, data []byte) (*asr.Transcr
 }
 
 func (s *server) audioStatus(w http.ResponseWriter, r *http.Request) {
-	v := s.options.Agent.GetConfig().Voice.Effective()
-	status := s.dictationProvider(v).status
+	status := s.dictationProvider().status
 	status.CanManage = hasScope(principalFrom(r).Device, "admin")
-	status.Settings = protocol.AudioSettings{
-		Provider: v.Provider, Model: v.Local.Model, Device: v.Local.Device,
-		IdleTimeoutSeconds: v.Local.IdleTimeoutSeconds, VADEnabled: *v.Local.VADEnabled,
-	}
 	respond(w, http.StatusOK, status)
 }
 

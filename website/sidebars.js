@@ -23,6 +23,7 @@ const sidebars = {
         d('guides/docker', 'Install & Quick Start'),
         d('guides/webui', 'Web UI & Launcher'),
         d('guides/providers', 'Providers & Models'),
+        d('guides/model-registry', 'Model Registry'),
         d('guides/chat-apps', 'Chat Apps'),
         d('guides/configuration', 'Configuration'),
         d('guides/hardware-compatibility', 'Hardware Compatibility'),
@@ -131,7 +132,7 @@ const sidebars = {
     cat('Migration', 'migration/README', [
       d('migration/from-other-agents', 'From OpenClaw, Hermes & others'),
       d('migration/from-sipeed-picoclaw', 'From sipeed/picoclaw'),
-      d('migration/model-list-migration', 'providers → model_list'),
+      d('migration/model-list-migration', 'Reconfigure Model Accounts'),
     ]),
     d('project/maintenance-status', 'Maintenance Status'),
   ],

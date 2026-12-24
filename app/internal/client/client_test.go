@@ -145,14 +145,14 @@ func TestMediaSameOrigin(t *testing.T) {
 	}
 }
 
-func TestListModelsDecodesRedactedKeys(t *testing.T) {
+func TestListModelsDecodesRegistry(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"model_name":"Pico","model":"test/model","api_keys":"[NOT_HERE]","streaming":{"enabled":true}}]`))
+		_, _ = w.Write([]byte(`[{"model_id":"m_1","provider_id":"p_1","name":"Pico","upstream_id":"test/model","eligible":["chat"],"params":{"streaming":true}}]`))
 	}))
 	defer srv.Close()
 	models, err := newClient(t, srv.URL).ListModels(t.Context())
-	if err != nil || len(models) != 1 || models[0].ModelName != "Pico" ||
-		models[0].Streaming == nil || !models[0].Streaming.Enabled || len(models[0].APIKeys) != 0 {
+	if err != nil || len(models) != 1 || models[0].ID != "m_1" || models[0].ProviderID != "p_1" || models[0].Name != "Pico" ||
+		models[0].Params.Streaming == nil || !*models[0].Params.Streaming || len(models[0].Eligible) != 1 {
 		t.Fatalf("unexpected models %#v, %v", models, err)
 	}
 }

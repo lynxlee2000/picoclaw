@@ -194,8 +194,8 @@ func TestSelfToolRejectsUnknownModelAndArguments(t *testing.T) {
 	ctx := selfTestContext(fixture.agent.ID, "session-a")
 
 	result := tool.Execute(ctx, map[string]any{"action": "set_model", "model": "missing"})
-	if !result.IsError || !strings.Contains(result.ForLLM, "not in model_list") {
-		t.Fatalf("unknown model result = %+v, want model_list error", result)
+	if !result.IsError || !strings.Contains(result.ForLLM, "unknown or disabled model ID") {
+		t.Fatalf("unknown model result = %+v, want invalid ID error", result)
 	}
 
 	result = tool.Execute(ctx, map[string]any{"action": "get_config", "model": "alt-model"})

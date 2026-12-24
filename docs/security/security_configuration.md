@@ -16,37 +16,24 @@ PicoClaw supports separating sensitive data (API keys, tokens, secrets, password
 
 ```
 ~/.picoclaw/
-├── config.json          # Main configuration (safe to share)
+├── config.json          # Main configuration (review before sharing)
 └── .security.yml         # Security data (never share)
 ```
 
-## How It Works
+## How it works
 
-The security configuration works through **direct field mapping**, NOT through `ref:` string references. The system automatically loads values from `.security.yml` and applies them to the corresponding fields in `config.json`.
-
-### Key Points:
-
-- Values in `.security.yml` are automatically mapped to corresponding fields in the config
-- The mapping is based on field names and structure, not on reference strings
-- If a value exists in `.security.yml`, it **overrides** the value in `config.json`
-- You can omit sensitive fields from `config.json` entirely (recommended)
+The Gateway stores model credentials by registered provider account ID. Channel and web tool credentials have their own sections. Keep the security file private and use the [credential guide](credential_encryption.md) for encrypted storage.
 
 ## Security Configuration Structure
 
 ### Complete Example: .security.yml
 
 ```yaml
-# Model API Keys
-# All models MUST use `api_keys` (plural) array format
-# Even a single key must be provided as an array with one element
-model_list:
-  gpt-5.4:
+# Replace PROVIDER_ID with the ID returned by the Gateway.
+provider_secrets:
+  PROVIDER_ID:
     api_keys:
-      - "sk-proj-your-actual-openai-key-1"
-      - "sk-proj-your-actual-openai-key-2"  # Optional: Multiple keys for failover
-  claude-sonnet-4.6:
-    api_keys:
-      - "sk-ant-your-actual-anthropic-key"  # Single key in array format
+      - "file://model-key"
 
 # Channel Tokens
 channels:
@@ -124,95 +111,13 @@ skills:
     auth_token: "your-clawhub-auth-token"
 ```
 
-## Usage
-
-### Step 1: Create .security.yml
-
-Create or copy the security file:
-```bash
-cp security.example.yml ~/.picoclaw/.security.yml
-```
-
-### Step 2: Fill in your actual values
-
-Edit `~/.picoclaw/.security.yml` and replace placeholder values with your actual API keys and tokens.
-
-### Step 3: Set proper permissions
-
-```bash
-chmod 600 ~/.picoclaw/.security.yml
-```
-
-### Step 4: Simplify config.json (Recommended)
-
-You can now remove sensitive fields from `config.json` since they're loaded from `.security.yml`:
-
-**Before:**
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gpt-5.4",
-      "model": "openai/gpt-5.4",
-      "api_base": "https://api.openai.com/v1",
-      "api_keys": ["sk-your-actual-api-key-here"]
-    }
-  ],
-  "channel_list": {
-    "telegram": {
-      "enabled": true,
-      "type": "telegram",
-      "token": "1234567890:ABCdefGHIjklMNOpqrsTUVwxyz"
-    }
-  }
-}
-```
-
-**After:**
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gpt-5.4",
-      "model": "openai/gpt-5.4",
-      "api_base": "https://api.openai.com/v1"
-      // api_key is now loaded from .security.yml
-    }
-  ],
-  "channel_list": {
-    "telegram": {
-      "enabled": true,
-      "type": "telegram"
-      // token is now loaded from .security.yml
-    }
-  }
-}
-```
-
-### Step 5: Verify
-
-Restart PicoClaw and verify it loads correctly:
-```bash
-picoclaw --version
-```
-
-## Field Mapping Rules
+## Field mapping rules
 
 ### Models
 
-**In .security.yml:**
-```yaml
-model_list:
-  <model_name>:
-    api_keys:
-      - "key-1"
-      - "key-2"
-```
+Use `picoclaw model` to identify an account. The Gateway stores API keys as a group of encrypted values or protected `file://` references under `provider_secrets.PROVIDER_ID.api_keys`. A file reference is resolved from the configuration directory. Remote clients can submit new key material but cannot ask the Gateway to open an arbitrary file. An OAuth grant has a separate encrypted account binding.
 
-**Mapping:**
-- Field `api_keys` (array) maps to the model's API keys
-- The `<model_name>` must match the `model_name` field in `config.json`
-- Supports indexed names (e.g., "gpt-5.4:0") - the system will also try the base name ("gpt-5.4")
+Use the [registry commands](../reference/cli.md#model) or the settings UI to add, replace or clear credentials. Give `.security.yml` and key files owner-only access. Recreate old provider accounts after upgrading. Names, positions and addresses cannot recover their bindings.
 
 ### Channels
 
@@ -293,34 +198,6 @@ skills:
 
 ## API Key Formats
 
-### Models - Single key
-
-Use array format with one element:
-```yaml
-model_list:
-  gpt-5.4:
-    api_keys:
-      - "sk-your-key"
-```
-
-### Models - Multiple keys (Load Balancing & Failover)
-
-Use array format with multiple elements:
-```yaml
-model_list:
-  gpt-5.4:
-    api_keys:
-      - "sk-your-key-1"
-      - "sk-your-key-2"
-      - "sk-your-key-3"
-```
-
-**Benefits:**
-- **Load balancing**: Requests are distributed across multiple keys
-- **Failover**: Automatic switching to another key if one fails
-- **Rate limit management**: Distribute usage across multiple keys
-- **High availability**: Reduce downtime during API provider issues
-
 ### Web Tools (Brave/Tavily/Perplexity/Kagi/Keenable) - Single key
 
 ```yaml
@@ -357,61 +234,9 @@ web:
     api_key: "your-baidu-key"  # Single string (NOT array)
 ```
 
-## Model Name Matching
+## Environment variables
 
-The system supports intelligent model name matching in `.security.yml`:
-
-### Example 1: Exact Match
-
-**config.json:**
-```json
-{
-  "model_name": "gpt-5.4:0"
-}
-```
-
-**.security.yml (exact match with index):**
-```yaml
-model_list:
-  gpt-5.4:0:
-    api_keys: ["key-1"]
-```
-
-### Example 2: Base Name Match
-
-**config.json:**
-```json
-{
-  "model_name": "gpt-5.4:0"
-}
-```
-
-**.security.yml (base name without index):**
-```yaml
-model_list:
-  gpt-5.4:
-    api_keys: ["key-1", "key-2"]
-```
-
-Both methods work. The base name match allows you to use simpler keys in `.security.yml` even when your config uses indexed model names for load balancing.
-
-## Backward Compatibility
-
-The system maintains full backward compatibility:
-
-1. **Direct values**: You can still use direct values in `config.json` (not recommended for production)
-2. **Mixed usage**: You can have some fields in `.security.yml` and others in `config.json`
-3. **Optional security file**: If `.security.yml` doesn't exist, the system will only use values from `config.json`
-4. **Override behavior**: If a field exists in both files, `.security.yml` value takes precedence
-
-## Environment Variables
-
-You can override any security value using environment variables:
-
-**For models:**
-```bash
-export PICOCLAW_CHANNELS_TELEGRAM_TOKEN="token-from-env"
-```
+The following variables apply to their respective subsystems.
 
 **For channels:**
 ```bash
@@ -439,246 +264,10 @@ The pattern is: `PICOCLAW_<SECTION>_<KEY>_<FIELD>` with underscores separating p
 6. **Backup securely**: Encrypt backups containing `.security.yml`. Note that config migrations automatically create date-stamped backups (e.g., `config.json.20260330.bak` and `.security.yml.20260330.bak`)
 7. **Review access**: Ensure only authorized users have read access to the file
 
-## API
-
-### loadSecurityConfig
-
-```go
-func loadSecurityConfig(securityPath string) (*SecurityConfig, error)
-```
-
-Loads the security configuration from `.security.yml`. Returns an empty `SecurityConfig` if the file doesn't exist.
-
-### saveSecurityConfig
-
-```go
-func saveSecurityConfig(securityPath string, sec *SecurityConfig) error
-```
-
-Saves the security configuration to `.security.yml` with `0o600` permissions.
-
-### applySecurityConfig
-
-```go
-func applySecurityConfig(cfg *Config, sec *SecurityConfig) error
-```
-
-Applies security configuration to the main config by copying values from `.security.yml` to the corresponding fields in the config.
-
-### securityPath
-
-```go
-func securityPath(configPath string) string
-```
-
-Returns the path to `.security.yml` relative to the config file.
-
-## Example: Complete Configuration
-
-### config.json
-
-```json
-{
-  "version": 3,
-  "agents": {
-    "defaults": {
-      "workspace": "~/picoclaw-workspace",
-      "model_name": "gpt-5.4"
-    }
-  },
-  "model_list": [
-    {
-      "model_name": "gpt-5.4",
-      "model": "openai/gpt-5.4",
-      "api_base": "https://api.openai.com/v1"
-    },
-    {
-      "model_name": "claude-sonnet-4.6",
-      "model": "anthropic/claude-sonnet-4.6",
-      "api_base": "https://api.anthropic.com/v1"
-    }
-  ],
-  "channel_list": {
-    "telegram": {
-      "enabled": true,
-      "type": "telegram"
-    }
-  },
-  "tools": {
-    "web": {
-      "brave": {
-        "enabled": true
-      }
-    }
-  }
-}
-```
-
-### .security.yml
-
-```yaml
-model_list:
-  gpt-5.4:
-    api_keys:
-      - "sk-proj-actual-openai-key-1"
-      - "sk-proj-actual-openai-key-2"
-  claude-sonnet-4.6:
-    api_keys:
-      - "sk-ant-actual-anthropic-key"
-
-channels:
-  telegram:
-    token: "1234567890:ABCdefGHIjklMNOpqrsTUVwxyz"
-
-web:
-  brave:
-    api_keys:
-      - "BSAactualbravekey-1"
-      - "BSAactualbravekey-2"
-  tavily:
-    api_keys:
-      - "tvly-your-tavily-key"
-  glm_search:
-    api_key: "your-glm-key"
-  baidu_search:
-    api_key: "your-baidu-key"
-```
-
-## Testing
-
-Run the security configuration tests:
-
-```bash
-go test ./pkg/config -run TestSecurityConfig
-```
-
 ## Troubleshooting
 
-### Error: "failed to load security config"
+- If a key cannot be saved, check the Gateway process's access to the passphrase and its key file.
+- If a model is unavailable, check account authentication, the enable switch and capability evidence. Verify the account ID before changing a key group.
+- If an update conflicts with another writer, read the current version and review the changes before submitting again.
 
-- Verify `.security.yml` exists in the same directory as `config.json`
-- Check the YAML syntax is valid (use a YAML validator)
-- Ensure file permissions allow reading
-
-### Error: "model security entry not found"
-
-- Ensure the model name in `config.json` matches exactly in `.security.yml`
-- Check that the `model_list` section exists in `.security.yml`
-- For models with indexed names (e.g., "gpt-5.4:0"), ensure the exact name is used or check the base name without index
-- Verify the YAML structure is correct (proper indentation)
-
-### Multiple API Keys Not Working
-
-- Ensure you're using `api_keys` (plural) in `.security.yml` for models and web tools (except GLMSearch/BaiduSearch)
-- Check that the array format is correct in YAML (proper indentation with dashes)
-- Remember: Models, Brave, Tavily, Perplexity, Kagi, Keenable MUST use `api_keys` (array format)
-- GLMSearch and BaiduSearch MUST use `api_key` (single string format)
-
-### Load Balancing/Failover Issues
-
-- Verify all API keys in the `api_keys` array are valid
-- Check that all keys have the same rate limits and permissions
-- Monitor logs to see which keys are being used and failing
-- Ensure the `api_keys` array is properly formatted in YAML
-
-### Keys Not Being Applied
-
-- Check that `.security.yml` is in the same directory as `config.json`
-- Verify the file permissions allow reading (`chmod 600 ~/.picoclaw/.security.yml`)
-- Ensure the YAML structure matches the expected format
-- Check for typos in field names (case-sensitive)
-- Verify the model/channel names match exactly (case-sensitive)
-
-## Migration Guide
-
-### Step 1: Backup your config
-
-The system automatically creates a date-stamped backup before saving a migrated config (e.g., `config.json.20260330.bak` and `.security.yml.20260330.bak`). If you prefer a manual backup:
-
-```bash
-cp ~/.picoclaw/config.json ~/.picoclaw/config.json.backup
-```
-
-### Step 2: Create .security.yml
-
-```bash
-cp security.example.yml ~/.picoclaw/.security.yml
-```
-
-### Step 3: Fill in your API keys
-
-Edit `~/.picoclaw/.security.yml` and replace placeholder values with your actual keys.
-
-### Step 4: Remove sensitive fields from config.json
-
-Remove or comment out sensitive fields from `config.json`:
-- `api_key` fields from `model_list` entries
-- `token` fields from `channels`
-- `api_key` fields from `tools.web`
-- `token`/`auth_token` fields from `tools.skills`
-
-### Step 5: Set proper permissions
-
-```bash
-chmod 600 ~/.picoclaw/.security.yml
-```
-
-### Step 6: Test
-
-```bash
-picoclaw --version
-```
-
-### Step 7: Verify functionality
-
-Test your models and channels to ensure everything works correctly.
-
-### Step 8: Clean up (optional)
-
-If everything works, you can delete the backups:
-```bash
-rm ~/.picoclaw/config.json.backup
-# Also remove auto-generated date-stamped backups if desired:
-rm ~/.picoclaw/config.json.20*.bak ~/.picoclaw/.security.yml.20*.bak
-```
-
-## Advanced: Encrypted API Keys
-
-PicoClaw supports encrypting API keys in the security file for additional protection.
-
-### Setup
-
-1. Set a passphrase via environment variable:
-```bash
-export PICOCLAW_CREDENTIAL_PASSPHRASE="your-secure-passphrase"
-```
-
-2. When saving config, API keys will be encrypted automatically:
-```go
-SaveConfig(path, config)
-```
-
-### Encrypted Format
-
-Encrypted keys are stored as:
-```yaml
-model_list:
-  gpt-5.4:
-    api_keys:
-      - "enc://encrypted-base64-string"
-```
-
-The system automatically decrypts keys at runtime when loading the configuration.
-
-### Benefits
-
-- Additional layer of security
-- Keys are encrypted at rest
-- Passphrase can be managed separately from the config file
-
-### Important Notes
-
-- Always backup your passphrase securely
-- If you lose the passphrase, you'll lose access to encrypted keys
-- Use a strong, unique passphrase
-- Never commit the passphrase to version control
+[Model registry](../guides/model-registry.md) · [Gateway API](../reference/gateway-api.md#account-and-model-management)

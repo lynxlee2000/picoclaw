@@ -1,4 +1,7 @@
 import { launcherFetch } from "@/api/http"
+import { settingsClient } from "@/api/settings"
+
+const subagentFetch = settingsClient("/api/agents/subagents")
 
 export interface SubagentToolSettings {
   subagent: boolean
@@ -71,7 +74,9 @@ export interface SubagentActiveResponse {
 }
 
 async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await launcherFetch(path, options)
+  const res = await (
+    path === "/api/agents/subagents" ? subagentFetch : launcherFetch
+  )(path, options)
   if (!res.ok) {
     let message = `API error: ${res.status} ${res.statusText}`
     try {
@@ -88,6 +93,11 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
       // ignore invalid body
     }
     throw new Error(message)
+  }
+  if (options?.method === "PUT" && res.status === 202) {
+    const current = await subagentFetch("/api/agents/subagents")
+    if (!current.ok) throw new Error("Could not reload agent settings")
+    return current.json() as Promise<T>
   }
   return res.json() as Promise<T>
 }

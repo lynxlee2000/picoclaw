@@ -5,7 +5,11 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { launcherFetch } from "@/api/http"
+import {
+  isSettingsConflict,
+  readEditorConfig,
+  settingsClient,
+} from "@/api/settings"
 import { ConfigChangeNotice } from "@/components/config-change-notice"
 import { PageHeader } from "@/components/page-header"
 import {
@@ -28,37 +32,34 @@ export function RawConfigPage() {
   const { t } = useTranslation()
   const queryClient = useQueryClient()
 
-  const { data: config, isLoading } = useQuery({
-    queryKey: ["config"],
-    queryFn: async () => {
-      const res = await launcherFetch("/api/config")
-      if (!res.ok) {
-        throw new Error("Failed to fetch config")
-      }
-      return res.json()
-    },
+  const [send] = useState(() => settingsClient())
+  const [draft, setDraft] = useState<{ text: string; etag: string } | null>(
+    null,
+  )
+  const { data: snapshot, isLoading } = useQuery({
+    queryKey: ["config", "editor"],
+    queryFn: ({ signal }) => readEditorConfig(signal),
   })
 
   const mutation = useMutation({
-    mutationFn: async (newConfig: string) => {
-      const res = await launcherFetch("/api/config", {
+    mutationFn: async (submission: { text: string; etag: string }) => {
+      const res = await send("/api/config", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: newConfig,
+        headers: {
+          "Content-Type": "application/json",
+          "If-Match": submission.etag,
+        },
+        body: submission.text,
       })
       if (!res.ok) {
-        throw new Error("Failed to save config")
+        throw Object.assign(new Error("Failed to save config"), {
+          status: res.status,
+        })
       }
     },
-    onSuccess: (_, submittedConfig) => {
-      try {
-        const savedConfig = JSON.parse(submittedConfig)
-        setLastSavedConfig(savedConfig)
-        setIsDirty(false)
-        queryClient.invalidateQueries({ queryKey: ["config"] })
-      } catch {
-        queryClient.invalidateQueries({ queryKey: ["config"] })
-      }
+    onSuccess: async (_, submitted) => {
+      await queryClient.invalidateQueries({ queryKey: ["config"] })
+      setDraft((value) => (value === submitted ? null : value))
       void refreshGatewayState({ force: true }).then((gateway) => {
         showSaveSuccessOrRestartToast(
           t,
@@ -68,32 +69,31 @@ export function RawConfigPage() {
         )
       })
     },
-    onError: () => {
+    onError: (error) => {
+      if (isSettingsConflict(error)) {
+        toast.error(t("registry.conflict"))
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        return
+      }
       toast.error(t("pages.config.save_error"))
     },
   })
 
-  const [editorValue, setEditorValue] = useState("")
-  const [isDirty, setIsDirty] = useState(false)
-  const [lastSavedConfig, setLastSavedConfig] = useState<Record<
-    string,
-    unknown
-  > | null>(null)
-
+  const isDirty = draft !== null
   const effectiveEditorValue =
-    editorValue || (config ? JSON.stringify(config, null, 2) : "")
+    draft?.text ?? (snapshot ? JSON.stringify(snapshot.value, null, 2) : "")
+  const edit = (text: string) => {
+    if (!snapshot) return
+    setDraft((previous) => ({ text, etag: previous?.etag ?? snapshot.etag }))
+  }
 
   const handleSave = () => {
+    if (!draft || mutation.isPending) return
     try {
-      JSON.parse(effectiveEditorValue)
-      mutation.mutate(effectiveEditorValue)
-    } catch (error) {
-      toast.error(
-        t(
-          "pages.config.invalid_json",
-          error instanceof Error ? error.message : "Invalid JSON format.",
-        ),
-      )
+      JSON.parse(draft.text)
+      mutation.mutate(draft)
+    } catch {
+      toast.error(t("pages.config.invalid_json"))
     }
   }
 
@@ -104,7 +104,7 @@ export function RawConfigPage() {
         null,
         2,
       )
-      setEditorValue(formatted)
+      edit(formatted)
       toast.success(t("pages.config.format_success"))
     } catch (error) {
       toast.error(
@@ -119,12 +119,7 @@ export function RawConfigPage() {
   const [showResetDialog, setShowResetDialog] = useState(false)
 
   const confirmReset = () => {
-    if (lastSavedConfig) {
-      setEditorValue(JSON.stringify(lastSavedConfig, null, 2))
-    } else if (config) {
-      setEditorValue(JSON.stringify(config, null, 2))
-    }
-    setIsDirty(false)
+    setDraft(null)
     toast.info(t("pages.config.reset_success"))
     setShowResetDialog(false)
   }
@@ -159,10 +154,8 @@ export function RawConfigPage() {
               <div className="relative min-h-0 flex-1 overflow-hidden rounded-lg border shadow-sm">
                 <Textarea
                   value={effectiveEditorValue}
-                  onChange={(e) => {
-                    setEditorValue(e.target.value)
-                    setIsDirty(true)
-                  }}
+                  disabled={!snapshot || mutation.isPending}
+                  onChange={(e) => edit(e.target.value)}
                   wrap="off"
                   className="h-full min-h-0 resize-none overflow-auto border-0 bg-transparent px-4 py-3 font-mono text-sm [overflow-wrap:normal] whitespace-pre shadow-none focus-visible:ring-0"
                   placeholder={t("pages.config.json_placeholder")}
@@ -208,7 +201,10 @@ export function RawConfigPage() {
                     </AlertDialogFooter>
                   </AlertDialogContent>
                 </AlertDialog>
-                <Button onClick={handleSave} disabled={mutation.isPending}>
+                <Button
+                  onClick={handleSave}
+                  disabled={mutation.isPending || !isDirty || !snapshot}
+                >
                   {mutation.isPending ? t("common.saving") : t("common.save")}
                 </Button>
               </div>

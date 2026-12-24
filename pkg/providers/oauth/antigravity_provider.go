@@ -34,6 +34,11 @@ type AntigravityProvider struct {
 	httpClient  *http.Client
 }
 
+// NewAccountAntigravityProvider uses a caller-bound credential source.
+func NewAccountAntigravityProvider(source func() (string, string, error)) *AntigravityProvider {
+	return &AntigravityProvider{tokenSource: source, httpClient: &http.Client{Timeout: 120 * time.Second}}
+}
+
 // NewAntigravityProvider creates a new Antigravity provider using stored auth credentials.
 func NewAntigravityProvider() *AntigravityProvider {
 	return &AntigravityProvider{
@@ -59,13 +64,9 @@ func (p *AntigravityProvider) Chat(
 		return nil, fmt.Errorf("antigravity auth: %w", err)
 	}
 
-	if model == "" || model == "antigravity" || model == "google-antigravity" {
+	if model == "" {
 		model = antigravityDefaultModel
 	}
-	// Strip provider prefixes if present
-	model = strings.TrimPrefix(model, "google-antigravity/")
-	model = strings.TrimPrefix(model, "antigravity/")
-
 	logger.DebugCF("provider.antigravity", "Starting chat", map[string]any{
 		"model":     model,
 		"project":   projectID,

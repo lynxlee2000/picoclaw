@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/json"
 	"errors"
 	"net/url"
 	"strings"
@@ -16,8 +17,32 @@ type LocalVoiceConfig struct {
 	DownloadMirror     string `json:"download_mirror,omitempty"      env:"PICOCLAW_VOICE_LOCAL_DOWNLOAD_MIRROR"`
 }
 
-// Effective keeps old configurations (including a zero-valued VoiceConfig)
-// on automatic selection, with VAD enabled unless explicitly disabled.
+// UnmarshalJSON distinguishes an absent timeout from an explicit zero.
+// Generic file and launcher edits must go through the same bounds check
+// before Effective supplies defaults.
+func (v *LocalVoiceConfig) UnmarshalJSON(data []byte) error {
+	type fields LocalVoiceConfig
+	next := fields(*v)
+	var input struct {
+		*fields
+		Timeout json.RawMessage `json:"idle_timeout_seconds"`
+	}
+	input.fields = &next
+	if err := json.Unmarshal(data, &input); err != nil {
+		return err
+	}
+	if len(input.Timeout) != 0 {
+		var n int
+		if json.Unmarshal(input.Timeout, &n) != nil || n < 1 || n > 86400 {
+			return errors.New("voice.local.idle_timeout_seconds must be an integer between 1 and 86400")
+		}
+		next.IdleTimeoutSeconds = n
+	}
+	*v = LocalVoiceConfig(next)
+	return nil
+}
+
+// Effective applies the automatic, local-device and VAD defaults.
 func (v VoiceConfig) Effective() VoiceConfig {
 	if v.Provider == "" {
 		v.Provider = "auto"

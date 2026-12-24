@@ -10,7 +10,7 @@ import { Link } from "@tanstack/react-router"
 import type { ComponentType } from "react"
 import { useTranslation } from "react-i18next"
 
-import { getModels } from "@/api/models"
+import { getModels, modelLabel } from "@/api/models"
 import { PageHeader } from "@/components/page-header"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -55,7 +55,8 @@ export function SubagentsPage() {
   const models = Array.from(
     new Set(
       (modelsQuery.data?.models ?? [])
-        .map((model) => model.model_name)
+        .filter((m) => m.enabled && m.eligible.includes("chat"))
+        .map((m) => m.model_id)
         .filter((name) => name.trim() !== ""),
     ),
   )
@@ -221,6 +222,12 @@ export function SubagentsPage() {
                       agent={agent}
                       agents={agents}
                       models={models}
+                      modelLabels={Object.fromEntries(
+                        (modelsQuery.data?.models ?? []).map((m) => [
+                          m.model_id,
+                          modelLabel(m),
+                        ]),
+                      )}
                       configured={configured}
                       onChange={(updater) => updateAgent(agent.id, updater)}
                     />

@@ -38,6 +38,9 @@ type DashboardResponse struct {
 }
 
 type DashboardServer struct {
+	URL               string          `json:"url,omitempty"`
+	Lazy              bool            `json:"lazy,omitempty"`
+	DeferredOverride  *bool           `json:"deferred_override,omitempty"`
 	Name              string          `json:"name"`
 	Enabled           bool            `json:"enabled"`
 	ConfiguredEnabled bool            `json:"configured_enabled"`
@@ -83,6 +86,7 @@ func BuildDashboardResponse(
 		}
 		redactor := newServerRedactor(cfg)
 		server := DashboardServer{
+			URL: sanitizeURL(cfg.URL), Lazy: cfg.Lazy, DeferredOverride: cfg.Deferred,
 			Name:              status.Name,
 			Enabled:           globalEnabled && cfg.Enabled,
 			ConfiguredEnabled: cfg.Enabled,
@@ -142,6 +146,7 @@ func sanitizeDashboardResponse(response *DashboardResponse, knownValues []string
 		server.Transport = RedactText(server.Transport, knownValues)
 		server.Command = RedactText(server.Command, knownValues)
 		server.LaunchCommand = RedactText(server.LaunchCommand, knownValues)
+		server.URL = sanitizeURL(server.URL)
 		server.Args = sanitizeArgs(server.Args, knownValues)
 		server.Error = RedactText(server.Error, knownValues)
 		for j := range server.Tools {

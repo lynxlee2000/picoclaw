@@ -1,41 +1,25 @@
 package model
 
 import (
+	"context"
 	"fmt"
+	"net/url"
+	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 )
-
-// LocalModel is a special model name that indicates that the model is local and with or without api_key.
-const LocalModel = "local-model"
 
 func NewModelCommand() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "model [model_name]",
+		Use:   "model [model-id]",
 		Short: "Show or change the default model",
-		Long: `Show or change the default model configuration.
-
-If no argument is provided, shows the current default model.
-If a model name is provided, sets it as the default model.
-
-To onboard a model from a custom OpenAI-compatible endpoint (fetch the
-available list online and pick one), use the 'add' subcommand:
-
-  picoclaw model add --help
-
-Examples:
-  picoclaw model                    # Show current default model
-  picoclaw model gpt-5.2           # Set gpt-5.2 as default
-  picoclaw model claude-sonnet-4.6 # Set claude-sonnet-4.6 as default
-  picoclaw model local-model       # Set local VLLM server as default
-  picoclaw model add -b URL -k KEY # Add a model from a custom endpoint
-
-Note: 'local-model' is a special value for using a local VLLM server
-(running at localhost:8000 by default) which does not require an API key.`,
-		Args: cobra.MaximumNArgs(1),
+		Long:  "List account-scoped model IDs or select an enabled chat model. Use clear to remove the default and its fallback chain.",
+		Args:  cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			configPath := internal.GetConfigPath()
 
@@ -57,7 +41,58 @@ Note: 'local-model' is a special value for using a local VLLM server
 		},
 	}
 
-	cmd.AddCommand(newAddCommand())
+	cmd.AddCommand(newAddCommand(), newProviderCommand(), newKeysCommand())
+	cmd.AddCommand(&cobra.Command{
+		Use: "refresh provider-id", Short: "Refresh one provider catalog, keeping new models disabled", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			m, err := internal.OpenManagement(cmd.Context(), internal.GetConfigPath())
+			if err != nil {
+				return err
+			}
+			_, err = m.Do(cmd.Context(), "POST", "providers/"+url.PathEscape(args[0])+"/refresh", nil, nil)
+			return err
+		},
+	})
+	for _, action := range []string{"enable", "disable", "declare", "clear"} {
+		args := cobra.ExactArgs(1)
+		use := action + " model-id"
+		if action == "clear" {
+			args = cobra.NoArgs
+			use = "clear"
+		}
+		if action == "declare" {
+			args = cobra.ExactArgs(3)
+			use = "declare model-id purpose document"
+		}
+		cmd.AddCommand(&cobra.Command{Use: use, Args: args, RunE: func(cmd *cobra.Command, a []string) error {
+			m, err := internal.OpenManagement(cmd.Context(), internal.GetConfigPath())
+			if err != nil {
+				return err
+			}
+			switch action {
+			case "clear":
+				_, err = m.Do(cmd.Context(), "PUT", "models/default-chain", map[string]any{"default_model": "", "fallback_chain": []string{}}, nil)
+			case "declare":
+				cfg, e := internal.LoadConfig()
+				if e != nil {
+					return e
+				}
+				model := cfg.ModelRegistry.Model(a[0])
+				if model == nil {
+					return modelregistry.Missing("model")
+				}
+				docs := map[string]string{}
+				for k, d := range model.Declarations {
+					docs[k] = d.Document
+				}
+				docs[a[1]] = a[2]
+				_, err = m.Do(cmd.Context(), "PUT", "models/by-id/"+url.PathEscape(a[0])+"/declarations", map[string]any{"declarations": docs}, nil)
+			default:
+				_, err = m.Do(cmd.Context(), "PATCH", "models/by-id/"+url.PathEscape(a[0]), map[string]bool{"enabled": action == "enable"}, nil)
+			}
+			return err
+		}})
+	}
 
 	return cmd
 }
@@ -75,60 +110,85 @@ func showCurrentModel(cfg *config.Config) {
 		listAvailableModels(cfg)
 	}
 
-	fmt.Println("\nTip: 'picoclaw model add -b URL -k KEY' adds a model from a custom")
-	fmt.Println("     OpenAI-compatible endpoint (see 'picoclaw model add --help').")
 }
 
 func listAvailableModels(cfg *config.Config) {
-	if len(cfg.ModelList) == 0 {
-		fmt.Println("  No models configured in model_list")
-		return
+	models := modelregistry.Models(cfg, "", "")
+	if len(models) == 0 {
+		fmt.Println("  No models configured")
 	}
-
-	defaultModel := cfg.Agents.Defaults.ModelName
-
-	for _, model := range cfg.ModelList {
+	for _, m := range models {
 		marker := "  "
-		if model.ModelName == defaultModel {
+		if cfg.Agents.Defaults.ModelName == m.ID {
 			marker = "> "
 		}
-		if !model.Enabled {
-			continue
+		state := "disabled"
+		if m.Enabled {
+			state = strings.Join(m.Eligible, ",")
+			if state == "" {
+				state = "no eligible purposes"
+			}
 		}
-		fmt.Printf("%s- %s (%s)\n", marker, model.ModelName, model.Model)
+		fmt.Printf("%s- %s (%s / %s, %s)\n", marker, m.ID, m.ProviderName, m.UpstreamID, state)
+	}
+	for _, p := range modelregistry.Accounts(cfg) {
+		fmt.Printf("  %s   %s (%s)\n", p.ID, p.Name, p.Protocol)
 	}
 }
 
-func setDefaultModel(configPath string, cfg *config.Config, modelName string) error {
-	// Validate that the model exists in model_list
-	modelFound := false
-	for _, model := range cfg.ModelList {
-		if model.Enabled && model.ModelName == modelName {
-			modelFound = true
-			break
-		}
+func setDefaultModel(path string, cfg *config.Config, id string) error {
+	manager, err := internal.OpenManagement(context.Background(), path)
+	if err != nil {
+		return err
 	}
-
-	if !modelFound && modelName != LocalModel {
-		return fmt.Errorf("cannot found model '%s' in config", modelName)
+	if _, err = manager.Do(context.Background(), "POST", "models/default", map[string]string{"model_id": id}, nil); err != nil {
+		return err
 	}
-
-	// Update the default model
-	// Clear old model field and set new model_name
-	oldModel := cfg.Agents.Defaults.ModelName
-
-	cfg.Agents.Defaults.ModelName = modelName
-
-	// Save config back to file
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		return fmt.Errorf("failed to save config: %w", err)
-	}
-
-	fmt.Printf("✓ Default model changed from '%s' to '%s'\n",
-		formatModelName(oldModel), modelName)
-	fmt.Println("\nThe new default model will be used for all agent interactions.")
-
+	fmt.Printf("Default model changed from '%s' to '%s'\n", formatModelName(cfg.Agents.Defaults.ModelName), id)
 	return nil
+}
+
+func newKeysCommand() *cobra.Command {
+	var clear bool
+	cmd := &cobra.Command{
+		Use: "keys provider-id", Short: "Replace account keys from PICOCLAW_MODEL_API_KEY or clear the group", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			in := map[string]any{"key_action": "clear"}
+			if !clear {
+				key := strings.TrimSpace(os.Getenv("PICOCLAW_MODEL_API_KEY"))
+				if key == "" {
+					return fmt.Errorf("set PICOCLAW_MODEL_API_KEY or use --clear")
+				}
+				in = map[string]any{"key_action": "replace", "api_keys": []string{key}}
+			}
+			m, err := internal.OpenManagement(cmd.Context(), internal.GetConfigPath())
+			if err != nil {
+				return err
+			}
+			_, err = m.Do(cmd.Context(), "PATCH", "providers/"+url.PathEscape(args[0]), in, nil)
+			return err
+		},
+	}
+	cmd.Flags().BoolVar(&clear, "clear", false, "Explicitly remove the entire key group")
+	return cmd
+}
+
+func newProviderCommand() *cobra.Command {
+	var method, base string
+	cmd := &cobra.Command{Use: "provider name protocol", Short: "Create an empty provider account", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, a []string) error {
+		m, err := internal.OpenManagement(cmd.Context(), internal.GetConfigPath())
+		if err != nil {
+			return err
+		}
+		pid, err := m.Do(cmd.Context(), "POST", "providers", map[string]string{"name": a[0], "protocol": a[1], "api_base": base, "auth_type": method}, nil)
+		if err == nil {
+			fmt.Fprintln(cmd.OutOrStdout(), pid)
+		}
+		return err
+	}}
+	cmd.Flags().StringVar(&method, "auth", "api_key", "api_key, none or oauth")
+	cmd.Flags().StringVar(&base, "api-base", "", "API base")
+	return cmd
 }
 
 func formatModelName(name string) string {

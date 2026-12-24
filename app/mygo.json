@@ -10,7 +10,7 @@
     "infoPlist": {"NSMicrophoneUsageDescription": "PicoBot records your voice for dictation when you tap the microphone."}
   },
   "ios": {
-    "launchScreen": {"background": "#14294b", "image": "resources/icon.png"},
+    "launchScreen": {"background": "#7056E8", "image": "resources/icon.png"},
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "PicoBot connects to your personal Gateway.",
       "NSMicrophoneUsageDescription": "PicoBot records your voice for dictation when you tap the microphone.",
@@ -20,7 +20,7 @@
   },
   "android": {
     "permissions": ["android.permission.INTERNET", "android.permission.CAMERA", "android.permission.RECORD_AUDIO"],
-    "adaptiveIcon": {"foreground": "resources/icon.png", "background": "#14294b"},
-    "splash": "#14294b"
+    "adaptiveIcon": {"foreground": "resources/adaptive.png", "background": "#7056E8"},
+    "splash": "#7056E8"
   }
 }

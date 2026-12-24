@@ -450,8 +450,8 @@ func TestHandleGetSession_IncludesPersistedContextUsage(t *testing.T) {
 	if err != nil {
 		t.Fatalf("LoadConfig() error = %v", err)
 	}
-	cfg.ModelList[0].ContextWindow = 128_000
-	cfg.ModelList[0].MaxTokens = 8_192
+	ctxSize, out := 128_000, 8_192
+	cfg.ModelRegistry.Models[0].Params = config.ModelParams{ContextWindow: &ctxSize, MaxTokens: &out}
 	if saveErr := config.SaveConfig(configPath, cfg); saveErr != nil {
 		t.Fatalf("SaveConfig() error = %v", saveErr)
 	}

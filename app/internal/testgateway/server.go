@@ -32,10 +32,20 @@ func Start(t *testing.T, provider providers.LLMProvider, configure func(*config.
 	cfg.Agents.Defaults.Workspace = filepath.Join(homeDir, "workspace")
 	cfg.Agents.Defaults.ContextManager = "legacy"
 	cfg.Agents.Defaults.ModelName = provider.GetDefaultModel()
+	// Injected transports still need a real registered candidate for the
+	// stream dispatcher, per-model limits and stable session selection.
+	id := cfg.Agents.Defaults.ModelName
+	if id != "" {
+		cfg.ModelRegistry.Providers = []config.ProviderAccount{{ID: "test-gateway", Name: "Test", Protocol: "ollama", APIBase: "http://127.0.0.1:11434/v1", AuthType: "none"}}
+		cfg.ModelRegistry.Models = []config.RegisteredModel{{ID: id, Name: id, ProviderID: "test-gateway", UpstreamID: id, Enabled: true, Gateway: config.PurposeEvidence{"chat": true, "vision": true}}}
+	}
 	if configure != nil {
 		configure(cfg)
 	}
 	cfgPath := filepath.Join(homeDir, "config.json")
+	if err := cfg.BindRegistry(cfgPath); err != nil {
+		t.Fatal(err)
+	}
 	if err := config.SaveConfig(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}

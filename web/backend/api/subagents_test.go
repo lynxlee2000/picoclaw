@@ -45,6 +45,9 @@ func TestUpdateSubagentsPersistsSettingsAndPermissions(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, id := range []string{"fast", "research-model", "backup"} {
+		cfg.ModelRegistry.Models = append(cfg.ModelRegistry.Models, config.RegisteredModel{ID: id, UpstreamID: id, Name: id, ProviderID: "test-account", Enabled: true, Upstream: config.PurposeEvidence{"chat": true}})
+	}
 	cfg.Agents.List = []config.AgentConfig{
 		{ID: "main", Default: true, Workspace: "/tmp/main-agent"},
 		{ID: "research", Name: "Research", Workspace: "/tmp/research-agent", Skills: []string{"browser"}},
@@ -76,6 +79,11 @@ func TestUpdateSubagentsPersistsSettingsAndPermissions(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/agents/subagents", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
+	if req.Method == "PUT" {
+		read := httptest.NewRecorder()
+		mux.ServeHTTP(read, httptest.NewRequest("GET", "/api/agents/subagents", nil))
+		req.Header.Set("If-Match", read.Header().Get("ETag"))
+	}
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
@@ -180,6 +188,11 @@ func TestUpdateSubagentsRejectsUnknownTarget(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPut, "/api/agents/subagents", bytes.NewBufferString(body))
 	req.Header.Set("Content-Type", "application/json")
+	if req.Method == "PUT" {
+		read := httptest.NewRecorder()
+		mux.ServeHTTP(read, httptest.NewRequest("GET", "/api/agents/subagents", nil))
+		req.Header.Set("If-Match", read.Header().Get("ETag"))
+	}
 	mux.ServeHTTP(rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())

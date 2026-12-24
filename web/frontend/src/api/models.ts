@@ -1,42 +1,54 @@
 import { launcherFetch } from "@/api/http"
-import { refreshGatewayState } from "@/store/gateway"
 
-// API client for model list management.
-
+export const purposes = [
+  "chat",
+  "vision",
+  "image_generation",
+  "transcription",
+  "tts",
+  "video",
+] as const
+export type Purpose = (typeof purposes)[number]
+export type Params = Record<string, number | string | boolean | null>
+export interface Account {
+  provider_id: string
+  name: string
+  protocol: string
+  api_base: string
+  auth_type: "api_key" | "none" | "oauth"
+  configured: boolean
+  model_count: number
+  enabled_count: number
+  can_fetch: boolean
+}
 export interface ModelInfo {
-  index: number
-  model_name: string
-  provider?: string
-  model: string
-  api_base?: string
-  api_key: string
-  proxy?: string
-  auth_method?: string
-  // Advanced fields
-  connect_mode?: string
-  workspace?: string
-  rpm?: number
-  max_tokens_field?: string
-  request_timeout?: number
-  provider_sort?: string
-  max_tokens?: number
-  temperature?: number | null
-  context_window?: number
-  thinking_level?: string
-  tool_schema_transform?: string
-  streaming?: {
-    enabled?: boolean
-  }
-  extra_body?: Record<string, unknown>
-  custom_headers?: Record<string, string>
-  session_header?: string
-  // Meta
+  model_id: string
+  provider_id: string
+  provider_name: string
+  protocol: string
+  auth_type: Account["auth_type"]
+  upstream_id: string
+  name: string
   enabled: boolean
-  available: boolean
-  status: "available" | "unconfigured" | "unreachable"
-  is_default: boolean
-  is_virtual: boolean
-  default_model_allowed?: boolean
+  missing?: boolean
+  eligible: Purpose[]
+  problems: Partial<Record<Purpose, string>>
+  upstream_evidence?: Partial<Record<Purpose, boolean>>
+  gateway_evidence?: Partial<Record<Purpose, boolean>>
+  declarations?: Partial<Record<Purpose, { document: string }>>
+  params: Params
+  effective_params: Params
+  parameters: string[]
+  parameter_rules: Record<
+    string,
+    {
+      source: "default" | "global" | "model"
+      minimum?: number
+      maximum?: number
+      choices?: string[]
+    }
+  >
+  fallbacks?: string[]
 }
 
 export interface ModelProviderOption {
@@ -57,201 +69,168 @@ export interface ModelProviderOption {
   aliases?: string[]
 }
 
-interface ModelsListResponse {
-  models: ModelInfo[]
-  total: number
-  default_model: string
-  default_provider: string
-  fallback_chain: string[]
-  provider_options: ModelProviderOption[]
-}
-
-export interface ModelReferenceRename {
-  from: string
-  to: string
-  default: boolean
-  fallback: boolean
-}
-
-export interface ModelActionResponse {
-  status: string
-  index?: number
-  default_model?: string
-  reference_rename?: ModelReferenceRename
-}
-
 export interface DefaultChain {
   default_model: string
   fallback_chain: string[]
 }
-
-const BASE_URL = ""
-
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await launcherFetch(`${BASE_URL}${path}`, options)
-  if (!res.ok) {
-    let detail = ""
-    try {
-      detail = await res.text()
-    } catch {
-      // ignore
-    }
-    throw new Error(detail || `API error: ${res.status} ${res.statusText}`)
-  }
-  return res.json() as Promise<T>
+export interface ModelsListResponse extends DefaultChain {
+  models: ModelInfo[]
+  etag: string
 }
-
-export async function getModels(): Promise<ModelsListResponse> {
-  return request<ModelsListResponse>("/api/models")
+export interface Registry extends ModelsListResponse {
+  accounts: Account[]
+  protocols: ModelProviderOption[]
+  secure_storage: boolean
+  global: Params
+  vision: string
+  image: string
+  generate: boolean
 }
-
-export async function addModel(
-  model: Partial<ModelInfo>,
-): Promise<ModelActionResponse> {
-  return request<ModelActionResponse>("/api/models", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(model),
-  })
+export interface Impact {
+  preview_id?: string
+  model_count: number
+  references: { model_id: string; purpose: string; path: string }[]
 }
-
-export async function updateModel(
-  index: number,
-  model: Partial<ModelInfo>,
-): Promise<ModelActionResponse> {
-  return request<ModelActionResponse>(`/api/models/${index}`, {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(model),
-  })
-}
-
-export async function deleteModel(index: number): Promise<ModelActionResponse> {
-  return request<ModelActionResponse>(`/api/models/${index}`, {
-    method: "DELETE",
-  })
-}
-
-export async function setDefaultModel(
-  modelName: string,
-): Promise<ModelActionResponse> {
-  const response = await request<ModelActionResponse>("/api/models/default", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ model_name: modelName }),
-  })
-
-  await refreshGatewayState()
-  return response
-}
-
-export async function getDefaultChain(): Promise<DefaultChain> {
-  return request<DefaultChain>("/api/models/default-chain")
-}
-
-export async function updateDefaultChain(
-  payload: DefaultChain,
-): Promise<DefaultChain> {
-  return request<DefaultChain>("/api/models/default-chain", {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
-  })
-}
-
-export interface TestModelResponse {
-  success: boolean
-  latency_ms: number
+interface Operation {
   status: string
+  operation_id: string
   error?: string
 }
-
-export async function testModel(index: number): Promise<TestModelResponse> {
-  return request<TestModelResponse>(`/api/models/${index}/test`, {
-    method: "POST",
-  })
+interface ConfigRead {
+  config: {
+    model_registry: { global_params: Params }
+    agents: { defaults: { auxiliary?: { vision?: string } } }
+    tools: { image_generate?: { enabled?: boolean; model_name?: string } }
+  }
+  operation?: Operation
 }
 
-export interface TestModelInlineRequest {
-  provider: string
-  model: string
-  api_base?: string
-  api_key?: string
-  auth_method?: string
-  model_index?: number
+export class RegistryError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly paths: string[]
+  constructor(status: number, code: string, paths: string[] = []) {
+    super([code, ...paths].join(" · "))
+    this.status = status
+    this.code = code
+    this.paths = paths
+  }
 }
-
-export async function testModelInline(
-  params: TestModelInlineRequest,
-): Promise<TestModelResponse> {
-  return request<TestModelResponse>("/api/models/test-inline", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(params),
-  })
-}
-
-export interface UpstreamModel {
-  id: string
-  owned_by?: string
-  extra?: Record<string, unknown>
-}
-
-export interface FetchModelsRequest {
-  provider: string
-  api_key?: string
-  api_base?: string
-  model_index?: number
-}
-
-export interface FetchModelsResponse {
-  models: UpstreamModel[]
-  total: number
-}
-
-export async function fetchUpstreamModels(
-  req: FetchModelsRequest,
-): Promise<FetchModelsResponse> {
-  return request<FetchModelsResponse>("/api/models/fetch", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(req),
-  })
-}
-
-// --- Model Catalog API ---
-
-export interface CatalogModel {
-  id: string
-  owned_by?: string
-  extra?: Record<string, unknown>
-}
-
-export interface CatalogEntry {
-  id: string
-  provider: string
-  api_base: string
-  api_key_mask: string
-  models: CatalogModel[]
-  fetched_at: string
-}
-
-interface CatalogListResponse {
-  entries: CatalogEntry[]
-  total: number
-}
-
-export async function getCatalogs(): Promise<CatalogListResponse> {
-  return request<CatalogListResponse>("/api/models/catalog")
-}
-
-export async function deleteCatalog(id: string): Promise<void> {
-  await request<Record<string, never>>(
-    `/api/models/catalog/${encodeURIComponent(id)}`,
-    {
-      method: "DELETE",
+export async function registryRequest<T>(
+  route: string,
+  method = "GET",
+  body?: unknown,
+  etag?: string,
+) {
+  const res = await launcherFetch("/api/" + route, {
+    method,
+    headers: {
+      ...(body !== undefined ? { "Content-Type": "application/json" } : {}),
+      ...(etag ? { "If-Match": etag } : {}),
     },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  })
+  if (!res.ok) {
+    const problem = await res.json().catch(() => ({}))
+    throw new RegistryError(
+      res.status,
+      problem.error || "request_failed",
+      problem.references?.map((r: { path: string }) => r.path) ??
+        (problem.field ? [problem.field] : []),
+    )
+  }
+  return {
+    value: res.status === 204 ? (undefined as T) : ((await res.json()) as T),
+    etag: res.headers.get("ETag") || "",
+    status: res.status,
+  }
+}
+
+function requireSameRevision(...tags: string[]) {
+  if (!tags[0] || tags.some((tag) => tag !== tags[0]))
+    throw new RegistryError(412, "config_changed")
+  return tags[0]
+}
+
+export function eligibleModels(models: ModelInfo[], purpose: Purpose) {
+  return models.filter((m) => m.enabled && m.eligible.includes(purpose))
+}
+export function modelLabel(m: ModelInfo) {
+  return m.provider_name + " · " + m.upstream_id + " · " + m.model_id.slice(-6)
+}
+export async function getModels(): Promise<ModelsListResponse> {
+  const [models, chain] = await Promise.all([
+    registryRequest<ModelInfo[]>("models"),
+    registryRequest<DefaultChain>("models/default-chain"),
+  ])
+  return {
+    ...chain.value,
+    models: models.value,
+    etag: requireSameRevision(models.etag, chain.etag),
+  }
+}
+export async function getRegistry(): Promise<Registry> {
+  const [models, accounts, protocols, config] = await Promise.all([
+    getModels(),
+    registryRequest<Account[]>("providers"),
+    registryRequest<Pick<Registry, "protocols" | "secure_storage">>(
+      "model-protocols",
+    ),
+    registryRequest<ConfigRead>("settings/config"),
+  ])
+  requireSameRevision(models.etag, accounts.etag, config.etag)
+  const value = config.value.config
+  return {
+    ...models,
+    accounts: accounts.value,
+    ...protocols.value,
+    global: value.model_registry.global_params,
+    vision: value.agents.defaults.auxiliary?.vision ?? "",
+    image: value.tools.image_generate?.model_name ?? "",
+    generate: value.tools.image_generate?.enabled ?? false,
+  }
+}
+export async function waitForOperation(operation?: Operation) {
+  let op = operation
+  const deadline = Date.now() + 60000
+  while (op && (op.status === "applying" || op.status === "restoring")) {
+    if (Date.now() > deadline) throw new RegistryError(504, "apply_unknown")
+    await new Promise((resolve) => setTimeout(resolve, 250))
+    op = (
+      await registryRequest<Operation>(
+        "config/operations/" + encodeURIComponent(op.operation_id),
+      )
+    ).value
+  }
+  if (op && !["applied", "pending_start"].includes(op.status))
+    throw new RegistryError(409, op.error ?? op.status)
+  return op?.status
+}
+export async function writeRegistry(
+  route: string,
+  method: string,
+  body: unknown,
+  etag: string,
+) {
+  if (!etag) throw new RegistryError(428, "config_revision_required")
+  const reply = await registryRequest<ConfigRead>(route, method, body, etag)
+  return waitForOperation(reply.value?.operation)
+}
+export async function setDefaultModel(id: string, etag: string) {
+  return writeRegistry("models/default", "POST", { model_id: id }, etag)
+}
+export function updateDefaultChain(
+  primary: string,
+  ids: string[],
+  etag: string,
+) {
+  return writeRegistry(
+    "models/default-chain",
+    "PUT",
+    {
+      default_model: primary,
+      fallback_chain: primary ? ids.filter((id) => id !== primary) : [],
+    },
+    etag,
   )
 }
-
-export type { ModelsListResponse }

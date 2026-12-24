@@ -8,9 +8,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/store"
-	"github.com/sipeed/picoclaw/app/internal/ui/icons"
-	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
+	"github.com/sipeed/picoclaw/app/internal/ui/settings"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
 )
@@ -18,8 +17,6 @@ import (
 // Mobile selects the input idiom independently of window width or the
 // availability of a local Gateway.
 const Mobile = runtime.GOOS == "ios" || runtime.GOOS == "android"
-
-const iconPressScale = 0.88
 
 var slotTitleFade = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseInOut}
 
@@ -31,6 +28,11 @@ type Stage interface {
 	View(*ui.Context, theme.Palette, *bool, func())
 }
 type Slots struct {
+	NativeSettingsList bool
+	Settings           *settings.View
+	BeforeSettings     func()
+	CloseSettings      func()
+
 	Stage   Stage
 	Left    func(c *ui.Context, p theme.Palette, narrow bool)
 	Content func(c *ui.Context, p theme.Palette, narrow bool)
@@ -39,6 +41,10 @@ type Slots struct {
 
 // State holds only shell-level layout and navigation state.
 type State struct {
+	previous       store.NavTab
+	activeSettings *settings.View
+	beforeSettings func()
+
 	openSettings    func() // Set when UIKit owns the navigation bars and stack.
 	drawer          drawerMotion
 	drawerProgress  float32
@@ -101,9 +107,44 @@ func View(c *ui.Context, s *State, slots Slots) {
 	if s.RightWidth <= 0 {
 		s.RightWidth = theme.RightWidth
 	}
-	t, p := theme.Build(effectiveDark(c, s))
+	s.activeSettings = slots.Settings
+	s.beforeSettings = slots.BeforeSettings
+	dark := effectiveDark(c, s)
+	accent := 0
+	if slots.Settings != nil {
+		pref := slots.Settings.Prefs.Value
+		accent = pref.Accent
+		switch pref.Appearance {
+		case "light":
+			dark = false
+		case "dark":
+			dark = true
+		case "system":
+			dark = c.Theme().Dark
+		}
+	}
+	t, p := theme.BuildAccent(dark, accent)
 	w, _ := c.Size()
 	narrow := s.openSettings != nil || Mobile || (w > 0 && w < theme.NarrowWidth)
+	root := ui.Themed(c, t).Fill()
+	if s.Tab == store.TabSettings && slots.Settings != nil {
+		root.Children(func() {
+			closeSettings := func() {
+				if slots.CloseSettings != nil {
+					slots.CloseSettings()
+					return
+				}
+				s.Tab = s.previous
+			}
+			if slots.NativeSettingsList {
+				slots.Settings.RenderNativeList(c, p, closeSettings)
+			} else {
+				slots.Settings.Render(c, p, narrow, s.openSettings != nil, closeSettings)
+			}
+			toastViewport(c, p, s, narrow)
+		})
+		return
+	}
 	var fullscreen func()
 	if stage := slots.Stage; stage != nil {
 		id := stage.ActiveID()
@@ -144,7 +185,7 @@ func View(c *ui.Context, s *State, slots Slots) {
 	if s.openSettings != nil && (s.SheetOpen || s.full) {
 		s.ResetDrawer()
 	}
-	ui.Themed(c, t).Fill().Background(p.Bg).Children(func() {
+	root.Children(func() {
 		if fullscreen != nil {
 			fullscreen()
 			toastViewport(c, p, s, narrow)
@@ -212,7 +253,7 @@ func WithChat(s *State, chat Chat) Slots {
 					iconColor := style(btn, active)
 					btn.Children(func() {
 						ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2.5)).Children(func() {
-							icons.Draw(c, "settings", t.Space(4.5), iconColor)
+							navigation.DrawIcon(c, btn, "settings", iconColor)
 							ui.Text(c, l.Settings()).FontSize(t.Rem(0.95)).TextColor(iconColor)
 						})
 					})
@@ -221,7 +262,7 @@ func WithChat(s *State, chat Chat) Slots {
 						if s.openSettings != nil {
 							s.openSettings()
 						} else {
-							s.Tab = store.TabSettings
+							s.enterSettings(s.activeSettings)
 						}
 					}
 				}).FillWidth().PaddingX(t.Space(3))
@@ -275,7 +316,7 @@ func WithChat(s *State, chat Chat) Slots {
 			}
 			ui.Column(c).Fill().Background(p.Bg).PaddingY(t.Space(3)).Gap(t.Space(3)).Children(func() {
 				ui.Row(c).FillWidth().PaddingX(t.Space(4)).AlignItems(ui.Center).Children(func() {
-					if circleIconButton(c, p, "menu", l.OpenMenu()).Clicked() {
+					if navigation.CircleIconButton(c, p, "menu", l.OpenMenu()).Clicked() {
 						s.DrawerOpen = true
 					}
 					if s.Tab == store.TabChat && chat != nil {
@@ -297,17 +338,6 @@ func WithChat(s *State, chat Chat) Slots {
 	}
 }
 
-func circleIconButton(c *ui.Context, p theme.Palette, icon, label string) ui.Element {
-	t := c.Theme()
-	btn := ui.ButtonBase(c).Size(theme.CircleSize, theme.CircleSize).Radius(theme.PillRadius).
-		Background(p.Surface).Border(1, p.LineStrong).Shadow(0, 1, 3, 0, p.Shadow).
-		Center().Label(label).Tooltip(label)
-	btn.Children(func() {
-		motion.PressScale(btn, icons.Draw(c, icon, t.Space(4.5), p.Text), iconPressScale)
-	})
-	return btn
-}
-
 func slotPlaceholder(c *ui.Context, p theme.Palette, title, hint string) ui.Element {
 	t := c.Theme()
 	return ui.Column(c).Grow(1).AlignSelf(ui.Stretch).Center().Padding(t.Space(4)).Radius(t.Radius).
@@ -316,4 +346,28 @@ func slotPlaceholder(c *ui.Context, p theme.Palette, title, hint string) ui.Elem
 			ContentTransition(ui.ContentTransition{Animation: &slotTitleFade})
 		ui.Text(c, hint).FontSize(t.Rem(0.9)).TextColor(p.TextMuted)
 	})
+}
+
+func (s *State) enterSettings(v *settings.View) {
+	if s.beforeSettings != nil {
+		s.beforeSettings()
+	}
+	s.previous = s.Tab
+	s.DrawerOpen = false
+	s.Tab = store.TabSettings
+	if v != nil {
+		v.Open()
+	}
+}
+
+func (s *State) ConfigureModels() {
+	if s.activeSettings == nil {
+		return
+	}
+	if s.openSettings != nil {
+		s.openSettings()
+	} else {
+		s.enterSettings(s.activeSettings)
+	}
+	s.activeSettings.ShowModels()
 }

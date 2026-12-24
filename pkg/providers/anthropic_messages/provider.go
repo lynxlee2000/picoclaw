@@ -322,7 +322,7 @@ func buildRequestBody(
 		return nil, fmt.Errorf("max_tokens is required in options")
 	}
 
-	model = normalizeModelID(model)
+	model = strings.TrimSpace(model)
 
 	result := map[string]any{
 		"model":      model,
@@ -533,16 +533,6 @@ func buildRequestBody(
 	}
 
 	return result, nil
-}
-
-// normalizeModelID maps the dotted version spelling used in config files
-// (claude-sonnet-4.6) to the hyphenated model ID required by the API.
-func normalizeModelID(model string) string {
-	model = strings.TrimSpace(model)
-	if strings.Contains(strings.ToLower(model), "claude") {
-		return strings.ReplaceAll(model, ".", "-")
-	}
-	return model
 }
 
 // supportsAutomaticPromptCaching reports whether the model belongs to the

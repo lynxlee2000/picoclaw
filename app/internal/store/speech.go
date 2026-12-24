@@ -52,8 +52,9 @@ func speechProblem(err error) SpeechProblem {
 }
 
 type SpeechRequest struct {
-	Current        protocol.AudioStatus
-	CancelDownload bool
+	Current         protocol.AudioStatus
+	CancelDownload  bool
+	ConfirmDownload bool
 }
 
 type SpeechUpdate struct {
@@ -62,6 +63,7 @@ type SpeechUpdate struct {
 	Waiting           bool
 	CanCancelDownload bool
 	ReadyToRecord     bool
+	NeedsConfirmation bool
 }
 
 func speechTransition(status string) bool {
@@ -112,6 +114,7 @@ func (s *AppStore) RequestSpeech(parent context.Context, ref GatewayRef, req Spe
 func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, progress func(SpeechUpdate)) SpeechUpdate {
 	status := req.Current
 	expected := status.Provider
+	revision := status.SelectionRevision
 	var err error
 	if req.CancelDownload {
 		_, err = g.AudioAction(ctx, status.ID, "cancel")
@@ -128,10 +131,11 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 		}
 		status = latest
 		// Never switch providers between the microphone tap and recording.
-		if expected != "" && status.Provider != expected {
+		if expected != "" && status.Provider != expected || revision != "" && revision != status.SelectionRevision {
 			return SpeechUpdate{Status: status, Problem: SpeechProviderChanged}
 		}
 		expected = status.Provider
+		revision = status.SelectionRevision
 		if status.Provider == "local" && speechTransition(status.Status) {
 			requestedDownload = requestedDownload || status.Status == "downloading"
 			requestedLoad = requestedLoad || status.Status == "loading"
@@ -163,6 +167,8 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 		case !status.Installed:
 			if !status.CanManage {
 				result.Problem = SpeechAdminRequired
+			} else if !req.ConfirmDownload && !requestedDownload {
+				result.NeedsConfirmation = true
 			} else if !requestedDownload && !requestedLoad {
 				requestedDownload = true
 				_, err = g.AudioAction(ctx, status.ID, "download")
@@ -189,7 +195,7 @@ func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, 
 }
 
 // Transcribe keeps retries bound to the original Gateway and provider.
-func (s *AppStore) Transcribe(ctx context.Context, ref GatewayRef, recording []byte, provider string, receive func(string, SpeechProblem)) {
+func (s *AppStore) Transcribe(ctx context.Context, ref GatewayRef, recording []byte, provider, selection string, receive func(string, SpeechProblem)) {
 	go func() {
 		g, work, release, err := s.connection(ctx, ref)
 		if err != nil {
@@ -199,7 +205,7 @@ func (s *AppStore) Transcribe(ctx context.Context, ref GatewayRef, recording []b
 			return
 		}
 		defer release()
-		text, err := g.Transcribe(work, recording, provider)
+		text, err := g.Transcribe(work, recording, provider, selection)
 		if work.Err() == nil {
 			s.dispatchResult(ctx, ref, func() { receive(text, speechProblem(err)) })
 		} else if ctx.Err() == nil {

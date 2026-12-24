@@ -46,16 +46,9 @@ func TestLoadConfig_V2DirectLoad(t *testing.T) {
 		t.Errorf("Version = %d, want 3", cfg.Version)
 	}
 
-	gpt4, _ := cfg.GetModelConfig("gpt-4")
-	if !gpt4.Enabled {
-		t.Error("gpt-4 with explicit enabled=true should remain enabled")
+	if len(cfg.ModelList) != 0 || len(cfg.ModelRegistry.Models) != 0 || cfg.Agents.Defaults.ModelName != "" {
+		t.Fatal("old model data must not be imported")
 	}
-
-	claude, _ := cfg.GetModelConfig("claude")
-	if claude.Enabled {
-		t.Error("claude without enabled field should be false")
-	}
-
 	// V2→V3 migration creates a backup
 	entries, _ := os.ReadDir(tmpDir)
 	foundBackup := false

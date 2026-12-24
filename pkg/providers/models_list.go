@@ -7,11 +7,14 @@ import (
 	"io"
 	"net/http"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config"
 )
 
 // UpstreamModelEntry is a single item from an OpenAI-compatible /models endpoint,
 // supporting both the {"data":[...]} envelope and bare-array response shapes.
 type UpstreamModelEntry struct {
+	config.Modalities
 	ID          string `json:"id"`
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -48,11 +51,11 @@ func ListUpstreamModels(
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 512))
+		_, readErr := io.Copy(io.Discard, io.LimitReader(resp.Body, 512))
 		if readErr != nil {
 			return nil, fmt.Errorf("read error response: %w", readErr)
 		}
-		return nil, fmt.Errorf("HTTP %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
 	const maxResponse = 4 << 20
@@ -69,21 +72,85 @@ func ListUpstreamModels(
 	// json.Unmarshal sets Data to []UpstreamModelEntry{} for `{"data":[]}` but leaves
 	// it as nil when "data" is absent or null.
 	var envelope struct {
-		Data []UpstreamModelEntry `json:"data"`
+		Data          []UpstreamModelEntry `json:"data"`
+		HasMore       bool                 `json:"has_more"`
+		Next          string               `json:"next"`
+		NextPageToken string               `json:"next_page_token"`
+		NextPage      string               `json:"nextPageToken"`
 	}
 	if err := json.Unmarshal(body, &envelope); err == nil && envelope.Data != nil {
+		if envelope.HasMore || envelope.Next != "" || envelope.NextPageToken != "" || envelope.NextPage != "" {
+			// Never mark previous models missing on an incomplete response.
+			return nil, fmt.Errorf("incomplete model listing")
+		}
 		return envelope.Data, nil
 	}
 
 	// Bare-array shape, including [].
 	var arr []UpstreamModelEntry
-	if err := json.Unmarshal(body, &arr); err == nil {
+	if err := json.Unmarshal(body, &arr); err == nil && arr != nil {
 		return arr, nil
 	}
 
-	preview := body
-	if len(preview) > 256 {
-		preview = preview[:256]
+	return nil, fmt.Errorf("decode response: unrecognized shape")
+}
+
+// UnmarshalJSON accepts both OpenAI-style modality fields and the nested
+// architecture shape. Keep explicit false values from boolean capabilities.
+func (m *UpstreamModelEntry) UnmarshalJSON(b []byte) error {
+	type entry UpstreamModelEntry
+	var raw struct {
+		*entry
+		Architecture config.Modalities `json:"architecture"`
+		Modalities   struct {
+			Input  []string `json:"input"`
+			Output []string `json:"output"`
+		} `json:"modalities"`
+		Capabilities json.RawMessage `json:"capabilities"`
 	}
-	return nil, fmt.Errorf("decode response: unrecognized shape: %s", strings.TrimSpace(string(preview)))
+	raw.entry = (*entry)(m)
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	// Preserve independently authoritative negative statements in nested
+	// metadata even when another provider field reports a positive value.
+	nested := raw.Architecture.Evidence().Merge(config.Modalities{Input: raw.Modalities.Input, Output: raw.Modalities.Output, InputComplete: m.InputComplete, OutputComplete: m.OutputComplete}.Evidence())
+	if len(m.Input) == 0 {
+		m.Input = raw.Architecture.Input
+		if m.InputComplete == nil {
+			m.InputComplete = raw.Architecture.InputComplete
+		}
+	}
+	if len(m.Output) == 0 {
+		m.Output = raw.Architecture.Output
+		if m.OutputComplete == nil {
+			m.OutputComplete = raw.Architecture.OutputComplete
+		}
+	}
+	if len(m.Input) == 0 {
+		m.Input = raw.Modalities.Input
+	}
+	if len(m.Output) == 0 {
+		m.Output = raw.Modalities.Output
+	}
+	var flags map[string]json.RawMessage
+	caps := make(map[string]bool)
+	if json.Unmarshal(raw.Capabilities, &flags) == nil {
+		for k, v := range flags {
+			if string(v) == "true" || string(v) == "false" {
+				caps[strings.ToLower(k)] = string(v) == "true"
+			}
+		}
+	} else {
+		var names []string
+		if json.Unmarshal(raw.Capabilities, &names) == nil {
+			for _, s := range names {
+				caps[strings.ToLower(s)] = true
+			}
+		}
+	}
+	if len(caps) > 0 || len(nested) > 0 {
+		m.Capabilities = nested.Merge(caps)
+	}
+	return nil
 }

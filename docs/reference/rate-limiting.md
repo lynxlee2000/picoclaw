@@ -37,53 +37,17 @@ The same check applies in `ExecuteImage`.
 
 ## Configuration
 
-Set `rpm` on any model in `model_list`:
+Set a positive integer `rpm` in the registered model’s parameter overrides. Clear the override with `null` to remove the limit. For example, use `PATCH /v1/models/by-id/{model_id}` with the current `If-Match` value and this body.
 
-```yaml
-model_list:
-  - model_name: gpt-4o-free
-    provider: openai
-    model: gpt-4o
-    api_base: https://api.openai.com/v1
-    rpm: 3          # max 3 requests per minute
-    api_keys:
-      - sk-...
-
-  - model_name: claude-haiku
-    provider: anthropic
-    model: claude-haiku-4-5
-    rpm: 60         # 60 rpm (Anthropic free tier)
-    api_keys:
-      - sk-ant-...
-
-  - model_name: local-llm
-    provider: ollama
-    model: llama3
-    api_base: http://localhost:11434/v1
-    # no rpm → unrestricted
+```json
+{"params":{"rpm":5}}
 ```
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `rpm` | `int` | `0` | Requests per minute. `0` means no limit. |
 
 ### Interaction with fallbacks
 
-When a model has fallbacks configured, each candidate is rate-limited **independently**:
-
-```yaml
-model_list:
-  - model_name: gpt4-with-fallback
-    provider: openai
-    model: gpt-4o
-    rpm: 5
-    fallbacks:
-      - gpt-4o-mini   # must also be in model_list; its own rpm applies
-```
+Each explicitly configured fallback has its own limit. The account ID, credential generation and internal model ID distinguish models even when they have identical upstream IDs.
 
 If the current candidate's bucket is empty and there are more candidates available, PicoClaw skips the locally saturated candidate and tries the next fallback immediately. Only the last remaining candidate waits for a token to refill. If the context deadline is hit while waiting on that last candidate, the wait error propagates.
-
-For `model_list` aliases that resolve to the same underlying provider/model, rate limiting is keyed by the stable config identity (for example `model_name`) rather than the resolved runtime model string. This preserves distinct RPM settings for multi-key and alias-based configurations.
 
 ### Burst behaviour
 
@@ -98,7 +62,7 @@ To reduce burstiness for strict APIs, set a lower `rpm` and rely on the steady-s
 | `pkg/providers/ratelimiter.go` | `RateLimiter` (token bucket) + `RateLimiterRegistry` |
 | `pkg/providers/ratelimiter_test.go` | Unit tests for limiter and registry |
 | `pkg/providers/fallback.go` | `FallbackCandidate.RPM` field; `FallbackChain.rl`; `Wait()` call in `Execute`/`ExecuteImage` |
-| `pkg/agent/model_resolution.go` | Resolves candidates from `model_list`, preserving stable config identity and propagating `RPM` into `FallbackCandidate` |
+| `pkg/agent/model_resolution.go` | Resolves candidates from the model registry, preserving stable config identity and propagating `RPM` into `FallbackCandidate` |
 | `pkg/agent/loop.go` | Build `RateLimiterRegistry`, register all agents' candidates, pass to `NewFallbackChain` |
 
 ## Related controls

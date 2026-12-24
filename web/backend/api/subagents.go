@@ -101,6 +101,9 @@ func (h *Handler) handleGetSubagents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if _, ok := h.webRevision(w, r, false); !ok {
+		return
+	}
 	writeJSON(w, buildSubagentDashboard(cfg))
 }
 
@@ -165,11 +168,25 @@ func (h *Handler) handleUpdateSubagents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if err := config.SaveConfig(h.configPath, cfg); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
+	fields := map[string]any{
+		"agents": map[string]any{"list": cfg.Agents.List, "defaults": map[string]any{"subturn": cfg.Agents.Defaults.SubTurn}},
+		"tools": map[string]any{
+			"subagent":     map[string]bool{"enabled": cfg.Tools.Subagent.Enabled},
+			"spawn":        map[string]bool{"enabled": cfg.Tools.Spawn.Enabled},
+			"spawn_status": map[string]bool{"enabled": cfg.Tools.SpawnStatus.Enabled},
+		},
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		http.Error(w, "Invalid settings", 400)
 		return
 	}
-
+	patch := r.Clone(r.Context())
+	patch.Method = "PATCH"
+	patch.URL.Path = "/api/config"
+	if !h.commitWebConfig(w, patch, cfg, body) {
+		return
+	}
 	writeJSON(w, buildSubagentDashboard(cfg))
 }
 

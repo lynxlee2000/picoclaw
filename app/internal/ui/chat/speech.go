@@ -12,6 +12,7 @@ import (
 // A collapsed download still reports progress but cannot start the microphone.
 type speechPanel struct {
 	open, busy, canCancelDownload bool
+	askDownload, confirmed        bool
 	cancel                        context.CancelFunc
 	status                        protocol.AudioStatus
 }
@@ -86,7 +87,7 @@ func (p *Pane) requestSpeech(s *speechPanel, l locales.Messages, cancelDownload 
 		s.cancel()
 	}
 	s.busy, s.canCancelDownload = true, false
-	req := store.SpeechRequest{Current: s.status, CancelDownload: cancelDownload}
+	req := store.SpeechRequest{Current: s.status, CancelDownload: cancelDownload, ConfirmDownload: s.confirmed}
 	s.cancel = p.store.RequestSpeech(p.ctx, p.gateway, req, func(update store.SpeechUpdate) {
 		if p.speech != s {
 			return
@@ -96,9 +97,13 @@ func (p *Pane) requestSpeech(s *speechPanel, l locales.Messages, cancelDownload 
 		if s.busy {
 			return
 		}
+		if update.NeedsConfirmation && s.open && !cancelDownload {
+			s.askDownload = true
+			return
+		}
 		if update.ReadyToRecord && s.open && !cancelDownload {
 			p.CancelVoice()
-			p.startRecording(l, s.status.Provider)
+			p.startRecording(l, s.status.Provider, s.status.SelectionRevision)
 			return
 		}
 		msg := speechError(l, update.Problem, l.SpeechError())

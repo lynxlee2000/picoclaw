@@ -91,6 +91,19 @@ func (p *Pane) speechButton(c *ui.Context, l locales.Messages, size float32) {
 			s.open = !s.open
 		}
 	}
+	if s != nil && s.askDownload {
+		size := l.SpeechUnknownSize()
+		if n := max(m.TotalBytes, m.Size); n > 0 {
+			size = fmt.Sprintf("%.1f MiB", float64(n)/(1<<20))
+		}
+		switch ui.AlertDialog(c.Key("speech-download"), &s.askDownload, l.SpeechInstallTitle(), l.SpeechInstallText(m.Name, size), l.ChatCancel(), l.SpeechInstall()) {
+		case 1:
+			s.confirmed = true
+			p.requestSpeech(s, l, false)
+		case 0, ui.AlertDismissed:
+			p.CancelVoice()
+		}
+	}
 	if s != nil && !s.open && (!s.busy || !speechDownloading(m)) {
 		p.CancelVoice()
 	}

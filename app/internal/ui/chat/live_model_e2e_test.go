@@ -95,18 +95,23 @@ func TestLiveModelChat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Override only the model on an explicitly configured, compatible relay.
-	// Never redirect its credentials to a provider's default host.
+	if !providers.Eligible(live, alias, config.PurposeChat) {
+		t.Fatal("live test requires an eligible registered chat model")
+	}
 	deepseek := strings.TrimSpace(os.Getenv("PICOBOT_LIVE_DEEPSEEK_MODEL"))
 	if deepseek != "" {
-		if strings.TrimSpace(model.APIBase) == "" ||
-			(model.Provider != "openai" && model.Provider != "deepseek") ||
-			!strings.HasPrefix(deepseek, "deepseek-") {
-			t.Fatal("DeepSeek comparison requires a deepseek-* model on a configured OpenAI-compatible relay")
+		found := false
+		for _, candidate := range live.ModelList {
+			if candidate.Account.ID == model.Account.ID && candidate.Model == deepseek && providers.UseProblem(candidate, config.PurposeChat) == "" {
+				model = candidate
+				alias = candidate.ModelName
+				found = true
+				break
+			}
 		}
-		alias = deepseek
-		model.ModelName, model.Model, model.Provider = alias, deepseek, "deepseek"
-		model.ThinkingLevel = "high"
+		if !found {
+			t.Fatal("comparison requires an eligible registered model on the same account")
+		}
 	}
 	t.Setenv(config.EnvHome, t.TempDir())
 	t.Setenv(config.EnvConfig, "")
@@ -118,7 +123,11 @@ func TestLiveModelChat(t *testing.T) {
 	f, _, al := fullStackChatWithConfig(t, provider, func(cfg *config.Config) {
 		cfg.Agents.Defaults.ModelName = alias
 		cfg.Agents.Defaults.Provider = model.Provider
-		cfg.ModelList = []*config.ModelConfig{{ModelName: alias, Provider: model.Provider, Model: model.Model, Enabled: true, Streaming: model.Streaming, ThinkingLevel: model.ThinkingLevel}}
+		cfg.ModelRegistry = config.NewModelRegistry()
+		registered := *live.ModelRegistry.Model(alias)
+		registered.Fallbacks = nil
+		cfg.ModelRegistry.Models = []config.RegisteredModel{registered}
+		cfg.ModelRegistry.Providers = []config.ProviderAccount{*live.ModelRegistry.Provider(registered.ProviderID)}
 		cfg.Agents.Defaults.MaxToolIterations = 4
 		cfg.Agents.Defaults.MaxTokens = 4096
 		cfg.Agents.Defaults.TurnProfile = config.TurnProfileConfig{

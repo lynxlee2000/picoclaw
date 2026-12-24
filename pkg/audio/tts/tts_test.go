@@ -127,7 +127,7 @@ func TestOpenAITTSProvider_SynthesizeNon200(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected error")
 	}
-	if !strings.Contains(err.Error(), "API error (status 500): nope") {
+	if err.Error() != "API error (status 500)" {
 		t.Fatalf("unexpected error: %v", err)
 	}
 }

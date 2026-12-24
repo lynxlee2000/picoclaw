@@ -326,12 +326,10 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 		}
 	}()
 
-	provider, modelID, err := createStartupProvider(cfg, allowEmptyStartup)
+	provider, _, err := createStartupProvider(cfg, allowEmptyStartup)
 	if err != nil {
 		return fmt.Errorf("error creating provider: %w", err)
 	}
-
-	cfg.Agents.Defaults.ModelName = providers.DefaultModelRef(cfg, modelID)
 
 	msgBus := bus.NewMessageBus()
 	runningServices := &services{manualReloadChan: make(chan struct{}, 1)}
@@ -390,7 +388,7 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 			Home: homePath, ConfigPath: configPath, PIDToken: pidData.Token,
 			BindHosts: listenResult.BindHosts, StartedAt: startedAt, Agent: agentLoop,
 			SuppressBootstrapToken: r.SuppressBootstrapToken,
-			TriggerReload:          reloadTrigger, QueueReload: queueReload, Cron: runningServices.getCronService,
+			TrackReload:            true, TriggerReload: reloadTrigger, QueueReload: queueReload, Cron: runningServices.getCronService,
 			Heartbeat: runningServices.heartbeat.Load, Channels: r.ChannelManager,
 		})
 		if err != nil {
@@ -438,7 +436,17 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 	}
 	defer stopWatch()
 
-	reload := func(reloadCtx context.Context, newCfg *config.Config) error {
+	reload := func(reloadCtx context.Context, newCfg *config.Config) (result error) {
+		defer func() {
+			if control != nil && control.ReloadFinished != nil {
+				var rev uint64
+				if newCfg != nil {
+					rev = newCfg.Revision
+				}
+				control.ReloadFinished(rev, result)
+			}
+		}()
+
 		manual := newCfg == nil
 		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
@@ -450,6 +458,9 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 				return fmt.Errorf("config validation failed: %w", err)
 			}
 			newCfg = loaded
+		}
+		if !manual && newCfg.Revision != 0 && newCfg.Revision < agentLoop.GetConfig().Revision {
+			return nil
 		}
 		r.prepareConfig(newCfg)
 
@@ -598,7 +609,7 @@ func createStartupProvider(
 	allowEmptyStartup bool,
 ) (providers.LLMProvider, string, error) {
 	modelName := cfg.Agents.Defaults.GetModelName()
-	if modelName == "" && allowEmptyStartup {
+	if (modelName == "" && (allowEmptyStartup || cfg.HasRegistry())) || (cfg.HasRegistry() && !providers.Eligible(cfg, modelName, config.PurposeChat)) {
 		reason := "no default model configured; gateway started in limited mode"
 		fmt.Printf("⚠ Warning: %s\n", reason)
 		logger.WarnCF("gateway", "Gateway started without default model", map[string]any{
@@ -827,7 +838,7 @@ func handleConfigReload(
 		return err
 	}
 
-	newProvider, newModelID, err := createStartupProvider(newCfg, allowEmptyStartup)
+	newProvider, _, err := createStartupProvider(newCfg, allowEmptyStartup)
 	if err != nil {
 		logger.Errorf("  ⚠ Error creating new provider: %v", err)
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -839,8 +850,6 @@ func handleConfigReload(
 		}
 		return fmt.Errorf("error creating new provider: %w", err)
 	}
-
-	newCfg.Agents.Defaults.ModelName = providers.DefaultModelRef(newCfg, newModelID)
 
 	reloadCtx, reloadCancel := context.WithTimeout(ctx, providerReloadTimeout)
 	defer reloadCancel()

@@ -46,9 +46,11 @@ func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision
 	var sessions []protocol.SessionSummary
 	var feed []protocol.ControlEvent
 	var approvals []protocol.Approval
-	var sessionErr, feedErr, approvalErr error
+	var sessionErr, feedErr, approvalErr, infoErr error
+	var info protocol.GatewayInfo
 	var jobs sync.WaitGroup
 	if mode == refreshFull {
+		jobs.Go(func() { info, infoErr = node.client.Info(node.ctx) })
 		jobs.Go(func() { feed, feedErr = node.client.ListFeed(node.ctx, feedLimit, "") })
 		jobs.Go(func() { approvals, approvalErr = node.client.ListApprovals(node.ctx) })
 	}
@@ -65,6 +67,9 @@ func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision
 		s.matchActiveSessionLocked(node)
 	}
 	if mode == refreshFull {
+		if infoErr == nil {
+			node.Info = info
+		}
 		if feedErr == nil {
 			entries := make([]FeedEntry, 0, len(feed))
 			for _, e := range feed {

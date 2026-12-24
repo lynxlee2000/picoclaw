@@ -20,7 +20,13 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { type SlashCommand, listSlashCommands } from "@/api/commands"
-import { type ModelInfo, getModels, setDefaultModel } from "@/api/models"
+import {
+  type ModelInfo,
+  eligibleModels,
+  getModels,
+  modelLabel,
+  setDefaultModel,
+} from "@/api/models"
 import { type SessionSummary, getSessions } from "@/api/sessions"
 import {
   CommandDialog,
@@ -84,16 +90,7 @@ const PALETTE_PAGES: PalettePage[] = [
 ]
 
 function selectableModels(models: ModelInfo[]): ModelInfo[] {
-  const seen = new Set<string>()
-  const result: ModelInfo[] = []
-  for (const model of models) {
-    if (model.default_model_allowed === false || model.is_virtual) continue
-    if (model.status === "unconfigured") continue
-    if (seen.has(model.model_name)) continue
-    seen.add(model.model_name)
-    result.push(model)
-  }
-  return result
+  return eligibleModels(models, "chat")
 }
 
 export function CommandPalette() {
@@ -105,6 +102,7 @@ export function CommandPalette() {
   const bumpModelsRevision = useSetAtom(modelsRevisionAtom)
   const [open, setOpen] = useState(false)
   const [sessions, setSessions] = useState<SessionSummary[]>([])
+  const [etag, setEtag] = useState("")
   const [models, setModels] = useState<ModelInfo[]>([])
   const [defaultModelName, setDefaultModelName] = useState("")
   const [slashCommands, setSlashCommands] = useState<SlashCommand[]>([])
@@ -137,6 +135,7 @@ export function CommandPalette() {
       .then((data) => {
         if (cancelled) return
         setModels(data.models)
+        setEtag(data.etag)
         setDefaultModelName(data.default_model)
       })
       .catch((error: unknown) => {
@@ -176,7 +175,7 @@ export function CommandPalette() {
 
     void (async () => {
       try {
-        await setDefaultModel(modelName)
+        await setDefaultModel(modelName, etag)
         setDefaultModelName(modelName)
         bumpModelsRevision((revision) => revision + 1)
         showSaveSuccessOrRestartToast(
@@ -267,15 +266,15 @@ export function CommandPalette() {
           <CommandGroup heading={t("commandPalette.groups.models")}>
             {modelOptions.map((model) => (
               <CommandItem
-                key={model.model_name}
-                value={`${model.model_name} ${model.provider ?? ""}`}
-                onSelect={() => handleSelectModel(model.model_name)}
+                key={model.model_id}
+                value={`${model.model_id} ${modelLabel(model)}`}
+                onSelect={() => handleSelectModel(model.model_id)}
               >
                 <IconAtom />
                 <span className="min-w-0 flex-1 truncate">
-                  {model.model_name}
+                  {modelLabel(model)}
                 </span>
-                {model.model_name === defaultModelName && (
+                {model.model_id === defaultModelName && (
                   <CommandShortcut>
                     {t("commandPalette.current")}
                   </CommandShortcut>

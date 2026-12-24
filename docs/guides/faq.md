@@ -36,12 +36,12 @@ Sensitive data filtering redacts exact configured secret values from tool output
 **How do I change the default model?**
 ```bash
 picoclaw model              # show the current default
-picoclaw model gpt-5.2      # set a new default
+picoclaw model MODEL_ID      # select an enabled chat model
 ```
 Or use the `/models` page in the [Web UI](webui.md). Provider setup is in [Providers & Model Configuration](providers.md).
 
 **How do I add a model from a custom endpoint?**
-`picoclaw model add -b <api-base> -k <api-key>` — it lists the endpoint's models and sets your pick as default. Details in the [CLI Reference](../reference/cli.md#model-add).
+Create a provider account and fetch the catalog or add an exact upstream ID. Enable an eligible chat model and select it explicitly. See [Model add](../reference/cli.md#model-add).
 
 ## Running
 
@@ -88,8 +88,9 @@ Yes — build tags select channels, and optional features like Seahorse or SQLit
 
 ## Troubleshooting
 
-**The log says "model not found in model_list" — why?**
-The model alias you referenced is not defined in `model_list`, or the alias/provider value is wrong. Check [Troubleshooting](../operations/troubleshooting.md) for this and other common errors.
+**Why is a model unavailable?**
+
+Check the ID, enable switch, account authorization and eligible uses with `picoclaw model`. A display name or upstream name cannot replace a registered ID. See [Troubleshooting](../operations/troubleshooting.md).
 
 **The Web UI cannot start the Gateway.**
 The launcher only auto-starts the Gateway when a usable default model is configured. Add credentials/models first, or use **Start Gateway** manually — see [Web UI & Launcher Guide](webui.md).

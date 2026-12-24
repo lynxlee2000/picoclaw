@@ -1,60 +1,19 @@
 ---
 lang: zh
-description: "PicoClaw 支持对 model_list 配置条目中的 api_key 值进行加密。 加密后的密钥以 enc:// 字符串形式存储，并在启动时自动解密。"
+description: "网关如何按供应商账号保存模型凭据。"
 ---
-> 返回 [README](../project/README.zh.md)
-
 # 凭据加密
 
-PicoClaw 支持对 `model_list` 配置条目中的 `api_key` 值进行加密。
-加密后的密钥以 `enc://<base64>` 字符串形式存储，并在启动时自动解密。
+网关按 `provider_id` 读取 `.security.yml` 中的 `provider_secrets`。公开的 `config.json` 只包含账号、认证方式与模型元数据。
 
----
+## 配置步骤
 
-## 快速开始
+1. 在全新环境中用 `picoclaw onboard --enc` 配置本机密钥文件和口令。已有环境须保留正在使用的密钥文件。
+2. 让运行网关的进程通过凭据提供程序或 `PICOCLAW_KEY_PASSPHRASE` 获取口令。密钥文件不在默认位置时配置 `PICOCLAW_SSH_KEY_PATH`。
+3. 在设置页创建供应商账号并提交密钥或授权。网关无法加密时会拒绝本次凭据变更。空账号可单独保存。
+4. 需要由网关主机管理密钥文件时，按[账号绑定说明](security_configuration.md#models)填写受保护的本地引用。远端接口不接收文件路径。
 
-**1. 设置密码短语**
-
-```bash
-export PICOCLAW_KEY_PASSPHRASE="your-passphrase"
-```
-
-**2. 加密 API 密钥**
-
-运行 `picoclaw onboard` — 它会提示你输入密码短语并生成 SSH 密钥，
-然后在下一次 `SaveConfig` 调用时自动重新加密配置中所有明文 `api_key` 条目。生成的 `enc://` 值如下所示：
-
-```
-enc://AAAA...base64...
-```
-
-**3. 将输出粘贴到你的配置中**
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gpt-4o",
-      "model": "openai/gpt-4o",
-      "api_keys": ["enc://AAAA...base64..."],
-      "api_base": "https://api.openai.com/v1"
-    }
-  ]
-}
-```
-
----
-
-## 支持的 `api_key` 格式
-
-| 格式 | 示例 | 行为 |
-|------|------|------|
-| 明文 | `sk-abc123` | 直接使用 |
-| 文件引用 | `file://openai.key` | 从配置文件所在目录读取内容 |
-| 加密 | `enc://<base64>` | 启动时使用 `PICOCLAW_KEY_PASSPHRASE` 解密 |
-| 空值 | `""` | 原样传递（用于 `auth_method: oauth`） |
-
----
+旧模型配置与密钥不会导入。升级后请[重新配置账号](../guides/model-registry.zh.md)。
 
 ## 加密设计
 
@@ -139,24 +98,3 @@ GCM 认证标签会自动附加到密文之后。任何篡改都会导致解密�
 `os.UserHomeDir()` 用于跨平台主目录解析（在 Windows 上读取 `USERPROFILE`，在 Unix/macOS 上读取 `HOME`）。
 
 > **注意：** SSH 密钥文件是凭据加密的必要条件。如果未找到密钥且未设置 `PICOCLAW_SSH_KEY_PATH`，加密/解密将失败。运行 `picoclaw onboard` 可自动生成密钥。
-
----
-
-## 迁移
-
-由于唯一的密钥材料是 `PICOCLAW_KEY_PASSPHRASE` 和 SSH 私钥文件，迁移非常简单：
-
-1. 将配置文件复制到新机器。
-2. 将 `PICOCLAW_KEY_PASSPHRASE` 设置为相同的值。
-3. 将 SSH 私钥文件复制到相同路径（或将 `PICOCLAW_SSH_KEY_PATH` 设置为新位置）。
-
-无需重新加密。
-
----
-
-## 安全注意事项
-
-- **密码短语和 SSH 密钥都是必需的。** SSH 密钥作为第二因子 — 没有它，加密/解密将失败。如果密钥不存在，运行 `picoclaw onboard` 生成。
-- **SSH 密钥在运行时为只读。** PicoClaw 不会写入或修改 SSH 密钥文件。
-- **仍然支持明文密钥。** 不使用 `enc://` 的现有配置不受影响。
-- **`enc://` 格式通过版本控制**，通过 HKDF `info` 字段（`picoclaw-credential-v1`）实现，允许未来升级算法而不破坏现有加密值。

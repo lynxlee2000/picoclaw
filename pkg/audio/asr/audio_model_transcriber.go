@@ -30,7 +30,6 @@ func NewAudioModelTranscriber(modelCfg *config.ModelConfig) *AudioModelTranscrib
 
 	logger.DebugCF("voice", "Creating audio model transcriber", map[string]any{
 		"has_api_key": modelCfg.APIKey() != "",
-		"api_base":    modelCfg.APIBase,
 		"model":       modelCfg.Model,
 	})
 
@@ -83,8 +82,7 @@ func (t *AudioModelTranscriber) Transcribe(ctx context.Context, audioFilePath st
 
 	text := strings.TrimSpace(resp.Content)
 	logger.InfoCF("voice", "Audio model transcription completed successfully", map[string]any{
-		"text_length":           len(text),
-		"transcription_preview": utils.Truncate(text, 50),
+		"text_length": len(text),
 	})
 
 	return &TranscriptionResponse{Text: text}, nil

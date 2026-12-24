@@ -577,46 +577,14 @@ export function sanitizeAntigravityThinkingBlocks(
 
 ## 配置
 
-### config.json 配置
+在[模型注册表](../guides/model-registry.zh.md)创建 Antigravity 的 OAuth 账号。每个账号独立授权，返回的供应商 ID 用于登录、刷新和登出。旧的共享令牌不会导入。
 
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gemini-flash",
-      "model": "antigravity/gemini-3-flash",
-      "auth_method": "oauth"
-    }
-  ],
-  "agents": {
-    "defaults": {
-      "model_name": "gemini-flash"
-    }
-  }
-}
+```bash
+picoclaw model provider Work antigravity --auth oauth
+picoclaw auth login --provider PROVIDER_ID
+picoclaw model add --provider-id PROVIDER_ID --model UPSTREAM_ID
+picoclaw model
 ```
-
-### 认证配置文件存储
-
-认证配置文件存储在 `~/.picoclaw/auth.json` 中：
-
-```json
-{
-  "credentials": {
-    "google-antigravity": {
-      "access_token": "ya29...",
-      "refresh_token": "1//...",
-      "expires_at": "2026-01-01T00:00:00Z",
-      "provider": "google-antigravity",
-      "auth_method": "oauth",
-      "email": "user@example.com",
-      "project_id": "my-project-id"
-    }
-  }
-}
-```
-
----
 
 ## 在 PicoClaw 中创建新提供商
 
@@ -666,73 +634,19 @@ case "your-provider":
     return NewYourProvider(sel.apiKey, sel.apiBase, sel.proxy), nil
 ```
 
-#### 4. 添加默认配置（可选）
+#### 4. 注册协议和模型用途
 
-在 `pkg/config/defaults.go` 中添加默认条目：
-
-```go
-{
-    ModelName: "your-model",
-    Model:     "your-provider/model-name",
-    APIKey:    "",
-},
-```
-
-#### 5. 添加认证支持（可选）
-
-如果你的提供商需要 OAuth 或特殊认证，在 `cmd/picoclaw/internal/auth/helpers.go` 中添加分支：
-
-```go
-case "your-provider":
-    authLoginYourProvider()
-```
-
-#### 6. 通过 `config.json` 配置
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "your-model",
-      "model": "your-provider/model-name",
-      "api_keys": ["your-api-key"],
-      "api_base": "https://api.your-provider.com/v1"
-    }
-  ]
-}
-```
-
----
+通过网关协议目录声明可用的认证方式与适配器。用户添加模型后，再从目录或文档确认用途。保持首次启动注册表为空。
 
 ## 测试你的实现
 
-### CLI 命令
-
 ```bash
-# 使用提供商进行认证
-picoclaw auth login --provider your-provider
-
-# 列出模型（用于 Antigravity）
+picoclaw auth status
 picoclaw auth models
-
-# 启动网关
+picoclaw model enable MODEL_ID
+picoclaw model MODEL_ID
 picoclaw gateway
-
-# 使用指定模型运行代理
-picoclaw agent -m "Hello" --model your-model
 ```
-
-### 测试用环境变量
-
-```bash
-# 覆盖默认模型
-export PICOCLAW_AGENTS_DEFAULTS_MODEL=your-model
-
-# 覆盖提供商设置
-export PICOCLAW_MODEL_LIST='[{"model_name":"your-model","model":"your-provider/model-name","api_keys":["..."]}]'
-```
-
----
 
 ## 参考资料
 

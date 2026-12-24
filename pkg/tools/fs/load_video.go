@@ -338,7 +338,10 @@ func (t *LoadVideoTool) analyze(ctx context.Context, file, mime, question string
 	}
 	mc, err := cfg.GetModelConfig(name)
 	if err != nil {
-		return "", fmt.Errorf("%w; set tools.load_video.model_name to a video-capable model_list entry", err)
+		return "", fmt.Errorf("%w; set tools.load_video.model_name to an enabled video model ID", err)
+	}
+	if reason := providers.UseProblem(mc, config.PurposeVideo); reason != "" {
+		return "", fmt.Errorf("video model: %s", reason)
 	}
 	protocol, modelID := providers.ExtractProtocol(mc)
 	switch protocol {
@@ -359,6 +362,9 @@ func (t *LoadVideoTool) analyze(ctx context.Context, file, mime, question string
 		temp = *v
 	}
 	timeout := config.DefaultLoadVideoTimeoutSeconds * time.Second
+	if mc.RequestTimeout > 0 {
+		timeout = time.Duration(mc.RequestTimeout) * time.Second
+	}
 	if s := cfg.Tools.LoadVideo.TimeoutSeconds; s > 0 {
 		timeout = time.Duration(s) * time.Second
 	}
@@ -429,7 +435,10 @@ func postVideo(
 	if mc.UserAgent != "" {
 		req.Header.Set("User-Agent", mc.UserAgent)
 	}
-	if key := mc.APIKey(); key != "" {
+	if err := mc.CheckBinding(config.PurposeVideo); err != nil {
+		return nil, err
+	}
+	if key := mc.RequestKey(); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
 	}
 	for k, v := range mc.CustomHeaders {
@@ -443,7 +452,17 @@ func postVideo(
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, common.HandleErrorResponse(resp, endpoint)
+		// Classify a bounded prefix locally. Never place the response body
+		// (which may echo headers, credentials or media) in the tool result.
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		for _, group := range videoErrors {
+			for _, marker := range group.markers {
+				if strings.Contains(strings.ToLower(string(body)), marker) {
+					return nil, fmt.Errorf("video model returned HTTP %d (%s)", resp.StatusCode, marker)
+				}
+			}
+		}
+		return nil, fmt.Errorf("video model returned HTTP %d", resp.StatusCode)
 	}
 	resp.Body = struct {
 		io.Reader

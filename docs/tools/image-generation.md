@@ -1,68 +1,16 @@
 ---
-description: "PicoClaw can generate images through the image_generate tool using a model configured in model_list. The generated image is sent to the current chat."
+description: "Generate images with an eligible model in the current chat."
 ---
 # Image generation
 
-PicoClaw can generate images through the `image_generate` tool using a model configured in `model_list`. The generated image is sent to the current chat.
+Use the [registry](../guides/model-registry.md) to configure a model with the `image_generation` purpose. The Gateway implements image generation for OpenAI, Gemini and OpenRouter. Image input and image generation are independent capabilities.
 
-Configure an image-generating OpenAI, Gemini, or OpenRouter model in `model_list`, keep its API key in `.security.yml`, then select its `model_name` alias and enable the tool:
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "image-model",
-      "model": "gemini/gemini-3.1-flash-image"
-    }
-  ],
-  "tools": {
-    "image_generate": {
-      "enabled": true,
-      "model_name": "image-model"
-    }
-  }
-}
-```
-
-For OpenRouter, use a model from its image catalog that accepts text-only prompts and produces a raster image. For example, Meta Muse Image:
+Choose the provider account and model under **Settings → Models** and enable the image tool. To make the equivalent configuration change, replace `MODEL_ID` with the internal ID from the registry.
 
 ```json
-{
-  "model_list": [
-    {
-      "model_name": "muse-image",
-      "provider": "openrouter",
-      "model": "meta/muse-image",
-      "api_base": "https://openrouter.ai/api/v1"
-    }
-  ],
-  "tools": {
-    "image_generate": {
-      "enabled": true,
-      "model_name": "muse-image"
-    }
-  }
-}
+{"tools":{"image_generate":{"enabled":true,"model_name":"MODEL_ID"}}}
 ```
 
-Add the OpenRouter key to `~/.picoclaw/.security.yml`:
-
-```yaml
-model_list:
-  muse-image:
-    api_keys:
-      - "YOUR_OPENROUTER_API_KEY"
-```
-
-Put the API key in `~/.picoclaw/.security.yml`, using the same `model_name` as the entry in `model_list`:
-
-```yaml
-model_list:
-  image-model:
-    api_keys:
-      - "YOUR_GEMINI_API_KEY"
-```
-
-For OpenAI, use a model that supports the Images API. For Gemini, choose a model that supports image output. For OpenRouter, use an image generation model slug; PicoClaw calls OpenRouter's `POST /api/v1/images` endpoint. The API key is loaded from `.security.yml`; `api_base` is read from the selected `model_list` entry. `model_name` can also be set with `PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME`; enable the tool with `PICOCLAW_TOOLS_IMAGE_GENERATE_ENABLED=true`.
+The Gateway resolves credentials from the selected account. To clear this selection, disable the image tool in the same edit or beforehand.
 
 The tool accepts a prompt and an optional `aspect_ratio` (`square`, `landscape`, or `portrait`) for OpenAI and Gemini. OpenRouter receives only the model and prompt, so it uses the model's default image shape. The tool generates one image per call. Downloads are limited by `agents.defaults.max_media_size` (20 MB by default).

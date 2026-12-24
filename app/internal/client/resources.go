@@ -2,70 +2,14 @@ package client
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/url"
-	"strconv"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
 // Resource types mirror the control API without importing gateway packages.
-type Model struct {
-	ModelName           string                `json:"model_name"`
-	Model               string                `json:"model"`
-	Provider            string                `json:"provider,omitempty"`
-	APIBase             string                `json:"api_base,omitempty"`
-	APIKey              string                `json:"api_key,omitempty"`
-	APIKeys             []string              `json:"api_keys,omitempty"`
-	Proxy               string                `json:"proxy,omitempty"`
-	Fallbacks           []string              `json:"fallbacks,omitempty"`
-	AuthMethod          string                `json:"auth_method,omitempty"`
-	ConnectMode         string                `json:"connect_mode,omitempty"`
-	Workspace           string                `json:"workspace,omitempty"`
-	RPM                 int                   `json:"rpm,omitempty"`
-	MaxTokensField      string                `json:"max_tokens_field,omitempty"`
-	RequestTimeout      int                   `json:"request_timeout,omitempty"`
-	ProviderSort        string                `json:"provider_sort,omitempty"`
-	ThinkingLevel       string                `json:"thinking_level,omitempty"`
-	ToolSchemaTransform string                `json:"tool_schema_transform,omitempty"`
-	Streaming           *ModelStreamingConfig `json:"streaming,omitempty"`
-	ExtraBody           map[string]any        `json:"extra_body,omitempty"`
-	CustomHeaders       map[string]string     `json:"custom_headers,omitempty"`
-	MaxTokens           int                   `json:"max_tokens,omitempty"`
-	Temperature         *float64              `json:"temperature,omitempty"`
-	ContextWindow       int                   `json:"context_window,omitempty"`
-	Enabled             *bool                 `json:"enabled,omitempty"`
-	UserAgent           string                `json:"user_agent,omitempty"`
-	SessionHeader       string                `json:"session_header,omitempty"`
-}
-
-type ModelStreamingConfig struct {
-	Enabled bool `json:"enabled"`
-}
-
-func (m *Model) UnmarshalJSON(data []byte) error {
-	type wireModel Model
-	var wire struct {
-		*wireModel
-		APIKeys json.RawMessage `json:"api_keys"`
-	}
-	var decoded wireModel
-	wire.wireModel = &decoded
-	if err := json.Unmarshal(data, &wire); err != nil {
-		return err
-	}
-	// Control API model lists redact configured credentials with a sentinel.
-	if len(wire.APIKeys) != 0 && string(wire.APIKeys) != `"[NOT_HERE]"` {
-		if err := json.Unmarshal(wire.APIKeys, &decoded.APIKeys); err != nil {
-			return err
-		}
-	}
-	*m = Model(decoded)
-	return nil
-}
-
 type DefaultChain struct {
 	DefaultModel  string   `json:"default_model"`
 	FallbackChain []string `json:"fallback_chain"`
@@ -124,6 +68,10 @@ type Heartbeat struct {
 }
 
 type Skill struct {
+	ID           string `json:"id"`
+	Revision     string `json:"revision"`
+	Enabled      bool   `json:"enabled"`
+	CanDelete    bool   `json:"can_delete"`
 	Name         string `json:"name"`
 	Path         string `json:"path"`
 	Source       string `json:"source"`
@@ -133,6 +81,7 @@ type Skill struct {
 }
 
 type SkillDetail struct {
+	Body    string `json:"body"`
 	Name    string `json:"name"`
 	Content string `json:"content"`
 }
@@ -173,24 +122,12 @@ type ChannelQR struct {
 	QRDataURI string    `json:"qr_data_uri,omitempty"`
 }
 
-func (c *GatewayClient) ListModels(ctx context.Context) ([]Model, error) {
-	return request[[]Model](c, ctx, http.MethodGet, "/v1/models", nil, "")
-}
-
-func (c *GatewayClient) AddModel(ctx context.Context, model Model, etag string) (protocol.ConfigEnvelope, error) {
-	return request[protocol.ConfigEnvelope](c, ctx, http.MethodPost, "/v1/models", model, etag)
-}
-
-func (c *GatewayClient) SetDefaultModel(ctx context.Context, name, etag string) (protocol.ConfigEnvelope, error) {
-	return request[protocol.ConfigEnvelope](c, ctx, http.MethodPost, "/v1/models/default", map[string]string{"model_name": name}, etag)
+func (c *GatewayClient) ListModels(ctx context.Context) ([]protocol.ModelView, error) {
+	return request[[]protocol.ModelView](c, ctx, http.MethodGet, "/v1/models", nil, "")
 }
 
 func (c *GatewayClient) GetDefaultChain(ctx context.Context) (DefaultChain, error) {
 	return request[DefaultChain](c, ctx, http.MethodGet, "/v1/models/default-chain", nil, "")
-}
-
-func (c *GatewayClient) TestModel(ctx context.Context, index int) (protocol.ModelTestResult, error) {
-	return request[protocol.ModelTestResult](c, ctx, http.MethodPost, "/v1/models/"+strconv.Itoa(index)+"/test", nil, "")
 }
 
 func (c *GatewayClient) ReloadConfig(ctx context.Context) error {

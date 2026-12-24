@@ -534,7 +534,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 		rt.SwitchModel = func(value string) (string, error) {
 			value = strings.TrimSpace(value)
 			if !modelListContains(cfg, value) {
-				return "", fmt.Errorf("model %q not found in model_list or providers", value)
+				return "", fmt.Errorf("unknown or disabled model ID %q", value)
 			}
 
 			next, err := newModelRuntimeBuilder(

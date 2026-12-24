@@ -15,8 +15,6 @@ export interface CoreConfigForm {
   execTimeoutSeconds: string
   allowCommand: boolean
   cronExecTimeoutMinutes: string
-  maxTokens: string
-  contextWindow: string
   auxiliaryCompaction: string
   auxiliaryVision: string
   imageGenerateModelName: string
@@ -105,8 +103,6 @@ export const EMPTY_FORM: CoreConfigForm = {
   execTimeoutSeconds: "0",
   allowCommand: true,
   cronExecTimeoutMinutes: "5",
-  maxTokens: "32768",
-  contextWindow: "",
   auxiliaryCompaction: "",
   auxiliaryVision: "",
   imageGenerateModelName: "",
@@ -281,11 +277,6 @@ export function buildFormFromConfig(config: unknown): CoreConfigForm {
       cron.exec_timeout_minutes,
       EMPTY_FORM.cronExecTimeoutMinutes,
     ),
-    maxTokens: asNumberString(defaults.max_tokens, EMPTY_FORM.maxTokens),
-    contextWindow:
-      defaults.context_window === 0 || defaults.context_window === "0"
-        ? EMPTY_FORM.contextWindow
-        : asNumberString(defaults.context_window, EMPTY_FORM.contextWindow),
     auxiliaryCompaction: asString(auxiliary.compaction),
     auxiliaryVision: asString(auxiliary.vision),
     imageGenerateModelName: asString(imageGenerate.model_name),
@@ -468,12 +459,6 @@ export function buildConfigPatch(
     throw new Error("Session scope is required.")
   }
 
-  const maxTokens = parseIntField(form.maxTokens, "Max tokens", {
-    min: 1,
-  })
-  const contextWindow = form.contextWindow.trim()
-    ? parseIntField(form.contextWindow, "Context window", { min: 1 })
-    : null
   const maxToolIterations = parseIntField(
     form.maxToolIterations,
     "Max tool iterations",
@@ -541,8 +526,6 @@ export function buildConfigPatch(
           max_args_length: toolFeedbackMaxArgsLength,
           separate_messages: form.toolFeedbackSeparateMessages,
         },
-        max_tokens: maxTokens,
-        context_window: contextWindow,
         auxiliary: {
           compaction: form.auxiliaryCompaction.trim(),
           vision: form.auxiliaryVision.trim(),

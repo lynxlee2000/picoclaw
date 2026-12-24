@@ -23,28 +23,58 @@ type ttsAudioMetaProvider interface {
 	AudioFileMeta() (fileExt string, contentType string)
 }
 
+type registeredTTS struct {
+	model *config.ModelConfig
+	first TTSProvider
+}
+
+func (t *registeredTTS) Name() string { return t.first.Name() }
+func (t *registeredTTS) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := t.model.CheckBinding(config.PurposeTTS); err != nil {
+		return nil, err
+	}
+	p := t.first
+	if len(t.model.APIKeys) > 1 {
+		p = ttsTransport(t.model, t.model.RequestKey())
+	}
+	return p.Synthesize(ctx, text)
+}
+
 func providerFromModelConfig(mc *config.ModelConfig) TTSProvider {
-	if mc == nil || mc.APIKey() == "" {
+	if mc == nil || providers.UseProblem(mc, config.PurposeTTS) != "" {
 		return nil
 	}
+	if mc.Account != nil {
+		return &registeredTTS{model: mc, first: ttsTransport(mc, mc.APIKey())}
+	}
+	if mc.APIKey() == "" {
+		return nil
+	}
+	return ttsTransport(mc, mc.APIKey())
+}
 
+func ttsTransport(mc *config.ModelConfig, key string) TTSProvider {
 	protocol, modelID := providers.ExtractProtocol(mc)
 	if modelID == "" {
 		modelID = strings.TrimSpace(mc.Model)
 	}
 
-	switch protocol {
-	case "mimo":
-		return NewMimoTTSProvider(mc.APIKey(), providers.ResolveAPIBase(mc), modelID, mc.Proxy)
-	default:
-		return NewOpenAITTSProviderWithOptions(
-			mc.APIKey(),
-			providers.ResolveAPIBase(mc),
-			mc.Proxy,
-			modelID,
-			openAITTSOptionsFromModelConfig(mc),
-		)
+	timeout := time.Duration(mc.RequestTimeout) * time.Second
+	if protocol == "mimo" {
+		client := NewMimoTTSProvider(key, providers.ResolveAPIBase(mc), modelID, mc.Proxy)
+		if timeout > 0 {
+			client.httpClient.Timeout = timeout
+		}
+		return client
 	}
+	client := NewOpenAITTSProviderWithOptions(key, providers.ResolveAPIBase(mc), mc.Proxy, modelID, openAITTSOptionsFromModelConfig(mc))
+	if timeout > 0 {
+		client.httpClient.Timeout = timeout
+	}
+	return client
 }
 
 func openAITTSOptionsFromModelConfig(mc *config.ModelConfig) OpenAITTSOptions {
@@ -73,9 +103,17 @@ func DetectTTS(cfg *config.Config) TTSProvider {
 				return provider
 			}
 		}
+		if cfg.HasRegistry() {
+			return nil
+		}
 	}
-
 	for _, mc := range cfg.ModelList {
+		if mc.Account != nil {
+			if p := providerFromModelConfig(mc); p != nil {
+				return p
+			}
+			continue
+		}
 		if strings.Contains(strings.ToLower(mc.Model), "tts") && mc.APIKey() != "" {
 			if provider := providerFromModelConfig(mc); provider != nil {
 				return provider

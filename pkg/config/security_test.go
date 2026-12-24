@@ -155,9 +155,8 @@ func TestSaveAndLoadSecurityConfig(t *testing.T) {
 
 		err = json.Unmarshal(marshal, cfg2)
 		require.NoError(t, err)
-		require.Equal(t, 2, len(cfg2.ModelList))
-		assert.Empty(t, cfg2.ModelList[0].APIKeys)
-		assert.Empty(t, cfg2.ModelList[1].APIKeys)
+		require.Empty(t, cfg2.ModelList)
+		assert.NotContains(t, string(marshal), "model_list")
 	})
 
 	t.Run("test for save yaml", func(t *testing.T) {
@@ -230,10 +229,8 @@ skills:
 		t.Logf("%+v", cfg)
 		t.Logf("%+v", cfg.Tools.Web.Brave.APIKeys)
 		t.Logf("%+v", cfg.Tools.Skills.Github.Token)
-		require.EqualValues(t, 2, len(cfg.ModelList))
-		assert.Equal(t, "key1", cfg.ModelList[0].APIKeys[0].String())
-		assert.Equal(t, "key2", cfg.ModelList[0].APIKeys[1].String())
-		assert.Equal(t, "model2_key", cfg.ModelList[1].APIKeys[0].String())
+		require.Empty(t, cfg.ModelList)
+		assert.Empty(t, cfg.ProviderSecrets)
 		assert.EqualValues(t, original.Tools.Web.Brave.APIKeys, cfg.Tools.Web.Brave.APIKeys)
 	})
 

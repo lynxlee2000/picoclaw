@@ -68,7 +68,7 @@ picoclaw-launcher
 
 ## 4. Configuration compatibility
 
-The fork uses the same `config.json` format as the upstream project. If your configuration still uses the legacy `providers` block, follow the [providers to `model_list` migration guide](model-list-migration.md) before upgrading further.
+Model settings require a fresh setup in this release. Follow [Reconfigure model accounts](model-list-migration.md) to register accounts, authorize them and choose defaults.
 
 If a release changes a configuration field, the release notes call it out. Check the [releases page](https://github.com/afjcjsbx/picoclaw/releases) before upgrading a production install.
 

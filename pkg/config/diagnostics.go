@@ -35,6 +35,12 @@ func decodeJSONWithDiagnostics(data []byte, target any, label string) error {
 // loading after the upgrade; their values no longer have any effect. Keep the
 // list small and remove an entry once configs that used it are unsupported.
 var removedJSONFields = map[string]struct{}{
+	"agents.defaults.provider":   {},
+	"agents.defaults.max_tokens": {}, "agents.defaults.context_window": {}, "agents.defaults.temperature": {},
+	"voice.elevenlabs_api_key":    {},
+	"agents.defaults.image_model": {}, "agents.defaults.model": {},
+	// Retired model domains must be ignored before decoding credentials.
+	"model_list": {}, "providers": {},
 	"tools.max_inline_result_chars": {},
 	// MCP discovery now always exposes the BM25-backed tool_search tool, so the
 	// per-engine switches are gone. Configs written before the consolidation

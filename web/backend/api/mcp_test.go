@@ -2,6 +2,7 @@ package api
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +13,11 @@ import (
 )
 
 func TestHandleGetMCPStatusFallbackRedactsSecrets(t *testing.T) {
+	resetGatewayTestState(t)
+	previous := gatewayMCPDo
+	gatewayMCPDo = func(*http.Request) (*http.Response, error) { return nil, errors.New("offline") }
+	t.Cleanup(func() { gatewayMCPDo = previous })
+
 	configPath := t.TempDir() + "/config.json"
 	cfg := config.DefaultConfig()
 	cfg.Tools.MCP.Enabled = true
@@ -29,7 +35,7 @@ func TestHandleGetMCPStatusFallbackRedactsSecrets(t *testing.T) {
 	mux := http.NewServeMux()
 	h.registerMCPRoutes(mux)
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/api/agents/mcp", nil))
+	versionedWebRequest(t, mux, recorder, httptest.NewRequest(http.MethodGet, "/api/agents/mcp", nil))
 	if recorder.Code != http.StatusOK {
 		t.Fatalf("status = %d, body=%s", recorder.Code, recorder.Body.String())
 	}
@@ -110,7 +116,7 @@ func TestConfigAPIRedactsAndPreservesMCPSecrets(t *testing.T) {
 	h.registerConfigRoutes(mux)
 
 	getRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	versionedWebRequest(t, mux, getRecorder, httptest.NewRequest(http.MethodGet, "/api/config", nil))
 	if getRecorder.Code != http.StatusOK {
 		t.Fatalf("GET status = %d, body=%s", getRecorder.Code, getRecorder.Body.String())
 	}
@@ -125,7 +131,7 @@ func TestConfigAPIRedactsAndPreservesMCPSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	putRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(
+	versionedWebRequest(t, mux,
 		putRecorder,
 		httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(getRecorder.Body.String())),
 	)
@@ -136,7 +142,7 @@ func TestConfigAPIRedactsAndPreservesMCPSecrets(t *testing.T) {
 
 	patchBody := `{"tools":{"mcp":{"servers":{"secure":{"enabled":false,"deferred":true}}}}}`
 	patchRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(patchRecorder, httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(patchBody)))
+	versionedWebRequest(t, mux, patchRecorder, httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(patchBody)))
 	if patchRecorder.Code != http.StatusOK {
 		t.Fatalf("PATCH status = %d, body=%s", patchRecorder.Code, patchRecorder.Body.String())
 	}
@@ -171,7 +177,7 @@ func TestConfigAPIPreservesMCPSecretsWhenServerIsRenamed(t *testing.T) {
 	h.registerConfigRoutes(mux)
 
 	getRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(getRecorder, httptest.NewRequest(http.MethodGet, "/api/config", nil))
+	versionedWebRequest(t, mux, getRecorder, httptest.NewRequest(http.MethodGet, "/api/config", nil))
 	var webConfig map[string]any
 	if err := json.Unmarshal(getRecorder.Body.Bytes(), &webConfig); err != nil {
 		t.Fatal(err)
@@ -186,7 +192,7 @@ func TestConfigAPIPreservesMCPSecretsWhenServerIsRenamed(t *testing.T) {
 		t.Fatal(err)
 	}
 	putRecorder := httptest.NewRecorder()
-	mux.ServeHTTP(putRecorder, httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(string(body))))
+	versionedWebRequest(t, mux, putRecorder, httptest.NewRequest(http.MethodPut, "/api/config", strings.NewReader(string(body))))
 	if putRecorder.Code != http.StatusOK {
 		t.Fatalf("PUT status = %d, body=%s", putRecorder.Code, putRecorder.Body.String())
 	}
@@ -215,7 +221,7 @@ func TestConfigAPIPatchRemovesMCPServer(t *testing.T) {
 	mux := http.NewServeMux()
 	h.registerConfigRoutes(mux)
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, httptest.NewRequest(
+	versionedWebRequest(t, mux, recorder, httptest.NewRequest(
 		http.MethodPatch,
 		"/api/config",
 		strings.NewReader(`{"tools":{"mcp":{"servers":{"remove-me":null}}}}`),
@@ -248,7 +254,7 @@ func TestConfigAPIPatchCreatesMCPServer(t *testing.T) {
 	mux := http.NewServeMux()
 	h.registerConfigRoutes(mux)
 	recorder := httptest.NewRecorder()
-	mux.ServeHTTP(recorder, httptest.NewRequest(
+	versionedWebRequest(t, mux, recorder, httptest.NewRequest(
 		http.MethodPatch,
 		"/api/config",
 		strings.NewReader(

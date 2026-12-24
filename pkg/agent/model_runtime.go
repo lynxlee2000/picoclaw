@@ -234,7 +234,7 @@ func modelListContains(cfg *config.Config, modelName string) bool {
 		return false
 	}
 	for _, modelCfg := range cfg.ModelList {
-		if modelCfg != nil && modelCfg.ModelName == modelName {
+		if modelCfg != nil && modelCfg.ModelName == modelName && providers.UseProblem(modelCfg, config.PurposeChat) == "" {
 			return true
 		}
 	}

@@ -1,4 +1,7 @@
 import { launcherFetch } from "@/api/http"
+import { settingsClient } from "@/api/settings"
+
+const mcpFetch = settingsClient("/api/agents/mcp")
 
 export type MCPConnectionStatus =
   "connected" | "error" | "disconnected" | "connecting" | "idle" | "disabled"
@@ -86,7 +89,7 @@ function sanitizeResponse(data: MCPDashboardResponse): MCPDashboardResponse {
 }
 
 export async function getMCPDashboard(): Promise<MCPDashboardResponse> {
-  const response = await launcherFetch("/api/agents/mcp")
+  const response = await mcpFetch("/api/agents/mcp")
   if (!response.ok) {
     throw new Error(`API error: ${response.status} ${response.statusText}`)
   }
@@ -94,7 +97,7 @@ export async function getMCPDashboard(): Promise<MCPDashboardResponse> {
 }
 
 async function patchMCPConfig(patch: object): Promise<void> {
-  const response = await launcherFetch("/api/config", {
+  const response = await mcpFetch("/api/config", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tools: { mcp: patch } }),

@@ -121,6 +121,7 @@ func TestAudioProviderSelectionAndPrivacy(t *testing.T) {
 			}
 			headers.Set("Content-Type", "audio/wav")
 			headers.Set(protocol.AudioProviderHeader, "local")
+			headers.Set(protocol.AudioSelectionHeader, status.SelectionRevision)
 			recording := string(wav.Encode([]byte{0, 1}))
 			code := 409
 			if tc.want == "local" {
@@ -148,11 +149,11 @@ func TestVoicePatchPreservesCloudSettings(t *testing.T) {
 		cfg.Voice.Local.DownloadMirror = "https://trusted.example/models"
 	})
 	cp := registerControlTest(t, opts)
-	headers := localControlHeaders()
+	headers := editHeaders(t, cp)
 	for _, body := range []string{
 		`{"voice":{"local":{"download_mirror":"https://client.example"}}}`,
 		`{"voice":{"provider":"invalid"}}`, `{"voice":{"local":{"model":"../../local"}}}`,
-		`{"voice":{"local":{"device":"bad"}}}`, `{"voice":{"local":{"idle_timeout_seconds":-1}}}`,
+		`{"voice":{"local":{"idle_timeout_seconds":0}}}`, `{"voice":{"local":{"idle_timeout_seconds":86401}}}`, `{"voice":{"local":{"idle_timeout_seconds":1.5}}}`, `{"voice":{"local":{"device":"bad"}}}`, `{"voice":{"local":{"idle_timeout_seconds":-1}}}`,
 	} {
 		controlRequest(t, cp, "PATCH", "/v1/config", body, headers, 400)
 	}

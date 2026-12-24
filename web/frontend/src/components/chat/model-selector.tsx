@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next"
 
-import type { ModelInfo } from "@/api/models"
+import { type ModelInfo, modelLabel } from "@/api/models"
 import {
   Select,
   SelectContent,
@@ -30,14 +30,6 @@ export function ModelSelector({
   onValueChange,
 }: ModelSelectorProps) {
   const { t } = useTranslation()
-  const rawDefaultModel =
-    defaultModelName &&
-    ![...apiKeyModels, ...oauthModels, ...localModels].some(
-      (model) => model.model_name === defaultModelName,
-    )
-      ? defaultModelName
-      : ""
-
   return (
     <Select
       value={defaultModelName}
@@ -51,19 +43,12 @@ export function ModelSelector({
         <SelectValue placeholder={t("chat.noModel")} />
       </SelectTrigger>
       <SelectContent position="popper" align="start">
-        {rawDefaultModel && (
-          <SelectItem value={rawDefaultModel}>{rawDefaultModel}</SelectItem>
-        )}
-        {rawDefaultModel &&
-          (apiKeyModels.length > 0 ||
-            oauthModels.length > 0 ||
-            localModels.length > 0) && <SelectSeparator />}
         {apiKeyModels.length > 0 && (
           <SelectGroup>
             <SelectLabel>{t("chat.modelGroup.apikey")}</SelectLabel>
             {apiKeyModels.map((model) => (
-              <SelectItem key={model.index} value={model.model_name}>
-                {model.model_name}
+              <SelectItem key={model.model_id} value={model.model_id}>
+                {modelLabel(model)}
               </SelectItem>
             ))}
           </SelectGroup>
@@ -77,8 +62,8 @@ export function ModelSelector({
           <SelectGroup>
             <SelectLabel>{t("chat.modelGroup.oauth")}</SelectLabel>
             {oauthModels.map((model) => (
-              <SelectItem key={model.index} value={model.model_name}>
-                {model.model_name}
+              <SelectItem key={model.model_id} value={model.model_id}>
+                {modelLabel(model)}
               </SelectItem>
             ))}
           </SelectGroup>
@@ -92,8 +77,8 @@ export function ModelSelector({
           <SelectGroup>
             <SelectLabel>{t("chat.modelGroup.local")}</SelectLabel>
             {localModels.map((model) => (
-              <SelectItem key={model.index} value={model.model_name}>
-                {model.model_name}
+              <SelectItem key={model.model_id} value={model.model_id}>
+                {modelLabel(model)}
               </SelectItem>
             ))}
           </SelectGroup>

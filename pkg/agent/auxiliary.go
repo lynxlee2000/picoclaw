@@ -28,7 +28,7 @@ func resolveAuxiliaryCandidates(
 	// A name missing from model_list would otherwise resolve to a raw
 	// provider/model reference, so a typo would silently hit the wrong model.
 	if len(resolved) == 0 || resolved[0].ConfigIndex == 0 {
-		logger.WarnCF("agent", "auxiliary model not found in model_list; using the agent's own model",
+		logger.WarnCF("agent", "auxiliary model ID unavailable",
 			map[string]any{"slot": slot, "model": name})
 		return nil
 	}

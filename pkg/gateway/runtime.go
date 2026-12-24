@@ -27,16 +27,18 @@ type ControlPlaneOptions struct {
 	Agent                      *agent.AgentLoop
 	TriggerReload              func() error
 	QueueReload                func() error
+	TrackReload                bool
 	Cron                       func() *cron.CronService
 	Heartbeat                  func() *heartbeat.HeartbeatService
 	Channels                   func() *channels.Manager
 }
 
 type ControlPlane struct {
-	Handler       http.Handler
-	PicoAccess    channels.PicoAccess
-	Close         func()
-	ConfigChanged func(*config.Config)
+	Handler        http.Handler
+	PicoAccess     channels.PicoAccess
+	Close          func()
+	ConfigChanged  func(*config.Config)
+	ReloadFinished func(uint64, error)
 }
 
 type ControlPlaneRegistrar func(context.Context, ControlPlaneOptions) (*ControlPlane, error)

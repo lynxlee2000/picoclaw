@@ -7,6 +7,9 @@ import (
 )
 
 type GatewayInfo struct {
+	CanReadSettings   bool               `json:"can_read_settings"`
+	CanManageSettings bool               `json:"can_manage_settings"`
+	NeedsModel        bool               `json:"needs_model"`
 	ChatChannel       string             `json:"chat_channel,omitempty"`
 	GatewayID         string             `json:"gateway_id"`
 	Version           string             `json:"version"`
@@ -137,9 +140,10 @@ type Approval struct {
 }
 
 type ConfigEnvelope struct {
-	Config  json.RawMessage `json:"config"`
-	ETag    string          `json:"etag"`
-	Version uint64          `json:"version"`
+	Operation *ApplyStatus    `json:"operation,omitempty"`
+	Config    json.RawMessage `json:"config"`
+	ETag      string          `json:"etag"`
+	Version   uint64          `json:"version"`
 }
 
 type Attachment struct {

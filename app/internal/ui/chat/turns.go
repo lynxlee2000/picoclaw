@@ -61,7 +61,22 @@ func groupTurns(messages []*store.ChatMessage) []turnGroup {
 }
 
 func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
-	groups := groupTurns(s.Messages)
+	messages := s.Messages
+	if p.HideTools || p.HideStream {
+		messages = slices.DeleteFunc(slices.Clone(messages), func(m *store.ChatMessage) bool {
+			if m.ApprovalCard != nil || m.ArtifactCard != nil || m.FailoverInfo != nil || m.Stopped || m.Surface != nil {
+				return false
+			}
+			if p.HideTools && m.Kind == "tool" {
+				if m.ToolCard != nil && (m.ToolCard.State == "error" || m.ToolCard.State == "failed") {
+					return false
+				}
+				return true
+			}
+			return p.HideStream && s.Typing && !m.Done && (m.Kind == "assistant" || m.Kind == "thought" || m.Kind == "normal") && (m.TurnID == s.CurrentTurnID || s.CurrentTurnID == "")
+		})
+	}
+	groups := groupTurns(messages)
 	rows := make([]timelineRow, 0, len(s.Messages)+len(groups))
 	pendingClock := s.Typing && !s.Usage.Compacting
 	latestID := s.CurrentTurnID

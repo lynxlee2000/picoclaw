@@ -17,6 +17,9 @@ func TestSanitizedSnapshotNilConfig(t *testing.T) {
 func TestSanitizedSnapshotRedactsSecrets(t *testing.T) {
 	cfg := DefaultConfig()
 	cfg.Agents.Defaults.ModelName = "test-model"
+	cfg.ModelRegistry.Providers = []ProviderAccount{{ID: "p", Name: "test", Protocol: "openai", AuthType: "api_key", APIBase: "https://example.org"}}
+	cfg.ModelRegistry.Models = []RegisteredModel{{ID: "test-model", ProviderID: "p", UpstreamID: "openai/gpt-4o-mini", Enabled: true}}
+	cfg.ProviderSecrets = map[string]ProviderSecret{"p": {Keys: []string{"file://hidden-key-file"}}}
 	cfg.ModelList = SecureModelList{
 		{
 			ModelName: "test-model",
@@ -68,7 +71,7 @@ func TestSanitizedSnapshotRedactsSecrets(t *testing.T) {
 	text := string(encoded)
 
 	for _, secret := range []string{
-		"sk-super-secret",
+		"sk-super-secret", "hidden-key-file",
 		"voice-secret",
 		"ghp-secret",
 		"header-secret",
@@ -84,7 +87,7 @@ func TestSanitizedSnapshotRedactsSecrets(t *testing.T) {
 
 	for _, expected := range []string{
 		`"model_name":"test-model"`,
-		`"model":"openai/gpt-4o-mini"`,
+		`"upstream_id":"openai/gpt-4o-mini"`,
 		`"GITHUB_TOKEN":"[REDACTED]"`,
 		`"MODE":"[REDACTED]"`,
 		`"X-Trace":"[REDACTED]"`,
@@ -103,20 +106,12 @@ func TestSanitizedSnapshotRedactsSecrets(t *testing.T) {
 
 func TestSanitizedSnapshotPreservesSafeTokenLikeFields(t *testing.T) {
 	cfg := DefaultConfig()
-	cfg.Agents.Defaults.MaxTokens = 2048
-	cfg.Agents.Defaults.ContextWindow = 64000
+	m, w := 2048, 64000
+	cfg.ModelRegistry.GlobalParams = ModelParams{MaxTokens: &m, ContextWindow: &w}
 	cfg.Agents.Defaults.SummarizeTokenPercent = 75
-	cfg.ModelList = SecureModelList{
-		{
-			ModelName:     "safe-model",
-			Provider:      "openai",
-			Model:         "openai/gpt-4o-mini",
-			MaxTokens:     1024,
-			AuthMethod:    "token",
-			SessionHeader: "x-session-id",
-		},
-	}
-
+	field := "max_completion_tokens"
+	cfg.ModelRegistry.Providers = []ProviderAccount{{ID: "p", Name: "safe", Protocol: "openai", AuthType: "oauth", APIBase: "https://example.org"}}
+	cfg.ModelRegistry.Models = []RegisteredModel{{ID: "m", ProviderID: "p", UpstreamID: "model", Params: ModelParams{MaxTokensField: &field}}}
 	snapshot := cfg.SanitizedSnapshot()
 	encoded, err := json.Marshal(snapshot)
 	if err != nil {
@@ -128,8 +123,8 @@ func TestSanitizedSnapshotPreservesSafeTokenLikeFields(t *testing.T) {
 		`"max_tokens":2048`,
 		`"context_window":64000`,
 		`"summarize_token_percent":75`,
-		`"auth_method":"token"`,
-		`"session_header":"x-session-id"`,
+		`"auth_type":"oauth"`,
+		`"max_tokens_field":"max_completion_tokens"`,
 	} {
 		if !strings.Contains(text, expected) {
 			t.Fatalf("snapshot missing safe field %q: %s", expected, text)

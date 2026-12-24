@@ -17,7 +17,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/providers/common"
-	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 type WhisperTranscriber struct {
@@ -48,8 +47,10 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 		return nil
 	}
 
+	if modelCfg.RequestTimeout > 0 {
+		tr.httpClient.Timeout = time.Duration(modelCfg.RequestTimeout) * time.Second
+	}
 	logger.DebugCF("voice", "Creating whisper transcriber", map[string]any{
-		"api_base": tr.apiBase,
 		"has_key":  tr.apiKey != "",
 		"model":    tr.modelID,
 		"provider": tr.providerName,
@@ -70,7 +71,8 @@ func newWhisperTranscriber(apiKey, apiBase, modelID, providerName string) *Whisp
 		modelID:      modelID,
 		providerName: providerName,
 		httpClient: &http.Client{
-			Timeout: 60 * time.Second,
+			Timeout:       60 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
@@ -152,17 +154,18 @@ func (t *WhisperTranscriber) doRequest(
 		"model":              t.modelID,
 		"provider":           t.providerName,
 		"request_size_bytes": requestBody.Len(),
-		"url":                url,
 	})
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		logger.ErrorCF("voice", "Failed to send whisper request", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("failed to send transcription request")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		logger.ErrorCF("voice", "Failed to read whisper response", map[string]any{"error": err})
 		return nil, fmt.Errorf("failed to read response: %w", err)
@@ -170,11 +173,11 @@ func (t *WhisperTranscriber) doRequest(
 
 	if resp.StatusCode != http.StatusOK {
 		logger.ErrorCF("voice", "Whisper API error", map[string]any{
-			"provider":    t.providerName,
-			"response":    string(body),
+			"provider": t.providerName,
+
 			"status_code": resp.StatusCode,
 		})
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("API error (status %d)", resp.StatusCode)
 	}
 
 	var result TranscriptionResponse
@@ -184,11 +187,9 @@ func (t *WhisperTranscriber) doRequest(
 	}
 
 	logger.InfoCF("voice", "Whisper transcription completed successfully", map[string]any{
-		"duration_seconds":      result.Duration,
-		"language":              result.Language,
-		"provider":              t.providerName,
-		"text_length":           len(result.Text),
-		"transcription_preview": utils.Truncate(result.Text, 50),
+		"duration_seconds": result.Duration,
+		"provider":         t.providerName,
+		"text_length":      len(result.Text),
 	})
 
 	return &result, nil

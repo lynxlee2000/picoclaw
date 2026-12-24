@@ -23,10 +23,18 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 	pane.FloatingComposer = true
 	var tabs *mygo.Tabs
 	var openSettings func()
-	var settingsWin *mygo.Window
+	var settingsWin, detailWin *mygo.Window
 	var settingsTab int
 	var roots []*mygo.Window
 	var states []*shell.State
+	// The floating tab strip overlays the whole controller, including a
+	// pushed settings stack. Keep it hidden through detail pushes and pops.
+	updateDock := func(depth float32) {
+		if settingsWin != nil && tabs.Selected() == settingsTab {
+			depth = 1
+		}
+		iosnav.SetDrawerProgress(depth)
+	}
 	didSelect := func(i int) {
 		for _, s := range states {
 			s.ResetDrawer()
@@ -34,7 +42,7 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		if i != 0 {
 			pane.CancelVoice()
 		}
-		iosnav.SetDrawerProgress(0)
+		updateDock(0)
 		roots[i].Invalidate()
 	}
 	selectTab := func(i int) {
@@ -81,7 +89,7 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 						return
 					}
 					drawerProgress = s.DrawerProgress()
-					iosnav.SetDrawerProgress(drawerProgress)
+					updateDock(drawerProgress)
 					if drawerProgress == 0 && pending != nil {
 						action := pending
 						pending = nil
@@ -91,10 +99,16 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			}),
 		})
 		if s.Tab == store.TabSettings {
-			win.OnClosed(mygo.App.OnLocaleChanged(func(string) { win.SetTitle(locales.Settings()) }))
+			win.OnClosed(mygo.App.OnLocaleChanged(func(locale string) {
+				if content.NativeSettingsList {
+					win.SetTitle(locales.In(locale).Settings())
+				} else if content.Settings != nil {
+					win.SetTitle(content.Settings.DetailTitle(locale))
+				}
+			}))
 		}
 		win.OnFocus(func() {
-			iosnav.SetDrawerProgress(s.DrawerProgress())
+			updateDock(s.DrawerProgress())
 			win.Invalidate()
 		})
 		return win
@@ -110,11 +124,60 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		s := shell.New()
 		s.Tab = store.TabSettings
 		s.UseNativeNavigation(openSettings)
-		settingsWin = newPage(s, shell.DefaultSlots(s), locales.Settings())
+		content := shell.DefaultSlots(s)
+		content.Settings = slots.Settings
+		if content.Settings != nil {
+			content.Settings.Open()
+		}
+		content.CloseSettings = func() {
+			if settingsWin != nil {
+				settingsWin.Pop()
+			}
+		}
+		content.NativeSettingsList = true
+		settingsWin = newPage(s, content, locales.Settings())
+		if panel := content.Settings; panel != nil {
+			panel.DismissDetail = func() {
+				if detailWin != nil {
+					detailWin.Pop()
+				}
+			}
+			panel.PresentDetail = func() {
+				title := panel.DetailTitle(mygo.App.Locale())
+				if detailWin != nil {
+					detailWin.SetTitle(title)
+					detailWin.Invalidate()
+					return
+				}
+				detailState := shell.New()
+				detailState.Tab = store.TabSettings
+				detailState.UseNativeNavigation(openSettings)
+				detailContent := shell.DefaultSlots(detailState)
+				detailContent.Settings = panel
+				detailContent.CloseSettings = panel.DismissDetail
+				detailWin = newPage(detailState, detailContent, title)
+				detailWin.OnClosed(func() {
+					panel.DetailClosed()
+					detailWin = nil
+					if settingsWin != nil {
+						settingsWin.Invalidate()
+					}
+				})
+				settingsWin.Push(detailWin)
+			}
+		}
 		settingsWin.OnClosed(func() {
+			if slots.Settings != nil {
+				slots.Settings.PresentDetail, slots.Settings.DismissDetail = nil, nil
+				slots.Settings.Close()
+			}
 			settingsWin = nil
+			if tabs.Selected() == settingsTab {
+				updateDock(0)
+			}
 			roots[settingsTab].Invalidate()
 		})
+		updateDock(0)
 		roots[settingsTab].Push(settingsWin)
 	}
 
@@ -125,6 +188,7 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			s = shell.New()
 			s.Tab = tab.Tab
 			content = shell.DefaultSlots(s)
+			content.Settings = slots.Settings
 		}
 		s.UseNativeNavigation(openSettings)
 		win := newPage(s, content, "")
@@ -169,7 +233,15 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		}
 	}()
 	return roots[0], func() {
-		roots[0].Invalidate()
+		for _, root := range roots {
+			root.Invalidate()
+		}
+		if settingsWin != nil {
+			settingsWin.Invalidate()
+		}
+		if detailWin != nil {
+			detailWin.Invalidate()
+		}
 		if i := tabs.Selected(); i != 0 && states[i].DrawerOpen {
 			roots[i].Invalidate()
 		}

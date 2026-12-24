@@ -79,7 +79,7 @@ func testGateway(t *testing.T, sessions ...protocol.SessionSummary) *harness {
 		_ = json.NewEncoder(w).Encode([]string{"AGENTS.md", "memory/周报.md", "memory/AGENTS.md", "../out", "memory/周报.md"})
 	})
 	mux.HandleFunc("/v1/skills", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode([]client.Skill{{Name: "summarize", Description: "总结文件"}, {Name: "review", Description: "审查代码"}, {Name: "off"}})
+		_ = json.NewEncoder(w).Encode([]client.Skill{{Name: "summarize", Description: "总结文件", Enabled: true}, {Name: "review", Description: "审查代码", Enabled: true}, {Name: "off"}})
 	})
 	mux.HandleFunc("/v1/commands", func(w http.ResponseWriter, r *http.Request) {
 		_ = json.NewEncoder(w).Encode([]protocol.SlashCommand{{Command: "/help", Description: "Show commands"}, {Command: "/use", ArgHint: "<skill> [message]"}})

@@ -172,6 +172,7 @@ type SessionNode struct {
 }
 
 type GatewayNode struct {
+	SettingsEpoch uint64
 	SavedGateway
 	Info      protocol.GatewayInfo
 	Audio     *protocol.AudioModel

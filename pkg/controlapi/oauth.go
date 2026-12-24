@@ -2,9 +2,13 @@ package controlapi
 
 import (
 	"crypto/rand"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 	"net/http"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -18,6 +22,9 @@ type externalFlows struct {
 }
 
 type externalFlow struct {
+	ProviderID                          string `json:"provider_id,omitempty"`
+	actor                               string
+	generation                          uint64
 	mu                                  sync.Mutex
 	FlowID                              string    `json:"flow_id"`
 	Provider                            string    `json:"provider"`
@@ -73,52 +80,101 @@ func oauthProvider(name string) auth.OAuthProviderConfig {
 
 func (s *server) mountOAuth(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/oauth/providers", func(w http.ResponseWriter, r *http.Request) {
-		result := make([]map[string]any, 0, 3)
-		for _, name := range []string{"openai", "anthropic", "google-antigravity"} {
-			cred, err := auth.GetCredential(name)
-			result = append(
-				result,
-				map[string]any{"provider": name, "methods": oauthMethods[name], "connected": err == nil && cred != nil},
-			)
+		c := s.readConfig(w)
+		if c == nil {
+			return
+		}
+		result := []map[string]any{}
+		for _, p := range c.ModelRegistry.Providers {
+			if p.AuthType != "oauth" {
+				continue
+			}
+			name := oauthName(p.Protocol)
+			result = append(result, map[string]any{"provider_id": p.ID, "provider": name, "methods": oauthMethods[name], "connected": c.ProviderSecrets[p.ID].OAuth != ""})
 		}
 		respond(w, http.StatusOK, result)
 	})
 	mux.HandleFunc("POST /v1/oauth/login", s.oauthLogin)
+	mux.HandleFunc("POST /v1/oauth/grant", func(w http.ResponseWriter, r *http.Request) {
+		actor := principalFrom(r).Device.ID
+		if actor != "local-pid" && actor != "local-operator" {
+			problem(w, 403, "local_credential_required")
+			return
+		}
+		var in struct {
+			ID         string               `json:"provider_id"`
+			Generation uint64               `json:"generation"`
+			Grant      *auth.AuthCredential `json:"grant"`
+		}
+		if !readJSON(w, r, &in) {
+			return
+		}
+		if in.Grant == nil {
+			problem(w, 400, "grant_required")
+			return
+		}
+		s.applyConfig(w, r, func(c *config.Config) error { return storeAccountGrant(c, in.ID, in.Generation, in.Grant) })
+	})
 	mux.HandleFunc("GET /v1/oauth/flows/{id}", s.oauthPoll)
 	mux.HandleFunc("POST /v1/oauth/flows/{id}/poll", s.oauthPoll)
 	mux.HandleFunc("POST /v1/oauth/logout", func(w http.ResponseWriter, r *http.Request) {
-		var input struct {
-			Provider string `json:"provider"`
+		var in struct {
+			ID string `json:"provider_id"`
 		}
-		if !readJSON(w, r, &input) {
+		if !readJSON(w, r, &in) {
 			return
 		}
-		if _, ok := oauthMethods[input.Provider]; !ok {
-			s.problemDetail(w, http.StatusBadRequest, "unknown_oauth_provider", "Select a supported OAuth provider.")
-			return
-		}
-		if err := auth.DeleteCredential(input.Provider); err != nil {
-			s.problemDetail(
-				w,
-				http.StatusInternalServerError,
-				"credential_delete_failed",
-				"Could not remove the credential.",
-			)
-			return
-		}
-		_ = s.queueReload()
-		w.WriteHeader(http.StatusNoContent)
+		s.applyConfig(w, r, func(c *config.Config) error {
+			p := c.ModelRegistry.Provider(in.ID)
+			if p == nil || p.AuthType != "oauth" {
+				return modelregistry.Missing("provider")
+			}
+			p.Generation++
+			delete(c.ProviderSecrets, p.ID)
+			return nil
+		})
 	})
 	mux.HandleFunc("GET /oauth/callback", s.oauthCallback)
 }
 
+func oauthName(protocol string) string {
+	if protocol == "antigravity" {
+		return "google-antigravity"
+	}
+	return protocol
+}
+
 func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 	var input struct {
-		Provider string `json:"provider"`
-		Method   string `json:"method"`
-		Token    string `json:"token"`
+		ProviderID string `json:"provider_id"`
+		Provider   string `json:"-"`
+		Method     string `json:"method"`
+		Token      string `json:"token"`
 	}
 	if !readJSON(w, r, &input) {
+		return
+	}
+	cfg := s.readConfig(w)
+	if cfg == nil {
+		return
+	}
+	p := cfg.ModelRegistry.Provider(input.ProviderID)
+	if p == nil || p.AuthType != "oauth" {
+		problem(w, 404, "provider_not_found")
+		return
+	}
+	input.Provider = oauthName(p.Protocol)
+	match, version := r.Header.Get("If-Match"), r.URL.Query().Get("expected_version")
+	if match == "" && version == "" {
+		problem(w, 428, "config_revision_required")
+		return
+	}
+	if match != "" && match != w.Header().Get("ETag") || version != "" && version != strconv.FormatUint(cfg.Revision, 10) {
+		problem(w, 412, "config_changed")
+		return
+	}
+	if !credential.CanEncrypt() {
+		problem(w, 409, "credential_store_locked")
 		return
 	}
 	if !slices.Contains(oauthMethods[input.Provider], input.Method) {
@@ -140,21 +196,13 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 			Provider:    input.Provider,
 			AuthMethod:  "token",
 		}
-		if err := auth.SetCredential(input.Provider, cred); err != nil {
-			s.problemDetail(
-				w,
-				http.StatusInternalServerError,
-				"credential_write_failed",
-				"Could not store the credential.",
-			)
-			return
-		}
-		_ = s.queueReload()
-		w.WriteHeader(http.StatusNoContent)
+		s.applyConfig(w, r, func(c *config.Config) error {
+			return storeAccountGrant(c, p.ID, p.Generation, cred)
+		})
 		return
 	}
 	flow := &externalFlow{
-		FlowID: rand.Text(), Provider: input.Provider, Method: input.Method,
+		FlowID: rand.Text(), Provider: input.Provider, ProviderID: p.ID, generation: p.Generation, actor: principalFrom(r).Device.ID, Method: input.Method,
 		Status: "pending", ExpiresAt: time.Now().Add(10 * time.Minute),
 	}
 	cp := oauthProvider(input.Provider)
@@ -199,7 +247,7 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) oauthPoll(w http.ResponseWriter, r *http.Request) {
 	flow := s.flows.find(r.PathValue("id"))
-	if flow == nil || !slices.Contains(oauthMethods[flow.Provider], flow.Method) {
+	if flow == nil || flow.actor != principalFrom(r).Device.ID || !slices.Contains(oauthMethods[flow.Provider], flow.Method) {
 		s.problemDetail(w, http.StatusNotFound, "flow_not_found", "The login flow could not be found.")
 		return
 	}
@@ -268,22 +316,59 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write([]byte("PicoBot sign-in completed. Return to PicoBot."))
 }
 
+func storeAccountGrant(cfg *config.Config, id string, generation uint64, cred *auth.AuthCredential) error {
+	p := cfg.ModelRegistry.Provider(id)
+	if p == nil || p.Generation != generation || p.AuthType != "oauth" || oauthName(p.Protocol) != cred.Provider {
+		return modelregistry.Conflict("authorization_target_changed", nil)
+	}
+	secret, err := auth.ProtectGrant(cred)
+	if err != nil {
+		return &modelregistry.Problem{Status: 409, Code: "credential_store_unavailable"}
+	}
+	if cfg.ProviderSecrets == nil {
+		cfg.ProviderSecrets = map[string]config.ProviderSecret{}
+	}
+	cfg.ProviderSecrets[id] = secret
+	p.Generation++
+	return nil
+}
+
 func (s *server) completeOAuth(flow *externalFlow, cred *auth.AuthCredential) {
+	flow.Status = "error"
+	flow.Error = "authorization_target_changed"
+	if cred == nil || time.Now().After(flow.ExpiresAt) {
+		return
+	}
+	if s.devices != nil {
+		for _, d := range s.devices.list() {
+			if d.ID == flow.actor && (d.RevokedAt != nil || !hasScope(d, "admin")) {
+				return
+			}
+		}
+	}
 	cred.Provider, cred.AuthMethod = flow.Provider, "oauth"
-	if err := auth.SetCredential(flow.Provider, cred); err != nil {
-		flow.Status = "error"
-		flow.Error = s.sanitizeDetail(err.Error(), cred.AccessToken, cred.RefreshToken)
+	c := &s.config
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	data, sec, err := c.snapshot()
+	if err != nil {
+		return
+	}
+	cfg, err := config.ParseControlConfigSnapshot(s.config.path, data, sec)
+	if err != nil {
+		return
+	}
+	if err = storeAccountGrant(cfg, flow.ProviderID, flow.generation, cred); err != nil {
+		return
+	}
+	if err = s.commitCandidate(cfg, config.ConfigSnapshot{Data: data, Security: sec}); err != nil {
+		flow.Error = "credential_write_failed"
 		return
 	}
 	flow.Status = "success"
-	_ = s.queueReload()
+	flow.Error = ""
 }
 
-// Some OAuth helpers embed the complete upstream response in their errors.
 func (s *server) oauthDetail(err error) string {
-	if err == nil {
-		return "The provider did not return a credential."
-	}
-	detail, _, _ := strings.Cut(err.Error(), ":")
-	return s.sanitizeDetail(detail)
+	return "The authorization request failed. Please try again."
 }

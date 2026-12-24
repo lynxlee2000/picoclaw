@@ -4,9 +4,12 @@ package chat
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -66,7 +69,7 @@ func TestLiveLocalDictation(t *testing.T) {
 	t.Setenv(config.EnvHome, home)
 	t.Setenv(config.EnvConfig, path)
 	cfg := config.DefaultConfig()
-	cfg.ModelList = nil
+	cfg.ModelRegistry = config.NewModelRegistry()
 	cfg.Agents.Defaults.ModelName = ""
 	cfg.Heartbeat.Enabled = false
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -109,6 +112,7 @@ func TestLiveLocalDictation(t *testing.T) {
 	// spoken WAV. Use the production embedded Gateway and native library.
 	pane.record = sampleRecorder(data, &starts)
 	state := shell.New()
+	pane.OpenModelSettings = state.ConfigureModels
 	slots := shell.WithChat(state, pane)
 	f.Tester = ui.NewTester(func(c *ui.Context) { shell.View(c, state, slots) }, 760, 530)
 	f.SetLocale("zh-Hans")
@@ -127,7 +131,7 @@ func TestLiveLocalDictation(t *testing.T) {
 	}
 	// Use a fresh draft on repeat visits so earlier successful sends cannot
 	// satisfy the persistence check for this run.
-	if offline && len(pane.snapshot.Messages) != 0 {
+	if offline {
 		previous := pane.current.chat
 		if err := appStore.NewChat(pane.current.gateway); err != nil {
 			t.Fatal(err)
@@ -146,6 +150,13 @@ func TestLiveLocalDictation(t *testing.T) {
 		}
 	}
 	f.click(t, "录制语音")
+	if !offline {
+		f.wait(t, func() bool { return f.HasText("下载到网关") })
+		if _, err = os.Stat(filepath.Join(home, "speech")); !errors.Is(err, os.ErrNotExist) || starts.Load() != 0 {
+			t.Fatal("work before download confirmation")
+		}
+		f.click(t, "下载到网关")
+	}
 	start := time.Now()
 	last, percent := "", -1
 	for !f.HasText("转成文字") {
@@ -217,6 +228,21 @@ func TestLiveLocalDictation(t *testing.T) {
 	if !strings.Contains(edited, "已核对") || edited == got {
 		t.Fatal(edited)
 	}
+	// Local speech works with an empty registry, but sending must wait for
+	// an explicit default. Configure a loopback chat endpoint only after
+	// dictation so there is no possible audio upload or paid request.
+	f.Frame()
+	if button, ok := f.AccessByRole(ui.RoleButton, "发送"); !ok || !button.Disabled {
+		t.Fatal("send available before a default was selected")
+	}
+	installDictationChatTarget(t, gw)
+	f.wait(t, func() bool {
+		button, ok := f.AccessByRole(ui.RoleButton, "发送")
+		return ok && !button.Disabled && pane.snapshot.ChatConnected && !pane.snapshot.ChatLoading
+	})
+	if pane.input.Draft().String() != edited || len(pane.snapshot.Messages) != before {
+		t.Fatal("selecting the first chat model lost or sent the draft")
+	}
 	f.click(t, "发送")
 	f.wait(t, func() bool {
 		for _, m := range pane.snapshot.Messages {
@@ -240,16 +266,94 @@ func TestLiveLocalDictation(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			user, reply := false, false
 			for _, m := range detail.Messages {
 				if m.Role == "user" && m.Content == edited && len(m.Attachments) == 0 {
-					t.Logf("read confirmed text from Gateway history %q", edited)
-					return
+					user = true
 				}
+				if m.Role == "assistant" && m.Content == "dictation-ok" && user {
+					reply = true
+				}
+			}
+			if user && reply {
+				t.Logf("read confirmed text and the local test reply from Gateway history %q", edited)
+				return
 			}
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	t.Fatal("Gateway history did not contain the edited message")
+	t.Fatal("Gateway history did not contain the edited message and reply")
+}
+
+func installDictationChatTarget(t *testing.T, gw *client.GatewayClient) {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case "/v1/models":
+			io.WriteString(w, `{"data":[{"id":"test/Chat","capabilities":{"chat":true},"input_modalities":["text"]}]}`)
+		case "/v1/chat/completions":
+			var in struct {
+				Model  string `json:"model"`
+				Stream bool   `json:"stream"`
+			}
+			if json.NewDecoder(r.Body).Decode(&in) != nil || in.Model != "test/Chat" {
+				t.Error("unexpected chat target")
+				w.WriteHeader(400)
+				return
+			}
+			if in.Stream {
+				w.Header().Set("Content-Type", "text/event-stream")
+				io.WriteString(w, `data: {"choices":[{"index":0,"delta":{"role":"assistant","content":"dictation-ok"},"finish_reason":null}]}
+
+data: {"choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}
+
+data: [DONE]
+
+`)
+				return
+			}
+			io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"dictation-ok"},"finish_reason":"stop"}]}`)
+		default:
+			t.Errorf("unexpected request to the chat target: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(upstream.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	apply := func(method, route string, body any) client.SettingsSnapshot {
+		t.Helper()
+		st, err := gw.Settings(ctx, "models")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = gw.ApplySettings(ctx, method, route, body, st.ETag); err != nil {
+			t.Fatalf("%s: %v", route, err)
+		}
+		st, err = gw.Settings(ctx, "models")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+	data := apply("POST", "providers", map[string]string{"name": "Local test", "protocol": "openai", "auth_type": "none", "api_base": upstream.URL + "/v1"})
+	if len(data.Accounts) != 1 {
+		t.Fatal("incorrect account count")
+	}
+	data = apply("POST", "providers/"+data.Accounts[0].ID+"/refresh", nil)
+	if len(data.Models) != 1 || data.Models[0].Enabled {
+		t.Fatal("unexpected catalog")
+	}
+	id := data.Models[0].ID
+	data = apply("PATCH", "models/by-id/"+id, map[string]bool{"enabled": true})
+	if data.Default != "" {
+		t.Fatal("enabling selected an implicit default")
+	}
+	data = apply("PUT", "models/default-chain", client.DefaultChain{DefaultModel: id, FallbackChain: []string{}})
+	if data.Default != id {
+		t.Fatal("default was not applied")
+	}
 }
 
 // Optionally drive the embedded Gateway of the packaged executable. Check

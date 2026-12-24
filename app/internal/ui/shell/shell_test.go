@@ -139,7 +139,7 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 	}
 	state.DrawerOpen = true
 	mob.Frame()
-	mob.Advance(time.Second)
+	mob.Advance(2 * time.Second)
 	if mob.FramePending() {
 		t.Fatal("settled mobile drawer requested extra frames")
 	}

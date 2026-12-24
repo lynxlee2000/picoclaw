@@ -71,6 +71,9 @@ func skills(ctx context.Context, g *client.GatewayClient) ([]CatalogItem, error)
 	var items []CatalogItem
 	seen := make(map[string]bool)
 	for _, skill := range list {
+		if !skill.Enabled {
+			continue
+		}
 		name := skill.Name
 		if name == "" || strings.Contains(name, ",") || strings.IndexFunc(name, unicode.IsSpace) >= 0 ||
 			seen[name] || strings.EqualFold(name, "clear") || strings.EqualFold(name, "off") {

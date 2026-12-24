@@ -1,17 +1,22 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 )
 
 // registerConfigRoutes binds configuration management endpoints to the ServeMux.
@@ -35,14 +40,39 @@ func (h *Handler) applyRuntimeLogLevel() {
 //
 //	GET /api/config
 func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	cfg, err := config.LoadConfig(h.configPath)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
+	// The ETag must describe the very bytes shown in the editor. A second
+	// read here could tag an old document with a newer writer's revision.
+	pair, ok := h.webRevision(w, r, false)
+	if !ok {
 		return
 	}
-
+	cfg := config.DefaultConfig()
+	if pair.Data != nil {
+		var err error
+		cfg, err = config.ParseControlConfigSnapshot(h.configPath, pair.Data, pair.Security)
+		if err != nil {
+			writeConfigProblem(w, 500, "config_read_failed")
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
-	if err := json.NewEncoder(w).Encode(redactMCPConfigForWeb(cfg)); err != nil {
+	w.Header().Set("Cache-Control", "no-store")
+	public := redactMCPConfigForWeb(cfg)
+	public.Voice.ElevenLabsAPIKey = ""
+	data, err := json.Marshal(public)
+	if err != nil {
+		http.Error(w, "Failed to encode configuration", 500)
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err = json.Unmarshal(data, &fields); err != nil {
+		http.Error(w, "Invalid configuration", 500)
+		return
+	}
+	for _, key := range []string{"model_registry", "config_revision", "disabled_skills"} {
+		delete(fields, key)
+	}
+	if err := json.NewEncoder(w).Encode(fields); err != nil {
 		http.Error(w, "Failed to encode response", http.StatusInternalServerError)
 	}
 }
@@ -61,6 +91,10 @@ func (h *Handler) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 	var raw map[string]any
 	if err = json.Unmarshal(body, &raw); err != nil {
 		http.Error(w, fmt.Sprintf("Invalid JSON: %v", err), http.StatusBadRequest)
+		return
+	}
+	if code := controlapi.ValidateSettingsPatch(raw); code != "" {
+		writeConfigProblem(w, 400, code)
 		return
 	}
 	if err = normalizeChannelArrayFields(raw); err != nil {
@@ -87,6 +121,9 @@ func (h *Handler) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to load existing config: %v", loadErr), http.StatusInternalServerError)
 		return
 	}
+	cfg.ModelRegistry = existingCfg.ModelRegistry
+	cfg.DisabledSkills = existingCfg.DisabledSkills
+	cfg.Revision = existingCfg.Revision
 	preserveMCPConfigRedactions(&cfg, existingCfg)
 
 	// Load existing config and copy security credentials before validation,
@@ -108,8 +145,7 @@ func (h *Handler) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := config.SaveConfig(h.configPath, &cfg); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
+	if !h.commitWebConfig(w, r, &cfg, normalizedBody) {
 		return
 	}
 
@@ -172,6 +208,10 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Recursively merge patch into base
+	if code := controlapi.ValidateSettingsPatch(patch); code != "" {
+		writeConfigProblem(w, 400, code)
+		return
+	}
 	mergeMap(base, patch)
 
 	// When the patch updates dm_scope, the old derived dimensions from the
@@ -226,8 +266,7 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := config.SaveConfig(h.configPath, &newCfg); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to save config: %v", err), http.StatusInternalServerError)
+	if !h.commitWebConfig(w, r, &newCfg, patchBody) {
 		return
 	}
 
@@ -243,25 +282,11 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 //
 //	POST /api/config/reset
 func (h *Handler) handleResetConfig(w http.ResponseWriter, r *http.Request) {
-	if err := config.ResetToDefaults(h.configPath); err != nil {
-		http.Error(w, fmt.Sprintf("Failed to reset config: %v", err), http.StatusInternalServerError)
+	if _, ok := h.webRevision(w, r, true); !ok {
 		return
 	}
-
+	h.serveManagement(w, r)
 	h.applyRuntimeLogLevel()
-	logger.Infof("configuration reset to factory defaults")
-
-	// Restart gateway if running
-	status := h.gatewayStatusData()
-	gatewayStatus, _ := status["gateway_status"].(string)
-	if gatewayStatus == "running" {
-		if _, err := h.RestartGateway(); err != nil {
-			logger.ErrorF("failed to restart gateway after config reset", map[string]any{"error": err.Error()})
-		}
-	}
-
-	w.Header().Set("Content-Type", "application/json")
-	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
 // handleTestCommandPatterns tests a command against whitelist and blacklist patterns.
@@ -333,11 +358,14 @@ func (h *Handler) handleTestCommandPatterns(w http.ResponseWriter, r *http.Reque
 func validateConfig(cfg *config.Config) []string {
 	var errs []string
 
-	// Validate model_list entries
+	// Validate the runtime models derived from the registry.
 	if err := cfg.ValidateModelList(); err != nil {
 		errs = append(errs, err.Error())
 	}
 
+	if err := cfg.Voice.Validate(); err != nil {
+		errs = append(errs, err.Error())
+	}
 	if err := cfg.ValidateTurnProfile(); err != nil {
 		errs = append(errs, err.Error())
 	}
@@ -682,4 +710,90 @@ func normalizeStringArrayItems(items []string, options stringArrayParserOptions)
 		return []string{}
 	}
 	return result
+}
+
+// Require the revision the editor actually saw, including changes made
+// through the native app and changes to the companion credentials alone.
+func (h *Handler) webRevision(w http.ResponseWriter, r *http.Request, write bool) (config.ConfigSnapshot, bool) {
+	pair, err := config.ReadConfigSnapshot(h.configPath)
+	if err != nil {
+		http.Error(w, "Cannot read settings", 500)
+		return pair, false
+	}
+	tag := controlapi.SnapshotTag(pair)
+	w.Header().Set("ETag", tag)
+	if !write {
+		return pair, true
+	}
+	match, version := r.Header.Get("If-Match"), r.URL.Query().Get("expected_version")
+	if match == "" && version == "" {
+		writeConfigProblem(w, 428, "config_revision_required")
+		return pair, false
+	}
+	current := config.SnapshotVersion(pair.Data)
+	if match != "" && match != tag || version != "" && version != strconv.FormatUint(current, 10) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(412)
+		_ = json.NewEncoder(w).Encode(map[string]any{"error": "config_changed", "version": current, "etag": tag})
+		return pair, false
+	}
+	return pair, true
+}
+
+func writeConfigProblem(w http.ResponseWriter, status int, code string) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+}
+
+func (h *Handler) commitWebConfig(w http.ResponseWriter, r *http.Request, candidate *config.Config, body []byte) bool {
+	pair, ok := h.webRevision(w, r, true)
+	if !ok {
+		return false
+	}
+	if _, _, running := gatewayReloadTarget(); running || r.Header.Get("Authorization") != "" {
+		req := r.Clone(r.Context())
+		req.Body = io.NopCloser(bytes.NewReader(body))
+		h.serveManagement(w, req)
+		return false
+	}
+	before := config.DefaultConfig()
+	var err error
+	if pair.Data != nil {
+		before, err = config.ParseControlConfigSnapshot(h.configPath, pair.Data, pair.Security)
+		if err != nil {
+			writeConfigProblem(w, 500, "config_read_failed")
+			return false
+		}
+	}
+	if candidate.Voice.Local.DownloadMirror != before.Voice.Local.DownloadMirror {
+		writeConfigProblem(w, 400, "server_managed_speech_mirror")
+		return false
+	}
+	if candidate.Revision != before.Revision {
+		writeConfigProblem(w, 412, "config_changed")
+		return false
+	}
+	if err = modelregistry.ValidateChange(before, candidate, h.configPath); err != nil {
+		var issue *modelregistry.Problem
+		if errors.As(err, &issue) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(issue.Status)
+			_ = json.NewEncoder(w).Encode(issue)
+		} else {
+			writeConfigProblem(w, 400, "invalid_config")
+		}
+		return false
+	}
+	committed, err := config.CommitConfig(h.configPath, candidate, &pair)
+	if errors.Is(err, config.ErrConfigChanged) {
+		writeConfigProblem(w, 412, "config_changed")
+		return false
+	}
+	if err != nil {
+		writeConfigProblem(w, 500, "config_write_failed")
+		return false
+	}
+	w.Header().Set("ETag", controlapi.SnapshotTag(committed))
+	return true
 }

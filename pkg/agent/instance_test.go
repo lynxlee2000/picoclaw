@@ -385,14 +385,14 @@ func TestNewAgentInstance_PreservesDistinctLimiterIdentityForSharedResolvedModel
 	}
 }
 
-func TestNewAgentInstance_PreservesConfigIdentityForExplicitProviderModelRef(t *testing.T) {
+func TestNewAgentInstance_PreservesStableIDAndUpstreamPath(t *testing.T) {
 	tmpDir := t.TempDir()
 
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{
 				Workspace: tmpDir,
-				ModelName: "nvidia/z-ai/glm-5.1",
+				ModelName: "nvidia-glm",
 			},
 		},
 		ModelList: []*config.ModelConfig{
@@ -722,7 +722,7 @@ func TestPopulateCandidateProviders_ResolvesProtocolPrefix(t *testing.T) {
 	}
 }
 
-func TestLookupModelConfigByRef_BareUsesDefaultProvider(t *testing.T) {
+func TestLookupModelConfigByRef_UpstreamIDDoesNotSelectAccount(t *testing.T) {
 	cfg := &config.Config{
 		Agents: config.AgentsConfig{
 			Defaults: config.AgentDefaults{Provider: "openrouter"},
@@ -734,32 +734,20 @@ func TestLookupModelConfigByRef_BareUsesDefaultProvider(t *testing.T) {
 	}
 
 	modelCfg := lookupModelConfigByRef(cfg, "gpt-4o", cfg.Agents.Defaults.Provider)
-	if modelCfg == nil || modelCfg.ModelName != "openrouter-model" {
-		t.Fatalf("resolved model = %#v, want openrouter-model", modelCfg)
+	if modelCfg != nil {
+		t.Fatal("selected a provider by its upstream ID")
 	}
 }
 
-func TestResolvePrimaryProviderForAgent_ResolvesRawUsingProviderTemplate(t *testing.T) {
-	workspace := t.TempDir()
+func TestResolvePrimaryProviderForAgentRejectsUnknownRegistryID(t *testing.T) {
 	fallback := &mockProvider{}
-	cfg := &config.Config{
-		ModelList: []*config.ModelConfig{{
-			ModelName: "openrouter-template",
-			Model:     "openrouter/auto",
-			APIBase:   "https://openrouter.ai/api/v1",
-			APIKeys:   config.SimpleSecureStrings("sk-or-test"),
-		}},
-	}
-
-	resolved := resolvePrimaryProviderForAgent(
-		cfg,
-		workspace,
-		"raw-agent",
-		"openrouter/new-model",
-		fallback,
-	)
+	cfg := config.DefaultConfig()
+	resolved := resolvePrimaryProviderForAgent(cfg, t.TempDir(), "agent", "openrouter/new-model", fallback)
 	if resolved == fallback {
-		t.Fatal("raw per-agent primary reused the injected provider")
+		t.Fatal("an invalid per-agent selection inherited the default provider")
+	}
+	if _, err := resolved.Chat(t.Context(), nil, nil, "new-model", nil); err == nil {
+		t.Fatal("invalid model allowed chat")
 	}
 }
 
@@ -949,29 +937,38 @@ func TestApplyBeforeLLMModelRewriteSwitchesProvider(t *testing.T) {
 	}
 }
 
-func TestResolveRawModelCandidatePreservesSelectedTemplateIndex(t *testing.T) {
-	cfg := &config.Config{ModelList: []*config.ModelConfig{
-		{
-			ModelName: "template",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			APIKeys:   config.SimpleSecureStrings("sk-shared"),
-		},
-		{
-			ModelName: "template",
-			Provider:  "openai",
-			Model:     "gpt-4o",
-			APIKeys:   config.SimpleSecureStrings("sk-shared"),
-			Enabled:   true,
-		},
-	}}
-
-	candidate, ok := resolveModelCandidate(cfg, "openai", "openai/gpt-4o")
-	if !ok {
-		t.Fatal("resolveModelCandidate() did not resolve raw model")
+func TestRegisteredCandidateStaysBoundOnReorderAndRejectsStaleGeneration(t *testing.T) {
+	cfg := config.DefaultConfig()
+	for _, suffix := range []string{"a", "b"} {
+		cfg.ModelRegistry.Providers = append(cfg.ModelRegistry.Providers, config.ProviderAccount{ID: "p_" + suffix, Name: "same", Protocol: "openai", APIBase: "http://localhost:1234/v1", AuthType: "none"})
+		cfg.ModelRegistry.Models = append(cfg.ModelRegistry.Models, config.RegisteredModel{ID: "m_" + suffix, ProviderID: "p_" + suffix, UpstreamID: "Vendor/Case", Enabled: true, Upstream: config.PurposeEvidence{config.PurposeChat: true}})
 	}
-	if candidate.ConfigIndex != 2 {
-		t.Fatalf("ConfigIndex = %d, want enabled template index 2", candidate.ConfigIndex)
+	if err := cfg.BindRegistry(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := resolveModelCandidate(cfg, "openai", "openai/Vendor/Case"); ok {
+		t.Fatal("raw reference selected an account")
+	}
+	candidate, ok := resolveModelCandidate(cfg, "openai", "m_b")
+	if !ok {
+		t.Fatal("stable ID did not resolve")
+	}
+	cfg.ModelList[0], cfg.ModelList[1] = cfg.ModelList[1], cfg.ModelList[0]
+	m, err := resolvedCandidateModelConfig(cfg, candidate, "")
+	if err != nil || m.Account.ID != "p_b" {
+		t.Fatal("reorder changed the account")
+	}
+	cfg.ModelRegistry.Providers[1].Generation++
+	if err = cfg.BindRegistry(""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = resolvedCandidateModelConfig(cfg, candidate, ""); err == nil {
+		t.Fatal("accepted an obsolete generation")
+	}
+	candidate.ConfigKey = ""
+	candidate.IdentityKey = ""
+	if _, err = resolvedCandidateModelConfig(cfg, candidate, ""); err == nil {
+		t.Fatal("selected an account by index alone")
 	}
 }
 
@@ -1037,7 +1034,7 @@ func TestPopulateCandidateProvidersFromCandidatesUsesCandidateProvider(t *testin
 	}
 }
 
-func TestPopulateCandidateProviders_ResolvesRawUsingProviderTemplate(t *testing.T) {
+func TestPopulateCandidateProviders_DoesNotBorrowCredentials(t *testing.T) {
 	workspace := t.TempDir()
 	out := map[string]providers.LLMProvider{}
 	cfg := &config.Config{
@@ -1058,8 +1055,8 @@ func TestPopulateCandidateProviders_ResolvesRawUsingProviderTemplate(t *testing.
 	)
 
 	key := providers.ModelKey("openrouter", "deepseek/deepseek-v3.2")
-	if out[key] == nil {
-		t.Fatalf("expected CandidateProviders[%q] to use the OpenRouter template", key)
+	if out[key] != nil {
+		t.Fatalf("borrowed a provider for %q", key)
 	}
 }
 

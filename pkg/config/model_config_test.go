@@ -55,59 +55,14 @@ func TestGetModelConfig_EmptyList(t *testing.T) {
 	}
 }
 
-func TestGetModelConfig_RoundRobin(t *testing.T) {
-	cfg := &Config{
-		ModelList: []*ModelConfig{
-			{ModelName: "lb-model", Model: "openai/gpt-4o-1", APIKeys: SimpleSecureStrings("key1")},
-			{ModelName: "lb-model", Model: "openai/gpt-4o-2", APIKeys: SimpleSecureStrings("key2")},
-			{ModelName: "lb-model", Model: "openai/gpt-4o-3", APIKeys: SimpleSecureStrings("key3")},
-		},
-	}
-
-	// Test round-robin distribution
-	results := make(map[string]int)
-	for range 30 {
-		result, err := cfg.GetModelConfig("lb-model")
-		if err != nil {
-			t.Fatalf("GetModelConfig() error = %v", err)
-		}
-		results[result.Model]++
-	}
-
-	// Each model should appear roughly 10 times (30 calls / 3 models)
-	for model, count := range results {
-		if count < 5 || count > 15 {
-			t.Errorf("Model %s appeared %d times, expected ~10", model, count)
-		}
-	}
-}
-
-func TestGetModelConfig_RoundRobinStartsFromFirstMatch(t *testing.T) {
-	rrCounter.Store(0)
-
-	cfg := &Config{
-		ModelList: []*ModelConfig{
-			{ModelName: "lb-model", Model: "openai/gpt-4o-1", APIKeys: SimpleSecureStrings("key1")},
-			{ModelName: "lb-model", Model: "openai/gpt-4o-2", APIKeys: SimpleSecureStrings("key2")},
-			{ModelName: "lb-model", Model: "openai/gpt-4o-3", APIKeys: SimpleSecureStrings("key3")},
-		},
-	}
-
-	wantOrder := []string{
-		"openai/gpt-4o-1",
-		"openai/gpt-4o-2",
-		"openai/gpt-4o-3",
-		"openai/gpt-4o-1",
-		"openai/gpt-4o-2",
-	}
-
-	for i, want := range wantOrder {
-		result, err := cfg.GetModelConfig("lb-model")
-		if err != nil {
-			t.Fatalf("GetModelConfig() call %d error = %v", i, err)
-		}
-		if result.Model != want {
-			t.Fatalf("GetModelConfig() call %d model = %q, want %q", i, result.Model, want)
+func TestGetModelConfig_RejectsAmbiguousID(t *testing.T) {
+	cfg := &Config{ModelList: SecureModelList{
+		{ModelName: "duplicate", Model: "Vendor/Case", APIKeys: SimpleSecureStrings("a")},
+		{ModelName: "duplicate", Model: "Vendor/Case", APIKeys: SimpleSecureStrings("b")},
+	}}
+	for range 4 {
+		if c, err := cfg.GetModelConfig("duplicate"); err == nil || c != nil {
+			t.Fatal("ambiguous ID selected an account")
 		}
 	}
 }
@@ -116,7 +71,7 @@ func TestGetModelConfig_Concurrent(t *testing.T) {
 	cfg := &Config{
 		ModelList: []*ModelConfig{
 			{ModelName: "concurrent-model", Model: "openai/gpt-4o-1", APIKeys: SimpleSecureStrings("key1")},
-			{ModelName: "concurrent-model", Model: "openai/gpt-4o-2", APIKeys: SimpleSecureStrings("key2")},
+			{ModelName: "another-model", Model: "openai/gpt-4o-1", APIKeys: SimpleSecureStrings("key2")},
 		},
 	}
 
@@ -311,16 +266,16 @@ func TestConfig_ValidateModelList(t *testing.T) {
 			wantErr: false,
 		},
 		{
-			// Load balancing: multiple entries with same model_name are allowed
-			name: "duplicate model_name for load balancing",
+			// Display names can repeat. Runtime IDs must be unique.
+			name: "duplicate model ID",
 			config: &Config{
-				ModelList: []*ModelConfig{},
+				ModelList: []*ModelConfig{{ModelName: "a", Model: "x"}, {ModelName: "a", Model: "y"}},
 			},
-			wantErr: false, // Changed: duplicates are allowed for load balancing
+			wantErr: true, errMsg: "duplicate model ID",
 		},
 		{
-			// Load balancing: non-adjacent entries with same model_name are also allowed
-			name: "duplicate model_name non-adjacent for load balancing",
+			// Duplicate IDs are also rejected after reordering.
+			name: "non-adjacent duplicate model ID",
 			config: &Config{
 				ModelList: []*ModelConfig{
 					{ModelName: "model-a", Model: "openai/gpt-4o"},
@@ -328,7 +283,7 @@ func TestConfig_ValidateModelList(t *testing.T) {
 					{ModelName: "model-a", Model: "openai/gpt-4-turbo"},
 				},
 			},
-			wantErr: false, // Changed: duplicates are allowed for load balancing
+			wantErr: true, errMsg: "duplicate model ID",
 		},
 	}
 
@@ -442,8 +397,8 @@ func TestAuxiliaryModels_ConfigShape(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"image_model":"legacy"}`), &d); err != nil {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
-	if got := d.GetImageModel(); got != "legacy" {
-		t.Errorf("GetImageModel() without auxiliary = %q, want the legacy image_model", got)
+	if got := d.GetImageModel(); got != "" {
+		t.Errorf("GetImageModel() without auxiliary = %q, obsolete image_model must be ignored", got)
 	}
 	data, err := json.Marshal(d)
 	if err != nil {
@@ -457,7 +412,7 @@ func TestAuxiliaryModels_ConfigShape(t *testing.T) {
 		t.Fatalf("Unmarshal() error = %v", err)
 	}
 	if got := d.GetImageModel(); got != "v" {
-		t.Errorf("GetImageModel() = %q, want auxiliary.vision to win over image_model", got)
+		t.Errorf("GetImageModel() = %q, want auxiliary.vision", got)
 	}
 	if d.Auxiliary.Compaction != "c" {
 		t.Errorf("auxiliary.compaction = %q, want c", d.Auxiliary.Compaction)

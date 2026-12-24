@@ -160,6 +160,9 @@ func TestAddWritesEntryAndKeepsOtherSections(t *testing.T) {
 	assert.Equal(t, want, resolved)
 
 	after := rawConfig(t, e.configPath)
+	assert.Equal(t, before["config_revision"].(float64)+1, after["config_revision"])
+	delete(before, "config_revision")
+	delete(after, "config_revision")
 	delete(before, "plugins")
 	delete(after, "plugins")
 	assert.Equal(t, before, after, "sections other than plugins must be untouched")

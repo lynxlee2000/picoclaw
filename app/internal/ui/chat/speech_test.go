@@ -136,9 +136,21 @@ func TestSpeechFirstUse(t *testing.T) {
 				t.Fatal("download before microphone tap")
 			}
 			tap("录制语音")
+			f.wait(t, func() bool { return f.HasText("下载到网关") })
+			if starts.Load() != 0 || downloads.Load() != 0 {
+				t.Fatal("download or capture before confirmation")
+			}
+			tap("取消")
+			f.wait(t, func() bool { return f.pane.speech == nil })
+			if starts.Load() != 0 || downloads.Load() != 0 {
+				t.Fatal("download or capture on cancel")
+			}
+			tap("录制语音")
+			f.wait(t, func() bool { return f.HasText("下载到网关") })
+			tap("下载到网关")
 			f.wait(t, func() bool { return f.HasText("正在下载 25.0%") })
 			if starts.Load() != 0 || downloads.Load() != 1 || f.HasText("识别方式") {
-				t.Fatal("expected one automatic download before recording", f.Texts())
+				t.Fatal("expected one confirmed download before recording", f.Texts())
 			}
 			cancel, found := f.Find("取消下载")
 			active, ok := f.Find("录制语音 · 正在下载 25.0%")
@@ -186,6 +198,8 @@ func TestSpeechFirstUse(t *testing.T) {
 				t.Fatal("cancel did not stop download")
 			}
 			tap("录制语音")
+			f.wait(t, func() bool { return f.HasText("下载到网关") })
+			tap("下载到网关")
 			f.wait(t, func() bool { return f.HasText("正在下载 25.0%") })
 			step.Store(2)
 			f.wait(t, func() bool { return f.HasText("转成文字") })
@@ -244,6 +258,8 @@ func TestSpeechSilentIntermediateStatesAndFailedDownloadToasts(t *testing.T) {
 		t.Fatalf("preflight check must stay silent: %q", f.Texts())
 	}
 	close(releaseCheck)
+	f.wait(t, func() bool { return f.HasText("下载到网关") })
+	f.click(t, "下载到网关")
 	f.wait(t, func() bool {
 		return f.pane.speech == nil && f.HasText("模型下载中断，请重新点击麦克风继续。")
 	})

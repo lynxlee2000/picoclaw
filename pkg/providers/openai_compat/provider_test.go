@@ -1321,7 +1321,7 @@ func TestBuildRequestBody_KeepsTemperatureForSupportedModel(t *testing.T) {
 	}
 }
 
-func TestProviderChat_StripsMoonshotPrefixAndNormalizesKimiTemperature(t *testing.T) {
+func TestProviderChat_PreservesMoonshotPathAndNormalizesKimiTemperature(t *testing.T) {
 	var requestBody map[string]any
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1354,15 +1354,15 @@ func TestProviderChat_StripsMoonshotPrefixAndNormalizesKimiTemperature(t *testin
 		t.Fatalf("Chat() error = %v", err)
 	}
 
-	if requestBody["model"] != "kimi-k2.5" {
-		t.Fatalf("model = %v, want kimi-k2.5", requestBody["model"])
+	if requestBody["model"] != "moonshot/kimi-k2.5" {
+		t.Fatalf("model = %v, want moonshot/kimi-k2.5", requestBody["model"])
 	}
 	if requestBody["temperature"] != 1.0 {
 		t.Fatalf("temperature = %v, want 1.0", requestBody["temperature"])
 	}
 }
 
-func TestProviderChat_StripsKnownProviderPrefixes(t *testing.T) {
+func TestProviderChat_PreservesNamespaceOnCustomEndpoint(t *testing.T) {
 	var requestBody map[string]any
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1384,77 +1384,13 @@ func TestProviderChat_StripsKnownProviderPrefixes(t *testing.T) {
 	defer server.Close()
 
 	p := NewProvider("key", server.URL, "")
-	tests := []struct {
-		name      string
-		input     string
-		wantModel string
-	}{
-		{
-			name:      "strips litellm prefix and preserves proxy model name",
-			input:     "litellm/my-proxy-alias",
-			wantModel: "my-proxy-alias",
-		},
-		{
-			name:      "strips groq prefix and keeps nested model",
-			input:     "groq/openai/gpt-oss-120b",
-			wantModel: "openai/gpt-oss-120b",
-		},
-		{
-			name:      "strips ollama prefix",
-			input:     "ollama/qwen2.5:14b",
-			wantModel: "qwen2.5:14b",
-		},
-		{
-			name:      "strips lmstudio prefix and keeps nested model",
-			input:     "lmstudio/openai/gpt-oss-20b",
-			wantModel: "openai/gpt-oss-20b",
-		},
-		{
-			name:      "strips venice prefix",
-			input:     "venice/venice-uncensored",
-			wantModel: "venice-uncensored",
-		},
-		{
-			name:      "strips deepseek prefix",
-			input:     "deepseek/deepseek-chat",
-			wantModel: "deepseek-chat",
-		},
-		{
-			name:      "strips vivgrid prefix",
-			input:     "vivgrid/auto",
-			wantModel: "auto",
-		},
-		{
-			name:      "strips siliconflow prefix and keeps nested model",
-			input:     "siliconflow/deepseek-ai/DeepSeek-V3",
-			wantModel: "deepseek-ai/DeepSeek-V3",
-		},
-		{
-			name:      "strips novita prefix deepseek model",
-			input:     "novita/deepseek/deepseek-v3.2",
-			wantModel: "deepseek/deepseek-v3.2",
-		},
-		{
-			name:      "strips novita prefix zai model",
-			input:     "novita/zai-org/glm-5",
-			wantModel: "zai-org/glm-5",
-		},
-		{
-			name:      "strips novita prefix minimax model",
-			input:     "novita/minimax/minimax-m2.5",
-			wantModel: "minimax/minimax-m2.5",
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			_, err := p.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, tt.input, nil)
-			if err != nil {
-				t.Fatalf("Chat() error = %v", err)
+	for _, model := range []string{"litellm/my-proxy-alias", "groq/openai/gpt-oss-120b", "ollama/qwen2.5:14b", "lmstudio/openai/gpt-oss-20b", "venice/venice-uncensored", "deepseek/deepseek-chat", "vivgrid/auto", "siliconflow/deepseek-ai/DeepSeek-V3", "novita/deepseek/deepseek-v3.2", "novita/zai-org/glm-5", "novita/minimax/minimax-m2.5", "Mixed.Case/path/Model-v1.0"} {
+		t.Run(model, func(t *testing.T) {
+			if _, err := p.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, model, nil); err != nil {
+				t.Fatal(err)
 			}
-
-			if requestBody["model"] != tt.wantModel {
-				t.Fatalf("model = %v, want %s", requestBody["model"], tt.wantModel)
+			if got := requestBody["model"]; got != model {
+				t.Fatalf("model = %v, want %q", got, model)
 			}
 		})
 	}
@@ -1520,40 +1456,14 @@ func TestProviderChat_AcceptsNumericOptionTypes(t *testing.T) {
 	}
 }
 
-func TestNormalizeModel_UsesAPIBase(t *testing.T) {
-	if got := normalizeModel("deepseek/deepseek-chat", "https://api.deepseek.com/v1"); got != "deepseek-chat" {
-		t.Fatalf("normalizeModel(deepseek) = %q, want %q", got, "deepseek-chat")
-	}
-	if got := normalizeModel("lmstudio/openai/gpt-oss-20b", "http://localhost:1234/v1"); got != "openai/gpt-oss-20b" {
-		t.Fatalf("normalizeModel(lmstudio) = %q, want %q", got, "openai/gpt-oss-20b")
-	}
-	if got := normalizeModel("venice/venice-uncensored", "https://api.venice.ai/api/v1"); got != "venice-uncensored" {
-		t.Fatalf("normalizeModel(venice) = %q, want %q", got, "venice-uncensored")
-	}
-	if got := normalizeModel("openrouter/auto", "https://openrouter.ai/api/v1"); got != "openrouter/auto" {
-		t.Fatalf("normalizeModel(openrouter) = %q, want %q", got, "openrouter/auto")
-	}
-	if got := normalizeModel("vivgrid/managed", "https://api.vivgrid.com/v1"); got != "managed" {
-		t.Fatalf("normalizeModel(vivgrid) = %q, want %q", got, "managed")
-	}
-	if got := normalizeModel("vivgrid/auto", "https://api.vivgrid.com/v1"); got != "auto" {
-		t.Fatalf("normalizeModel(vivgrid auto) = %q, want %q", got, "auto")
-	}
-	if got := normalizeModel(
-		"siliconflow/deepseek-ai/DeepSeek-V3",
-		"https://api.siliconflow.cn/v1",
-	); got != "deepseek-ai/DeepSeek-V3" {
-		t.Fatalf(
-			"normalizeModel(siliconflow) = %q, want %q",
-			got,
-			"deepseek-ai/DeepSeek-V3",
-		)
-	}
-	if got := normalizeModel(
-		"novita/deepseek/deepseek-v3.2",
-		"https://api.novita.ai/openai",
-	); got != "deepseek/deepseek-v3.2" {
-		t.Fatalf("normalizeModel(novita) = %q, want %q", got, "deepseek/deepseek-v3.2")
+func TestUpstreamModelIdentityDoesNotDependOnAPIBase(t *testing.T) {
+	for _, base := range []string{"https://api.deepseek.com/v1", "https://openrouter.ai/api/v1", "http://localhost:1234/v1"} {
+		for _, id := range []string{"deepseek/deepseek-chat", "lmstudio/openai/gpt-oss-20b", "openrouter/auto", "vivgrid/managed", "siliconflow/Case/ID"} {
+			p := NewProvider("test", base, "")
+			if got := p.buildRequestBody(nil, nil, id, nil)["model"]; got != id {
+				t.Errorf("model %q became %q for %s", id, got, base)
+			}
+		}
 	}
 }
 

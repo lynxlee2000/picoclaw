@@ -10,7 +10,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 	"time"
 
 	"github.com/caarlos0/env/v11"
@@ -22,9 +21,6 @@ import (
 	providercommon "github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
-// rrCounter is a global counter for round-robin load balancing across models.
-var rrCounter atomic.Uint64
-
 // CurrentVersion is the latest config schema version
 const CurrentVersion = 3
 
@@ -35,22 +31,27 @@ func init() {
 // Config is the current config structure with version support.
 type Config struct {
 	// Config schema version for migration.
-	Version   int             `json:"version"             yaml:"-"`
-	Isolation IsolationConfig `json:"isolation,omitempty" yaml:"-"`
-	Agents    AgentsConfig    `json:"agents"              yaml:"-"`
-	Session   SessionConfig   `json:"session,omitempty"   yaml:"-"`
-	Evolution EvolutionConfig `json:"evolution,omitempty" yaml:"-"`
-	Channels  ChannelsConfig  `json:"channel_list"        yaml:"channel_list"`
-	ModelList SecureModelList `json:"model_list"          yaml:"model_list"` // New model-centric provider configuration
-	Gateway   GatewayConfig   `json:"gateway"             yaml:"-"`
-	Events    EventsConfig    `json:"events,omitempty"    yaml:"-"`
-	Hooks     HooksConfig     `json:"hooks,omitempty"     yaml:"-"`
-	Plugins   PluginsConfig   `json:"plugins,omitempty"   yaml:"-"`
-	Tools     ToolsConfig     `json:"tools"               yaml:",inline"`
-	Heartbeat HeartbeatConfig `json:"heartbeat"           yaml:"-"`
-	Power     PowerConfig     `json:"power,omitzero"      yaml:"-"`
-	Devices   DevicesConfig   `json:"devices"             yaml:"-"`
-	Voice     VoiceConfig     `json:"voice"               yaml:"-"`
+	Version         int                       `json:"version"             yaml:"-"`
+	Isolation       IsolationConfig           `json:"isolation,omitempty" yaml:"-"`
+	Agents          AgentsConfig              `json:"agents"              yaml:"-"`
+	Session         SessionConfig             `json:"session,omitempty"   yaml:"-"`
+	Evolution       EvolutionConfig           `json:"evolution,omitempty" yaml:"-"`
+	Channels        ChannelsConfig            `json:"channel_list"        yaml:"channel_list"`
+	ModelRegistry   *ModelRegistry            `json:"model_registry" yaml:"-"`
+	ModelList       SecureModelList           `json:"-" yaml:"-"` // Read-only execution projection.
+	ProviderSecrets map[string]ProviderSecret `json:"-" yaml:"provider_secrets,omitempty"`
+	Revision        uint64                    `json:"config_revision,omitempty" yaml:"-"`
+	DisabledSkills  []string                  `json:"disabled_skills,omitempty" yaml:"-"`
+	registryPath    string
+	Gateway         GatewayConfig   `json:"gateway"             yaml:"-"`
+	Events          EventsConfig    `json:"events,omitempty"    yaml:"-"`
+	Hooks           HooksConfig     `json:"hooks,omitempty"     yaml:"-"`
+	Plugins         PluginsConfig   `json:"plugins,omitempty"   yaml:"-"`
+	Tools           ToolsConfig     `json:"tools"               yaml:",inline"`
+	Heartbeat       HeartbeatConfig `json:"heartbeat"           yaml:"-"`
+	Power           PowerConfig     `json:"power,omitzero"      yaml:"-"`
+	Devices         DevicesConfig   `json:"devices"             yaml:"-"`
+	Voice           VoiceConfig     `json:"voice"               yaml:"-"`
 	// A2AAgents are remote A2A agents the a2a_* tools can call.
 	A2AAgents A2AAgents `json:"a2a_agents,omitempty" yaml:"a2a_agents,omitempty"`
 	// BuildInfo contains build-time version information
@@ -588,7 +589,7 @@ func (s *SessionConfig) DeriveDmScope() {
 // requiring any keyword matching — all scoring is language-agnostic.
 type RoutingConfig struct {
 	Enabled    bool    `json:"enabled"`
-	LightModel string  `json:"light_model"` // model_name from model_list to use for simple tasks
+	LightModel string  `json:"light_model"` // Registered chat model ID for simple tasks
 	Threshold  float64 `json:"threshold"`   // complexity score in [0,1]; score >= threshold → primary model
 
 	// EscalationPromptTokens moves the rest of the turn to the primary model
@@ -784,15 +785,14 @@ type AgentDefaults struct {
 	Workspace                 string          `json:"workspace"                       env:"PICOCLAW_AGENTS_DEFAULTS_WORKSPACE"`
 	RestrictToWorkspace       bool            `json:"restrict_to_workspace"           env:"PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE"`
 	AllowReadOutsideWorkspace bool            `json:"allow_read_outside_workspace"    env:"PICOCLAW_AGENTS_DEFAULTS_ALLOW_READ_OUTSIDE_WORKSPACE"`
-	Provider                  string          `json:"provider"                        env:"PICOCLAW_AGENTS_DEFAULTS_PROVIDER"`
+	Provider                  string          `json:"-"` // Optional protocol for injected in-process providers only.
 	ModelName                 string          `json:"model_name"                      env:"PICOCLAW_AGENTS_DEFAULTS_MODEL_NAME"`
 	ModelFallbacks            []string        `json:"model_fallbacks,omitempty"`
-	ImageModel                string          `json:"image_model,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_IMAGE_MODEL"`
 	ImageModelFallbacks       []string        `json:"image_model_fallbacks,omitempty"`
 	Auxiliary                 AuxiliaryModels `json:"auxiliary,omitzero"`
-	MaxTokens                 int             `json:"max_tokens"                      env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOKENS"`
-	ContextWindow             int             `json:"context_window,omitempty"        env:"PICOCLAW_AGENTS_DEFAULTS_CONTEXT_WINDOW"`
-	Temperature               *float64        `json:"temperature,omitempty"           env:"PICOCLAW_AGENTS_DEFAULTS_TEMPERATURE"`
+	MaxTokens                 int             `json:"-"`
+	ContextWindow             int             `json:"-"`
+	Temperature               *float64        `json:"-"`
 	MaxToolIterations         int             `json:"max_tool_iterations"             env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_ITERATIONS"`
 	MaxToolBudgetWarningRatio float64         `json:"max_tool_budget_warning_ratio"   env:"PICOCLAW_AGENTS_DEFAULTS_MAX_TOOL_BUDGET_WARNING_RATIO"`
 	RunBudgetSeconds          int             `json:"run_budget_seconds"              env:"PICOCLAW_AGENTS_DEFAULTS_RUN_BUDGET_SECONDS"`
@@ -853,7 +853,7 @@ type AgentDefaults struct {
 	TailTokenBudget *int `json:"tail_token_budget,omitempty" env:"PICOCLAW_AGENTS_DEFAULTS_TAIL_TOKEN_BUDGET"`
 }
 
-// AuxiliaryModels sends background LLM work to a dedicated model_list entry
+// AuxiliaryModels sends background LLM work to a dedicated registered model
 // instead of the agent's own model. Each slot holds a model_name; empty keeps
 // the agent's own model for compaction and vision. The entry's own settings (api_base, request_timeout,
 // extra_body, thinking_level, max_tokens, ...) apply to that work.
@@ -862,19 +862,12 @@ type AuxiliaryModels struct {
 	Title string `json:"title,omitempty"`
 	// Compaction summarizes old conversation history when the context is compacted.
 	Compaction string `json:"compaction,omitempty"`
-	// Vision handles turns that carry images. It takes precedence over
-	// agents.defaults.image_model, which keeps working when this is empty.
+	// Vision handles turns carrying images.
 	Vision string `json:"vision,omitempty"`
 }
 
-// GetImageModel returns the model that handles image turns: auxiliary.vision,
-// else the legacy image_model.
-func (d *AgentDefaults) GetImageModel() string {
-	if v := strings.TrimSpace(d.Auxiliary.Vision); v != "" {
-		return v
-	}
-	return d.ImageModel
-}
+// GetImageModel returns the sole configured vision model ID.
+func (d *AgentDefaults) GetImageModel() string { return strings.TrimSpace(d.Auxiliary.Vision) }
 
 const DefaultMaxMediaSize = 20 * 1024 * 1024 // 20 MB
 
@@ -1385,7 +1378,7 @@ type VoiceConfig struct {
 	ModelName         string           `json:"model_name,omitempty"         env:"PICOCLAW_VOICE_MODEL_NAME"`
 	TTSModelName      string           `json:"tts_model_name,omitempty"     env:"PICOCLAW_VOICE_TTS_MODEL_NAME"`
 	EchoTranscription bool             `json:"echo_transcription"           env:"PICOCLAW_VOICE_ECHO_TRANSCRIPTION"`
-	ElevenLabsAPIKey  string           `json:"elevenlabs_api_key,omitempty" env:"PICOCLAW_VOICE_ELEVENLABS_API_KEY"`
+	ElevenLabsAPIKey  string           `json:"-"`
 }
 
 type ModelStreamingConfig struct {
@@ -1404,6 +1397,8 @@ func (c ModelStreamingConfig) IsZero() bool {
 // codex-cli, github-copilot, and named OpenAI-compatible protocols such as
 // groq, deepseek, modelscope, and novita.
 type ModelConfig struct {
+	Account *RuntimeAccount `json:"-" yaml:"-"`
+	Uses    PurposeEvidence `json:"-" yaml:"-"`
 	// Required fields
 	ModelName string `json:"model_name"` // User-facing alias for the model
 	Provider  string `json:"provider"`   // Provider name for routing and selection. When empty, provider resolution infers it from Model.
@@ -1451,13 +1446,6 @@ type ModelConfig struct {
 	// header receive it through SetSessionHeader during provider construction.
 	// Leave empty to disable the header for this model.
 	SessionHeader string `json:"session_header,omitempty" yaml:"-"`
-
-	// isVirtual marks this model as a virtual model generated from multi-key expansion.
-	// Virtual models should not be persisted to config files.
-	isVirtual bool
-	// generatedFallbacks lists the virtual model names that multi-key expansion
-	// prepended to Fallbacks. They are dropped again when the config is saved.
-	generatedFallbacks []string
 }
 
 // APIKey returns the first API key from apiKeys
@@ -1466,26 +1454,6 @@ func (c *ModelConfig) APIKey() string {
 		return c.APIKeys[0].String()
 	}
 	return ""
-}
-
-// IsVirtual returns true if this model was generated from multi-key expansion.
-func (c *ModelConfig) IsVirtual() bool {
-	return c.isVirtual
-}
-
-// forPersistence returns the entry as it should be written to the config
-// files: without the fallbacks generated by multi-key expansion. The receiver
-// is not modified.
-func (c *ModelConfig) forPersistence() *ModelConfig {
-	if len(c.generatedFallbacks) == 0 {
-		return c
-	}
-	persisted := *c
-	persisted.Fallbacks = slices.DeleteFunc(slices.Clone(c.Fallbacks), func(name string) bool {
-		return slices.Contains(c.generatedFallbacks, name)
-	})
-	persisted.generatedFallbacks = nil
-	return &persisted
 }
 
 // Validate checks if the ModelConfig has all required fields.
@@ -1989,7 +1957,7 @@ const (
 )
 
 // LoadVideoToolConfig configures load_video. The tool is off by default and
-// posts the clip to ModelName (a model_list entry speaking OpenAI-style chat
+// posts the clip to ModelName (a registered model speaking OpenAI-style chat
 // completions with video_url parts); empty falls back to the agent's own model.
 type LoadVideoToolConfig struct {
 	ToolConfig     `         yaml:"-" envPrefix:"PICOCLAW_TOOLS_LOAD_VIDEO_"`
@@ -2302,11 +2270,13 @@ func (c *MCPConfig) GetMaxInlineTextChars() int {
 }
 
 func LoadConfig(path string) (*Config, error) {
+
 	updateResolver(filepath.Dir(path))
 
-	data, err := os.ReadFile(path)
-	if err != nil {
-		if os.IsNotExist(err) {
+	snapshot, err := ReadConfigSnapshot(path)
+	data := snapshot.Data
+	if err != nil || data == nil {
+		if err == nil || os.IsNotExist(err) {
 			logger.WarnF(
 				"config file not found, using default config",
 				map[string]any{"path": path},
@@ -2402,7 +2372,7 @@ func LoadConfig(path string) (*Config, error) {
 		}
 		// Load security configuration
 		secPath := securityPath(path)
-		err = loadSecurityConfig(cfg, secPath)
+		err = mergeSecurityConfig(cfg, snapshot.Security, secPath)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return nil, fmt.Errorf("failed to load security config: %w", err)
 		}
@@ -2440,22 +2410,9 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("invalid gateway host: %w", err)
 	}
 
-	// Reject null entries before expansion: expandMultiKeyModels dereferences
-	// every entry, and a hand-edited or generated config can contain null.
-	for i, model := range cfg.ModelList {
-		if model == nil {
-			return nil, fmt.Errorf("model_list[%d]: model entry is null", i)
-		}
-	}
-
-	// Expand multi-key configs into separate entries for key-level failover
-	cfg.ModelList = expandMultiKeyModels(cfg.ModelList)
-
-	// Validate model_list for uniqueness and required fields
-	if err = cfg.ValidateModelList(); err != nil {
+	if err = cfg.BindRegistry(path); err != nil {
 		return nil, err
 	}
-
 	// Ensure Workspace has a default if not set
 	if cfg.Agents.Defaults.Workspace == "" {
 		homePath := GetHome()
@@ -2574,93 +2531,51 @@ func MakeBackup(path string) error {
 	return nil
 }
 
-func toNameIndex(list []*ModelConfig) []string {
-	nameList := make([]string, 0, len(list))
-	countMap := make(map[string]int)
-	for _, model := range list {
-		name := model.ModelName
-		index := countMap[name]
-		nameList = append(nameList, fmt.Sprintf("%s:%d", name, index))
-		countMap[name]++
-	}
-	return nameList
-}
-
 func SaveConfig(path string, cfg *Config) error {
-	if cfg.Version < CurrentVersion {
-		cfg.Version = CurrentVersion
+	pair, err := CommitConfig(path, cfg, nil)
+	if err == nil {
+		cfg.Revision = SnapshotVersion(pair.Data)
 	}
-	// Filter out virtual models and the fallbacks generated for them before
-	// serializing to config file
-	nonVirtualModels := make([]*ModelConfig, 0, len(cfg.ModelList))
-	for _, m := range cfg.ModelList {
-		if !m.isVirtual {
-			nonVirtualModels = append(nonVirtualModels, m.forPersistence())
-		}
-	}
-	// Temporarily replace ModelList with filtered version for serialization
-	originalModelList := cfg.ModelList
-	defer func() {
-		// Restore original ModelList after serialization
-		cfg.ModelList = originalModelList
-	}()
-	cfg.ModelList = nonVirtualModels
-
-	if err := saveSecurityConfig(securityPath(path), cfg); err != nil {
-		logger.ErrorCF("config", "cannot save .security.yml", map[string]any{"error": err})
-		return err
-	}
-
-	data, err := json.MarshalIndent(cfg, "", "  ")
-	if err != nil {
-		return err
-	}
-	return fileutil.WriteFileAtomic(path, data, 0o600)
+	return err
 }
 
 func (c *Config) WorkspacePath() string {
 	return fileutil.ExpandHome(c.Agents.Defaults.Workspace)
 }
 
-// GetModelConfig returns the ModelConfig for the given model name.
-// If multiple configs exist with the same model_name, it uses round-robin
-// selection for load balancing. Returns an error if the model is not found.
-func (c *Config) GetModelConfig(modelName string) (*ModelConfig, error) {
-	matches := c.findMatches(modelName)
-	if len(matches) == 0 {
-		return nil, fmt.Errorf("model %q not found in model_list or providers", modelName)
-	}
-	if len(matches) == 1 {
-		return matches[0], nil
-	}
-
-	// Multiple configs - use round-robin for load balancing
-	idx := (rrCounter.Add(1) - 1) % uint64(len(matches))
-	return matches[idx], nil
-}
-
-// findMatches finds all ModelConfig entries with the given model_name.
-func (c *Config) findMatches(modelName string) []*ModelConfig {
-	var matches []*ModelConfig
-	for i := range c.ModelList {
-		if c.ModelList[i].ModelName == modelName {
-			matches = append(matches, c.ModelList[i])
+// GetModelConfig resolves one unambiguous internal ID without advancing
+// any account's request cursor. Same-named upstream models remain distinct.
+func (c *Config) GetModelConfig(id string) (*ModelConfig, error) {
+	var found *ModelConfig
+	for _, model := range c.ModelList {
+		if model == nil || id == "" || model.ModelName != id {
+			continue
 		}
+		if found != nil {
+			return nil, fmt.Errorf("duplicate model ID %q", id)
+		}
+		found = model
 	}
-	return matches
+	if found == nil {
+		return nil, fmt.Errorf("unknown or disabled model ID %q", id)
+	}
+	return found, nil
 }
 
-// ValidateModelList validates all ModelConfig entries in the model_list.
-// It checks that each model config is valid.
-// Note: Multiple entries with the same model_name are allowed for load balancing.
+// ValidateModelList checks the execution projection before a runtime reload.
 func (c *Config) ValidateModelList() error {
-	for i := range c.ModelList {
-		if c.ModelList[i] == nil {
-			return fmt.Errorf("model_list[%d]: model entry is null", i)
+	seen := make(map[string]bool, len(c.ModelList))
+	for i, model := range c.ModelList {
+		if model == nil {
+			return fmt.Errorf("runtime model [%d]: model entry is null", i)
 		}
-		if err := c.ModelList[i].Validate(); err != nil {
-			return fmt.Errorf("model_list[%d]: %w", i, err)
+		if err := model.Validate(); err != nil {
+			return fmt.Errorf("runtime model [%d]: %w", i, err)
 		}
+		if seen[model.ModelName] {
+			return fmt.Errorf("duplicate model ID %q", model.ModelName)
+		}
+		seen[model.ModelName] = true
 	}
 	return nil
 }
@@ -2682,61 +2597,4 @@ func ResetToDefaults(configPath string) error {
 		logger.WarnF("could not preserve security config", map[string]any{"error": err})
 	}
 	return SaveConfig(configPath, cfg)
-}
-
-func expandMultiKeyModels(models []*ModelConfig) []*ModelConfig {
-	var expanded []*ModelConfig
-
-	for _, m := range models {
-		keys := m.APIKeys.Values()
-
-		// Single key or no keys: keep as-is
-		if len(keys) <= 1 {
-			expanded = append(expanded, m)
-			continue
-		}
-
-		// Multiple keys: expand
-		originalName := m.ModelName
-
-		// Create entries for additional keys (key_1, key_2, ...)
-		var fallbackNames []string
-		for i := 1; i < len(keys); i++ {
-			suffix := fmt.Sprintf("__key_%d", i)
-			expandedName := originalName + suffix
-
-			// Clone all shared fields; then apply per-key overrides.
-			// Fields deliberately absent from the original literal are reset:
-			// virtual copies are never directly enabled and have no fallbacks.
-			additionalEntry := *m
-			additionalEntry.ModelName = expandedName
-			additionalEntry.APIKeys = SimpleSecureStrings(keys[i])
-			additionalEntry.isVirtual = true
-			additionalEntry.Enabled = false
-			additionalEntry.Fallbacks = nil
-			additionalEntry.generatedFallbacks = nil
-			expanded = append(expanded, &additionalEntry)
-			fallbackNames = append(fallbackNames, expandedName)
-		}
-
-		// Create the primary entry with fallbacks. It keeps the original
-		// APIKeys (APIKey() still returns the first one) so that SaveConfig
-		// persists every key, including enc:// and file:// references.
-		primaryEntry := *m
-		primaryEntry.isVirtual = false
-		primaryEntry.generatedFallbacks = nil
-		primaryEntry.Fallbacks = nil
-
-		// Prepend new fallbacks to existing ones
-		if len(fallbackNames) > 0 {
-			primaryEntry.Fallbacks = append(slices.Clone(fallbackNames), m.Fallbacks...)
-			primaryEntry.generatedFallbacks = fallbackNames
-		} else if len(m.Fallbacks) > 0 {
-			primaryEntry.Fallbacks = m.Fallbacks
-		}
-
-		expanded = append(expanded, &primaryEntry)
-	}
-
-	return expanded
 }

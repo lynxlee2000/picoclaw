@@ -68,6 +68,16 @@ func (chat *conversation) matchesEvent(node *gatewayState, scope eventScope) boo
 }
 
 func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.ControlEvent) bool {
+	if event.Kind == "control.config.updated" || event.Kind == "control.skills.updated" {
+		var change struct {
+			NeedsModel *bool `json:"needs_model"`
+		}
+		if json.Unmarshal(event.Payload, &change) == nil && change.NeedsModel != nil {
+			node.Info.NeedsModel = *change.NeedsModel
+		}
+		node.SettingsEpoch++
+		return node.ID == s.activeID
+	}
 	if event.Kind == protocol.AudioModelEvent {
 		var model protocol.AudioModel
 		if json.Unmarshal(event.Payload, &model) != nil || model.ID == "" {

@@ -65,7 +65,7 @@ func NewMimoTTSProvider(apiKey string, apiBase string, model string, proxyURL st
 		model = "mimo-v2-tts"
 	}
 
-	client := &http.Client{Timeout: 60 * time.Second}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 60 * time.Second}
 	if proxyURL != "" {
 		if pURL, err := url.Parse(proxyURL); err == nil {
 			client.Transport = &http.Transport{Proxy: http.ProxyURL(pURL)}
@@ -117,7 +117,9 @@ func (t *MimoTTSProvider) Synthesize(ctx context.Context, text string) (io.ReadC
 	}
 
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Api-Key", t.apiKey)
+	if t.apiKey != "" {
+		req.Header.Set("Api-Key", t.apiKey)
+	}
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
@@ -131,7 +133,7 @@ func (t *MimoTTSProvider) Synthesize(ctx context.Context, text string) (io.ReadC
 	}
 
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("API error (status %d)", resp.StatusCode)
 	}
 
 	var payload struct {

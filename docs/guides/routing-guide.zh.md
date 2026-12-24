@@ -68,28 +68,16 @@ PicoClaw 里用户能直接感知到的“路由”主要有两部分：
 
 ### 给简单请求启用轻量模型
 
+先注册并启用两个对话模型，用实际内部 ID 替换以下占位值。
+
 ```json
 {
-  "model_list": [
-    {
-      "model_name": "gpt-main",
-      "provider": "openai",
-      "model": "gpt-5.4",
-      "api_keys": ["sk-main"]
-    },
-    {
-      "model_name": "flash-light",
-      "provider": "gemini",
-      "model": "gemini-2.0-flash-exp",
-      "api_keys": ["sk-light"]
-    }
-  ],
   "agents": {
     "defaults": {
-      "model_name": "gpt-main",
+      "model_name": "MAIN_MODEL_ID",
       "routing": {
         "enabled": true,
-        "light_model": "flash-light",
+        "light_model": "LIGHT_MODEL_ID",
         "threshold": 0.35
       }
     }
@@ -238,12 +226,12 @@ agents.defaults.routing
 | 字段 | 含义 |
 | --- | --- |
 | `enabled` | 开启或关闭模型路由 |
-| `light_model` | `model_list` 中用于简单请求的 `model_name` |
+| `light_model` | 用于简单请求的已启用对话模型 ID |
 | `threshold` | `[0, 1]` 范围内的复杂度阈值 |
 
 关键行为：
 
-- `light_model` 必须存在于 `model_list`
+- `light_model` 必须指向已启用的对话模型
 - PicoClaw 会在启动时解析轻量模型；如果模型无效，路由会被禁用
 - 同一轮 turn 只会使用同一档模型，不会中途切档
 
@@ -274,7 +262,7 @@ agents.defaults.routing
     "defaults": {
       "routing": {
         "enabled": true,
-        "light_model": "flash-light",
+        "light_model": "LIGHT_MODEL_ID",
         "threshold": 0.35
       }
     }
@@ -313,7 +301,7 @@ agents.defaults.routing
 检查：
 
 - `agents.defaults.routing.enabled` 是否为 `true`
-- `light_model` 是否存在于 `model_list`
+- `light_model` 是否指向已启用的对话模型
 - 轻量模型能否成功初始化
 - 阈值是不是设得太低
 

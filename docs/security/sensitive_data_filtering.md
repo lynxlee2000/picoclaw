@@ -99,13 +99,13 @@ If your threat model requires that secrets never reach disk unfiltered, avoid ru
 
 ## Example
 
-Given the following `.security.yml`:
+Suppose the protected file `model-key` contains the example value `sk-secret-key-12345` and `.security.yml` has this binding.
 
 ```yaml
-model_list:
-  my-model:
+provider_secrets:
+  PROVIDER_ID:
     api_keys:
-      - sk-secret-key-12345
+      - "file://model-key"
 
 channels:
   telegram:

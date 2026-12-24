@@ -11,7 +11,6 @@ import (
 	"github.com/sipeed/picoclaw/pkg/channels/wecom"
 	"github.com/sipeed/picoclaw/pkg/channels/weixin"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/events"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 )
 
@@ -142,7 +141,7 @@ func (s *server) bindChannel(name, account, token string) error {
 	if err != nil {
 		return err
 	}
-	cfg, err := config.ParseControlConfigSnapshot(data, security)
+	cfg, err := config.ParseControlConfigSnapshot(s.config.path, data, security)
 	if err != nil {
 		return err
 	}
@@ -168,10 +167,5 @@ func (s *server) bindChannel(name, account, token string) error {
 		return errors.New("invalid channel type")
 	}
 	channel.Enabled = true
-	if err := config.SaveConfig(c.path, cfg); err != nil {
-		return err
-	}
-	_ = s.queueReload()
-	s.publish(events.KindControlConfigUpdated, map[string]string{"channel": name})
-	return nil
+	return s.commitCandidate(cfg, config.ConfigSnapshot{Data: data, Security: security})
 }

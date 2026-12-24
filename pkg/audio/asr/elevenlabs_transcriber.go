@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
-	"github.com/sipeed/picoclaw/pkg/utils"
 )
 
 // ElevenLabsTranscriber uses the ElevenLabs Scribe API for speech-to-text.
@@ -30,8 +29,8 @@ func NewElevenLabsTranscriber(apiKey, apiBase, modelID string) *ElevenLabsTransc
 	if apiBase == "" {
 		apiBase = "https://api.elevenlabs.io"
 	}
-	if modelID == "" || modelID != ElevenLabsSupportedModelID() {
-		modelID = ElevenLabsSupportedModelID()
+	if apiKey == "" || modelID != ElevenLabsSupportedModelID() {
+		return nil
 	}
 
 	return &ElevenLabsTranscriber{
@@ -39,7 +38,8 @@ func NewElevenLabsTranscriber(apiKey, apiBase, modelID string) *ElevenLabsTransc
 		apiBase: apiBase,
 		modelID: modelID,
 		httpClient: &http.Client{
-			Timeout: 120 * time.Second,
+			Timeout:       120 * time.Second,
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 	}
 }
@@ -99,19 +99,20 @@ func (t *ElevenLabsTranscriber) Transcribe(ctx context.Context, audioFilePath st
 	req.Header.Set("Xi-Api-Key", t.apiKey)
 
 	logger.DebugCF("voice", "Sending transcription request to ElevenLabs API", map[string]any{
-		"url":                url,
 		"request_size_bytes": requestBody.Len(),
 		"file_size_bytes":    fileInfo.Size(),
 	})
 
 	resp, err := t.httpClient.Do(req)
 	if err != nil {
-		logger.ErrorCF("voice", "Failed to send request", map[string]any{"error": err})
-		return nil, fmt.Errorf("failed to send request: %w", err)
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		return nil, fmt.Errorf("failed to send transcription request")
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if err != nil {
 		logger.ErrorCF("voice", "Failed to read response", map[string]any{"error": err})
 		return nil, fmt.Errorf("failed to read response: %w", err)
@@ -120,9 +121,8 @@ func (t *ElevenLabsTranscriber) Transcribe(ctx context.Context, audioFilePath st
 	if resp.StatusCode != http.StatusOK {
 		logger.ErrorCF("voice", "ElevenLabs API error", map[string]any{
 			"status_code": resp.StatusCode,
-			"response":    string(body),
 		})
-		return nil, fmt.Errorf("ElevenLabs API error (status %d): %s", resp.StatusCode, string(body))
+		return nil, fmt.Errorf("ElevenLabs API error (status %d)", resp.StatusCode)
 	}
 
 	logger.DebugCF("voice", "Received response from ElevenLabs API", map[string]any{
@@ -137,9 +137,7 @@ func (t *ElevenLabsTranscriber) Transcribe(ctx context.Context, audioFilePath st
 	}
 
 	logger.InfoCF("voice", "ElevenLabs transcription completed successfully", map[string]any{
-		"text_length":           len(result.Text),
-		"language":              result.Language,
-		"transcription_preview": utils.Truncate(result.Text, 50),
+		"text_length": len(result.Text),
 	})
 
 	return &result, nil

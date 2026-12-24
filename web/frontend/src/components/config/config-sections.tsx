@@ -185,33 +185,6 @@ export function AgentDefaultsSection({
       )}
 
       <Field
-        label={t("pages.config.max_tokens")}
-        hint={t("pages.config.max_tokens_hint")}
-        layout="setting-row"
-      >
-        <Input
-          type="number"
-          min={1}
-          value={form.maxTokens}
-          onChange={(e) => onFieldChange("maxTokens", e.target.value)}
-        />
-      </Field>
-
-      <Field
-        label={t("pages.config.context_window")}
-        hint={t("pages.config.context_window_hint")}
-        layout="setting-row"
-      >
-        <Input
-          type="number"
-          min={1}
-          value={form.contextWindow}
-          onChange={(e) => onFieldChange("contextWindow", e.target.value)}
-          placeholder="131072"
-        />
-      </Field>
-
-      <Field
         label={t("pages.config.max_tool_iterations")}
         hint={t("pages.config.max_tool_iterations_hint")}
         layout="setting-row"
@@ -361,6 +334,8 @@ interface AuxiliaryModelFieldsProps {
   form: CoreConfigForm
   onFieldChange: UpdateCoreField
   modelNames: string[]
+  visionModelNames: string[]
+  labels: Record<string, string>
   allModelNames: string[]
   primaryModelName: string
   modelsLoading: boolean
@@ -371,6 +346,8 @@ export function AuxiliaryModelFields({
   form,
   onFieldChange,
   modelNames,
+  visionModelNames,
+  labels,
   allModelNames,
   primaryModelName,
   modelsLoading,
@@ -380,16 +357,14 @@ export function AuxiliaryModelFields({
   const disabled = modelsLoading
 
   const slotOptions = (value: string, availableNames: string[] = modelNames) =>
-    value && !availableNames.includes(value)
-      ? [value, ...availableNames]
-      : availableNames
+    availableNames.filter((name) => name !== "" || value === "")
 
-  const slotError = (value: string) => {
+  const slotError = (value: string, options: string[] = modelNames) => {
     if (!value.trim() || modelsLoading || modelsError) return undefined
     if (primaryModelName && value === primaryModelName) {
       return t("pages.config.auxiliary_primary_warning")
     }
-    if (!modelNames.includes(value)) {
+    if (!options.includes(value)) {
       return t("pages.config.auxiliary_missing_warning")
     }
     return undefined
@@ -446,8 +421,11 @@ export function AuxiliaryModelFields({
               {t("pages.config.auxiliary_inherit")}
             </SelectItem>
             {slotOptions(form.auxiliaryCompaction).map((name) => (
-              <SelectItem key={name} value={name}>
-                {name}
+              <SelectItem
+                key={labels[name] ?? name}
+                value={labels[name] ?? name}
+              >
+                {labels[name] ?? name}
               </SelectItem>
             ))}
           </SelectContent>
@@ -457,7 +435,7 @@ export function AuxiliaryModelFields({
       <Field
         label={t("pages.config.auxiliary_vision")}
         hint={hintFor("pages.config.auxiliary_vision_hint")}
-        error={slotError(form.auxiliaryVision)}
+        error={slotError(form.auxiliaryVision, visionModelNames)}
         layout="setting-row"
       >
         <Select
@@ -480,9 +458,12 @@ export function AuxiliaryModelFields({
             <SelectItem value={AUXILIARY_INHERIT_VALUE}>
               {t("pages.config.auxiliary_inherit")}
             </SelectItem>
-            {slotOptions(form.auxiliaryVision).map((name) => (
-              <SelectItem key={name} value={name}>
-                {name}
+            {slotOptions(form.auxiliaryVision, visionModelNames).map((name) => (
+              <SelectItem
+                key={labels[name] ?? name}
+                value={labels[name] ?? name}
+              >
+                {labels[name] ?? name}
               </SelectItem>
             ))}
           </SelectContent>
@@ -517,8 +498,11 @@ export function AuxiliaryModelFields({
             </SelectItem>
             {slotOptions(form.imageGenerateModelName, allModelNames).map(
               (name) => (
-                <SelectItem key={name} value={name}>
-                  {name}
+                <SelectItem
+                  key={labels[name] ?? name}
+                  value={labels[name] ?? name}
+                >
+                  {labels[name] ?? name}
                 </SelectItem>
               ),
             )}

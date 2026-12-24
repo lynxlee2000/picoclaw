@@ -86,13 +86,13 @@ PicoClaw 可以在将工具结果发送给 LLM 之前，从中脱敏精确匹配
 
 ## 示例
 
-给定以下 `.security.yml`：
+假设受保护的文件 `model-key` 中是示例值 `sk-secret-key-12345`，`.security.yml` 中保存了下面的绑定。
 
 ```yaml
-model_list:
-  my-model:
+provider_secrets:
+  PROVIDER_ID:
     api_keys:
-      - sk-secret-key-12345
+      - "file://model-key"
 
 channels:
   telegram:

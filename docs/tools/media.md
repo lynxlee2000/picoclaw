@@ -39,7 +39,7 @@ Answers a question about a video. Unlike `load_image`, the clip is not added to 
 | Config | Type | Default | Description |
 |--------|------|---------|-------------|
 | `tools.load_video.enabled` | bool | `false` | Register the tool |
-| `tools.load_video.model_name` | string | agent's model | `model_list` entry that receives the video (`PICOCLAW_TOOLS_LOAD_VIDEO_MODEL_NAME`) |
+| `tools.load_video.model_name` | string | agent's model | ID of the video model that receives the clip (`PICOCLAW_TOOLS_LOAD_VIDEO_MODEL_NAME`) |
 | `tools.load_video.timeout_seconds` | int | `180` | Timeout of one model request (`PICOCLAW_TOOLS_LOAD_VIDEO_TIMEOUT_SECONDS`) |
 | `tools.load_video.temperature` | float | `0.1` | Sampling temperature |
 
@@ -77,13 +77,13 @@ Configuration:
 |--------|------|---------|-------------|
 | `tools.send_tts.enabled` | bool | `false` | Register the tool |
 
-Even when enabled, the tool is only registered when PicoClaw detects a TTS provider: set `voice.tts_model_name` to a TTS-capable entry in `model_list` (see [Configuration](../guides/configuration.md) and [Providers](../guides/providers.md)). If the tool is enabled but no provider is found, PicoClaw logs a warning at startup and the tool stays unavailable.
+Even when enabled, the tool is only registered when PicoClaw detects a TTS provider: set `voice.tts_model_name` to the internal ID of a TTS-capable model (see [Configuration](../guides/configuration.md) and [Providers](../guides/providers.md)). If the tool is enabled but no provider is found, PicoClaw logs a warning at startup and the tool stays unavailable.
 
 ## `image_generate`
 
 Generates an image from a prompt with an image-capable OpenAI, Gemini, or OpenRouter model and sends it to the current chat. Generation downloads are limited by `agents.defaults.max_media_size`.
 
-Configuration summary: `tools.image_generate.enabled` (default `false`) and `tools.image_generate.model_name` (alias of the `model_list` entry to use; `PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME`). Full setup and supported arguments are documented in the [image generation guide](image-generation.md).
+Configuration summary: `tools.image_generate.enabled` (default `false`) and `tools.image_generate.model_name` (registered image generation model ID; `PICOCLAW_TOOLS_IMAGE_GENERATE_MODEL_NAME`). Full setup and supported arguments are documented in the [image generation guide](image-generation.md).
 
 ## Images in conversation history
 

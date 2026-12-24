@@ -36,10 +36,10 @@ func (c *GatewayClient) AudioAction(ctx context.Context, id, action string) (pro
 
 // Patch only fields edited here. In particular, preserve the configured
 // cloud model, TTS, credentials and server-managed download source.
-func (c *GatewayClient) UpdateAudioSettings(ctx context.Context, before, after protocol.AudioSettings) error {
+func (c *GatewayClient) UpdateAudioSettings(ctx context.Context, before, after protocol.AudioSettings, etag string) error {
 	if before == after {
 		return nil
 	}
-	_, err := c.Request(ctx, http.MethodPatch, "/v1/config", after.PatchFrom(before), nil, "")
+	_, err := c.Request(ctx, http.MethodPatch, "/v1/config", after.PatchFrom(before), nil, etag)
 	return err
 }

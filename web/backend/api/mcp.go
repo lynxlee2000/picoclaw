@@ -35,6 +35,9 @@ func (h *Handler) handleGetMCPStatus(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if _, ok := h.webRevision(w, r, false); !ok {
+		return
+	}
 	response := staticMCPDashboardResponse(cfg)
 	if upstream, ok := h.fetchGatewayMCPStatus(r, cfg); ok {
 		response = reconcileMCPDashboardResponse(upstream, cfg)

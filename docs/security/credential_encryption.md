@@ -1,60 +1,18 @@
 ---
-description: "PicoClaw supports encrypting api_key/api_keys values in model_list configuration entries."
+description: "How the Gateway protects account-scoped model credentials."
 ---
-# Credential Encryption
+# Credential encryption
 
-PicoClaw supports encrypting `api_key`/`api_keys` values in `model_list` configuration entries.
-Encrypted keys are stored as `enc://<base64>` strings and decrypted automatically at startup.
+The Gateway reads `provider_secrets` in `.security.yml` using the provider ID. The public registry contains account, authentication type and model metadata.
 
----
+## Setup
 
-## Quick Start
+1. On a new installation, use `picoclaw onboard --enc` to provision the local key file and passphrase. Keep the existing key file on an installation that already uses it.
+2. Supply the passphrase to the Gateway through its credential provider or `PICOCLAW_KEY_PASSPHRASE`. Set `PICOCLAW_SSH_KEY_PATH` for a non-default key file.
+3. Create the provider account and submit its keys or complete OAuth. The Gateway rejects new credentials when encryption is unavailable. It still accepts an empty account.
+4. The Gateway operator may provision protected local [file references](security_configuration.md#models). Remote key inputs cannot supply file paths.
 
-**1. Set your passphrase**
-
-```bash
-export PICOCLAW_KEY_PASSPHRASE="your-passphrase"
-```
-
-**2. Encrypt an API key**
-
-Run `picoclaw onboard` — it prompts for your passphrase and generates the SSH key,
-then automatically re-encrypts any plaintext `api_key` entries in your config on
-the next `SaveConfig` call. The resulting `enc://` value will look like:
-
-```
-enc://AAAA...base64...
-```
-
-**3. Paste the output into your config**
-
-```json
-{
-  "model_list": [
-    {
-      "model_name": "gpt-4o",
-      "model": "openai/gpt-4o",
-      // "api_keys": ["enc://AAAA...base64..."] move to .security.yml
-      "api_base": "https://api.openai.com/v1"
-    }
-  ]
-}
-```
-
----
-
-## Supported `api_key` Formats
-
-The same formats apply to both `api_key` (singular) and individual elements in the `api_keys` (array) field:
-
-| Format | Example | Behaviour |
-|--------|---------|-----------|
-| Plaintext | `sk-abc123` | Used as-is |
-| File reference | `file://openai.key` | Content read from the same directory as the config file |
-| Encrypted | `enc://<base64>` | Decrypted at startup using `PICOCLAW_KEY_PASSPHRASE` |
-| Empty | `""` | Passed through unchanged (used with `auth_method: oauth`) |
-
----
+Recreate retired model settings and key bindings using the [registry guide](../guides/model-registry.md).
 
 ## Cryptographic Design
 
@@ -139,24 +97,3 @@ Run `picoclaw onboard` to generate it automatically.
 `os.UserHomeDir()` is used for cross-platform home directory resolution (reads `USERPROFILE` on Windows, `HOME` on Unix/macOS).
 
 > **Note:** An SSH key file is required for credential encryption. If no key is found and `PICOCLAW_SSH_KEY_PATH` is not set, encryption/decryption will fail. Run `picoclaw onboard` to generate the key automatically.
-
----
-
-## Migration
-
-Because the only secret material is `PICOCLAW_KEY_PASSPHRASE` and the SSH private key file, migration is straightforward:
-
-1. Copy the config file to the new machine.
-2. Set `PICOCLAW_KEY_PASSPHRASE` to the same value.
-3. Copy the SSH private key file to the same path (or set `PICOCLAW_SSH_KEY_PATH` to its new location).
-
-No re-encryption is needed.
-
----
-
-## Security Considerations
-
-- **Both passphrase and SSH key are required.** The SSH key acts as a second factor — without it, encryption/decryption will fail. Run `picoclaw onboard` to generate the key if it doesn't exist.
-- **The SSH key is read-only at runtime.** PicoClaw never writes to or modifies the SSH key file.
-- **Plaintext keys remain supported.** Existing configs without `enc://` are unaffected.
-- **The `enc://` format is versioned** via the HKDF `info` field (`picoclaw-credential-v1`), allowing future algorithm upgrades without breaking existing encrypted values.

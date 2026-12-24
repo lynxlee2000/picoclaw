@@ -45,7 +45,7 @@ func (t *selfTool) Parameters() map[string]any {
 			},
 			"model": map[string]any{
 				"type":        "string",
-				"description": "Required for set_model: a model_name from config.model_list.",
+				"description": "Required for set_model: an enabled chat model ID from the registry.",
 			},
 		},
 		"required": []string{"action"},

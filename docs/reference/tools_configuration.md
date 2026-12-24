@@ -134,7 +134,7 @@ This is a guard for PicoClaw's filesystem tools. Shell commands and external MCP
 
 ## Image Generation
 
-The optional `image_generate` tool uses an image-capable OpenAI, Gemini, or OpenRouter model configured in `model_list` and sends generated images to the current chat. See the [image generation guide](../tools/image-generation.md) for configuration and supported arguments.
+The optional `image_generate` tool uses an image-capable OpenAI, Gemini, or OpenRouter model configured in `model_registry` and sends generated images to the current chat. See the [image generation guide](../tools/image-generation.md) for configuration and supported arguments.
 
 ## Environment Variables
 

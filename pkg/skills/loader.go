@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 
@@ -129,6 +131,7 @@ func (info SkillInfo) validate() error {
 }
 
 type SkillsLoader struct {
+	disabled        []string
 	pluginMu        sync.RWMutex
 	pluginSkills    map[string][]PluginSkill
 	workspace       string
@@ -169,7 +172,29 @@ func NewSkillsLoader(workspace string, globalSkills string, builtinSkills string
 	}
 }
 
+// WithDisabled configures the immutable execution policy before publication.
+func (sl *SkillsLoader) WithDisabled(ids []string) *SkillsLoader {
+	sl.disabled = slices.Clone(ids)
+	return sl
+}
+
+// InstallationID uses the actual installed location and source; two equal
+// frontmatter names do not confer management rights over each other.
+func (sl *SkillsLoader) InstallationID(info SkillInfo) string {
+	return fmt.Sprintf("skill_%x", sha256.Sum256([]byte(sl.workspace+"\x00"+info.Source+"\x00"+info.PluginID+"\x00"+info.Path+"\x00"+info.Name)))
+}
+
 func (sl *SkillsLoader) ListSkills() []SkillInfo {
+	items := sl.ManagedSkills()
+	if len(sl.disabled) == 0 {
+		return items
+	}
+	return slices.DeleteFunc(items, func(info SkillInfo) bool { return slices.Contains(sl.disabled, sl.InstallationID(info)) })
+}
+
+// ManagedSkills resolves source priority before filtering. Disabling a
+// workspace skill must not activate a lower-priority skill of the same name.
+func (sl *SkillsLoader) ManagedSkills() []SkillInfo {
 	skills := make([]SkillInfo, 0)
 	seen := make(map[string]bool)
 
@@ -221,7 +246,33 @@ func (sl *SkillsLoader) ListSkills() []SkillInfo {
 	return skills
 }
 
+func (sl *SkillsLoader) RawContent(info SkillInfo) (string, bool) {
+	if info.IsPluginSkill() {
+		for _, item := range sl.listPluginSkills() {
+			if item.Info.Name == info.Name && item.Info.PluginID == info.PluginID {
+				return item.Body, true
+			}
+		}
+		return "", false
+	}
+	st, err := os.Stat(info.Path)
+	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
+		return "", false
+	}
+	body, err := os.ReadFile(info.Path)
+	return string(body), err == nil
+}
+
 func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
+	if len(sl.disabled) > 0 {
+		for _, info := range sl.ListSkills() {
+			if info.Name == name {
+				content, ok := sl.RawContent(info)
+				return sl.stripFrontmatter(content), ok
+			}
+		}
+		return "", false
+	}
 	for _, entry := range sl.listPluginSkills() {
 		if entry.Info.Name == name {
 			return entry.Body, true
@@ -433,7 +484,11 @@ func (sl *SkillsLoader) extractFrontmatter(content string) string {
 	return frontmatter
 }
 
-func (sl *SkillsLoader) stripFrontmatter(content string) string {
+func (sl *SkillsLoader) stripFrontmatter(content string) string { return MarkdownBody(content) }
+
+// MarkdownBody extracts the readable part without requiring the skill to be
+// enabled. The management view can still show the unmodified source separately.
+func MarkdownBody(content string) string {
 	_, body := splitFrontmatter(content)
 	return body
 }
@@ -472,4 +527,14 @@ var xmlReplacer = strings.NewReplacer(
 
 func escapeXML(s string) string {
 	return xmlReplacer.Replace(s)
+}
+
+// CheckInstall prevents an imported frontmatter name from shadowing a
+// different skill than the installation the user approved.
+func CheckInstall(path, name string) error {
+	info := (&SkillsLoader{}).getSkillMetadata(path)
+	if info == nil || info.Name != name || strings.TrimSpace(info.Description) == "" {
+		return errors.New("invalid skill metadata")
+	}
+	return ValidateSkillName(name)
 }

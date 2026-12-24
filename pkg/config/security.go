@@ -52,12 +52,11 @@ func mergeSecurityConfig(cfg *Config, data []byte, source string) error {
 		return nil
 	}
 
-	// Save existing channels and ModelList before unmarshal
+	// Preserve channel metadata from the public file.
 	savedChannels := make(ChannelsConfig, len(cfg.Channels))
 	for name, bc := range cfg.Channels {
 		savedChannels[name] = bc
 	}
-	// savedModelList := cfg.ModelList
 
 	// Parse YAML into a yaml.Node tree to extract channels node
 	var rootNode yaml.Node
@@ -81,7 +80,7 @@ func mergeSecurityConfig(cfg *Config, data []byte, source string) error {
 	}
 
 	// Unmarshal non-channel fields from security.yml
-	// This will resolve encrypted values for model_list, tools, etc.
+	// The retired model_list has no YAML binding.
 	if err := yaml.Unmarshal(data, cfg); err != nil {
 		return fmt.Errorf("failed to parse security config %s: %w", source, err)
 	}
@@ -200,14 +199,22 @@ func applyLegacySkillsSecurityNode(cfg *Config, skillsNode *yaml.Node) error {
 
 // saveSecurityConfig saves the security configuration to security.yml
 func saveSecurityConfig(securityPath string, sec *Config) error {
+	data, err := securityBytes(sec)
+	if err != nil {
+		return err
+	}
+	return fileutil.WriteFileAtomic(securityPath, data, 0600)
+}
+
+func securityBytes(sec *Config) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := yaml.NewEncoder(&buf)
 	enc.SetIndent(2)
 	err := enc.Encode(sec)
 	if err != nil {
-		return fmt.Errorf("failed to marshal security config: %w", err)
+		return nil, fmt.Errorf("failed to marshal security config: %w", err)
 	}
-	return fileutil.WriteFileAtomic(securityPath, buf.Bytes(), 0o600)
+	return buf.Bytes(), nil
 }
 
 // SensitiveDataCache caches the strings.Replacer for filtering sensitive data.

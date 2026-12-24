@@ -41,7 +41,7 @@ func (al *AgentLoop) newSessionModelOverride(
 		return nil, fmt.Errorf("model name is required")
 	}
 	if !modelListContains(cfg, value) {
-		return nil, fmt.Errorf("model %q is not in model_list", value)
+		return nil, fmt.Errorf("unknown or disabled model ID %q", value)
 	}
 
 	runtime, err := newModelRuntimeBuilder(
@@ -204,4 +204,17 @@ func retireSessionModelOverride(override *sessionModelOverride) bool {
 	}
 	override.retired = true
 	return override.refs == 0
+}
+
+// SessionModelReferences reports explicit, currently live bindings only.
+func (al *AgentLoop) SessionModelReferences() []config.ModelReference {
+	al.sessionModelsMu.Lock()
+	defer al.sessionModelsMu.Unlock()
+	refs := []config.ModelReference{}
+	for key, override := range al.sessionModels {
+		if override != nil && !override.retired {
+			refs = append(refs, config.ModelReference{ModelID: override.model, Purpose: config.PurposeChat, Path: fmt.Sprintf("sessions[%s].model", key.sessionKey)})
+		}
+	}
+	return refs
 }

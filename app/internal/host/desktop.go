@@ -25,11 +25,12 @@ import (
 )
 
 type desktopHost struct {
-	mu       sync.Mutex
-	instance *gateway.Runtime
-	ctx      context.Context
-	stop     context.CancelFunc
-	trayIcon []byte
+	mu                     sync.Mutex
+	instance               *gateway.Runtime
+	ctx                    context.Context
+	stop                   context.CancelFunc
+	trayIcon               []byte
+	trayReady, closeToTray bool
 }
 
 func New(icon []byte) Host {
@@ -233,12 +234,18 @@ func (h *desktopHost) IntegrateDesktop(win *mygo.Window, onShow, onOpenActivity 
 	if err != nil {
 		return
 	}
-	tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-		{Label: locales.OpenApp(), Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
-		{Role: mygo.RoleQuit},
-	}))
+	h.trayReady = true
+	updateMenu := func(string) {
+		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
+			{Label: locales.OpenApp(), Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
+			{Role: mygo.RoleQuit},
+		}))
+	}
+	updateMenu("")
+	removeListener := mygo.App.OnLocaleChanged(updateMenu)
+	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { removeListener() })
 	win.OnClose(func(event *mygo.CloseEvent) {
-		if !quitting {
+		if !quitting && h.closeToTray {
 			event.PreventDefault()
 			win.Hide()
 		}
@@ -256,3 +263,6 @@ func (*desktopHost) StartQRScanner(*mygo.Window, func(string)) (QRScanner, error
 	return nil, errors.ErrUnsupported
 }
 func (*desktopHost) RegisterPushToken(context.Context, func(string, string) error) {}
+
+func (h *desktopHost) TrayAvailable() bool    { return h.trayReady }
+func (h *desktopHost) SetCloseToTray(on bool) { h.closeToTray = on && h.trayReady }

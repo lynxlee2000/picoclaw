@@ -42,13 +42,13 @@ func TestHandlePatchConfig_PreservesTurnProfile(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPatch, "/api/config", bytes.NewBufferString(`{
 		"agents": {
 			"defaults": {
-				"max_tokens": 1234
+				"max_tool_iterations": 12
 			}
 		}
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
@@ -56,6 +56,9 @@ func TestHandlePatchConfig_PreservesTurnProfile(t *testing.T) {
 	updated, err := config.LoadConfig(configPath)
 	if err != nil {
 		t.Fatalf("LoadConfig(updated) error = %v", err)
+	}
+	if updated.Agents.Defaults.MaxToolIterations != 12 {
+		t.Fatal("updated iteration limit was not saved")
 	}
 	profile := updated.Agents.Defaults.TurnProfile
 	if profile.Tools.Mode != config.TurnProfileModeCustom ||
@@ -84,7 +87,7 @@ func TestHandlePatchConfig_RejectsInvalidTurnProfile(t *testing.T) {
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf(
 			"status = %d, want %d, body=%s",
@@ -122,7 +125,7 @@ func assertGatewayLogLevelApplied(t *testing.T, method, body string, want logger
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"%s /api/config status = %d, want %d, body=%s",
@@ -151,19 +154,12 @@ func TestHandleUpdateConfig_DefaultsExecAllowRemoteToFalseWhenOmitted(t *testing
 			"defaults": {
 				"workspace": "~/.picoclaw/workspace"
 			}
-		},
-		"model_list": [
-			{
-				"model_name": "custom-default",
-				"model": "openai/gpt-4o",
-				"api_keys": ["sk-default"]
-			}
-		]
+		}
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
@@ -177,42 +173,25 @@ func TestHandleUpdateConfig_DefaultsExecAllowRemoteToFalseWhenOmitted(t *testing
 	}
 }
 
-func TestHandleUpdateConfig_DoesNotInheritDefaultModelFields(t *testing.T) {
-	configPath, cleanup := setupOAuthTestEnv(t)
+func TestHandleUpdateConfigCannotReplaceRegistry(t *testing.T) {
+	path, cleanup := setupOAuthTestEnv(t)
 	defer cleanup()
-
-	h := NewHandler(configPath)
 	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	req := httptest.NewRequest(http.MethodPut, "/api/config", bytes.NewBufferString(`{
-		"agents": {
-			"defaults": {
-				"workspace": "~/.picoclaw/workspace"
+	NewHandler(path).RegisterRoutes(mux)
+	for _, body := range []string{`{"model_list":[]}`, `{"model_registry":{"models":[]}}`, `{"provider_secrets":{}}`} {
+		for _, method := range []string{"PUT", "PATCH"} {
+			req := httptest.NewRequest(method, "/api/config", strings.NewReader(body))
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			versionedWebRequest(t, mux, rec, req)
+			if rec.Code != 400 {
+				t.Errorf("managed fields %s: %d", method, rec.Code)
 			}
-		},
-		"model_list": [
-			{
-				"model_name": "custom-default",
-				"model": "openai/gpt-4o",
-				"api_key": "sk-default"
-			}
-		]
-	}`))
-	req.Header.Set("Content-Type", "application/json")
-
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
+		}
 	}
-
-	cfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	if got := cfg.ModelList[0].APIBase; got != "" {
-		t.Fatalf("model_list[0].api_base = %q, want empty string", got)
+	c, err := config.LoadConfig(path)
+	if err != nil || c.ModelRegistry.Model("custom-default") == nil {
+		t.Fatal("configuration clobbered")
 	}
 }
 
@@ -234,7 +213,7 @@ func TestHandlePatchConfig_RejectsInvalidExecRegexPatterns(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf(
 			"status = %d, want %d, body=%s",
@@ -271,7 +250,7 @@ func TestHandlePatchConfig_AllowsInvalidExecRegexPatternsWhenExecDisabled(t *tes
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
 	}
@@ -302,7 +281,7 @@ func TestHandlePatchConfig_SavesChannelListSettingsPatch(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -380,7 +359,7 @@ func TestHandlePatchConfig_NormalizesStringChannelArrayFields(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -482,7 +461,7 @@ func TestHandlePatchConfig_NormalizesSingleNumericAllowFrom(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -571,7 +550,7 @@ func TestHandlePatchConfig_RejectsInvalidChannelArrayFields(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 
 			rec := httptest.NewRecorder()
-			mux.ServeHTTP(rec, req)
+			versionedWebRequest(t, mux, rec, req)
 			if rec.Code != http.StatusBadRequest {
 				t.Fatalf(
 					"PATCH /api/config status = %d, want %d, body=%s",
@@ -620,7 +599,7 @@ func TestHandlePatchConfig_RejectsNegativeStreamingDeliveryValues(t *testing.T) 
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -677,7 +656,7 @@ func TestHandlePatchConfig_ClearingAllowFromDoesNotLeaveEmptyStringItem(t *testi
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -740,7 +719,7 @@ func TestHandlePatchConfig_CreatesMissingChannelWithTypeAndSecret(t *testing.T) 
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -854,19 +833,12 @@ func TestHandleUpdateConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 				"write_timeout": 10,
 				"max_connections": 100
 			}
-		},
-		"model_list": [
-			{
-				"model_name": "custom-default",
-				"model": "openai/gpt-4o",
-				"api_keys": ["sk-default"]
-			}
-		]
+		}
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PUT /api/config status = %d, want %d, body=%s",
@@ -894,7 +866,7 @@ func TestHandlePatchConfig_SucceedsWhenPicoTokenInSecurityOnly(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -916,14 +888,7 @@ func TestHandleUpdateConfig_AppliesGatewayLogLevel(t *testing.T) {
 		},
 		"gateway": {
 			"log_level": "error"
-		},
-		"model_list": [
-			{
-				"model_name": "custom-default",
-				"model": "openai/gpt-4o",
-				"api_keys": ["sk-default"]
-			}
-		]
+		}
 	}`, logger.ERROR)
 }
 
@@ -958,7 +923,7 @@ func TestHandlePatchConfig_PreservesDebugFlagOverride(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -993,7 +958,7 @@ func TestHandlePatchConfig_SavesDiscordTokenFromPayload(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -1042,7 +1007,7 @@ func TestHandlePatchConfig_DoesNotPersistShadowRegistryAuthTokenField(t *testing
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf(
 			"PATCH /api/config status = %d, want %d, body=%s",
@@ -1099,7 +1064,7 @@ func TestHandlePatchConfig_RejectsInvalidDenyRegexPatternsWhenDenyPatternsDisabl
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
@@ -1124,7 +1089,7 @@ func testCommandPatterns(t *testing.T, configPath string, body string) *httptest
 	)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	return rec
 }
 
@@ -1282,7 +1247,7 @@ func TestHandleTestCommandPatterns_InvalidJSON(t *testing.T) {
 	)
 	req.Header.Set("Content-Type", "application/json")
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf(
 			"status = %d, want %d, body=%s",
@@ -1350,7 +1315,7 @@ func TestHandlePatchConfig_A2ATokensPreserveReplaceAndClear(t *testing.T) {
 		req := httptest.NewRequest(http.MethodPatch, "/api/config", strings.NewReader(body))
 		req.Header.Set("Content-Type", "application/json")
 		rec := httptest.NewRecorder()
-		mux.ServeHTTP(rec, req)
+		versionedWebRequest(t, mux, rec, req)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("PATCH /api/config status = %d, body=%s", rec.Code, rec.Body.String())
 		}
@@ -1664,19 +1629,12 @@ func TestHandleUpdateConfigRejectsAntiAbuseQuotas(t *testing.T) {
 					"messages_per_minute": -1
 				}
 			}
-		},
-		"model_list": [
-			{
-				"model_name": "custom-default",
-				"model": "openai/gpt-4o",
-				"api_keys": ["sk-default"]
-			}
-		]
+		}
 	}`))
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
@@ -1721,7 +1679,7 @@ func TestHandlePatchConfigRejectsAntiAbuseQuotas(t *testing.T) {
 	req.Header.Set("Content-Type", "application/json")
 
 	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
+	versionedWebRequest(t, mux, rec, req)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
@@ -1733,4 +1691,14 @@ func TestHandlePatchConfigRejectsAntiAbuseQuotas(t *testing.T) {
 	if _, err := config.LoadConfig(configPath); err != nil {
 		t.Fatalf("config was left invalid after rejected PATCH: %v", err)
 	}
+}
+
+func versionedWebRequest(t *testing.T, mux *http.ServeMux, rec *httptest.ResponseRecorder, req *http.Request) {
+	t.Helper()
+	if req.Method != "GET" && req.Header.Get("If-Match") == "" {
+		read := httptest.NewRecorder()
+		mux.ServeHTTP(read, httptest.NewRequest("GET", "/api/config", nil))
+		req.Header.Set("If-Match", read.Header().Get("ETag"))
+	}
+	mux.ServeHTTP(rec, req)
 }

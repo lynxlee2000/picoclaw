@@ -67,28 +67,16 @@ This guide explains how to configure both for real deployments.
 
 ### Use a light model for simple turns
 
+Register and enable two chat models, then replace the placeholders with their internal IDs.
+
 ```json
 {
-  "model_list": [
-    {
-      "model_name": "gpt-main",
-      "provider": "openai",
-      "model": "gpt-5.4",
-      "api_keys": ["sk-main"]
-    },
-    {
-      "model_name": "flash-light",
-      "provider": "gemini",
-      "model": "gemini-2.0-flash-exp",
-      "api_keys": ["sk-light"]
-    }
-  ],
   "agents": {
     "defaults": {
-      "model_name": "gpt-main",
+      "model_name": "MAIN_MODEL_ID",
       "routing": {
         "enabled": true,
-        "light_model": "flash-light",
+        "light_model": "LIGHT_MODEL_ID",
         "threshold": 0.35
       }
     }
@@ -237,7 +225,7 @@ Current fields:
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `enabled` | `false` | Turn model routing on or off |
-| `light_model` | — | `model_name` from `model_list` used for simple turns |
+| `light_model` | — | Internal ID of an eligible chat model for simple turns |
 | `threshold` | `0.35` | Complexity cutoff in `[0, 1]`; scores at or above this go to the primary model |
 | `escalation_prompt_tokens` | `32768` | Move the rest of the turn to the primary model after a light-model response reports more prompt tokens than this. Zero uses the default. |
 | `escalation_tool_iterations` | `3` | Move the rest of the turn to the primary model after this many consecutive light-model responses requested tools. Zero uses the default. |
@@ -246,7 +234,7 @@ Escalation happens at most once per turn. After escalation, the remaining tool c
 
 Important behavior:
 
-- the light model must exist in `model_list`
+- the light model must be enabled and eligible for chat
 - PicoClaw resolves the light model at startup; if it is invalid, routing is disabled
 - a `threshold` of `0` or below is replaced by the default `0.35`; to always use the primary model, set `enabled` to `false`
 - one turn stays on one model tier across tool calls, but a turn that carries media can switch to the primary or image model mid-turn
@@ -278,7 +266,7 @@ Recommended starting point:
     "defaults": {
       "routing": {
         "enabled": true,
-        "light_model": "flash-light",
+        "light_model": "LIGHT_MODEL_ID",
         "threshold": 0.35
       }
     }
@@ -317,7 +305,7 @@ Remember: first match wins.
 Check:
 
 - `agents.defaults.routing.enabled` is `true`
-- `light_model` exists in `model_list`
+- `light_model` identifies an enabled chat model
 - the light model can actually initialize
 - your threshold is not too low
 

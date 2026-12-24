@@ -3,7 +3,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
-import { type ModelInfo, getModels, setDefaultModel } from "@/api/models"
+import {
+  type ModelInfo,
+  eligibleModels,
+  getModels,
+  setDefaultModel,
+} from "@/api/models"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { refreshGatewayState } from "@/store/gateway"
 import { modelsRevisionAtom } from "@/store/models"
@@ -12,19 +17,9 @@ interface UseChatModelsOptions {
   isConnected: boolean
 }
 
-function isLocalModel(model: ModelInfo): boolean {
-  const isLocalHostBase = Boolean(
-    model.api_base?.includes("localhost") ||
-    model.api_base?.includes("127.0.0.1"),
-  )
-
-  return (
-    model.auth_method === "local" || (!model.auth_method && isLocalHostBase)
-  )
-}
-
 export function useChatModels({ isConnected }: UseChatModelsOptions) {
   const { t } = useTranslation()
+  const revision = useRef("")
   const [modelList, setModelList] = useState<ModelInfo[]>([])
   const [defaultModelName, setDefaultModelName] = useState("")
   const [settingDefault, setSettingDefault] = useState(false)
@@ -44,6 +39,7 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
       if (requestId !== loadModelsRequestIdRef.current) return
       const data = await getModels()
       if (requestId !== loadModelsRequestIdRef.current) return
+      revision.current = data.etag
       setModelList(data.models)
       syncDefaultModelName(data.default_model)
     } catch {
@@ -70,11 +66,12 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
         .catch(() => {})
         .then(async () => {
           if (requestId !== setDefaultRequestIdRef.current) return
-          await setDefaultModel(modelName)
+          await setDefaultModel(modelName, revision.current)
           if (requestId !== setDefaultRequestIdRef.current) return
           const data = await getModels()
           if (requestId !== setDefaultRequestIdRef.current) return
 
+          revision.current = data.etag
           setModelList(data.models)
           syncDefaultModelName(data.default_model)
           const gateway = await refreshGatewayState({ force: true })
@@ -102,51 +99,14 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
     [defaultModelName, syncDefaultModelName, t],
   )
 
-  const defaultSelectableModels = useMemo(() => {
-    const modelsByAlias = new Map<string, ModelInfo[]>()
-    for (const model of modelList) {
-      const entries = modelsByAlias.get(model.model_name) ?? []
-      entries.push(model)
-      modelsByAlias.set(model.model_name, entries)
-    }
-    return [...modelsByAlias.values()].flatMap((entries) =>
-      entries.every(
-        (model) =>
-          model.default_model_allowed !== false &&
-          model.is_virtual !== true &&
-          model.status !== "unconfigured",
-      )
-        ? [entries.find((model) => model.available) ?? entries[0]]
-        : [],
-    )
-  }, [modelList])
-
-  const hasAvailableModels = useMemo(
-    () => defaultSelectableModels.some((m) => m.available),
-    [defaultSelectableModels],
+  const available = useMemo(
+    () => eligibleModels(modelList, "chat"),
+    [modelList],
   )
-
-  const oauthModels = useMemo(
-    () =>
-      defaultSelectableModels.filter(
-        (m) => m.available && m.auth_method === "oauth",
-      ),
-    [defaultSelectableModels],
-  )
-
-  const localModels = useMemo(
-    () => defaultSelectableModels.filter((m) => m.available && isLocalModel(m)),
-    [defaultSelectableModels],
-  )
-
-  const apiKeyModels = useMemo(
-    () =>
-      defaultSelectableModels.filter(
-        (m) => m.available && m.auth_method !== "oauth" && !isLocalModel(m),
-      ),
-    [defaultSelectableModels],
-  )
-
+  const hasAvailableModels = available.length > 0
+  const oauthModels = available.filter((m) => m.auth_type === "oauth")
+  const localModels = available.filter((m) => m.auth_type === "none")
+  const apiKeyModels = available.filter((m) => m.auth_type === "api_key")
   return {
     defaultModelName,
     hasAvailableModels,

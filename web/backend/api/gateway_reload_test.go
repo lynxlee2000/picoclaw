@@ -143,7 +143,7 @@ func TestReloadGatewayAfterConfigSaveUpdatesBootSignature(t *testing.T) {
 	fake, server := newFakeGatewayReloadServer(t, "gateway-token")
 	attachFakeGateway(t, server, "gateway-token")
 
-	cfg := config.DefaultConfig()
+	cfg := launcherModelFixture(t, "primary", "second-model")
 	cfg.Agents.Defaults.ModelName = cfg.ModelList[0].ModelName
 
 	gateway.mu.Lock()
@@ -281,125 +281,41 @@ func TestReloadGatewayAfterConfigSaveRetriesWhenReloadAlreadyInProgress(t *testi
 	}
 }
 
-func TestHandleSetDefaultModelReloadsRunningGateway(t *testing.T) {
-	resetGatewayTestState(t)
-
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		openAIModelConfig("primary"),
-		openAIModelConfig("secondary"),
-	}
-	cfg.Agents.Defaults.ModelName = "primary"
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	fake, server := newFakeGatewayReloadServer(t, "gateway-token")
-	attachFakeGateway(t, server, "gateway-token")
-
-	gateway.mu.Lock()
-	gateway.bootConfigSignature = computeConfigSignature(cfg)
-	gateway.bootDefaultModel = "primary"
-	gateway.mu.Unlock()
-
-	h := NewHandler(configPath)
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/models/default",
-		strings.NewReader(`{"model_name":"secondary"}`),
-	)
-	req.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
-	}
-
-	fake.mu.Lock()
-	postCalls := fake.postCalls
-	fake.mu.Unlock()
-	if postCalls != 1 {
-		t.Fatalf("POST /reload calls = %d, want 1", postCalls)
-	}
-
-	updatedCfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	gateway.mu.Lock()
-	bootSignature := gateway.bootConfigSignature
-	bootModel := gateway.bootDefaultModel
-	gateway.mu.Unlock()
-
-	if want := computeConfigSignature(updatedCfg); bootSignature != want {
-		t.Fatalf("boot config signature = %q, want %q", bootSignature, want)
-	}
-	if bootModel != "secondary" {
-		t.Fatalf("boot default model = %q, want %q", bootModel, "secondary")
-	}
-}
-
-func TestHandleSetDefaultModelKeepsSaveWhenGatewayReloadFails(t *testing.T) {
-	resetGatewayTestState(t)
-
-	configPath := filepath.Join(t.TempDir(), "config.json")
-	cfg := config.DefaultConfig()
-	cfg.ModelList = []*config.ModelConfig{
-		openAIModelConfig("primary"),
-		openAIModelConfig("secondary"),
-	}
-	cfg.Agents.Defaults.ModelName = "primary"
-	if err := config.SaveConfig(configPath, cfg); err != nil {
-		t.Fatalf("SaveConfig() error = %v", err)
-	}
-
-	fake, server := newFakeGatewayReloadServer(t, "gateway-token")
-	fake.setLastError("provider creation failed")
-	attachFakeGateway(t, server, "gateway-token")
-
-	gateway.mu.Lock()
-	gateway.bootConfigSignature = computeConfigSignature(cfg)
-	gateway.mu.Unlock()
-
-	h := NewHandler(configPath)
-	mux := http.NewServeMux()
-	h.RegisterRoutes(mux)
-
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(
-		http.MethodPost,
-		"/api/models/default",
-		strings.NewReader(`{"model_name":"secondary"}`),
-	)
-	req.Header.Set("Content-Type", "application/json")
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d, body=%s", rec.Code, http.StatusOK, rec.Body.String())
-	}
-
-	updatedCfg, err := config.LoadConfig(configPath)
-	if err != nil {
-		t.Fatalf("LoadConfig() error = %v", err)
-	}
-	if updatedCfg.Agents.Defaults.ModelName != "secondary" {
-		t.Fatalf(
-			"persisted default model = %q, want %q",
-			updatedCfg.Agents.Defaults.ModelName,
-			"secondary",
-		)
-	}
-
-	gateway.mu.Lock()
-	bootSignature := gateway.bootConfigSignature
-	gateway.mu.Unlock()
-	if want := computeConfigSignature(cfg); bootSignature != want {
-		t.Fatalf("boot config signature = %q, want unchanged %q", bootSignature, want)
+func TestModelWriteProxiesToRunningGatewayOnly(t *testing.T) {
+	for _, code := range []int{200, 412, 503} {
+		t.Run(strconv.Itoa(code), func(t *testing.T) {
+			resetGatewayTestState(t)
+			path := filepath.Join(t.TempDir(), "config.json")
+			cfg := launcherModelFixture(t, "primary", "secondary")
+			cfg.Agents.Defaults.ModelName = "primary"
+			if err := config.SaveConfig(path, cfg); err != nil {
+				t.Fatal(err)
+			}
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/v1/models/default" || r.Method != "POST" || r.Header.Get("If-Match") != `"test-etag"` || r.Header.Get("Authorization") != "Bearer gateway-token" {
+					t.Errorf("incorrect request to Gateway: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("ETag", `"new-tag"`)
+				w.WriteHeader(code)
+				_, _ = w.Write([]byte(`{"result":"forwarded"}`))
+			}))
+			defer upstream.Close()
+			attachFakeGateway(t, upstream, "gateway-token")
+			h := NewHandler(path)
+			mux := http.NewServeMux()
+			h.RegisterRoutes(mux)
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/api/models/default", strings.NewReader(`{"model_id":"secondary"}`))
+			req.Header.Set("If-Match", `"test-etag"`)
+			mux.ServeHTTP(rec, req)
+			if rec.Code != code || rec.Header().Get("ETag") != `"new-tag"` || !strings.Contains(rec.Body.String(), "forwarded") {
+				t.Fatalf("unexpected result %d %s", rec.Code, rec.Body)
+			}
+			loaded, err := config.LoadConfig(path)
+			if err != nil || loaded.Agents.Defaults.ModelName != "primary" {
+				t.Fatal("proxy also wrote configuration locally")
+			}
+		})
 	}
 }
 

@@ -83,11 +83,13 @@ func (d *draft) setProblem(problem string) {
 // Pane is window-local. Only the layout state in shell.State is persisted
 // by MyGo, never a pairing code, live client, or editor.
 type Pane struct {
-	ComposerGlass    ui.PlatformView
-	DrawerDepth      float32
-	composerBounds   ui.Handle
-	FloatingComposer bool
-	KeyboardEdge     float32 // Presented distance from the bottom of the UIKit host.
+	OpenModelSettings                   func()
+	ModifierSend, HideStream, HideTools bool
+	ComposerGlass                       ui.PlatformView
+	DrawerDepth                         float32
+	composerBounds                      ui.Handle
+	FloatingComposer                    bool
+	KeyboardEdge                        float32 // Presented distance from the bottom of the UIKit host.
 	// PickFiles opens the platform dialog from a worker goroutine.
 	PickFiles func(title string) ([]string, error)
 
@@ -476,6 +478,13 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	input := p.input
 	connected := p.gateway.Available()
 	desktop := !p.phone
+	needsModel, mayConfigure := false, false
+	for _, g := range snapshot.Gateways {
+		if g.ID == snapshot.ActiveGatewayID {
+			needsModel, mayConfigure = g.Info.NeedsModel, g.Info.CanManageSettings
+			break
+		}
+	}
 	canAttach := snapshot.CanSend && !p.connecting && !input.sending && p.recording == nil
 	loadingAttachments := len(input.attachmentLoads) > 0
 	if input.problem != "" && input.Version() != input.problemVersion {
@@ -513,7 +522,16 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 					p.store.RetryHistory()
 				}
 			default:
-				ui.Text(c, l.ChatReady()).Bold().FontSize(t.Rem(1.25))
+				if needsModel && !mayConfigure {
+					ui.Text(c, l.PrefReadOnlyChat()).Bold().FontSize(t.Rem(1.1)).TextColor(palette.TextMuted)
+				} else if needsModel && p.OpenModelSettings != nil {
+					ui.Text(c, l.PrefNoChat()).Bold().FontSize(t.Rem(1.15))
+					if ui.PrimaryButton(c, l.PrefChooseModel()).Clicked() {
+						p.OpenModelSettings()
+					}
+				} else {
+					ui.Text(c, l.ChatReady()).Bold().FontSize(t.Rem(1.25))
+				}
 			}
 			if !desktop && !connected && !p.connecting {
 				if ui.Button(c, l.ChatPair()).Clicked() {
@@ -540,6 +558,12 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	}
 	composerBox.Children(func() {
 		switch {
+		case needsModel && len(snapshot.Messages) > 0 && !mayConfigure:
+			ui.Text(c, l.PrefReadOnlyChat()).TextColor(palette.TextMuted)
+		case needsModel && len(snapshot.Messages) > 0 && p.OpenModelSettings != nil:
+			if ui.Button(c, l.PrefNoChat()).Clicked() {
+				p.OpenModelSettings()
+			}
 		case input.problem != "":
 			ui.Text(c, input.problem).TextColor(t.Danger).FontSize(t.Rem(.9)).FillWidth()
 		case errors.Is(snapshot.CardError, store.ErrStaleAction):
@@ -591,8 +615,8 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			Label:       l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
 			Content:        content,
 			TrailingAction: stop,
-			Compact:        narrow, CanSubmit: canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
-			AutoFocus: desktop, EnterSends: desktop, HasAttachments: len(input.attachments) > 0,
+			Compact:        narrow, CanSubmit: !needsModel && canAttach && !loadingAttachments, ReadOnly: input.sending || p.recording != nil,
+			AutoFocus: desktop, EnterSends: desktop && !p.ModifierSend, HasAttachments: len(input.attachments) > 0,
 			Quote: func() {
 				if input.quote != "" {
 					quoteView(c, input.quote, input, l)
