@@ -186,7 +186,7 @@ func (p *Pane) resendCancelled(id string, l locales.Messages) {
 				delete(p.ui.sent, id)
 				p.ui.sent[r.Value] = original
 			}
-			p.ui.list.ScrollToEnd()
+			p.jumpToBottom()
 		})
 	}()
 }

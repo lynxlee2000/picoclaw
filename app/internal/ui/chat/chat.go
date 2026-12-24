@@ -4,6 +4,7 @@ package chat
 import (
 	"context"
 	"errors"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -55,10 +56,37 @@ type conversationUI struct {
 	sources            map[any]*sourceView
 	surfaces           map[string]*native.State
 	list               ui.ListState
+	scroll             ui.ScrollState
+	bottomScroll       bottomScroll
 	failovers          map[any]bool
 	openStatsKey       any
 	contextPopoverOpen bool
 	dismissedChatErr   string
+}
+
+var (
+	scrollToBottomGlide = ui.Animation{
+		Duration: 320 * time.Millisecond,
+		Ease:     ui.CubicBezier(0.25, 0.1, 0.25, 1),
+	}
+	scrollToBottomFade  = ui.Animation{Duration: 160 * time.Millisecond, Ease: ui.EaseOut}
+	scrollToBottomPress = ui.Animation{Duration: 90 * time.Millisecond, Ease: ui.EaseOut}
+)
+
+type bottomScroll struct {
+	active       bool
+	start        time.Time
+	progress     float64
+	committedY   float32
+	hasCommitted bool
+}
+
+func (b *bottomScroll) begin(now time.Time) {
+	*b = bottomScroll{active: true, start: now}
+}
+
+func (b *bottomScroll) stop() {
+	*b = bottomScroll{}
 }
 
 func newConversationUI() conversationUI {
@@ -450,7 +478,7 @@ func (p *Pane) finishSend(input *draft, d composer.Draft, result store.Result[st
 				previews[i].Load = nil
 			}
 			p.ui.sent[result.Value] = sentMessage{text: d, quote: input.quote, previews: previews}
-			p.ui.list.ScrollToEnd()
+			p.jumpToBottom()
 		} else {
 			closeDraftAttachments(input.attachments)
 		}
@@ -512,6 +540,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	if len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0 || snapshot.Typing || snapshot.Usage.Compacting {
 		p.timeline(c, snapshot, l, narrow, tail)
 	} else {
+		p.ui.bottomScroll.stop()
 		chatColumn(c, narrow).Grow(1).MinHeight(0).Center().Gap(t.Space(3)).Clip().Children(func() {
 			switch {
 			case p.connecting || snapshot.ChatLoading:
@@ -662,10 +691,84 @@ func (p *Pane) openAttachment(item attachment.Preview) {
 	p.viewer.Show(p.ctx, item, p.dispatch)
 }
 
+func (p *Pane) jumpToBottom() {
+	p.ui.bottomScroll.stop()
+	p.ui.list.ScrollToEnd()
+}
+
+func (p *Pane) scrollToBottom(c *ui.Context) {
+	if c.Preferences().ReduceMotion {
+		p.jumpToBottom()
+		return
+	}
+	p.ui.bottomScroll.begin(c.Now())
+	// Nudge the tracked offset by 1 ULP so TrackScroll's adoptScroll clears
+	// any residual mouse-wheel glide before the next frame runs.
+	if p.ui.scroll.Y < p.ui.scroll.MaxY {
+		p.ui.scroll.Y = math.Nextafter32(p.ui.scroll.Y, p.ui.scroll.MaxY)
+	}
+	c.AnimationFrame()
+}
+
+// stepBottomScroll advances a smooth scroll-to-bottom glide in remaining-distance
+// space so virtualized list height re-measurements and streaming updates never
+// jump backward or fall short of the end.
+func (p *Pane) stepBottomScroll(c *ui.Context) {
+	b := &p.ui.bottomScroll
+	if !b.active {
+		return
+	}
+	if p.ui.list.AtEnd() {
+		b.stop()
+		return
+	}
+	if b.hasCommitted && p.ui.scroll.Y != b.committedY {
+		b.stop()
+		return
+	}
+	if c.Preferences().ReduceMotion {
+		p.jumpToBottom()
+		return
+	}
+	elapsed := c.Now().Sub(b.start)
+	if elapsed <= 0 {
+		c.AnimationFrame()
+		return
+	}
+	if elapsed >= scrollToBottomGlide.Duration {
+		p.jumpToBottom()
+		return
+	}
+	remaining := float64(p.ui.scroll.MaxY) - float64(p.ui.scroll.Y)
+	if remaining <= 0.5 {
+		p.jumpToBottom()
+		return
+	}
+	u := float32(elapsed.Seconds() / scrollToBottomGlide.Duration.Seconds())
+	progress := float64(scrollToBottomGlide.Ease(u))
+	if progress > b.progress {
+		denom := 1 - b.progress
+		step := remaining
+		if denom > 1e-6 {
+			step = remaining * (progress - b.progress) / denom
+		}
+		b.progress = progress
+		b.hasCommitted = false
+		next := float64(p.ui.scroll.Y) + step
+		if next >= float64(p.ui.scroll.MaxY)-0.5 {
+			p.jumpToBottom()
+			return
+		}
+		p.ui.scroll.Y = float32(next)
+	}
+	c.AnimationFrame()
+}
+
 type earlierRow struct{ before int }
 
 func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, narrow bool, tail float32) {
 	t := c.Theme()
+	p.stepBottomScroll(c)
 	// Reuse the projection across clock ticks, scrolling and animations.
 	// Pending approvals can expire without a store event.
 	if p.ui.rows == nil || len(p.approvals) > 0 {
@@ -730,8 +833,31 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		}
 	}
 	top, _, covered, _ := c.SafeArea()
-	list := ui.List(c, &p.ui.list, rows, func(i int) {
-		col := chatColumn(c, narrow)
+	list := ui.List(c, &p.ui.list, rows).TrackScroll(&p.ui.scroll)
+	if p.ui.bottomScroll.active {
+		list.HandleInput(func(ev ui.InputEvent) bool {
+			if ev.Kind == ui.InputScroll {
+				if ev.Momentum {
+					return true
+				}
+				p.ui.bottomScroll.stop()
+			}
+			return false
+		}).ObserveInput(func(ev ui.InputEvent) {
+			switch ev.Kind {
+			case ui.InputPointerDown, ui.InputKeyDown:
+				p.ui.bottomScroll.stop()
+			}
+		}).Draw(func(_ *ui.Painter, _ ui.Rect) {
+			if p.ui.bottomScroll.active {
+				p.ui.bottomScroll.committedY = p.ui.scroll.Y
+				p.ui.bottomScroll.hasCommitted = true
+			}
+		})
+	}
+	list.Grow(1).MinHeight(0).FillWidth().PaddingY(t.Space(2)).Rows(func(lr ui.ListRow) {
+		i := lr.Index
+		col := chatColumn(lr.Context, narrow)
 		// Let the first message clear the floating button at the start of
 		// history. This space scrolls away with the row, not the viewport.
 		if i == 0 && p.FloatingComposer {
@@ -743,7 +869,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 			col.PaddingBottom(tail + t.Space(2))
 		}
 		col.Children(func() { row(i) })
-	}).Grow(1).MinHeight(0).FillWidth().PaddingY(t.Space(2))
+	})
 	if p.FloatingComposer {
 		// Extend the scroll viewport, not the buttons, under system chrome.
 		// MyGo already extends a bottom-aligned list below the home indicator.
@@ -778,14 +904,25 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 	p.media.showImages(p, visible, first, last)
 	p.media.showVideos(p, visible, first, last)
 	p.media.settleVideoPosters()
-	if !p.ui.list.AtEnd() {
+	if !p.ui.list.AtEnd() && !p.ui.bottomScroll.active {
 		label := l.ChatScrollToBottom()
 		button := message.ActionFocus(ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label)).
 			AttachTo(list, ui.AnchorBottom, ui.AnchorBottom).Bottom(tail+t.Space(2)).
-			Size(theme.CircleSize, theme.CircleSize).Padding(0).Radius(theme.PillRadius).Center()
+			Size(theme.CircleSize, theme.CircleSize).Padding(0).Radius(theme.PillRadius).Center().
+			Transition(ui.ElementTransition{
+				Animation: &scrollToBottomFade,
+				Colors:    true,
+				Enter:     &ui.Motion{Y: 8, Scale: 0.9},
+				Exit:      &ui.Motion{Y: 8, Scale: 0.9},
+			})
+		pose := ui.Pose{}
+		if button.Pressed() {
+			pose = ui.Pose{Scale: 0.92}
+		}
+		button.AnimatePose(pose, scrollToBottomPress)
 		button.Children(func() { icons.Draw(c, "arrow-down", t.Space(5), t.Text) })
 		if button.Clicked() {
-			p.ui.list.ScrollToEnd()
+			p.scrollToBottom(c)
 		}
 	}
 }

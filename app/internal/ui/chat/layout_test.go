@@ -3,6 +3,7 @@ package chat
 import (
 	"fmt"
 	"github.com/sipeed/picoclaw/app/internal/teststream"
+	"strings"
 	"testing"
 	"time"
 
@@ -206,14 +207,184 @@ func TestScrollToBottom(t *testing.T) {
 			if width == 375 {
 				f.UsePointer(ui.PointerTouch, 1)
 			}
+			startY := f.pane.ui.scroll.Y
 			f.click(t, "回到底部")
+			if f.pane.ui.list.AtEnd() {
+				t.Fatal("scroll-to-bottom jumped immediately instead of gliding")
+			}
+			if !f.FramePending() {
+				t.Fatal("scroll-to-bottom scheduled no animation frame")
+			}
+			f.Advance(100 * time.Millisecond)
+			midY := f.pane.ui.scroll.Y
+			if midY <= startY || f.pane.ui.list.AtEnd() {
+				t.Fatalf("mid-glide at 100ms: y=%v (start=%v, max=%v), atEnd=%v", midY, startY, f.pane.ui.scroll.MaxY, f.pane.ui.list.AtEnd())
+			}
 			f.Advance(time.Second)
 			checkEnd()
+			if f.FramePending() {
+				t.Fatal("scroll-to-bottom did not settle")
+			}
 			add("后续消息")
 			checkEnd()
 		})
 	}
 }
+
+func TestScrollToBottomInterruptedAndDynamic(t *testing.T) {
+	t.Run("user-scroll-cancels", func(t *testing.T) {
+		f := newHarness(t, 760, 530, true)
+		f.ready(t)
+		for i := range 60 {
+			teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprintf("消息 %d", i), true)...)
+		}
+		f.receive(teststream.AssistantText("", "end", "最后一条", true)...)
+		list := f.bounds(t, ui.RoleList, "")
+		cx, cy := list.X+list.W/2, list.Y+list.H/2
+		f.Scroll(cx, cy, 0, -2000)
+		f.Advance(time.Second)
+
+		// Wheel up cancels mid-glide and re-shows the button.
+		f.click(t, "回到底部")
+		f.Advance(80 * time.Millisecond)
+		f.Move(cx, cy)
+		f.Wheel(cx, cy, 0, -120)
+		f.Advance(time.Second)
+		if f.pane.ui.list.AtEnd() || f.pane.ui.bottomScroll.active {
+			t.Fatalf("wheel up did not cancel glide: atEnd=%v active=%v", f.pane.ui.list.AtEnd(), f.pane.ui.bottomScroll.active)
+		}
+		if _, ok := f.AccessByRole(ui.RoleButton, "回到底部"); !ok {
+			t.Fatal("scroll-to-bottom button did not reappear after wheel cancel")
+		}
+
+		// Touchpad scroll up cancels mid-glide too.
+		f.click(t, "回到底部")
+		f.Advance(80 * time.Millisecond)
+		f.Scroll(cx, cy, 0, -150)
+		f.Advance(time.Second)
+		if f.pane.ui.list.AtEnd() || f.pane.ui.bottomScroll.active {
+			t.Fatalf("touchpad scroll did not cancel glide: atEnd=%v active=%v", f.pane.ui.list.AtEnd(), f.pane.ui.bottomScroll.active)
+		}
+		if f.FramePending() {
+			t.Fatal("cancelled glide did not settle")
+		}
+	})
+
+	t.Run("touch-drag-cancels", func(t *testing.T) {
+		f := newHarness(t, 375, 812, true)
+		f.ready(t)
+		f.SetInsets(44, 0, 330, 0)
+		for i := range 60 {
+			teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprintf("消息 %d", i), true)...)
+		}
+		f.receive(teststream.AssistantText("", "end", "最后一条", true)...)
+		list := f.bounds(t, ui.RoleList, "")
+		f.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, -2000)
+		f.Advance(time.Second)
+
+		f.UsePointer(ui.PointerTouch, 1)
+		f.click(t, "回到底部")
+		f.Advance(80 * time.Millisecond)
+		f.FingerDown(list.X+list.W/4, list.Y+80)
+		f.FingerMove(list.X+list.W/4, list.Y+100)
+		f.Advance(16 * time.Millisecond)
+		f.FingerMove(list.X+list.W/4, list.Y+240)
+		f.FingerUp(list.X+list.W/4, list.Y+240)
+		f.Advance(time.Second)
+		if f.pane.ui.list.AtEnd() || f.pane.ui.bottomScroll.active {
+			t.Fatalf("touch drag did not cancel glide: atEnd=%v active=%v", f.pane.ui.list.AtEnd(), f.pane.ui.bottomScroll.active)
+		}
+		if _, ok := f.AccessByRole(ui.RoleButton, "回到底部"); !ok {
+			t.Fatal("scroll-to-bottom button did not reappear after touch cancel")
+		}
+	})
+
+	t.Run("variable-heights-and-new-message-mid-glide", func(t *testing.T) {
+		f := newHarness(t, 760, 530, true)
+		f.ready(t)
+		tall := strings.Repeat("这是一段较长的多行回复内容，用来制造显著不同的消息行高。\n\n", 8)
+		for i := range 70 {
+			body := fmt.Sprintf("短消息 %d", i)
+			if i >= 15 && i <= 50 {
+				body = fmt.Sprintf("长消息 %d\n\n%s", i, tall)
+			}
+			teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), body, true)...)
+		}
+		f.receive(teststream.AssistantText("", "tail", "末尾消息", true)...)
+		// Drag scrollbar thumb straight to top so middle tall rows remain unmeasured.
+		list := f.bounds(t, ui.RoleList, "")
+		x, y := list.X+list.W-6, list.Y+list.H-12
+		f.Move(x, y)
+		f.Press(x, y)
+		f.Move(x, list.Y+12)
+		f.Release(x, list.Y+12)
+		f.Advance(time.Second)
+		if first, _ := f.pane.ui.list.Visible(); first != 0 {
+			t.Fatalf("expected top row 0, got %d", first)
+		}
+
+		f.click(t, "回到底部")
+		prevFirst, _ := f.pane.ui.list.Visible()
+		for step := range 10 {
+			f.Advance(32 * time.Millisecond)
+			if step == 4 {
+				f.receive(teststream.AssistantText("", "late", "滚动途中到达的新消息", true)...)
+			}
+			first, _ := f.pane.ui.list.Visible()
+			if first < prevFirst {
+				t.Fatalf("step %d jumped backward from row %d to row %d", step, prevFirst, first)
+			}
+			prevFirst = first
+		}
+		f.Advance(time.Second)
+		if !f.pane.ui.list.AtEnd() || f.FramePending() {
+			t.Fatalf("did not land cleanly at end: atEnd=%v pending=%v", f.pane.ui.list.AtEnd(), f.FramePending())
+		}
+		if !f.HasText("滚动途中到达的新消息") {
+			t.Fatal("newly arrived message not visible at bottom")
+		}
+	})
+
+	t.Run("takes-over-from-active-wheel-glide", func(t *testing.T) {
+		f := newHarness(t, 760, 530, true)
+		f.ready(t)
+		for i := range 60 {
+			teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprintf("消息 %d", i), true)...)
+		}
+		f.receive(teststream.AssistantText("", "end", "最后一条", true)...)
+		list := f.bounds(t, ui.RoleList, "")
+		cx, cy := list.X+list.W/2, list.Y+list.H/2
+		f.Move(cx, cy)
+		f.Wheel(cx, cy, 0, -600)
+		// Advance only partway through the wheel's 150ms glide, then click the button.
+		f.Advance(48 * time.Millisecond)
+		f.click(t, "回到底部")
+		f.Advance(time.Second)
+		if !f.pane.ui.list.AtEnd() || f.FramePending() {
+			t.Fatalf("did not override active wheel glide: atEnd=%v pending=%v", f.pane.ui.list.AtEnd(), f.FramePending())
+		}
+	})
+
+	t.Run("reduce-motion-jumps-immediately", func(t *testing.T) {
+		f := newHarness(t, 760, 530, true)
+		f.ready(t)
+		f.SetPreferences(ui.Preferences{ReduceMotion: true, TextScale: 1})
+		for i := range 40 {
+			teststream.Apply(f.pane.store, teststream.AssistantText("", fmt.Sprint(i), fmt.Sprint(i), true)...)
+		}
+		f.receive(teststream.AssistantText("", "end", "最后一条", true)...)
+		list := f.bounds(t, ui.RoleList, "")
+		f.Scroll(list.X+list.W/2, list.Y+list.H/2, 0, -1000)
+		f.Advance(time.Second)
+
+		f.click(t, "回到底部")
+		f.Frame()
+		if !f.pane.ui.list.AtEnd() || f.pane.ui.bottomScroll.active {
+			t.Fatalf("ReduceMotion did not jump immediately: atEnd=%v active=%v", f.pane.ui.list.AtEnd(), f.pane.ui.bottomScroll.active)
+		}
+	})
+}
+
 
 func TestRecentChatNavigation(t *testing.T) {
 	f := testGateway(t,
