@@ -36,7 +36,7 @@ COPY . .
 COPY --from=frontend /src/web/backend/dist web/backend/dist
 
 # Build picoclaw and reuse the Go module cache populated above.
-RUN CI=true make build
+RUN CI=true make build GO_BUILD_TAGS=goolm,stdjson,asr_native
 
 # Build picoclaw-launcher binary (frontend already built in stage 1)
 # Mirror ldflags from web/Makefile to inject version metadata
@@ -45,19 +45,21 @@ RUN CONFIG_PKG=github.com/sipeed/picoclaw/pkg/config && \
     GIT_COMMIT=$(git rev-parse --short=8 HEAD 2>/dev/null || echo dev) && \
     BUILD_TIME=$(date +%FT%T%z) && \
     GO_VERSION=$(go env GOVERSION) && \
-    CGO_ENABLED=0 go build -v -tags goolm,stdjson \
+    CGO_ENABLED=0 go build -v -tags goolm,stdjson,asr_native \
       -ldflags "-X ${CONFIG_PKG}.Version=${VERSION} -X ${CONFIG_PKG}.GitCommit=${GIT_COMMIT} -X ${CONFIG_PKG}.BuildTime=${BUILD_TIME} -X ${CONFIG_PKG}.GoVersion=${GO_VERSION} -s -w" \
       -o build/picoclaw-launcher ./web/backend/
 
 # ============================================================
-# Stage 3: Minimal runtime image
+# Stage 3: Local dictation loads the glibc build of transcribe.cpp.
 # ============================================================
-FROM alpine:3.25
+FROM ubuntu:24.04
 
-RUN apk add --no-cache ca-certificates tzdata curl
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates tzdata curl wget libgomp1 libvulkan1 libstdc++6 && \
+    rm -rf /var/lib/apt/lists/*
 
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
-  CMD wget -q --spider http://localhost:18790/health || exit 1
+  CMD curl -fsS http://127.0.0.1:18790/health || exit 1
 
 COPY --from=builder /src/build/picoclaw /usr/local/bin/picoclaw
 COPY --from=builder /src/build/picoclaw-launcher /usr/local/bin/picoclaw-launcher
