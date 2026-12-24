@@ -1964,6 +1964,16 @@ func (msgs Messages) PrefCancel() string {
 	return Catalog.Format(msgs.locale, "prefCancel", nil)
 }
 
+// PrefRefreshFailed says "Could not refresh. The previous settings are read-only."
+// in the language the app shows.
+func PrefRefreshFailed() string { return In(i18n.Locale()).PrefRefreshFailed() }
+
+// PrefRefreshFailed says "Could not refresh. The previous settings are read-only."
+// in the language of msgs.
+func (msgs Messages) PrefRefreshFailed() string {
+	return Catalog.Format(msgs.locale, "prefRefreshFailed", nil)
+}
+
 // PrefRetry says "Retry"
 // in the language the app shows.
 func PrefRetry() string { return In(i18n.Locale()).PrefRetry() }

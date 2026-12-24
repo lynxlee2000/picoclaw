@@ -61,6 +61,7 @@ type gatewayState struct {
 	refreshing      bool
 	nextRefresh     refreshMode
 	sessionRevision uint64
+	seenHello       bool
 	lastHello       *protocol.EventFrame
 	approvalChanges map[string]approvalChange
 	resolved        map[string]string

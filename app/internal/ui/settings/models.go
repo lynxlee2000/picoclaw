@@ -16,7 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
-func (v *View) locked() bool { return !v.data.Admin || v.busy }
+func (v *View) locked() bool { return !v.data.Admin || v.busy || v.refreshFailed }
 func (v *View) model(id string) *protocol.ModelView {
 	for i := range v.data.Models {
 		if v.data.Models[i].ID == id {

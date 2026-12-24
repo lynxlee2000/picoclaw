@@ -192,6 +192,7 @@
   "prefSave": "保存",
   "prefDelete": "删除",
   "prefCancel": "取消",
+  "prefRefreshFailed": "刷新失败，当前显示上次读取的设置，暂时只读。",
   "prefRetry": "重试",
   "prefRefresh": "刷新",
   "prefManage": "管理",

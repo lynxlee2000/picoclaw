@@ -94,8 +94,7 @@ type View struct {
 	lists                                [8]ui.ListState
 	modelLabels                          map[string]string
 	palette                              theme.Palette
-	ref                                  store.GatewayRef
-	epoch                                uint64
+	gateway                              store.SettingsState
 	refreshAfterEdit                     bool
 	loadAfterWrite                       bool
 	generation                           uint64
@@ -105,6 +104,7 @@ type View struct {
 	data                                 client.SettingsSnapshot
 	recent                               map[string]pageSnapshot
 	notice, problem                      string
+	refreshFailed                        bool
 	idle                                 string
 	idleDue                              time.Time
 	idleDirty                            bool
@@ -186,6 +186,7 @@ func (v *View) resetRemote() {
 }
 
 func (v *View) clearPage() {
+	v.refreshFailed = false
 	v.loaded = false
 	v.form = formState{}
 	v.data = client.SettingsSnapshot{}
@@ -223,8 +224,12 @@ func (v *View) show(page Page) {
 	if v.PresentDetail != nil {
 		v.PresentDetail()
 	}
-	v.notice = ""
-	v.problem = ""
+	v.loadPage()
+}
+
+func (v *View) loadPage() {
+	v.notice, v.problem = "", ""
+	section := pages[v.page].section
 	if !v.loaded && !v.busy && section != "" {
 		if snapshot, ok := v.recent[section]; ok {
 			v.display(snapshot.data)
@@ -237,6 +242,7 @@ func (v *View) show(page Page) {
 }
 
 func (v *View) display(data client.SettingsSnapshot) {
+	v.refreshFailed = false
 	v.loaded = true
 	v.data = data
 	v.modelLabels = nil
@@ -316,9 +322,10 @@ func (v *View) statusError(err error) string {
 type task func(context.Context, *client.GatewayClient) (func(), error)
 
 func (v *View) run(writing bool, work task) {
-	if v.busy || v.store == nil || !v.ref.Available() {
+	if v.busy || v.store == nil || !v.gateway.Connection.Available() || (writing && v.refreshFailed) {
 		return
 	}
+	reading := v.readingPage
 	ctx, cancel := context.WithCancel(context.Background())
 	v.cancel = cancel
 	if writing {
@@ -328,7 +335,7 @@ func (v *View) run(writing bool, work task) {
 	v.writing = writing
 	v.generation++
 	gen := v.generation
-	v.store.SettingsWork(ctx, v.ref, func(ctx context.Context, g *client.GatewayClient) (func(), error) {
+	v.store.SettingsWork(ctx, v.gateway.Connection, func(ctx context.Context, g *client.GatewayClient) (func(), error) {
 		apply, err := work(ctx, g)
 		return func() {
 			if gen != v.generation {
@@ -355,14 +362,26 @@ func (v *View) run(writing bool, work task) {
 		v.writing = false
 		v.cancel = nil
 		if err != nil {
-			v.problem = v.statusError(err)
 			v.notice = ""
 			if api, ok := errors.AsType[*client.APIError](err); ok && (api.Status == 401 || api.Status == 403) {
-				v.clearSession()
-				v.permissionsKnown, v.canRead, v.canManage = false, false, false
+				v.accessDenied(api.Status, reading)
+				v.problem = v.statusError(err)
 				v.refreshUI()
 				return
 			}
+			if reading && v.loaded {
+				// Keep the current rows and scroll anchor for inspection, but
+				// don't reuse this revision or submit edits until a fresh read.
+				if api, ok := errors.AsType[*client.APIError](err); ok && api.Status == 412 {
+					v.recent = nil
+				} else {
+					delete(v.recent, pages[v.page].section)
+				}
+				v.refreshFailed = true
+				v.refreshUI()
+				return
+			}
+			v.problem = v.statusError(err)
 			if writing {
 				v.form.secret = ""
 				v.form.override = nil
@@ -397,22 +416,45 @@ func (v *View) run(writing bool, work task) {
 	})
 }
 
+func (v *View) accessDenied(status int, reading bool) {
+	if status == 401 {
+		v.clearSession()
+		v.permissionsKnown, v.canRead, v.canManage = false, false, false
+		return
+	}
+	// A chat-only device can still use audio. A denied settings read must
+	// not discard that valid projection or reveal admin-only search terms.
+	if reading && v.page != Voice && v.permissionsKnown && !v.canRead && !v.canManage {
+		v.resetRemote()
+	} else {
+		v.clearSession()
+	}
+	v.permissionsKnown = true
+	v.canRead = v.canRead && !reading
+	v.canManage = false
+}
+
 func (v *View) reload() {
 	section := pages[v.page].section
-	if section == "" || v.busy || v.store == nil || !v.ref.Available() {
+	if section == "" || v.busy || v.store == nil || !v.gateway.Connection.Available() {
 		return
 	}
 	v.refreshAfterEdit = false
 	v.readingPage = true
-	epoch := v.epoch
+	started := v.gateway
 	v.run(false, func(ctx context.Context, g *client.GatewayClient) (func(), error) {
 		data, err := g.Settings(ctx, section)
 		return func() {
-			if epoch != v.epoch {
+			if started.Epoch != v.gateway.Epoch {
 				v.reload()
 				return
 			}
 			v.acceptSnapshot(data)
+			// Events which arrived after this read started can be newer than
+			// its audio response, especially while other resources are pending.
+			if v.page == Voice && started.Audio != v.gateway.Audio {
+				v.AudioChanged(v.gateway.Audio)
+			}
 			if v.offer != "" {
 				id := v.offer
 				v.offer = ""
@@ -425,7 +467,7 @@ func (v *View) reload() {
 	})
 }
 func (v *View) save(method, route string, body any, after func()) {
-	if v.busy || !v.data.Admin {
+	if v.locked() {
 		return
 	}
 	tag := v.data.ETag
@@ -460,7 +502,7 @@ func (v *View) matchesPage(i Page) bool {
 	p := pages[i]
 	parts := []string{v.t(p.label)}
 	for _, key := range p.keywords {
-		if v.permissionsKnown && p.section != "" {
+		if (v.permissionsKnown || v.gateway.Connection.Available()) && p.section != "" {
 			if !v.canRead && i != Voice {
 				continue
 			}
@@ -550,6 +592,12 @@ func (v *View) Render(c *ui.Context, p theme.Palette, narrow, native bool, back 
 
 func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly bool, back func()) {
 	v.locale = c.Locale()
+	// Returning to the list on a narrow desktop releases the detail.
+	// Widening makes it visible again without a menu click or a UIKit push.
+	if !listOnly && !narrow && !v.detail && v.active && pages[v.page].section != "" {
+		v.detail = true
+		v.loadPage()
+	}
 	if v.refreshAfterEdit && !v.busy && !v.form.open && !v.ask && !v.idleDirty {
 		v.reload()
 	}
@@ -594,12 +642,15 @@ func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly b
 					c.AddToast(ui.Toast{ID: feedbackToast, Title: v.notice, Timeout: 1800 * time.Millisecond})
 					v.notice = ""
 				}
+				if v.refreshFailed && !v.form.open {
+					ui.Column(c).FillWidth().PaddingX(gutter).PaddingBottom(t.Space(2)).Children(func() { v.refreshWarning(c) })
+				}
 				if v.loaded && (v.page == Accounts || v.page == Models || v.page == Skills || v.page == MCP) {
 					v.collection(c, gutter)
 					return
 				}
 				ui.Scroll(c.Key(v.page)).TrackScroll(&v.scroll[v.page]).Grow(1).MinHeight(0).FillWidth().Padding(t.Space(1), gutter, t.Space(12)).Children(func() {
-					ui.Column(c.Key(v.page)).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Children(func() {
+					ui.Column(c.Key(v.page)).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Disabled(v.refreshFailed).Children(func() {
 						v.pageContent(c)
 					})
 				})
@@ -712,21 +763,27 @@ func (v *View) navigation(c *ui.Context, back func()) {
 }
 
 func (v *View) Sync(state store.SettingsState) {
-	changed := v.ref != state.Connection
-	permissionsChanged := state.PermissionsKnown && v.permissionsKnown && (v.canRead != state.CanRead || v.canManage != state.CanManage)
+	prev := v.gateway
+	v.gateway = state
+	changed := prev.Connection != state.Connection
+	// The device info may predate the last HTTP response. Do not let an
+	// unrelated chat notification reapply an older permission grant.
+	newScopes := state.PermissionsKnown && (!prev.PermissionsKnown || prev.CanRead != state.CanRead || prev.CanManage != state.CanManage)
+	permissionsChanged := newScopes && v.permissionsKnown && (v.canRead != state.CanRead || v.canManage != state.CanManage)
 	if changed || permissionsChanged {
 		v.clearSession()
 		v.notice, v.problem = "", ""
-		v.ref = state.Connection
 	}
-	if changed || state.PermissionsKnown {
+	if changed || newScopes {
 		v.permissionsKnown, v.canRead, v.canManage = state.PermissionsKnown, state.CanRead, state.CanManage
 	}
-	v.AudioChanged(state.Audio)
-	if changed || permissionsChanged || v.epoch != state.Epoch {
-		v.epoch = state.Epoch
+	// Each event has a new immutable value. Only consume it once.
+	if changed || prev.Audio != state.Audio {
+		v.AudioChanged(state.Audio)
+	}
+	if changed || permissionsChanged || prev.Epoch != state.Epoch {
 		v.recent = nil
-		if v.active && v.detail && pages[v.page].section != "" {
+		if v.active && (!v.narrow || v.detail) && pages[v.page].section != "" {
 			v.refreshAfterEdit = true
 			if !v.busy && !v.form.open && !v.ask && !v.idleDirty {
 				v.reload()
@@ -748,7 +805,7 @@ func (v *View) pageContent(c *ui.Context) {
 		if !v.loaded {
 			if v.busy {
 				v.loading(c)
-			} else if !v.ref.Available() {
+			} else if !v.gateway.Connection.Available() {
 				v.empty(c, pages[v.page].icon, v.t("Offline"), nil)
 			} else if withIcon(c, ui.Button(c, ""), "refresh", v.t("Retry")).Clicked() {
 				v.problem = ""

@@ -111,3 +111,15 @@ func (v *View) segments(c *ui.Context, label string, selected *int, disabled boo
 	})
 	return control
 }
+
+// Pin a failed read outside the virtualized rows, even when the first row
+// is off screen. Retry only reads; it never repeats an earlier write.
+func (v *View) refreshWarning(c *ui.Context) {
+	t := c.Theme()
+	ui.Row(c.Key("refresh-warning")).FillWidth().MaxWidth(890).AlignSelf(ui.Center).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
+		ui.Column(c).Grow(1).MinWidth(0).Children(func() { v.warning(c, v.t("RefreshFailed")) })
+		if withIcon(c, ui.Button(c.Key("retry"), ""), "refresh", v.t("Retry")).Disabled(v.busy).Clicked() {
+			v.reload()
+		}
+	})
+}

@@ -23,7 +23,7 @@ func (v *View) voice(c *ui.Context) {
 	modes := []string{"auto", "local", "cloud"}
 	labels := []string{v.t("Auto"), v.t("LocalMode"), v.t("CloudMode")}
 	mode := max(0, slices.Index(modes, values.Provider))
-	disabled := v.busy || !status.CanManage || !v.data.Admin
+	disabled := v.locked() || !status.CanManage
 	patch := func(changes map[string]any) { v.patch(map[string]any{"voice": changes}) }
 	local := func(field string, val any) { patch(map[string]any{"local": map[string]any{field: val}}) }
 	v.card(c, "mic", v.t("Voice"), func() {
@@ -218,6 +218,9 @@ func (v *View) AudioChanged(m *protocol.AudioModel) {
 		return
 	}
 	update := func(status *protocol.AudioStatus) {
+		if id := status.LocalModel().ID; id != "" && id != m.ID {
+			return
+		}
 		if status.Local != nil {
 			status.Local = m
 		} else if status.Provider == "local" {

@@ -53,6 +53,9 @@ func (v *View) editor(c *ui.Context) {
 	f.visibleHeight = height
 	ui.Modal(c.Key("edit-"+f.kind+f.id), &f.open, func() {
 		v.editorHeader(c)
+		if v.refreshFailed {
+			v.refreshWarning(c)
+		}
 		ui.Scroll(c.Key("fields-" + f.id)).FillWidth().Shrink(1).MinHeight(0).MaxHeight(max(t.Space(8), height-t.Space(45))).Gap(t.Space(3)).Children(func() {
 			if v.problem != "" {
 				v.warning(c, v.problem)

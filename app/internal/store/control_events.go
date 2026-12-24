@@ -28,11 +28,22 @@ func (s *AppStore) applyEventFrame(node *gatewayState, frame protocol.EventFrame
 		return
 	}
 	changed := false
+	// A gap can hide the last audio event or a settings change. Invalidate
+	// before notifying so no old progress is replayed over the new read.
+	resyncSettings := func() {
+		node.Audio = nil
+		node.SettingsEpoch++
+		changed = node.ID == s.activeID
+	}
 	switch frame.Type {
 	case "hello":
 		if node.Info.GatewayID == "" {
 			node.Info.GatewayID = frame.GatewayID
 		}
+		if node.seenHello {
+			resyncSettings()
+		}
+		node.seenHello = true
 		node.lastHello = &frame
 		s.queueRefreshLocked(node, refreshFull)
 	case "resync_required":
@@ -40,6 +51,7 @@ func (s *AppStore) applyEventFrame(node *gatewayState, frame protocol.EventFrame
 		node.lastHello = nil
 		// A resync immediately after hello carries the same snapshot cursor.
 		if hello == nil || hello.Epoch != frame.Epoch || hello.CurrentSeq != frame.CurrentSeq {
+			resyncSettings()
 			s.queueRefreshLocked(node, refreshFull)
 		}
 	case "event":
@@ -83,6 +95,8 @@ func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.Co
 		if json.Unmarshal(event.Payload, &model) != nil || model.ID == "" {
 			return false
 		}
+		// Publish a new immutable value per event. Settings uses its identity
+		// to distinguish a new event from an unrelated store notification.
 		node.Audio = &model
 		return node.ID == s.activeID
 	}

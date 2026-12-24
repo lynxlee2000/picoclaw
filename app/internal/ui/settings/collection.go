@@ -107,7 +107,7 @@ func (v *View) collection(c *ui.Context, gutter float32) {
 		if v.page != page {
 			return
 		}
-		ui.Column(c).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Children(func() {
+		ui.Column(c).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Disabled(v.refreshFailed).Children(func() {
 			switch {
 			case i == 0:
 				v.pageContent(c)

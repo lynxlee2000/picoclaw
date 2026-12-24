@@ -192,6 +192,7 @@
   "prefSave": "Save",
   "prefDelete": "Delete",
   "prefCancel": "Cancel",
+  "prefRefreshFailed": "Could not refresh. The previous settings are read-only.",
   "prefRetry": "Retry",
   "prefRefresh": "Refresh",
   "prefManage": "Manage",
