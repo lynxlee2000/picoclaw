@@ -71,6 +71,32 @@ func (chat *conversation) pauseTurn() {
 	}
 }
 
+// A session reply may arrive between the optimistic local echo and
+// RUN_STARTED. Only the start confirms it precedes this turn. Commands
+// without a run may themselves receive an unscoped reply.
+func (chat *conversation) orderStartingInput(id string) {
+	start := chat.index(id)
+	if start < 0 || !chat.messages[start].PendingInput() || !chat.turns[id].StartedAt.IsZero() {
+		return
+	}
+	next := start
+	for i := start + 1; i < len(chat.messages); i++ {
+		row := chat.messages[i]
+		if row.PendingInput() {
+			continue
+		}
+		if row.Kind != "assistant" || row.TurnID != "" || row.delivery == deliveryStored {
+			break
+		}
+		copy(chat.messages[next+1:i+1], chat.messages[next:i])
+		chat.messages[next] = row
+		for j := next; j <= i; j++ {
+			chat.positions[chat.messages[j].ID] = j
+		}
+		next++
+	}
+}
+
 func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.Time) {
 	id, started := p.RunID, p.StartedAt.Time
 	if id == "" || chat.turns[id].Status != "" {
@@ -90,6 +116,7 @@ func (chat *conversation) beginTurn(p protocol.RunStartedPayload, created time.T
 		}
 		chat.turnID, chat.turnSurfaceChanges = id, chat.surfaceChanges
 	}
+	chat.orderStartingInput(id)
 	// Resume on the local clock with the time already worked on the Gateway.
 	chat.workingSince = time.Now().Add(-max(0, created.Sub(started)))
 	if i := chat.index(id); i >= 0 && chat.messages[i].Kind == "user" && (chat.messages[i].Queued || chat.messages[i].awaitingReceipt()) {

@@ -179,3 +179,54 @@ func TestCancelledInputsIgnoreLateAcknowledgementsAndStaleReceipts(t *testing.T)
 		t.Fatalf("late stop changed another request: %+v", ch.messages)
 	}
 }
+
+func TestSessionReplyBeforeOptimisticInput(t *testing.T) {
+	for _, ackFirst := range []bool{false, true} {
+		name := "before ack"
+		if ackFirst {
+			name = "after ack"
+		}
+		t.Run(name, func(t *testing.T) {
+			chat := &conversation{ctx: t.Context()}
+			s := &AppStore{chat: chat}
+			chat.addMessage(ChatMessage{ID: "approve", TurnID: "approve", Kind: "user", delivery: deliveryPending, Queued: true})
+			if ackFirst {
+				teststream.Apply(s, teststream.InputAck("approve", ""))
+			}
+			teststream.Apply(s, teststream.AssistantText("", "review", "pending", true)...)
+			if !ackFirst {
+				teststream.Apply(s, teststream.InputAck("approve", ""))
+			}
+			teststream.Apply(s, teststream.RunStarted("approve", time.Now()))
+			teststream.Apply(s, teststream.AssistantText("approve", "result", "approved", true)...)
+			teststream.Apply(s, teststream.RunFinished("approve", protocol.TurnCompleted, 10))
+			teststream.Apply(s, teststream.AssistantText("", "later", "new notice", true)...)
+			for i, id := range []string{"review", "approve", "result", "later"} {
+				if chat.index(id) != i || chat.messages[i].ID != id {
+					t.Fatalf("%s: want position %d, got %v", id, i, chat.positions)
+				}
+			}
+			if chat.messages[0].Text != "pending" || chat.messages[0].TurnID != "" || chat.messages[1].Queued {
+				t.Fatal("session reply or input receipt attached to wrong row")
+			}
+		})
+	}
+}
+
+func TestSessionRepliesPreserveQueuedInputOrder(t *testing.T) {
+	chat := &conversation{ctx: t.Context()}
+	s := &AppStore{chat: chat}
+	for _, id := range []string{"first", "second"} {
+		chat.addMessage(ChatMessage{ID: id, TurnID: id, Kind: "user", delivery: deliveryPending})
+	}
+	for _, id := range []string{"notice1", "notice2"} {
+		teststream.Apply(s, teststream.AssistantText("", id, id, true)...)
+	}
+	teststream.Apply(s, teststream.RunStarted("first", time.Now()))
+	teststream.Apply(s, teststream.AssistantText("first", "answer", "answer", true)...)
+	for i, id := range []string{"notice1", "notice2", "first", "second", "answer"} {
+		if chat.index(id) != i || chat.messages[i].ID != id {
+			t.Fatalf("%s: want position %d, got %v", id, i, chat.positions)
+		}
+	}
+}
