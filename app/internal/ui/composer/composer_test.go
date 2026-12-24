@@ -6,6 +6,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
@@ -319,10 +320,20 @@ func TestInlineComposerTouchAndKeyboard(t *testing.T) {
 	if _, ok := tt.Find("Send"); ok {
 		t.Fatal("empty draft shows send")
 	}
+	closed, _ := tt.Find("Message")
+	rest, _ := tt.Find("Attach")
 	if err := tt.Click("Message"); err != nil {
 		t.Fatal(err)
 	}
+	tt.Advance(120 * time.Millisecond)
+	middle, _ := tt.Find("Message")
+	moving, _ := tt.Find("Attach")
+	tt.Advance(time.Second)
+	open, _ := tt.Find("Attach")
 	before, _ := tt.Find("Message")
+	if !(rest.Y < moving.Y && moving.Y < open.Y && closed.W < middle.W && middle.W < before.W) {
+		t.Fatalf("field %v -> %v -> %v, actions %v -> %v -> %v", closed, middle, before, rest, moving, open)
+	}
 	tt.Type("你好")
 	single, ok := tt.Find("Message")
 	if !ok || single.Y != before.Y || single.H != before.H {
@@ -330,15 +341,39 @@ func TestInlineComposerTouchAndKeyboard(t *testing.T) {
 	}
 	tt.Key(0, ui.KeyEnter)
 	tt.Type("第二行")
+	tt.Advance(time.Second)
 	multi, _ := tt.Find("Message")
-	if multi.H <= single.H {
-		t.Fatalf("editor did not grow: %+v -> %+v", single, multi)
+	if multi.H <= single.H || !tt.Focused("Message") {
+		t.Fatalf("editor did not grow or lost focus: %+v -> %+v", single, multi)
+	}
+	for _, label := range []string{"Attach", "Mic", "Send"} {
+		button, ok := tt.Find(label)
+		if !ok || button.Y < multi.Y+multi.H || button.X < 0 || button.X+button.W > 320 {
+			t.Fatalf("%s outside second row: %v editor=%v", label, button, multi)
+		}
 	}
 	if sent || c.Draft().String() != "你好\n第二行" {
 		t.Fatalf("draft=%q sent=%v", c.Draft().String(), sent)
 	}
 	if err := tt.Click("Send"); err != nil || !sent {
 		t.Fatalf("send=%v error=%v", sent, err)
+	}
+	c.Restore(nil)
+	tt.Frame()
+	tt.Advance(time.Second)
+	empty, _ := tt.Find("Message")
+	if empty.H != single.H {
+		t.Fatalf("editor did not shrink after send: %v -> %v", multi, empty)
+	}
+	if err := tt.Click("Mic"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Advance(100 * time.Millisecond)
+	closing, _ := tt.Find("Attach")
+	tt.Advance(time.Second)
+	final, _ := tt.Find("Message")
+	if !(rest.Y < closing.Y && closing.Y < open.Y) || final != closed {
+		t.Fatalf("closing action row: %v, field %v want %v", closing, final, closed)
 	}
 }
 

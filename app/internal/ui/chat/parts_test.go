@@ -602,3 +602,33 @@ func TestSelectionMenuTouch(t *testing.T) {
 		t.Fatalf("touch quote did not reach composer: %q", f.Texts())
 	}
 }
+
+func TestFloatingQuote(t *testing.T) {
+	f := newHarness(t, 320, 740, true)
+	f.ready(t)
+	f.pane.phone, f.pane.FloatingComposer = true, true
+	f.UsePointer(ui.PointerTouch, 1)
+	f.SetInsets(44, 0, 300, 0)
+	answer := strings.Repeat("**原文**链接 [主页](https://example.org) 继续检查第二段。\n\n", 5)
+	f.receive(teststream.AssistantText("", "reply", answer, true)...)
+	f.click(t, "引用消息")
+	f.Type("继续")
+	f.Advance(time.Second)
+	f.snapshot(t, "inline-quote")
+	remove := f.bounds(t, ui.RoleButton, "移除引用")
+	field := f.bounds(t, ui.RoleTextField, "消息")
+	preview, ok := f.Find(quoteExcerpt(answer))
+	// Leave space for the rounded corner to the right of the close button.
+	if !ok || preview.X+preview.W > remove.X || remove.X+remove.W > 320-16-8 || remove.Y+remove.H > field.Y {
+		t.Fatalf("preview=%v remove=%v field=%v", preview, remove, field)
+	}
+	f.click(t, "发送")
+	f.wait(t, func() bool { return f.pane.input.quote == "" })
+	f.Advance(time.Second)
+	f.snapshot(t, "inline-sent")
+	sent, ok := f.Find(quoteExcerpt(answer))
+	reply, found := f.Find("继续")
+	if !ok || !found || sent.Y+sent.H > reply.Y || sent.X+sent.W > 320-16 {
+		t.Fatalf("sent preview=%v reply=%v", sent, reply)
+	}
+}

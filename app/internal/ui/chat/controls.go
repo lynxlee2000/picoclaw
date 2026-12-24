@@ -11,13 +11,14 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
 	"github.com/sipeed/picoclaw/app/internal/voice"
 	"github.com/sipeed/picoclaw/app/locales"
 )
 
 func actionButtonWithTooltip(c *ui.Context, icon, label, tooltip string, size float32, danger, disabled bool) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(tooltip).KeepFocus().Disabled(disabled).Size(size, size).Radius(size / 2).Center()
+	b := message.ActionFocus(ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(tooltip)).Disabled(disabled).Size(size, size).Radius(size / 2).Center()
 	color := t.TextMuted
 	if !disabled && (b.Hovered() || b.Focused()) {
 		b.Background(t.SurfacePressed)
@@ -36,7 +37,7 @@ func actionButton(c *ui.Context, icon, label string, size float32, danger, disab
 
 func spinnerButton(c *ui.Context, label string, size float32) ui.Element {
 	t := c.Theme()
-	b := ui.ButtonBase(c.Key("voice-busy")).Label(label).Tooltip(label).KeepFocus().Disabled(true).Size(size, size).Radius(size / 2).Center()
+	b := message.ActionFocus(ui.ButtonBase(c.Key("voice-busy")).Label(label).Tooltip(label)).Disabled(true).Size(size, size).Radius(size / 2).Center()
 	b.Children(func() { loading.Wave(c, loading.Options{Size: t.Space(4.5), Color: t.TextMuted}) })
 	return b
 }

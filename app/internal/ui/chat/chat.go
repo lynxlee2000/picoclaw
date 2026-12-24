@@ -4,7 +4,6 @@ package chat
 import (
 	"context"
 	"errors"
-	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -88,6 +87,7 @@ type Pane struct {
 	DrawerDepth      float32
 	composerBounds   ui.Handle
 	FloatingComposer bool
+	KeyboardEdge     float32 // Presented distance from the bottom of the UIKit host.
 	// PickFiles opens the platform dialog from a worker goroutine.
 	PickFiles func(title string) ([]string, error)
 
@@ -484,16 +484,19 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	for _, s := range p.catalog {
 		s.localize(connected, l)
 	}
-	var bottom, tail float32
+	var bottom, tail, offset float32
 	if p.FloatingComposer {
-		// The strip floats above the home indicator. The keyboard covers it.
 		_, _, inset, _ := c.SafeArea()
-		_, home := iosnav.DrawerInsets(0, inset)
-		// UIKit can retain part of the tab inset while hiding the system
-		// bar. Count only the space not already reserved by the root.
-		bottom = max(t.Space(2), home+58-inset)
-		if inset > 120 {
-			bottom = t.Space(2)
+		gap := t.Space(2)
+		bottom = gap
+		if inset <= 120 {
+			_, home := iosnav.DrawerInsets(0, inset)
+			bottom = max(gap, home+58-inset)
+		}
+		// MyGo reserves the final keyboard inset immediately. Only move the
+		// floating editor while UIKit travels there, leaving list layout stable.
+		if p.KeyboardEdge > 0 {
+			offset = inset + bottom - (p.KeyboardEdge + gap)
 		}
 		tail = bottom + max(52, p.composerBounds.Bounds(c).H)
 	}
@@ -525,7 +528,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	if p.FloatingComposer {
 		previous := p.composerBounds.Bounds(c).H
 		svc := c.Services()
-		composerBox.Bind(&p.composerBounds).Absolute().Left(0).Bottom(bottom).Draw(func(_ *ui.Painter, r ui.Rect) {
+		composerBox.Bind(&p.composerBounds).Absolute().Left(0).Bottom(bottom).Translate(0, offset).Draw(func(_ *ui.Painter, r ui.Rect) {
 			// Quotes, previews and wrapping change the space needed by the
 			// last row. Rebuild once the new height has been committed.
 			if r.H != previous {
@@ -553,7 +556,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		case snapshot.HistoryFailed && (len(snapshot.Messages) > 0 || snapshot.HistoryBefore > 0):
 			ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 				ui.Text(c, l.ChatHistoryFailed()).Grow(1).TextColor(t.Danger)
-				if ui.Button(c, l.ChatRetry()).KeepFocus().Clicked() {
+				if message.ActionFocus(ui.Button(c, l.ChatRetry())).Clicked() {
 					p.store.RetryHistory()
 				}
 			})
@@ -584,7 +587,7 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			History:     p.inputHistory,
 			Glass:       p.ComposerGlass,
 			DrawerDepth: p.DrawerDepth,
-			Inline:      runtime.GOOS == "ios" && p.recording == nil && (p.speech == nil || !p.speech.open),
+			Inline:      p.FloatingComposer && p.recording == nil && (p.speech == nil || !p.speech.open),
 			Label:       l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
 			Content:        content,
 			TrailingAction: stop,
@@ -678,7 +681,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 					ui.Text(c, l.ChatLoadingHistory()).Role(ui.RoleStatus).TextColor(t.TextMuted)
 					return
 				}
-				if ui.Button(c, l.ChatEarlierMessages()).KeepFocus().Clicked() {
+				if message.ActionFocus(ui.Button(c, l.ChatEarlierMessages())).Clicked() {
 					p.store.LoadEarlierHistory()
 				}
 			})
@@ -753,7 +756,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 	p.media.settleVideoPosters()
 	if !p.ui.list.AtEnd() {
 		label := l.ChatScrollToBottom()
-		button := ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label).KeepFocus().
+		button := message.ActionFocus(ui.Button(c.Key("scroll-to-bottom"), "").Label(label).Tooltip(label)).
 			AttachTo(list, ui.AnchorBottom, ui.AnchorBottom).Bottom(tail+t.Space(2)).
 			Size(theme.CircleSize, theme.CircleSize).Padding(0).Radius(theme.PillRadius).Center()
 		button.Children(func() { icons.Draw(c, "arrow-down", t.Space(5), t.Text) })

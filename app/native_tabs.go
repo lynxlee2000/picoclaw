@@ -144,6 +144,9 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		log.Fatal(err)
 	}
 	tabs.OnSelect(didSelect)
+	iosnav.OnKeyboardEdge(func(inset float32) {
+		roots[0].Update(func() { pane.KeyboardEdge = inset })
+	})
 	iosnav.OnChatSwipe(func(progress float32, ended, commit bool) {
 		roots[0].Update(func() {
 			if tabs.Selected() == 0 {

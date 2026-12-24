@@ -53,7 +53,7 @@ func quoteView(c *ui.Context, text string, input *draft, l locales.Messages) {
 	box := ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).BorderStartWidth(t.Space(.65)).
 		BorderColor(t.Accent).PaddingStart(t.Space(2.5))
 	if input != nil {
-		box.FillWidth().PaddingY(t.Space(.75))
+		box.PaddingY(t.Space(.75)).MarginStart(t.Space(3)).MarginEnd(t.Space(1)).MarginTop(t.Space(1.5))
 	}
 	type preview struct{ raw, display string }
 	value := ui.Local(box, struct{}{}, func() preview { return preview{} })
@@ -67,7 +67,7 @@ func quoteView(c *ui.Context, text string, input *draft, l locales.Messages) {
 			excerpt.Grow(1)
 			if message.Action(c, "x", l.MessageRemoveQuote(), input.sending) {
 				input.quote = ""
-				input.Focus(c)
+				c.Invalidate()
 			}
 		} else {
 			excerpt.Selectable()

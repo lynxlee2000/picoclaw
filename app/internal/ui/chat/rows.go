@@ -151,7 +151,7 @@ func (p *Pane) userParts(m store.ChatMessage, l locales.Messages) message.Slots 
 			case m.Cancelled():
 				ui.Row(c).AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 					ui.Text(c, l.ChatCancelled()).TextColor(t.TextMuted).FontSize(t.Rem(.85))
-					if ui.Button(c, l.ChatResend()).KeepFocus().Clicked() {
+					if message.ActionFocus(ui.Button(c, l.ChatResend())).Clicked() {
 						p.resendCancelled(m.ID, l)
 					}
 				})

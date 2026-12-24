@@ -211,7 +211,7 @@ func AudioCard(c *ui.Context, props AudioCardProps) {
 func overlayIconButton(c *ui.Context, iconName, label string) bool {
 	t := c.Theme()
 	size := t.Space(7)
-	b := ui.ButtonBase(c).Label(label).Tooltip(label).KeepFocus().Size(size, size).
+	b := message.ActionFocus(ui.ButtonBase(c).Label(label).Tooltip(label)).Size(size, size).
 		Center().Radius(t.Space(1.5)).Cursor(ui.CursorPointer)
 	if b.Hovered() || b.Pressed() {
 		b.Background(overlayHover)

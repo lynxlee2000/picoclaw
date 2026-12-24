@@ -429,6 +429,30 @@ func TestFloatingComposerScroll(t *testing.T) {
 	f.click(t, "回到底部")
 	f.Advance(time.Second)
 	checkEnd()
+	// The root gets the final safe area first. UIKit then presents the
+	// intermediate positions, independently of the Go animation clock.
+	f.pane.KeyboardEdge = 140
 	f.SetInsets(55, 0, 330, 0)
+	f.Frame()
+	if got := f.bounds(t, ui.RoleTextField, "消息"); got != input {
+		t.Fatalf("jump before keyboard moved: %v -> %v", input, got)
+	}
+	f.pane.KeyboardEdge = 225
+	f.Frame()
+	mid := f.bounds(t, ui.RoleTextField, "消息")
+	f.pane.KeyboardEdge = 330
 	checkEnd()
+	up := f.bounds(t, ui.RoleTextField, "消息")
+	if !(up.Y < mid.Y && mid.Y < input.Y) {
+		t.Fatalf("opening keyboard: %v -> %v -> %v", input, mid, up)
+	}
+	f.SetInsets(55, 0, 90, 0)
+	f.pane.KeyboardEdge = 215
+	f.Frame()
+	mid = f.bounds(t, ui.RoleTextField, "消息")
+	f.pane.KeyboardEdge = 140
+	checkEnd()
+	if !(up.Y < mid.Y && mid.Y < input.Y) || input != f.bounds(t, ui.RoleTextField, "消息") {
+		t.Fatalf("closing keyboard: %v -> %v -> %v", up, mid, f.bounds(t, ui.RoleTextField, "消息"))
+	}
 }

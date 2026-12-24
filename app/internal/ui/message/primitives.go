@@ -121,7 +121,7 @@ func ErrorBanner(c *ui.Context, text, dismissLabel string) bool {
 		icons.Draw(c, "warning", t.Space(4.25), t.Danger).Shrink(0)
 		ui.Text(c, text).TextColor(t.Danger).FontSize(t.Rem(.88)).Grow(1).MinWidth(0).Role(ui.RoleStatus)
 		size := t.Space(6.5)
-		btn := ui.ButtonBase(c.Key("dismiss")).Label(dismissLabel).Tooltip(dismissLabel).KeepFocus().
+		btn := ActionFocus(ui.ButtonBase(c.Key("dismiss")).Label(dismissLabel).Tooltip(dismissLabel)).
 			Size(size, size).Radius(size / 2).Center().Cursor(ui.CursorPointer)
 		color := t.TextMuted
 		if btn.Hovered() || btn.Focused() {

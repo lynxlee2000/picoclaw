@@ -1,12 +1,24 @@
 package message
 
 import (
+	"runtime"
 	"time"
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/locales"
 )
+
+// ActionFocus preserves typing on desktop and Android. On iOS MyGo 0.11
+// interprets a tap retaining the same caret as a request for the edit menu.
+// Let ordinary buttons take focus there. Selection and completion menus
+// still need the original selection while choosing an item.
+func ActionFocus(button ui.Element) ui.Element {
+	if runtime.GOOS != "ios" {
+		button.KeepFocus()
+	}
+	return button
+}
 
 // ActionOptions configures an icon-only message action button.
 type ActionOptions struct {
@@ -43,7 +55,7 @@ func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element
 		width = ActionSize(c)
 		height = width
 	}
-	b := ui.ButtonBase(c).Label(label).Tooltip(label).KeepFocus().Disabled(o.Disabled).
+	b := ActionFocus(ui.ButtonBase(c).Label(label).Tooltip(label)).Disabled(o.Disabled).
 		Size(width, height).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
 	color := t.TextMuted
 	if b.Hovered() || b.Pressed() || o.Active {

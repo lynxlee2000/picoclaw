@@ -1,6 +1,7 @@
 #import <UIKit/UIKit.h>
 #import <stdatomic.h>
 
+void picoInstallKeyboardGuide(UIView *);
 void picoInstallSwipe(UITabBarController *);
 void picoInstallStrip(UITabBarController *, NSInteger, NSString *);
 UIView *picoStrip(UITabBarController *);
@@ -37,6 +38,7 @@ static void observeTabs(UITabBarController *tabs) {
     if (!controllers) controllers = [[NSHashTable alloc] initWithOptions:NSPointerFunctionsWeakMemory capacity:1];
     if ([controllers containsObject:tabs]) return;
     [controllers addObject:tabs];
+    picoInstallKeyboardGuide(tabs.view);
     PicoInsetObserver *observer = [[PicoInsetObserver alloc] initWithFrame:tabs.view.bounds];
     observer.userInteractionEnabled = NO;
     observer.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;

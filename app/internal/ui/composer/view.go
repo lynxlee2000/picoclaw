@@ -2,12 +2,16 @@ package composer
 
 import (
 	"strings"
+	"time"
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
 )
+
+var rowTransition = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseInOut}
 
 // Options contains only frame-local presentation and input policy. Leave
 // SubmitLabel empty to use the editor without a submit button.
@@ -180,15 +184,21 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 					editorHeight = t.Rem(2.4)
 					buttonSize = t.Space(11)
 				}
-				editor := func() {
-					if o.Inline {
-						// The editor paints from the top. Center its measured lines in
-						// the action row, without moving the first glyph on input.
-						editorHeight = t.Rem(1.6)
-						if h, ok := c.doc.ContentHeight(); ok {
-							editorHeight = min(t.Rem(6.4), max(editorHeight, h))
-						}
+				var expansion, lift float32
+				if o.Inline {
+					editorHeight = t.Rem(1.6)
+					target := float32(0)
+					if c.editor.Focused(ctx) || c.doc.Text().Len() > 0 {
+						target = 1
 					}
+					expansion = body.AnimateTo("action-row", target, rowTransition)
+					if h, ok := c.doc.ContentHeight(); ok && target > 0 {
+						editorHeight = min(t.Rem(6.4), max(editorHeight, h))
+					}
+					lift = body.AnimateTo("editor-lift", target*(editorHeight+t.Space(3)), rowTransition)
+					editorHeight = body.AnimateTo("line-height", editorHeight, rowTransition)
+				}
+				editor := func() {
 					if o.Content != nil {
 						o.Content(editorHeight)
 					} else {
@@ -210,13 +220,36 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 					row := ui.Row(ctx.Key("actions")).FillWidth().AlignItems(ui.Center).Gap(t.Space(1.5))
 					if o.Inline {
 						row.Gap(0).MinHeight(buttonSize)
+						row.PaddingTop(lift)
 					}
 					row.Children(func() {
 						if o.LeadingAction != nil {
 							o.LeadingAction(buttonSize)
 						}
 						if o.Inline {
-							ui.Box(ctx).Grow(1).MinWidth(0).Children(editor)
+							// Keep the same parent and key through focus changes so the
+							// platform input session, marked text and caret survive.
+							field := ui.Box(ctx.Key("field")).MinWidth(0)
+							if expansion == 0 {
+								field.Grow(1)
+							} else {
+								// The spacer tracks the actual gap between actions, including
+								// the optional usage, speech and send buttons. Widen the field
+								// after it has started moving clear of those controls.
+								gap := ui.Spacer(ctx.Key("action-gap")).LayoutBounds()
+								if gap.W == 0 {
+									gap = field.LayoutBounds()
+								}
+								r := row.LayoutBounds()
+								inset := t.Space(2)
+								remaining := min(1, (1-expansion)*1.7)
+								remaining = remaining * remaining * (3 - 2*remaining)
+								left := inset + remaining*(gap.X-r.X-inset)
+								right := inset + remaining*(r.X+r.W-gap.X-gap.W-inset)
+								top := inset + (1-expansion)*((buttonSize-editorHeight)/2-inset)
+								field.Absolute().Top(top).Left(left).Right(right)
+							}
+							field.Children(editor)
 						} else {
 							ui.Spacer(ctx)
 						}
@@ -241,7 +274,7 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 
 func sendButton(c *ui.Context, label string, size float32, enabled bool) bool {
 	t := c.Theme()
-	button := ui.PrimaryButton(c.Key("send"), "").Label(label).Tooltip(label).KeepFocus().
+	button := message.ActionFocus(ui.PrimaryButton(c.Key("send"), "").Label(label).Tooltip(label)).
 		Size(size, size).Padding(0).Radius(size / 2).Center().Disabled(!enabled)
 	color := t.AccentText
 	if t.Dark {

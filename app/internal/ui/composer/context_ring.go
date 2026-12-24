@@ -34,7 +34,7 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 		ringColor = t.Danger
 	}
 
-	btn := ui.ButtonBase(c.Key("context-ring")).Label(props.Label).Tooltip(props.Label).KeepFocus().
+	btn := message.ActionFocus(ui.ButtonBase(c.Key("context-ring")).Label(props.Label).Tooltip(props.Label)).
 		Size(props.Size, props.Size).Radius(props.Size / 2).Center().Cursor(ui.CursorPointer)
 	if btn.Hovered() || btn.Focused() || *open {
 		btn.Background(t.SurfaceHover)

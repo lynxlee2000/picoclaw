@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/message"
 )
 
 // Preview describes one attachment tile. Label is used for accessibility and
@@ -101,7 +102,7 @@ func Strip(c *ui.Context, items []Preview, options Options) int {
 
 func removeButton(c *ui.Context, label string, disabled bool) bool {
 	t := c.Theme()
-	button := ui.ButtonBase(c.Key("remove")).Label(label).Tooltip(label).KeepFocus().Disabled(disabled).
+	button := message.ActionFocus(ui.ButtonBase(c.Key("remove")).Label(label).Tooltip(label)).Disabled(disabled).
 		Absolute().Top(0).End(0).Size(t.Space(7), t.Space(7)).Padding(t.Space(1)).
 		AlignItems(ui.Start).Justify(ui.End).Radius(t.Radius)
 	background, color := t.Surface, t.TextMuted

@@ -12,3 +12,4 @@ func SetDrawerProgress(float32) {}
 
 func DrawerInsets(top, bottom float32) (float32, float32) { return top, bottom }
 func OnChatSwipe(func(float32, bool, bool))               {}
+func OnKeyboardEdge(func(float32))                        {}
