@@ -349,7 +349,7 @@ func (al *AgentLoop) deliverResponse(
 	}
 	if sessionKey != "" {
 		options, _ := al.turnOptions(ctx, processOptions{})
-		access := toolsForRequest(al.sessionAgent(ctx, sessionKey), options.TurnProfile, inbound, options.NoHistory)
+		access := toolsForRequest(al.GetConfig(), al.sessionAgent(ctx, sessionKey), options.TurnProfile, inbound, options.NoHistory)
 		msg.ContextUsage, _ = al.currentContextUsage(access, sessionKey)
 	}
 	markFinalOutbound(&msg)

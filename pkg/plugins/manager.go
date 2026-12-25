@@ -153,9 +153,12 @@ func (m *Manager) load(item installation) {
 		fail("manifest", err)
 		return
 	}
+	icon := DiscoverIcon(item.root)
 	m.mu.Lock()
 	s := m.statuses[item.id]
 	s.Name = manifest.Name
+	s.DisplayName = manifest.DisplayName
+	s.Icon = icon
 	m.statuses[item.id] = s
 	m.mu.Unlock()
 	dataRoot := m.cfg.DataRoot()
@@ -247,6 +250,10 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 	for _, d := range diagnostics {
 		p.host.diagnostic(d)
 	}
+	portableHooks, diagnostics := discoverPortableHooks(p.manifest, pc, true)
+	for _, d := range diagnostics {
+		p.host.diagnostic(d)
+	}
 	var mcpHooks, processHooks []Hook
 	for _, hook := range hooks {
 		if hook.MCP != nil {
@@ -255,24 +262,29 @@ func (p *packagePlugin) Initialize(pc PluginContext) error {
 			processHooks = append(processHooks, hook)
 		}
 	}
-	publish(Capabilities{Skills: skillEntries, Hooks: processHooks, HasResources: hasResources})
+	publish(Capabilities{
+		Skills:        skillEntries,
+		Hooks:         processHooks,
+		PortableHooks: portableHooks,
+		HasResources:  hasResources,
+	})
 	servers := map[string]ServerSpec{}
 	if componentExists(pc.Root, "mcp.json") {
 		data, err := ReadPackageFile(pc.Root, "mcp.json")
 		if err != nil {
 			report("mcp", err)
-			return nil
+		} else {
+			parsed, diagnostics, err := ParseMCPForVersion(data, p.manifest.SpecVersion())
+			for _, d := range diagnostics {
+				d.Plugin = pc.ID
+				p.host.diagnostic(d)
+			}
+			if err != nil {
+				report("mcp", err)
+			} else {
+				servers = parsed
+			}
 		}
-		parsed, diagnostics, err := ParseMCP(data)
-		for _, d := range diagnostics {
-			d.Plugin = pc.ID
-			p.host.diagnostic(d)
-		}
-		if err != nil {
-			report("mcp", err)
-			return nil
-		}
-		servers = parsed
 	}
 	for _, name := range sortedKeys(p.entry.MCPOverrides) {
 		spec, err := parseServerOverride(p.entry.MCPOverrides[name])

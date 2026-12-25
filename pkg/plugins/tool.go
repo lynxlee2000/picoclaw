@@ -127,6 +127,8 @@ type ResourceTool struct {
 	Lifetime context.Context
 }
 
+func (t *ResourceTool) ReadOnlySecurity() bool { return true }
+
 func (t *ResourceTool) Name() string {
 	// A distinct prefix keeps host resource access separate from every MCP
 	// server/tool tuple, including a server literally named "package".

@@ -179,6 +179,8 @@ type clawhubSearchResponse struct {
 }
 
 type clawhubSearchResult struct {
+	Downloads    int64   `json:"downloads,omitempty"`
+	UpdatedAt    int64   `json:"updatedAt,omitempty"`
 	Score        float64 `json:"score"`
 	Slug         *string `json:"slug"`
 	DisplayName  *string `json:"displayName"`
@@ -235,6 +237,7 @@ func (c *ClawHubRegistry) Search(ctx context.Context, query string, limit int) (
 		}
 
 		results = append(results, SearchResult{
+			Downloads: r.Downloads, UpdatedAt: r.UpdatedAt,
 			Score:        r.Score,
 			Slug:         ref,
 			Owner:        owner,

@@ -463,3 +463,52 @@ func TestAssessExecCommandDeniedByPatterns(t *testing.T) {
 		})
 	}
 }
+
+func TestTestExecCommandUnifiedActiveAndSingleAnalysis(t *testing.T) {
+	t.Parallel()
+
+	if _, active := TestExecCommand("ls -la", nil); active {
+		t.Fatal("nil config should report active=false")
+	}
+
+	// Even when the AST risk classifier is disabled, hardline/custom/workspace
+	// guards are active, so TestExecCommand reports active=true consistently
+	// for both blocked and allowed commands.
+	cfgNoRisk := &config.Config{}
+	cfgNoRisk.Agents.Defaults.Workspace = t.TempDir()
+	cfgNoRisk.Tools.Exec.EnableDenyPatterns = false
+	cfgNoRisk.Tools.Exec.CustomDenyPatterns = []string{`forbidden_cmd`}
+
+	blocked, active := TestExecCommand("forbidden_cmd --flag", cfgNoRisk)
+	if !active || !blocked.Reject || !blocked.Denied {
+		t.Fatalf("custom deny with risk disabled: active=%v assessment=%+v", active, blocked)
+	}
+	allowed, active := TestExecCommand("ls -la", cfgNoRisk)
+	if !active || allowed.Reject || allowed.Denied || allowed.Unknown {
+		t.Fatalf("allowed cmd with risk disabled: active=%v assessment=%+v", active, allowed)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	// With risk classifier enabled, unknown commands are reported as Unknown
+	// while known high-risk commands are blocked and safe commands allowed.
+	cfgRisk := &config.Config{}
+	cfgRisk.Agents.Defaults.Workspace = t.TempDir()
+	cfgRisk.Tools.Exec.EnableDenyPatterns = true
+	cfgRisk.Tools.Exec.RiskThreshold = "medium"
+
+	unk, active := TestExecCommand("docker ps", cfgRisk)
+	if !active || !unk.Unknown || unk.Reject || unk.Denied {
+		t.Fatalf("docker ps with risk enabled: active=%v assessment=%+v", active, unk)
+	}
+	hi, active := TestExecCommand("rm -rf build", cfgRisk)
+	if !active || !hi.Reject || !hi.Denied {
+		t.Fatalf("rm -rf build with risk enabled: active=%v assessment=%+v", active, hi)
+	}
+	safe, active := TestExecCommand("ls -la", cfgRisk)
+	if !active || safe.Reject || safe.Denied || safe.Unknown {
+		t.Fatalf("ls -la with risk enabled: active=%v assessment=%+v", active, safe)
+	}
+}

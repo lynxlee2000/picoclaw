@@ -58,6 +58,10 @@ type InboundContext struct {
 	// Stream is this request's reply preference. Nil uses the model default.
 	Stream *bool `json:"stream,omitempty"`
 
+	// Session-scoped runtime overrides optionally attached to a run.
+	ModelID       string `json:"model_id,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
+
 	// Transcript IDs are assigned by the receiving channel after validating
 	// its client namespace. An empty ID lets storage allocate a fresh one.
 	RunID         string `json:"-"` // External execution ID, distinct from durable message IDs.

@@ -31,11 +31,12 @@ type pluginSkillRegistration struct {
 	id      string
 }
 type pluginBinding struct {
-	manager *plugins.Manager
-	mu      sync.Mutex
-	tools   []pluginRegistration
-	skills  []pluginSkillRegistration
-	hooks   []string
+	manager         *plugins.Manager
+	mu              sync.Mutex
+	tools           []pluginRegistration
+	skills          []pluginSkillRegistration
+	hooks           []string
+	portablePlugins []string
 }
 
 func pluginAllowsAgent(entry config.PluginEntryConfig, id string) bool {
@@ -193,6 +194,12 @@ func (al *AgentLoop) publishPlugin(
 			_, _ = agent.Tools.RegisterUnique(tools.NewBM25SearchTool(agent.Tools, ttl, limit), false)
 		}
 	}
+	if len(capabilities.PortableHooks) > 0 && ctx.Err() == nil {
+		al.portableHooks.register(capabilities.ID, capabilities.Entry.Agents, capabilities.PortableHooks)
+		if !slices.Contains(binding.portablePlugins, capabilities.ID) {
+			binding.portablePlugins = append(binding.portablePlugins, capabilities.ID)
+		}
+	}
 	for _, hook := range capabilities.Hooks {
 		if ctx.Err() != nil {
 			break
@@ -299,6 +306,9 @@ func (al *AgentLoop) closePlugins(final bool) {
 	_ = binding.manager.Close() // cancels loads/calls and joins publishers
 	for _, name := range binding.hooks {
 		al.UnmountHook(name)
+	}
+	for _, pluginID := range binding.portablePlugins {
+		al.portableHooks.unregister(pluginID)
 	}
 	for _, entry := range binding.tools {
 		entry.registry.UnregisterOwned(entry.tool)

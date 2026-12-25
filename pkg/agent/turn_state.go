@@ -174,6 +174,16 @@ type turnExecution struct {
 	// Abort signaling for coordinator (set by Pipeline methods)
 	abortedByHardAbort bool // true when hard abort triggered during LLM/tools
 	abortedByHook      bool // true when HookActionAbortTurn triggered
+	tokenBudgetBlocked bool // true when token budget blocked the turn before LLM call
+
+	// Portable Stop hook continuation state (Agent Plugins 1.1.0 §7.3.8).
+	stopContinuationActive  bool
+	stopContinuationCount   int
+	pendingStopContinuation bool
+	// portableHookContext holds the bounded formatted SessionStart /
+	// UserPromptSubmit context merged into the active turn's initial user
+	// message so mid-turn compaction rebuilds re-attach it without loss.
+	portableHookContext string
 }
 
 func (exec *turnExecution) closeOwnedProviders() {
@@ -1169,7 +1179,7 @@ func (ts *turnState) recordTTFT(duration time.Duration) {
 }
 
 // sealTurnUsage freezes elapsed time before usage is persisted or delivered.
-// Session saves and post-turn compaction must not inflate the displayed turn.
+// Session saves and usage reporting must not inflate the displayed turn.
 func (ts *turnState) sealTurnUsage() {
 	if ts == nil {
 		return

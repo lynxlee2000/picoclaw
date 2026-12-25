@@ -365,8 +365,19 @@ func (al *AgentLoop) prepareSteeringMessage(
 		al.publishActiveTurnCommandReply(ctx, msg, key, notice)
 		return out, false
 	}
+	var hookCtx []string
+	if msg.Context.Interaction == nil {
+		var denied bool
+		var denyReason string
+		hookCtx, denied, denyReason = al.runPortableUserPromptSubmit(ctx, al.viewFor(ctx).agent(agentID), key, content)
+		if denied {
+			al.publishActiveTurnCommandReply(ctx, msg, key, "Request denied by plugin hook: "+denyReason)
+			return out, false
+		}
+	}
 	return turnInput{
-		origin: cloneInboundContext(&msg.Context),
+		origin:      cloneInboundContext(&msg.Context),
+		hookContext: hookCtx,
 		Entry: transcript.Entry{ID: msg.Context.UserRecordID, Message: steeringPromptMessage(providers.Message{
 			Role: "user", Content: content, Media: slices.Clone(msg.Media), Attachments: slices.Clone(msg.Attachments),
 		})},

@@ -105,22 +105,59 @@ func applyThinkingOption(
 	}
 }
 
+func resolveThinkingSettings(
+	agent *AgentInstance,
+	modelCfg *config.ModelConfig,
+	sessionOverride thinkingSettings,
+) thinkingSettings {
+	if sessionOverride.configured {
+		return sessionOverride
+	}
+	return activeThinkingSettings(agent, modelCfg)
+}
+
+func applyCandidateThinkingOptions(
+	opts map[string]any,
+	agent *AgentInstance,
+	modelCfg *config.ModelConfig,
+	provider providers.LLMProvider,
+	warnUnsupported bool,
+	sessionOverride thinkingSettings,
+) thinkingSettings {
+	settings := resolveThinkingSettings(agent, modelCfg, sessionOverride)
+	if opts != nil {
+		delete(opts, "thinking_level")
+		agentID := ""
+		if agent != nil {
+			agentID = agent.ID
+		}
+		applyThinkingOption(opts, provider, settings, warnUnsupported, agentID)
+	}
+	return settings
+}
+
 func applyTurnThinkingOptions(
 	exec *turnExecution,
 	agent *AgentInstance,
 	provider providers.LLMProvider,
 	warnUnsupported bool,
+	sessionOverride ...thinkingSettings,
 ) {
 	if exec == nil || exec.llmOpts == nil {
 		return
 	}
-	delete(exec.llmOpts, "thinking_level")
-	settings := activeThinkingSettings(agent, exec.activeModelConfig)
-	agentID := ""
-	if agent != nil {
-		agentID = agent.ID
+	var override thinkingSettings
+	if len(sessionOverride) > 0 {
+		override = sessionOverride[0]
 	}
-	applyThinkingOption(exec.llmOpts, provider, settings, warnUnsupported, agentID)
+	settings := applyCandidateThinkingOptions(
+		exec.llmOpts,
+		agent,
+		exec.activeModelConfig,
+		provider,
+		warnUnsupported,
+		override,
+	)
 	exec.suppressReasoning = shouldSuppressReasoningFor(settings)
 }
 

@@ -296,6 +296,40 @@ func (al *AgentLoop) processPreparedMessage(
 			in.AppContext = nil
 		}
 	}
+	if opts.Dispatch.Interaction() == nil {
+		// Agent Plugins 1.1.0 §7.3.4: SessionStart must fire before the first
+		// UserPromptSubmit on a new root session.
+		isNewSession := true
+		if opts.NoHistory {
+			isNewSession = len(opts.SeedHistory) == 0
+		} else if agent != nil && agent.Sessions != nil {
+			hist, _ := agent.Sessions.GetHistory(ctx, opts.Dispatch.SessionKey)
+			sum, _ := agent.Sessions.GetSummary(ctx, opts.Dispatch.SessionKey)
+			isNewSession = len(hist) == 0 && sum == ""
+		}
+		sessionStartedHere := false
+		if isNewSession {
+			var ssCtx []string
+			ssCtx, sessionStartedHere = al.runPortableSessionStartForAgent(ctx, agent, opts.Dispatch.SessionKey)
+			if len(ssCtx) > 0 {
+				opts.PortableHookContext = append(opts.PortableHookContext, ssCtx...)
+			}
+		}
+		hookCtx, denied, denyReason := al.runPortableUserPromptSubmit(ctx, agent, opts.Dispatch.SessionKey, opts.Dispatch.UserMessage)
+		if denied {
+			if agent != nil {
+				if opts.NoHistory {
+					al.portableHooks.deleteSession(agent.ID, opts.Dispatch.SessionKey)
+				} else if sessionStartedHere {
+					al.portableHooks.rollbackSessionStarted(agent.ID, opts.Dispatch.SessionKey)
+				}
+			}
+			return "Request denied by plugin hook: " + denyReason, nil
+		}
+		if len(hookCtx) > 0 {
+			opts.PortableHookContext = append(opts.PortableHookContext, hookCtx...)
+		}
+	}
 	return al.runPreparedTurn(ctx, agent, opts)
 }
 

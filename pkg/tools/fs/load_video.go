@@ -406,11 +406,20 @@ func postVideo(
 	ctx context.Context, client *http.Client, endpoint string, mc *config.ModelConfig,
 	prefix, file string, size int64,
 ) (*providers.LLMResponse, error) {
+	if err := mc.CheckBinding(config.PurposeVideo); err != nil {
+		return nil, err
+	}
 	f, err := os.Open(file)
 	if err != nil {
 		return nil, err
 	}
 	pr, pw := io.Pipe()
+	closePipe := true
+	defer func() {
+		if closePipe {
+			_ = pr.Close()
+		}
+	}()
 	go func() { // exits when the transport closes pr, on success or abort
 		defer f.Close()
 		enc := base64.NewEncoder(base64.StdEncoding, pw)
@@ -427,16 +436,12 @@ func postVideo(
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, body)
 	if err != nil {
-		_ = pr.Close()
 		return nil, err
 	}
 	req.ContentLength = int64(len(prefix)+base64.StdEncoding.EncodedLen(int(size))) + int64(len(videoBodySuffix))
 	req.Header.Set("Content-Type", "application/json")
 	if mc.UserAgent != "" {
 		req.Header.Set("User-Agent", mc.UserAgent)
-	}
-	if err := mc.CheckBinding(config.PurposeVideo); err != nil {
-		return nil, err
 	}
 	if key := mc.RequestKey(); key != "" {
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -446,6 +451,7 @@ func postVideo(
 	}
 	common.SetOpenRouterAttribution(req)
 
+	closePipe = false
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("failed to send request: %w", err)

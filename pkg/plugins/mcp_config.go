@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -17,17 +18,35 @@ import (
 )
 
 type ServerSpec struct {
-	Type     string            `json:"type"`
-	Deferred *bool             `json:"deferred,omitempty"`
-	Command  string            `json:"command,omitempty"`
-	Args     []string          `json:"args,omitempty"`
-	Env      map[string]string `json:"env,omitempty"`
-	Cwd      string            `json:"cwd,omitempty"`
-	URL      string            `json:"url,omitempty"`
-	Headers  map[string]string `json:"headers,omitempty"`
+	Type       string                     `json:"type"`
+	Deferred   *bool                      `json:"deferred,omitempty"`
+	Command    string                     `json:"command,omitempty"`
+	Args       []string                   `json:"args,omitempty"`
+	Env        map[string]string          `json:"env,omitempty"`
+	Cwd        string                     `json:"cwd,omitempty"`
+	URL        string                     `json:"url,omitempty"`
+	Headers    map[string]string          `json:"headers,omitempty"`
+	Extensions map[string]json.RawMessage `json:"extensions,omitempty"`
+}
+
+func mcpSchemaVersion(schema string) string {
+	switch schema {
+	case MCPSchema100:
+		return SpecVersion100
+	case MCPSchema110:
+		return SpecVersion110
+	default:
+		return ""
+	}
 }
 
 func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
+	return ParseMCPForVersion(data, "")
+}
+
+// ParseMCPForVersion parses mcp.json and enforces §10.1 version matching when
+// expectedVersion is non-empty (matching the plugin.json $schema version).
+func ParseMCPForVersion(data []byte, expectedVersion string) (map[string]ServerSpec, []Diagnostic, error) {
 	fields, err := object(data)
 	if err != nil {
 		return nil, nil, err
@@ -38,17 +57,29 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 		}
 	}
 	var schema string
-	if err = decodeField(fields["$schema"], &schema); err != nil || schema != MCPSchema {
+	if err = decodeField(fields["$schema"], &schema); err != nil {
 		return nil, nil, fmt.Errorf("missing or unsupported MCP $schema")
+	}
+	specVersion := mcpSchemaVersion(schema)
+	if specVersion == "" {
+		return nil, nil, fmt.Errorf("missing or unsupported MCP $schema")
+	}
+	if expectedVersion != "" && specVersion != expectedVersion {
+		return nil, nil, fmt.Errorf(
+			"MCP $schema version %s does not match plugin.json version %s",
+			specVersion,
+			expectedVersion,
+		)
 	}
 	entries, err := object(fields["mcpServers"])
 	if err != nil {
 		return nil, nil, fmt.Errorf("mcpServers: %w", err)
 	}
+	allowExtensions := specVersion == SpecVersion110
 	servers := map[string]ServerSpec{}
 	var diagnostics []Diagnostic
 	for _, name := range sortedKeys(entries) {
-		spec, err := parseServer(entries[name])
+		spec, err := parseServerConfig(entries[name], false, allowExtensions)
 		if err != nil {
 			diagnostics = append(diagnostics, Diagnostic{Component: "mcp:" + name, Message: err.Error()})
 			continue
@@ -59,16 +90,16 @@ func ParseMCP(data []byte) (map[string]ServerSpec, []Diagnostic, error) {
 }
 
 func parseServer(raw []byte) (ServerSpec, error) {
-	return parseServerConfig(raw, false)
+	return parseServerConfig(raw, false, true)
 }
 
 // parseServerOverride accepts host-only settings that aren't part of the
 // portable Agent Plugins MCP schema.
 func parseServerOverride(raw []byte) (ServerSpec, error) {
-	return parseServerConfig(raw, true)
+	return parseServerConfig(raw, true, true)
 }
 
-func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
+func parseServerConfig(raw []byte, allowDeferred, allowExtensions bool) (ServerSpec, error) {
 	var spec ServerSpec
 	fields, err := object(raw)
 	if err != nil {
@@ -80,6 +111,9 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 	allowed := map[string]bool{"type": true}
 	if allowDeferred {
 		allowed["deferred"] = true
+	}
+	if allowExtensions {
+		allowed["extensions"] = true
 	}
 	switch spec.Type {
 	case "stdio":
@@ -122,6 +156,11 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 				}
 			}
 		}
+		if key == "extensions" {
+			if _, err := parseExtensionsObject(value, true); err != nil {
+				return spec, fmt.Errorf("extensions: %w", err)
+			}
+		}
 	}
 	if err := json.Unmarshal(raw, &spec); err != nil {
 		return spec, err
@@ -130,8 +169,10 @@ func parseServerConfig(raw []byte, allowDeferred bool) (ServerSpec, error) {
 		if err := validateCommand(spec.Command); err != nil {
 			return spec, err
 		}
-		if _, ok := fields["cwd"]; ok && spec.Cwd == "" {
-			return spec, fmt.Errorf("cwd must not be empty")
+		if _, ok := fields["cwd"]; ok {
+			if err := validateCwd(spec.Cwd); err != nil {
+				return spec, err
+			}
 		}
 		for key, value := range spec.Env {
 			if key == "" || strings.ContainsAny(key, "=\x00") || strings.ContainsRune(value, 0) || reservedEnv(key) {
@@ -159,10 +200,95 @@ func validateCommand(command string) error {
 		return fmt.Errorf("command must be one executable token")
 	}
 	if strings.HasPrefix(command, "./") {
+		rel := strings.TrimPrefix(command, "./")
+		cleaned := path.Clean(strings.ReplaceAll(rel, "\\", "/"))
+		if cleaned == "." {
+			return fmt.Errorf("command must name an executable within the plugin root")
+		}
+		if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") || filepath.IsAbs(cleaned) {
+			return fmt.Errorf("path escapes plugin boundary: %s", command)
+		}
 		return nil
 	}
 	if command == "." || command == ".." || strings.ContainsAny(command, "/\\:") || filepath.IsAbs(command) {
 		return fmt.Errorf("command must be bare or begin with ./")
+	}
+	return nil
+}
+
+// validateCwd enforces Agent Plugins 1.1.0 stdioServer.cwd legal prefixes and
+// rejects lexical path traversal out of the plugin root or data boundary.
+func validateCwd(cwd string) error {
+	if cwd == "" {
+		return fmt.Errorf("cwd must not be empty")
+	}
+	if strings.ContainsRune(cwd, 0) {
+		return fmt.Errorf("invalid cwd %q", cwd)
+	}
+	var rel string
+	switch {
+	case cwd == "${PLUGIN_ROOT}" || cwd == "${PLUGIN_DATA}":
+		return nil
+	case strings.HasPrefix(cwd, "./"):
+		rel = strings.TrimPrefix(cwd, "./")
+	case strings.HasPrefix(cwd, "${PLUGIN_ROOT}/"):
+		rel = strings.TrimPrefix(cwd, "${PLUGIN_ROOT}/")
+	case strings.HasPrefix(cwd, "${PLUGIN_DATA}/"):
+		rel = strings.TrimPrefix(cwd, "${PLUGIN_DATA}/")
+	default:
+		return fmt.Errorf("invalid cwd %q", cwd)
+	}
+	cleaned := path.Clean(strings.ReplaceAll(rel, "\\", "/"))
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") || filepath.IsAbs(cleaned) {
+		return fmt.Errorf("cwd escapes plugin boundary: %q", cwd)
+	}
+	return nil
+}
+
+// validateStaticServer performs side-effect-free filesystem containment checks
+// for stdio MCP servers during Validate().
+func validateStaticServer(root string, spec ServerSpec) error {
+	if spec.Type != "stdio" {
+		return nil
+	}
+	if strings.HasPrefix(spec.Command, "./") {
+		resolved, exists, err := checkStaticPathBoundary(root, spec.Command)
+		if err != nil {
+			return err
+		}
+		if exists {
+			info, err := os.Stat(resolved)
+			if err != nil {
+				return err
+			}
+			if info.IsDir() {
+				return fmt.Errorf("command is a directory: %s", spec.Command)
+			}
+		}
+	}
+	if spec.Cwd != "" {
+		var rel string
+		switch {
+		case strings.HasPrefix(spec.Cwd, "./"):
+			rel = spec.Cwd
+		case strings.HasPrefix(spec.Cwd, "${PLUGIN_ROOT}/"):
+			rel = strings.TrimPrefix(spec.Cwd, "${PLUGIN_ROOT}/")
+		}
+		if rel != "" {
+			resolved, exists, err := checkStaticPathBoundary(root, rel)
+			if err != nil {
+				return err
+			}
+			if exists {
+				info, err := os.Stat(resolved)
+				if err != nil {
+					return err
+				}
+				if !info.IsDir() {
+					return fmt.Errorf("cwd is not a directory")
+				}
+			}
+		}
 	}
 	return nil
 }

@@ -2,8 +2,10 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/a2ui"
@@ -57,7 +59,7 @@ func (al *AgentLoop) handleAppCall(ctx context.Context, agent *AgentInstance, ms
 		}
 	}
 	name := integrationtools.MCPToolName(ev.MCPServer, ev.MCPTool)
-	access := toolsForRequest(agent, opts.TurnProfile, &msg.Context, opts.NoHistory)
+	access := toolsForRequest(al.GetConfig(), agent, opts.TurnProfile, &msg.Context, opts.NoHistory)
 	if !access.capabilities.SupportsCatalog(a2ui.MCPCatalog) || access.denial(name) != "" {
 		return
 	}
@@ -81,7 +83,25 @@ func (al *AgentLoop) handleAppCall(ctx context.Context, agent *AgentInstance, ms
 		response.result = bus.AppRPCError("Invalid tool arguments")
 		return
 	}
-	req := &ToolApprovalRequest{ToolCallID: msg.MessageID, Context: turn, Meta: meta, Tool: name, Arguments: call.Arguments}
+	toolUseID := strings.TrimSpace(msg.MessageID)
+	if toolUseID == "" {
+		toolUseID = rand.Text()
+	}
+	portableAllowed, portableDenied, denyReason := al.runPortablePreToolUseForAgent(
+		ctx, agent, agent.ID, meta.SessionKey, toolUseID, name, tool, call.Arguments,
+	)
+	if portableDenied {
+		logger.InfoCF("agent", "MCP App call denied by plugin hook", map[string]any{"tool": name, "reason": denyReason})
+		return
+	}
+	req := &ToolApprovalRequest{
+		ToolCallID:          toolUseID,
+		Context:             turn,
+		Meta:                meta,
+		Tool:                name,
+		Arguments:           call.Arguments,
+		PortableHookAllowed: portableAllowed,
+	}
 	if !al.hooks.ApproveTool(ctx, req).Approved {
 		return
 	}
@@ -117,14 +137,23 @@ func (al *AgentLoop) handleAppCall(ctx context.Context, agent *AgentInstance, ms
 	if e == nil && r != nil && marshalErr == nil {
 		result = toolshared.NewToolResult(redact.Content(al.GetConfig().FilterSensitiveData(string(raw))))
 		result.IsError = r.IsError
+		result.PortableMeta = &toolshared.PortableResultMeta{MCPCallResult: r}
 	}
 	after, decision := al.hooks.AfterTool(ctx, &ToolResultHookResponse{Context: turn, Meta: meta, Tool: name, Arguments: call.Arguments, Result: result, Duration: time.Since(start)})
+	allowedAfter := decision.Action == HookActionContinue || decision.Action == HookActionModify
+	if allowedAfter {
+		postResult := result
+		if after != nil && after.Result != nil {
+			postResult = after.Result
+		}
+		_ = al.runPortablePostToolUseForAgent(ctx, agent, agent.ID, meta.SessionKey, toolUseID, name, tool, call.Arguments, postResult)
+	}
 	if e != nil || r == nil || marshalErr != nil {
 		logger.WarnCF("agent", "MCP App call failed", map[string]any{"tool": name})
 		response.result = bus.AppRPCError("Tool execution failed or result unavailable")
 		return
 	}
-	if (decision.Action != HookActionContinue && decision.Action != HookActionModify) || after == nil || after.Result == nil {
+	if !allowedAfter || after == nil || after.Result == nil {
 		response.result = bus.AppRPCError("Tool result withheld")
 		return
 	}

@@ -32,6 +32,7 @@ type MCPToolInfo struct {
 type PluginInfo struct {
 	ID          string
 	Name        string
+	DisplayName string
 	Root        string
 	State       string
 	Diagnostics int

@@ -523,16 +523,51 @@ func clampReadPageBudget(maxSize int64, inlineRunes int) int64 {
 	return toolshared.ReadPageBytes(inlineRunes, maxSize)
 }
 
+func portableFileProfile(sysFs fileSystem, kind string, args map[string]any) *toolshared.PortableToolProfile {
+	rawPath, ok := args["path"].(string)
+	if !ok || strings.TrimSpace(rawPath) == "" {
+		return nil
+	}
+	absPath := resolveToolPath(sysFs, rawPath)
+	if absPath == "" {
+		return nil
+	}
+	if kind == "read" {
+		return &toolshared.PortableToolProfile{
+			Name:  "file.read",
+			Input: toolshared.PortableFileReadInput{Path: absPath},
+		}
+	}
+	return &toolshared.PortableToolProfile{
+		Name: "file.modify",
+		Input: toolshared.PortableFileModifyInput{
+			Operations: []toolshared.PortableFileOperation{{Kind: kind, Path: absPath}},
+		},
+	}
+}
+
 func (t *ReadFileTool) Name() string {
 	return "read_file"
+}
+
+func (t *ReadFileTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.fs, "read", args)
 }
 
 func (t *ReadFileLinesTool) Name() string {
 	return "read_file"
 }
 
+func (t *ReadFileLinesTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.fs, "read", args)
+}
+
 func (t *ReadFileAutoTool) Name() string {
 	return "read_file"
+}
+
+func (t *ReadFileAutoTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.bytes.fs, "read", args)
 }
 
 func (t *ReadFileTool) Description() string {
@@ -1317,6 +1352,10 @@ func (t *WriteFileTool) altToolsPhrase() string {
 
 func (t *WriteFileTool) Name() string {
 	return "write_file"
+}
+
+func (t *WriteFileTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.fs, "write", args)
 }
 
 func (t *WriteFileTool) Description() string {

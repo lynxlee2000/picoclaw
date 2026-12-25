@@ -103,3 +103,13 @@ func TestApplyCandidateSampling(t *testing.T) {
 		t.Errorf("fallback without override must fall back to global defaults, got %v", opts)
 	}
 }
+
+func TestModelInputCeiling(t *testing.T) {
+	mc := &config.ModelConfig{ContextWindow: 128000, Metadata: config.ModelMetadata{Limits: config.TokenLimits{Input: 100000}}}
+	if got := resolveContextWindow(nil, mc, 8192); got != 108192 {
+		t.Fatalf("input limit ignored: %v", got)
+	}
+	if got := resolveContextWindow(nil, mc, 32000); got != 128000 {
+		t.Fatalf("exceeded context: %v", got)
+	}
+}

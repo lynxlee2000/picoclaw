@@ -12,11 +12,13 @@ import (
 // Report is the static view of one package: what the host would discover,
 // without starting any process or connecting to any MCP server.
 type Report struct {
-	Root     string // canonical package root
-	Manifest PluginManifest
-	Skills   []string // names the entry publishes, <id>:<skill>
-	Servers  []string // MCP server names, after entry overrides
-	Hooks    []string // published names, <id>:<hook>
+	Root          string // canonical package root
+	Manifest      PluginManifest
+	Icon          string   // plugin-root-relative icon path when discovered (e.g. "assets/icon.png")
+	Skills        []string // names the entry publishes, <id>:<skill>
+	Servers       []string // MCP server names, after entry overrides
+	Hooks         []string // published hook names (portable and PicoClaw extension)
+	PortableHooks []string // portable 1.1.0 hook handlers from hooks.json
 	// Diagnostics are the same non-fatal findings the host reports at load time.
 	Diagnostics []Diagnostic
 }
@@ -56,6 +58,7 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 	if err != nil {
 		return r, err
 	}
+	r.Icon = DiscoverIcon(root)
 
 	skillEntries, found := discoverSkills(id, root)
 	add(found...)
@@ -76,25 +79,32 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 	if scratch, err = canonicalRoot(scratch); err != nil {
 		return r, err
 	}
-	hooks, found := discoverHooks(manifest, PluginContext{
+	hookCtx := PluginContext{
 		ID: id, Root: root, DataDir: scratch, Config: entry.Config, AllowHooks: true,
-	})
+	}
+	hooks, found := discoverHooks(manifest, hookCtx)
 	add(found...)
+	portableHooks, found := discoverPortableHooks(manifest, hookCtx, false)
+	add(found...)
+	for _, ph := range portableHooks {
+		r.PortableHooks = append(r.PortableHooks, ph.Name)
+		r.Hooks = append(r.Hooks, ph.Name)
+	}
 
 	servers := map[string]ServerSpec{}
 	if componentExists(root, "mcp.json") {
 		data, err := ReadPackageFile(root, "mcp.json")
 		if err != nil {
 			report("mcp", err)
-			return r, nil
+		} else {
+			parsed, found, err := ParseMCPForVersion(data, manifest.SpecVersion())
+			add(found...)
+			if err != nil {
+				report("mcp", err)
+			} else {
+				servers = parsed
+			}
 		}
-		parsed, found, err := ParseMCP(data)
-		add(found...)
-		if err != nil {
-			report("mcp", err)
-			return r, nil
-		}
-		servers = parsed
 	}
 	for _, name := range sortedKeys(entry.MCPOverrides) {
 		spec, err := parseServerOverride(entry.MCPOverrides[name])
@@ -104,6 +114,12 @@ func Validate(id, path string, entry config.PluginEntryConfig) (Report, error) {
 			continue
 		}
 		servers[name] = spec
+	}
+	for _, name := range sortedKeys(servers) {
+		if err := validateStaticServer(root, servers[name]); err != nil {
+			report("mcp:"+name, err)
+			delete(servers, name)
+		}
 	}
 	r.Servers = sortedKeys(servers)
 

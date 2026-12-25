@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -31,6 +32,8 @@ const (
 	MaxCatalogDescription = 60
 	// MaxCatalogSkills is the max number of skills listed in the prompt catalog.
 	MaxCatalogSkills = 100
+	// maxSkillFileBytes bounds SKILL.md reads to prevent OOM on oversized files.
+	maxSkillFileBytes = 1 << 20
 )
 
 type SkillMetadata struct {
@@ -246,6 +249,32 @@ func (sl *SkillsLoader) ManagedSkills() []SkillInfo {
 	return skills
 }
 
+func readBoundedSkillFile(path string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("skill file is not a regular file")
+	}
+	if st.Size() > maxSkillFileBytes {
+		return nil, fmt.Errorf("skill file exceeds %d bytes", maxSkillFileBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxSkillFileBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxSkillFileBytes {
+		return nil, fmt.Errorf("skill file exceeds %d bytes", maxSkillFileBytes)
+	}
+	return data, nil
+}
+
 func (sl *SkillsLoader) RawContent(info SkillInfo) (string, bool) {
 	if info.IsPluginSkill() {
 		for _, item := range sl.listPluginSkills() {
@@ -255,57 +284,24 @@ func (sl *SkillsLoader) RawContent(info SkillInfo) (string, bool) {
 		}
 		return "", false
 	}
-	st, err := os.Stat(info.Path)
-	if err != nil || !st.Mode().IsRegular() || st.Size() > 1<<20 {
-		return "", false
-	}
-	body, err := os.ReadFile(info.Path)
+	body, err := readBoundedSkillFile(info.Path)
 	return string(body), err == nil
 }
 
 func (sl *SkillsLoader) LoadSkill(name string) (string, bool) {
-	if len(sl.disabled) > 0 {
-		for _, info := range sl.ListSkills() {
-			if info.Name == name {
-				content, ok := sl.RawContent(info)
-				return sl.stripFrontmatter(content), ok
-			}
+	for _, info := range sl.ListSkills() {
+		if info.Name != name {
+			continue
 		}
-		return "", false
-	}
-	for _, entry := range sl.listPluginSkills() {
-		if entry.Info.Name == name {
-			return entry.Body, true
+		content, ok := sl.RawContent(info)
+		if !ok {
+			return "", false
 		}
-	}
-	if err := ValidateSkillName(name); err != nil {
-		return "", false
-	}
-
-	// 1. load from workspace skills first (project-level)
-	if sl.workspaceSkills != "" {
-		skillFile := filepath.Join(sl.workspaceSkills, name, "SKILL.md")
-		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
+		if info.IsPluginSkill() {
+			return content, true
 		}
+		return sl.stripFrontmatter(content), true
 	}
-
-	// 2. then load from global skills (~/.picoclaw/skills)
-	if sl.globalSkills != "" {
-		skillFile := filepath.Join(sl.globalSkills, name, "SKILL.md")
-		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
-		}
-	}
-
-	// 3. finally load from builtin skills
-	if sl.builtinSkills != "" {
-		skillFile := filepath.Join(sl.builtinSkills, name, "SKILL.md")
-		if content, err := os.ReadFile(skillFile); err == nil {
-			return sl.stripFrontmatter(string(content)), true
-		}
-	}
-
 	return "", false
 }
 
@@ -352,7 +348,7 @@ func BuildCatalog(skills []SkillInfo) string {
 }
 
 func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
-	content, err := os.ReadFile(skillPath)
+	content, err := readBoundedSkillFile(skillPath)
 	if err != nil {
 		logger.WarnCF("skills", "Failed to read skill metadata",
 			map[string]any{
@@ -362,6 +358,11 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		return nil
 	}
 
+	metadata, _ := sl.parseSkillMetadata(skillPath, content)
+	return metadata
+}
+
+func (sl *SkillsLoader) parseSkillMetadata(skillPath string, content []byte) (*SkillMetadata, error) {
 	frontmatter, bodyContent := splitFrontmatter(string(content))
 	dirName := filepath.Base(filepath.Dir(skillPath))
 	title, bodyDescription := extractMarkdownMetadata(bodyContent)
@@ -375,7 +376,7 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 	}
 
 	if frontmatter == "" {
-		return metadata
+		return metadata, nil
 	}
 
 	// Try JSON first (for backward compatibility)
@@ -390,18 +391,18 @@ func (sl *SkillsLoader) getSkillMetadata(skillPath string) *SkillMetadata {
 		if jsonMeta.Description != "" {
 			metadata.Description = jsonMeta.Description
 		}
-		return metadata
+		return metadata, nil
 	}
 
 	// Fall back to simple YAML parsing
-	yamlMeta := sl.parseSimpleYAML(frontmatter)
+	yamlMeta, err := sl.parseSimpleYAML(frontmatter)
 	if name := yamlMeta["name"]; name != "" {
 		metadata.Name = name
 	}
 	if description := yamlMeta["description"]; description != "" {
 		metadata.Description = description
 	}
-	return metadata
+	return metadata, err
 }
 
 func extractMarkdownMetadata(content string) (title, description string) {
@@ -459,7 +460,7 @@ func nodeText(n ast.Node) string {
 }
 
 // parseSimpleYAML parses YAML frontmatter and extracts known metadata fields.
-func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
+func (sl *SkillsLoader) parseSimpleYAML(content string) (map[string]string, error) {
 	result := make(map[string]string)
 
 	var meta struct {
@@ -467,7 +468,7 @@ func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
 		Description string `yaml:"description"`
 	}
 	if err := yaml.Unmarshal([]byte(content), &meta); err != nil {
-		return result
+		return result, err
 	}
 	if meta.Name != "" {
 		result["name"] = meta.Name
@@ -476,7 +477,7 @@ func (sl *SkillsLoader) parseSimpleYAML(content string) map[string]string {
 		result["description"] = meta.Description
 	}
 
-	return result
+	return result, nil
 }
 
 func (sl *SkillsLoader) extractFrontmatter(content string) string {
@@ -532,9 +533,22 @@ func escapeXML(s string) string {
 // CheckInstall prevents an imported frontmatter name from shadowing a
 // different skill than the installation the user approved.
 func CheckInstall(path, name string) error {
-	info := (&SkillsLoader{}).getSkillMetadata(path)
-	if info == nil || info.Name != name || strings.TrimSpace(info.Description) == "" {
-		return errors.New("invalid skill metadata")
+	content, err := readBoundedSkillFile(path)
+	if err != nil {
+		return errors.New("SKILL.md could not be read.")
+	}
+	info, parseErr := (&SkillsLoader{}).parseSkillMetadata(path, content)
+	if parseErr != nil {
+		return fmt.Errorf("SKILL.md: %w", parseErr)
+	}
+	if info.Name != name || strings.TrimSpace(info.Description) == "" {
+		if info.Name != name && info.Name == filepath.Base(filepath.Dir(path)) {
+			return fmt.Errorf("SKILL.md: missing name. Expected %q.", name)
+		}
+		if info.Name != name {
+			return fmt.Errorf("SKILL.md: name %q does not match %q.", info.Name, name)
+		}
+		return errors.New("SKILL.md: missing description.")
 	}
 	return ValidateSkillName(name)
 }

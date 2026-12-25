@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 )
@@ -45,9 +46,52 @@ func ResolvePath(root, path string) (string, error) {
 	return resolved, nil
 }
 
+// checkStaticPathBoundary verifies that relPath stays inside root lexically
+// and via symlinks without requiring an unbuilt leaf path to exist. When the
+// target exists on disk, ResolvePath validates it directly; otherwise the
+// nearest existing ancestor is validated so symlinked parent directories that
+// escape root are still caught during static validation.
+func checkStaticPathBoundary(root, relPath string) (resolved string, exists bool, err error) {
+	normalized := strings.ReplaceAll(relPath, "\\", "/")
+	cleaned := path.Clean(normalized)
+	if cleaned == ".." || strings.HasPrefix(cleaned, "../") || strings.HasPrefix(cleaned, "/") {
+		return "", false, fmt.Errorf("path escapes plugin boundary: %s", relPath)
+	}
+	full := filepath.Join(root, filepath.FromSlash(cleaned))
+	if _, statErr := os.Lstat(full); statErr == nil {
+		resolved, err := ResolvePath(root, full)
+		if err != nil {
+			return "", true, err
+		}
+		return resolved, true, nil
+	} else if !os.IsNotExist(statErr) {
+		return "", false, statErr
+	}
+	cur := filepath.Dir(full)
+	for {
+		if _, statErr := os.Lstat(cur); statErr == nil {
+			if _, err := ResolvePath(root, cur); err != nil {
+				return "", false, err
+			}
+			return "", false, nil
+		} else if !os.IsNotExist(statErr) {
+			return "", false, statErr
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return "", false, fmt.Errorf("path escapes plugin boundary: %s", relPath)
+		}
+		cur = parent
+	}
+}
+
 // ReadPackageFile uses a traversal-resistant root handle for the actual open,
 // so swapping a symlink after validation cannot redirect the read outside root.
 func ReadPackageFile(root, path string) ([]byte, error) {
+	return readPackageFile(root, path, maxPackageFile)
+}
+
+func readPackageFile(root, path string, maxBytes int64) ([]byte, error) {
 	resolved, err := ResolvePath(root, path)
 	if err != nil {
 		return nil, err
@@ -80,12 +124,15 @@ func ReadPackageFile(root, path string) ([]byte, error) {
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("not a regular file: %s", path)
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxPackageFile+1))
+	if info.Size() > maxBytes {
+		return nil, fmt.Errorf("package file exceeds %d bytes", maxBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxBytes+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(data) > maxPackageFile {
-		return nil, fmt.Errorf("package file exceeds %d bytes", maxPackageFile)
+	if int64(len(data)) > maxBytes {
+		return nil, fmt.Errorf("package file exceeds %d bytes", maxBytes)
 	}
 	return data, nil
 }

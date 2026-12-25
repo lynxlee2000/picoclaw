@@ -79,6 +79,17 @@ func TestMCPServerBoundaries(t *testing.T) {
 		nil,
 		map[string]any{"type": "http", "url": "https://example.org"},
 		map[string]any{"type": "stdio", "command": "/bin/sh"},
+		map[string]any{"type": "stdio", "command": "./"},
+		map[string]any{"type": "stdio", "command": "./../evil"},
+		map[string]any{"type": "stdio", "command": "./sub/../../evil"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": ""},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "/tmp"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "subdir"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "../outside"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "./../outside"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "${PLUGIN_ROOT}/../outside"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "${PLUGIN_DATA}/../outside"},
+		map[string]any{"type": "stdio", "command": "echo", "cwd": "${HOME}/sub"},
 		map[string]any{"type": "stdio", "command": "echo", "url": "https://example.org"},
 		map[string]any{"type": "stdio", "command": "echo", "env": map[string]any{"PLUGIN_ROOT": "/tmp"}},
 		map[string]any{"type": "stdio", "command": "echo", "args": []any{nil}},
@@ -135,5 +146,74 @@ func TestMCPOverrideCanSetDeferredWithoutChangingPortableMCPFormat(t *testing.T)
 	}
 	if _, err := parseServer(data); err == nil {
 		t.Fatal("portable MCP package config unexpectedly accepted host-only deferred setting")
+	}
+}
+
+func TestMCP110ExtensionsAndVersionMatching(t *testing.T) {
+	// 1.1.0 accepts per-server extensions objects on all 3 transports and skips
+	// individual servers with invalid extensions.
+	doc := map[string]any{
+		"$schema": MCPSchema110,
+		"mcpServers": map[string]any{
+			"stdio-ok": map[string]any{
+				"type":       "stdio",
+				"command":    "echo",
+				"extensions": map[string]any{"com.example.client": map[string]any{"flag": true}},
+			},
+			"http-ok": map[string]any{
+				"type":       "streamable-http",
+				"url":        "https://example.org/mcp",
+				"extensions": map[string]any{"com.example.client": map[string]any{}},
+			},
+			"sse-ok": map[string]any{
+				"type":       "sse",
+				"url":        "https://example.org/sse",
+				"extensions": map[string]any{"com.example.client": map[string]any{"v": 1}},
+			},
+			"bad-ext-scalar": map[string]any{
+				"type":       "stdio",
+				"command":    "echo",
+				"extensions": 42,
+			},
+			"bad-ext-ns": map[string]any{
+				"type":       "stdio",
+				"command":    "echo",
+				"extensions": map[string]any{"com.example.client": "not-an-object"},
+			},
+		},
+	}
+	raw, _ := json.Marshal(doc)
+	servers, diags, err := ParseMCPForVersion(raw, SpecVersion110)
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if len(servers) != 3 || len(diags) != 2 {
+		t.Fatalf("servers=%d diags=%v", len(servers), diags)
+	}
+
+	// Version mismatch between plugin.json and mcp.json disables MCP.
+	if _, _, err := ParseMCPForVersion(raw, SpecVersion100); err == nil {
+		t.Fatal("accepted 1.1.0 mcp.json with 1.0.0 plugin.json")
+	}
+
+	// 1.0.0 mcp.json rejects server-level extensions.
+	doc100 := map[string]any{
+		"$schema": MCPSchema100,
+		"mcpServers": map[string]any{
+			"bad-100-ext": map[string]any{
+				"type":       "stdio",
+				"command":    "echo",
+				"extensions": map[string]any{"com.example.client": map[string]any{}},
+			},
+			"good-100": map[string]any{
+				"type":    "stdio",
+				"command": "echo",
+			},
+		},
+	}
+	raw100, _ := json.Marshal(doc100)
+	servers100, diags100, err := ParseMCPForVersion(raw100, SpecVersion100)
+	if err != nil || len(servers100) != 1 || len(diags100) != 1 {
+		t.Fatalf("1.0.0 mcp: servers=%d diags=%v err=%v", len(servers100), diags100, err)
 	}
 }

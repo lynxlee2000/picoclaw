@@ -6,6 +6,7 @@
 package agent
 
 import (
+	"strings"
 	"sync"
 	"time"
 
@@ -188,6 +189,19 @@ func (s *usageAnchorStore) clear(key usageAnchorKey) {
 	delete(s.entries, key)
 }
 
+func (s *usageAnchorStore) clearBySession(sessionKey string) {
+	if s == nil || sessionKey == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for key := range s.entries {
+		if key.sessionKey == sessionKey {
+			delete(s.entries, key)
+		}
+	}
+}
+
 // pruneLocked removes the least-recently-used anchor until there is room for a
 // new one. It is only called while holding s.mu and only when a new key is
 // inserted.
@@ -245,6 +259,13 @@ func (al *AgentLoop) clearUsageAnchor(agentID, sessionKey string) {
 		return
 	}
 	al.usageAnchors.clear(usageAnchorKey{agentID: agentID, sessionKey: sessionKey})
+}
+
+func (al *AgentLoop) clearUsageAnchorsForSession(sessionKey string) {
+	if al == nil {
+		return
+	}
+	al.usageAnchors.clearBySession(strings.TrimSpace(sessionKey))
 }
 
 // invalidateUsageAnchor keeps the session's calibration ratio but drops the

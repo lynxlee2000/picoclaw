@@ -39,6 +39,7 @@ func (p *Pipeline) CallLLM(
 			al.emitEvent(runtimeevents.KindAgentTokenBudgetExceeded, meta, payload)
 		}
 		exec.finalContent = notice
+		exec.tokenBudgetBlocked = true
 		return ControlBreak, nil
 	}
 
@@ -78,7 +79,7 @@ func (p *Pipeline) CallLLM(
 	if exec.useNativeSearch {
 		exec.llmOpts["native_search"] = true
 	}
-	applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true)
+	applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true, ts.sessionThinkingOverride())
 
 	exec.llmModel = exec.activeModel
 	if exec.escalatedToPrimary {
@@ -108,7 +109,7 @@ func (p *Pipeline) CallLLM(
 					if err := p.applyBeforeLLMModelRewrite(ts, exec); err != nil {
 						return ControlBreak, err
 					}
-					applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true)
+					applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true, ts.sessionThinkingOverride())
 				}
 			}
 		case HookActionAbortTurn:
@@ -238,7 +239,11 @@ func (p *Pipeline) CallLLM(
 		// to the next candidate. Keep the last response that was delivered but
 		// unusable so it can still be used as the final answer when every
 		// candidate returns nothing better.
-		var lastUnusableResponse *providers.LLMResponse
+		var (
+			lastUnusableResponse *providers.LLMResponse
+			lastUnusableSuppress bool
+		)
+		sessionThinking := ts.sessionThinkingOverride()
 
 		runCandidate := func(
 			ctx context.Context,
@@ -254,7 +259,6 @@ func (p *Pipeline) CallLLM(
 				return nil, err
 			}
 			callOpts := shallowCloneLLMOptions(exec.llmOpts)
-			delete(callOpts, "thinking_level")
 			candidateTools := toolDefsForCall
 			candidateNativeSearch := access.nativeSearch(p.Cfg, candidateProvider)
 			if candidateNativeSearch {
@@ -278,9 +282,15 @@ func (p *Pipeline) CallLLM(
 				p.Cfg.Agents.Defaults.Provider,
 			)
 			p.applyCandidateSampling(ts.agent, exec.activeModelConfig, candidateCfg, callOpts)
-			candidateThinking := thinkingSettingsFromModelConfig(candidateCfg)
-			applyThinkingOption(callOpts, candidateProvider, candidateThinking, true, ts.agent.ID)
-			exec.suppressReasoning = shouldSuppressReasoningFor(candidateThinking)
+			candidateThinking := applyCandidateThinkingOptions(
+				callOpts,
+				ts.agent,
+				candidateCfg,
+				candidateProvider,
+				true,
+				sessionThinking,
+			)
+			candidateSuppress := shouldSuppressReasoningFor(candidateThinking)
 
 			resp, err := p.callCandidateWithRetry(
 				ctx,
@@ -310,6 +320,7 @@ func (p *Pipeline) CallLLM(
 						(strings.TrimSpace(lastUnusableResponse.Content) == "" &&
 							strings.TrimSpace(resp.Content) != "") {
 						lastUnusableResponse = resp
+						lastUnusableSuppress = candidateSuppress
 					}
 					return nil, &providers.FailoverError{
 						Reason:  providers.FailoverUnusable,
@@ -317,6 +328,7 @@ func (p *Pipeline) CallLLM(
 					}
 				}
 			}
+			exec.suppressReasoning = candidateSuppress
 			// The candidate that answered serves the next request too: its
 			// context window drives the tool-result and compaction budgets, and
 			// they follow it back up when a larger candidate answers again, so one
@@ -364,6 +376,7 @@ func (p *Pipeline) CallLLM(
 				// usable: hand the last such response back so the retry loop
 				// keeps its usual budget and fallback messages.
 				if resp := unusableFallbackResponse(fbErr, lastUnusableResponse); resp != nil {
+					exec.suppressReasoning = lastUnusableSuppress
 					return resp, nil
 				}
 				return nil, fbErr
@@ -401,8 +414,9 @@ func (p *Pipeline) CallLLM(
 		}
 		// Single-candidate path shares the same implicit timeout, reasoning
 		// suppression, and active tool budget policy as fallback candidates.
+		effectiveThinking := resolveThinkingSettings(ts.agent, exec.activeModelConfig, sessionThinking)
+		exec.suppressReasoning = shouldSuppressReasoningFor(effectiveThinking)
 		if exec.activeModelConfig != nil {
-			exec.suppressReasoning = shouldSuppressReasoningFor(thinkingSettingsFromModelConfig(exec.activeModelConfig))
 			exec.setActiveToolBudget(exec.activeModelConfig, p.Cfg, ts.agent)
 		}
 		callCtx := providerCtx
@@ -645,7 +659,7 @@ func (p *Pipeline) CallLLM(
 		if baseModelName := p.degradeFromImageModel(ts, exec, err); baseModelName != "" {
 			exec.llmModel = exec.activeModel
 			exec.llmModelName = baseModelName
-			applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true)
+			applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true, ts.sessionThinkingOverride())
 			refreshNativeSearch()
 			err = nil
 			continue
@@ -658,7 +672,7 @@ func (p *Pipeline) CallLLM(
 		}
 		exec.llmModel = exec.activeModel
 		exec.llmModelName = resolvedCandidateModelName(exec.activeCandidates, exec.activeModel)
-		applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true)
+		applyTurnThinkingOptions(exec, ts.agent, exec.activeProvider, true, ts.sessionThinkingOverride())
 		refreshNativeSearch()
 		logger.WarnCF("agent", "Light model candidates failed; falling back to primary model", map[string]any{
 			"agent_id":  ts.agent.ID,

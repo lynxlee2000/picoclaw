@@ -107,6 +107,10 @@ type ToolResult struct {
 	// disk usage; when the cap applies, the spill tells the model the artifact
 	// itself was truncated.
 	ArtifactMaxRunes int `json:"-"`
+
+	// PortableMeta carries structured outcome metadata for Agent Plugins 1.1.0
+	// PostToolUse tool_profile projections. Never serialized to prompts.
+	PortableMeta *PortableResultMeta `json:"-"`
 }
 
 // ContentForLLM returns the normalized textual content to append to the

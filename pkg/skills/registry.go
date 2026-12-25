@@ -18,6 +18,9 @@ const (
 
 // SearchResult represents a single result from a skill registry search.
 type SearchResult struct {
+	URL          string  `json:"url,omitempty"`
+	Downloads    int64   `json:"downloads,omitempty"`
+	UpdatedAt    int64   `json:"updated_at,omitempty"`
 	Score        float64 `json:"score"`
 	Slug         string  `json:"slug"`
 	Owner        string  `json:"owner,omitempty"`

@@ -4,6 +4,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"time"
@@ -212,6 +213,9 @@ func (al *AgentLoop) runTurn(
 		if !ts.isFinished.Load() {
 			ts.Finish(ts.hardAbortRequested())
 		}
+		if ts.parentTurnState == nil && ts.opts.NoHistory {
+			al.portableHooks.deleteSession(ts.agentID, ts.sessionKey)
+		}
 	}()
 
 	if ts.hardAbortRequested() {
@@ -268,11 +272,12 @@ func (al *AgentLoop) runTurn(
 	// The graceful terminal iteration runs without tools and only once, so it
 	// may use the iteration at the cap itself.
 	for ts.currentIteration() < ts.agent.MaxIterations ||
-		(ts.currentIteration() < iterationHardCap && len(exec.pendingMessages) > 0) ||
+		(ts.currentIteration() < iterationHardCap && (len(exec.pendingMessages) > 0 || exec.pendingStopContinuation)) ||
 		(ts.currentIteration() <= iterationHardCap && func() bool {
 			graceful, _ := ts.gracefulInterruptRequested()
 			return graceful
 		}()) {
+		exec.pendingStopContinuation = false
 		if ts.hardAbortRequested() {
 			turnStatus = TurnEndStatusAborted
 			return turnResult{}, nil
@@ -330,6 +335,9 @@ func (al *AgentLoop) runTurn(
 			var messageIDs []string
 			for i, pm := range pendingMessages {
 				initial := iteration == 1 && i < len(ts.opts.InitialSteeringMessages)
+				if formatted := formatPortableHookContext(pm.hookContext); formatted != "" {
+					resolvedPending[i].Content += "\n\n" + formatted
+				}
 				if pm.origin != nil && pm.origin.MessageID != "" {
 					messageIDs = append(messageIDs, pm.origin.MessageID)
 					if initial {
@@ -409,6 +417,121 @@ func (al *AgentLoop) runTurn(
 			if exec.abortedByHook {
 				turnStatus = TurnEndStatusError
 				return turnResult{}, fmt.Errorf("hook requested turn abort")
+			}
+			// Agent Plugins 1.1.0 §7.3.8 (Stop): runs when the root agent
+			// completed a response normally and would otherwise yield control.
+			// Evaluate before emptyResponseFallback so fallback prose is never
+			// fed back into the model conversation on continuation.
+			if ts.parentTurnState == nil && !exec.tokenBudgetBlocked && !ts.stoppedByUser() {
+				if shouldContinue, reasons := al.runPortableStop(turnCtx, ts, exec.stopContinuationActive); shouldContinue {
+					hasDraft := finalContent != "" || exec.finalReasoning != "" || len(exec.handledAttachments) > 0
+					if steerMsgs := al.scheduler.dequeueScope(ts.sessionKey); len(steerMsgs) > 0 {
+						logger.InfoCF("plugins", "Portable Stop continuation superseded by newer user input", map[string]any{
+							"agent_id": ts.agent.ID,
+							"session":  ts.sessionKey,
+						})
+						if hasDraft {
+							assistantMsg := providers.Message{
+								Role:             "assistant",
+								Content:          finalContent,
+								ModelName:        exec.llmModelName,
+								ReasoningContent: exec.finalReasoning,
+								Attachments:      exec.handledAttachments,
+							}
+							if exec.streamingPublisher != nil {
+								if !ts.opts.NoHistory {
+									entry := transcript.Entry{
+										Message: assistantMsg,
+										ID:      ts.replyRecordID(),
+										Split:   pipeline.Cfg.Agents.Defaults.SplitOnMarker,
+									}
+									if err = ts.appendEntry(turnCtx, al, entry); err != nil {
+										cancelConfiguredStreamingLLM(turnCtx, exec)
+										turnStatus = TurnEndStatusError
+										return turnResult{status: TurnEndStatusError}, err
+									}
+								}
+								contextUsage, _ := al.currentContextUsage(ts.toolAccess(), ts.sessionKey)
+								_ = finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
+								ts.nextReplyID = rand.Text()
+							}
+							messages = append(messages, assistantMsg)
+							exec.messages = messages
+						} else if exec.streamingPublisher != nil {
+							cancelConfiguredStreamingLLM(turnCtx, exec)
+						}
+						exec.finalContent = ""
+						exec.finalReasoning = ""
+						exec.handledAttachments = nil
+						finalContent = ""
+						exec.pendingMessages = append(exec.pendingMessages, steerMsgs...)
+						continue
+					}
+					if turnCtx.Err() == nil && !ts.hardAbortRequested() && !exec.gracefulTerminal &&
+						exec.stopContinuationCount < maxPortableStopContinuations &&
+						ts.currentIteration() < iterationHardCap {
+						var assistantMsg providers.Message
+						if hasDraft {
+							assistantMsg = providers.Message{
+								Role:             "assistant",
+								Content:          finalContent,
+								ModelName:        exec.llmModelName,
+								ReasoningContent: exec.finalReasoning,
+								Attachments:      exec.handledAttachments,
+							}
+							messages = append(messages, assistantMsg)
+						}
+						persistedDraft := false
+						if exec.streamingPublisher != nil {
+							if hasDraft {
+								if !ts.opts.NoHistory {
+									entry := transcript.Entry{
+										Message: assistantMsg,
+										ID:      ts.replyRecordID(),
+										Split:   pipeline.Cfg.Agents.Defaults.SplitOnMarker,
+									}
+									if err = ts.appendEntry(turnCtx, al, entry); err != nil {
+										cancelConfiguredStreamingLLM(turnCtx, exec)
+										turnStatus = TurnEndStatusError
+										return turnResult{status: TurnEndStatusError}, err
+									}
+									persistedDraft = true
+								}
+								contextUsage, _ := al.currentContextUsage(ts.toolAccess(), ts.sessionKey)
+								_ = finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
+								ts.nextReplyID = rand.Text()
+							} else {
+								cancelConfiguredStreamingLLM(turnCtx, exec)
+							}
+						}
+
+						contMsg := providers.Message{
+							Role:    "user",
+							Content: formatPortableStopContinuation(reasons),
+						}
+						messages = append(messages, contMsg)
+						exec.messages = messages
+						if hasDraft && !persistedDraft {
+							exec.loopWarnings = append(exec.loopWarnings, assistantMsg, contMsg)
+						} else {
+							exec.loopWarnings = append(exec.loopWarnings, contMsg)
+						}
+						exec.stopContinuationCount++
+						exec.stopContinuationActive = true
+						exec.pendingStopContinuation = true
+						exec.finalContent = ""
+						exec.finalReasoning = ""
+						exec.handledAttachments = nil
+						finalContent = ""
+						continue
+					}
+					logger.WarnCF("plugins", "Portable Stop hook continuation not honored due to execution boundary", map[string]any{
+						"agent_id":           ts.agent.ID,
+						"session":            ts.sessionKey,
+						"continuation_count": exec.stopContinuationCount,
+						"iteration":          ts.currentIteration(),
+					})
+				}
 			}
 			// Ensure an empty response falls back to a user-facing message,
 			// with a dedicated hint when the model was cut off by max_tokens.

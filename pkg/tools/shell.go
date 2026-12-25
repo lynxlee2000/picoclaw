@@ -74,6 +74,21 @@ type ExecTool struct {
 
 var _ toolshared.AsyncExecutor = (*ExecTool)(nil)
 
+func (t *ExecTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	action, _ := args["action"].(string)
+	if action != "" && action != "run" {
+		return nil
+	}
+	command, ok := args["command"].(string)
+	if !ok || command == "" {
+		return nil
+	}
+	return &toolshared.PortableToolProfile{
+		Name:  "shell",
+		Input: toolshared.PortableShellInput{Command: command},
+	}
+}
+
 // NewExecToolWithConfig builds an exec tool. allowPaths optionally grants
 // access to paths outside the workspace; exec can mutate those paths, so
 // callers must pass write grants rather than a read-only allowlist.

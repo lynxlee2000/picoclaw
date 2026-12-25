@@ -150,6 +150,11 @@ toolLoop:
 	}
 
 	messages := batch.messages
+	if formatted := formatPortableHookContext(batch.postToolHookContext); formatted != "" {
+		ctxMsg := providers.Message{Role: "user", Content: formatted}
+		messages = append(messages, ctxMsg)
+		exec.loopWarnings = append(exec.loopWarnings, ctxMsg)
+	}
 	loopDetectionStatus := batch.loopStatus
 	loopDetectionCount := batch.loopCount
 	loopDetectionTool := batch.loopTool
@@ -260,17 +265,6 @@ toolLoop:
 			if err := ts.saveSession(ctx, al); err != nil {
 				return ToolControlBreak, err
 			}
-		}
-		if !ts.opts.NoHistory && ts.opts.EnableSummary {
-			// Sized to the agent's own window, like the post-turn compaction in
-			// Finalize: the session outlives the model that served this turn.
-			al.contextManager.Compact(turnCtx, &CompactRequest{
-				tools:      ts.toolAccess(),
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonSummarize,
-				Budget:     usableContextTokens(ts.agent),
-			})
-			forgetSeenReads(ts.agent, ts.sessionKey)
 		}
 		ts.setPhase(TurnPhaseCompleted)
 		ts.setFinalContent("")

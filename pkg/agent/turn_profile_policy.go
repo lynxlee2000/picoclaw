@@ -9,6 +9,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/providers"
 	"github.com/sipeed/picoclaw/pkg/tools"
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 func (al *AgentLoop) turnOptions(ctx context.Context, opts processOptions) (processOptions, error) {
@@ -48,6 +49,7 @@ type toolAccess struct {
 	agent        *AgentInstance
 	catalog      tools.ProviderCatalog
 	allowed      map[string]struct{} // nil allows all, an empty set disables tools
+	readOnly     bool
 	capabilities bus.ClientCapabilities
 }
 
@@ -60,12 +62,16 @@ func defaultToolAccess(agent *AgentInstance) toolAccess {
 }
 
 func toolsForRequest(
+	cfg *config.Config,
 	agent *AgentInstance,
 	profile config.EffectiveTurnProfile,
 	inbound *bus.InboundContext,
 	noHistory bool,
 ) toolAccess {
 	access := defaultToolAccess(agent)
+	if cfg != nil && cfg.EffectiveSecurityPolicy() == config.SecurityPolicyReadOnly {
+		access.readOnly = true
+	}
 	if profile.Enabled {
 		switch profile.ToolsMode {
 		case config.TurnProfileModeOff:
@@ -88,7 +94,11 @@ func (ts *turnState) toolAccess() toolAccess {
 	if ts.depth != 0 {
 		inbound = nil
 	}
-	access := toolsForRequest(ts.agent, ts.profile, inbound, ts.opts.NoHistory)
+	var cfg *config.Config
+	if ts.al != nil {
+		cfg = ts.al.GetConfig()
+	}
+	access := toolsForRequest(cfg, ts.agent, ts.profile, inbound, ts.opts.NoHistory)
 	if ts.surfaceFailures.Load() >= 3 {
 		access.capabilities = access.capabilities.WithoutA2UI()
 	}
@@ -123,8 +133,12 @@ func (v toolAccess) definitions() []providers.ToolDefinition {
 
 // denial is shared by provider definitions, hook rewrites and execution.
 func (v toolAccess) denial(name string) string {
+	normalized := strings.ToLower(strings.TrimSpace(name))
+	if v.readOnly && !v.isReadOnlyAllowed(name, normalized) {
+		return "disabled while security_policy is read_only"
+	}
 	if v.allowed != nil {
-		if _, ok := v.allowed[strings.ToLower(strings.TrimSpace(name))]; !ok {
+		if _, ok := v.allowed[normalized]; !ok {
 			return "not allowed by the active turn profile"
 		}
 	}
@@ -134,6 +148,36 @@ func (v toolAccess) denial(name string) string {
 		}
 	}
 	return ""
+}
+
+func (v toolAccess) isReadOnlyAllowed(rawName, normalized string) bool {
+	if isReadOnlySecurityTool(normalized) {
+		return true
+	}
+	if v.agent != nil && v.agent.Tools != nil {
+		if tool, ok := v.agent.Tools.Get(rawName); ok && tool != nil {
+			if ro, ok := tool.(toolshared.ReadOnlySecurityTool); ok && ro.ReadOnlySecurity() {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isReadOnlySecurityTool allows inspection, search and UI rendering tools
+// while blocking file writes, shell execution, hardware and mutating tools.
+func isReadOnlySecurityTool(name string) bool {
+	switch name {
+	case "read_file", "list_dir", "search_files",
+		"web_search", "web_fetch",
+		"load_image", "load_video",
+		"find_skills", "tool_search",
+		"short_grep", "short_expand",
+		"read_a2ui_catalog", "render_a2ui":
+		return true
+	default:
+		return false
+	}
 }
 
 // Return the immutable registry slice unchanged unless a tool is excluded.

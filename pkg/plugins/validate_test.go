@@ -2,6 +2,8 @@ package plugins
 
 import (
 	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -118,5 +120,57 @@ func TestValidateAppliesSkillNames(t *testing.T) {
 		if err != nil || strings.Join(report.Skills, ",") != test.want {
 			t.Fatalf("skill_names=%v: skills=%v err=%v, want %q", test.names, report.Skills, err, test.want)
 		}
+	}
+}
+
+func TestValidateRejectsSymlinkParentEscapeForUnbuiltHooksAndMCP(t *testing.T) {
+	outside := t.TempDir()
+	root, _ := canonicalRoot(t.TempDir())
+	manifest := map[string]any{
+		"$schema":     ManifestSchema110,
+		"name":        "demo",
+		"displayName": "Demo",
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	writeTestFile(t, root, "plugin.json", rawManifest)
+
+	// Symlink hooks/ and bin/ to outside directory; leaf binaries do not exist yet.
+	if err := os.Symlink(outside, filepath.Join(root, "hooks")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "bin")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+
+	hooksDoc, _ := json.Marshal(map[string]any{
+		"$schema": HooksSchema110,
+		"hooks": map[string]any{
+			"SessionStart": []any{map[string]any{"command": "./hooks/unbuilt-hook"}},
+		},
+	})
+	writeTestFile(t, root, "hooks.json", hooksDoc)
+
+	mcpDoc, _ := json.Marshal(map[string]any{
+		"$schema": MCPSchema110,
+		"mcpServers": map[string]any{
+			"escape-cmd": map[string]any{"type": "stdio", "command": "./bin/unbuilt-server"},
+			"escape-cwd": map[string]any{"type": "stdio", "command": "echo", "cwd": "./bin/sub"},
+			"good-cwd":   map[string]any{"type": "stdio", "command": "echo", "cwd": "${PLUGIN_DATA}/cache"},
+		},
+	})
+	writeTestFile(t, root, "mcp.json", mcpDoc)
+
+	report, err := Validate("", root, config.PluginEntryConfig{})
+	if err != nil {
+		t.Fatalf("Validate returned fatal err: %v", err)
+	}
+	if len(report.PortableHooks) != 0 {
+		t.Fatalf("expected symlink-escaping portable hook to be rejected, got %v", report.PortableHooks)
+	}
+	if got := strings.Join(report.Servers, ","); got != "good-cwd" {
+		t.Fatalf("servers = %q, want only good-cwd (diagnostics=%+v)", got, report.Diagnostics)
+	}
+	if len(report.Diagnostics) < 3 {
+		t.Fatalf("expected diagnostics for hook + 2 escaping MCP servers, got %+v", report.Diagnostics)
 	}
 }

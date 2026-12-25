@@ -39,20 +39,25 @@ func resolveTemperature(defaults *config.AgentDefaults, mc *config.ModelConfig) 
 // lower bound that avoids premature summarization while remaining safe: the
 // reactive forceCompression handles any overshoot.
 func resolveContextWindow(defaults *config.AgentDefaults, mc *config.ModelConfig, maxTokens int) int {
+	window := maxTokens * 4
 	if mc != nil && mc.ContextWindow > 0 {
-		return mc.ContextWindow
+		window = mc.ContextWindow
+	} else if defaults != nil && defaults.ContextWindow > 0 {
+		window = defaults.ContextWindow
 	}
-	if defaults != nil && defaults.ContextWindow > 0 {
-		return defaults.ContextWindow
+	// The budgeter subtracts reserved output from the total window. A separate
+	// input ceiling can therefore reduce usable context even for short replies.
+	if mc != nil && mc.Metadata.Limits.Input > 0 && window-maxTokens > mc.Metadata.Limits.Input {
+		window = mc.Metadata.Limits.Input + maxTokens
 	}
-	return maxTokens * 4
+	return window
 }
 
 // resolveContextWindowKnown reports whether resolveContextWindow returned a
 // declared window instead of the maxTokens*4 fallback. The fallback is a guess,
 // so budgets that must not overflow a small model treat it as unknown.
 func resolveContextWindowKnown(defaults *config.AgentDefaults, mc *config.ModelConfig) bool {
-	if mc != nil && mc.ContextWindow > 0 {
+	if mc != nil && (mc.ContextWindow > 0 || mc.Metadata.Limits.Input > 0) {
 		return true
 	}
 	return defaults != nil && defaults.ContextWindow > 0

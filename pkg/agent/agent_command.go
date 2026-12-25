@@ -446,6 +446,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				infos = append(infos, commands.PluginInfo{
 					ID:          item.ID,
 					Name:        item.Name,
+					DisplayName: item.DisplayName,
 					Root:        item.Root,
 					State:       item.State,
 					Diagnostics: item.Diagnostics,
@@ -597,7 +598,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 				opts.Dispatch.SessionScope,
 				opts.Dispatch.SessionAliases,
 			)
-			access := toolsForRequest(agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
+			access := toolsForRequest(al.GetConfig(), agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
 			before, _ := al.currentContextUsage(access, opts.Dispatch.SessionKey)
 			outcome := &commands.CompactOutcome{}
 			defer func() {
@@ -647,7 +648,7 @@ func (al *AgentLoop) buildCommandsRuntime(
 			if opts == nil || agent.Sessions == nil {
 				return nil
 			}
-			access := toolsForRequest(agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
+			access := toolsForRequest(al.GetConfig(), agent, opts.TurnProfile, opts.Dispatch.InboundContext, opts.NoHistory)
 			contextUsage, messageCount := al.currentContextUsage(access, opts.Dispatch.SessionKey)
 			if contextUsage == nil {
 				return nil

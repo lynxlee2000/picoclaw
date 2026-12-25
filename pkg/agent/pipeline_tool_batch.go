@@ -67,9 +67,11 @@ type preparedCall struct {
 
 	// name and args are the call after BeforeTool hooks. loopArgs is the copy
 	// recorded for loop detection, taken before the tool can mutate args.
-	name     string
-	args     map[string]any
-	loopArgs map[string]any
+	toolUseID           string
+	name                string
+	args                map[string]any
+	loopArgs            map[string]any
+	portableHookAllowed bool
 
 	denyContent         string                 // preparedDenied
 	denyHint            string                 // preparedDenied: what would unblock the action
@@ -101,9 +103,10 @@ type toolBatch struct {
 	iteration int
 	calls     []providers.ToolCall
 
-	messages     []providers.Message
-	feedback     *toolFeedbackBatch
-	toolMessages int // tool messages appended so far; the last one carries the budget notice
+	messages            []providers.Message
+	feedback            *toolFeedbackBatch
+	toolMessages        int // tool messages appended so far; the last one carries the budget notice
+	postToolHookContext []string
 
 	loopStatus     loopStatus
 	loopCount      int
@@ -285,7 +288,11 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	}
 
 	tc := b.calls[i]
-	pc := &preparedCall{index: i, tc: tc, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
+	toolUseID := strings.TrimSpace(tc.ID)
+	if toolUseID == "" {
+		toolUseID = rand.Text()
+	}
+	pc := &preparedCall{index: i, tc: tc, toolUseID: toolUseID, name: tc.Name, args: cloneStringAnyMap(tc.Arguments)}
 
 	if b.denyUnavailable(pc) {
 		return pc, toolStepContinue
@@ -341,13 +348,26 @@ func (b *toolBatch) prepare(i int) (*preparedCall, toolStep) {
 	if pc.name != tc.Name && b.denyUnavailable(pc) {
 		return pc, toolStepContinue
 	}
+	// Agent Plugins 1.1.0 §7.3.6: run portable PreToolUse after any client-side
+	// tool rewrites (BeforeTool) and before discretionary permission (ApproveTool).
+	if allow, deny, denyReason := al.runPortablePreToolUse(b.turnCtx, ts, pc.toolUseID, pc.name, pc.args); deny {
+		b.deny(
+			pc,
+			hookDeniedToolContent("Tool execution denied by plugin hook", denyReason),
+			hookDeniedHint,
+		)
+		return pc, toolStepContinue
+	} else if allow {
+		pc.portableHookAllowed = true
+	}
 	if al.hooks != nil {
 		approval := al.hooks.ApproveTool(b.turnCtx, &ToolApprovalRequest{
-			ToolCallID: pc.tc.ID,
-			Meta:       ts.eventMeta("runTurn", "turn.tool.approve"),
-			Context:    cloneTurnContext(ts.turnCtx),
-			Tool:       pc.name,
-			Arguments:  pc.args,
+			ToolCallID:          pc.tc.ID,
+			Meta:                ts.eventMeta("runTurn", "turn.tool.approve"),
+			Context:             cloneTurnContext(ts.turnCtx),
+			Tool:                pc.name,
+			Arguments:           pc.args,
+			PortableHookAllowed: pc.portableHookAllowed,
 		})
 		if ts.hardAbortRequested() {
 			exec.abortedByHardAbort = true
@@ -1088,6 +1108,12 @@ func (b *toolBatch) finishRun(pc *preparedCall) (toolStep, bool) {
 
 	if toolResult == nil {
 		toolResult = toolshared.ErrorResult("hook returned nil tool result")
+	}
+
+	if !ts.stoppedByUser() {
+		if extraCtx := al.runPortablePostToolUse(b.turnCtx, ts, pc.toolUseID, toolName, toolArgs, toolResult); len(extraCtx) > 0 {
+			b.postToolHookContext = append(b.postToolHookContext, extraCtx...)
+		}
 	}
 
 	if len(pc.stagedPresentations) > 0 && !toolResult.IsError && !ts.stoppedByUser() {

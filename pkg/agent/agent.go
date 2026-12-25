@@ -63,6 +63,7 @@ type AgentLoop struct {
 	cmdRegistry    *commands.Registry
 	mcp            mcpRuntime
 	plugins        pluginRuntime
+	portableHooks  portableHookRegistry
 	evolution      *evolutionBridge
 	hookRuntime    hookRuntime
 	scheduler      sessionScheduler
@@ -71,6 +72,7 @@ type AgentLoop struct {
 
 	sessionModelsMu sync.Mutex
 	sessionModels   map[sessionModelKey]*sessionModelOverride
+	sessionThinking map[sessionModelKey]ThinkingLevel
 
 	// pendingExecApprovals maps approval tokens to the user waiting for an
 	// answer when exec cannot classify a command.
@@ -98,6 +100,7 @@ type processOptions struct {
 	Dispatch                 DispatchRequest // Normalized routed request boundary for this turn
 	SenderDisplayName        string          // Current sender display name for dynamic context
 	ForcedSkills             []string        // Skills explicitly requested for this message
+	PortableHookContext      []string        // Additional context returned by portable UserPromptSubmit hooks
 	TurnProfile              config.EffectiveTurnProfile
 	SystemPromptOverride     string // Override the default system prompt (Used by SubTurns)
 	InitialSteeringMessages  steeringBatch
@@ -234,6 +237,7 @@ func (al *AgentLoop) Close() {
 	defer al.reloadMu.Unlock()
 	al.tokenBudget.Flush()
 	al.clearSessionModelOverrides()
+	al.portableHooks.clearSessions()
 	al.closePlugins(true)
 	mcpManager := al.mcp.takeManager()
 
@@ -402,7 +406,7 @@ func (al *AgentLoop) ReloadProviderAndConfig(
 	if runtimeContext, ok := al.contextManager.(interface{ registerTools(loop *AgentLoop) }); ok {
 		runtimeContext.registerTools(al)
 	}
-	if dropped := al.clearSessionModelOverrides(); dropped > 0 {
+	if dropped := al.reloadSessionModelOverrides(cfg, registry); dropped > 0 {
 		logger.WarnCF("agent", "Reload reset session model overrides to the configured model",
 			map[string]any{"sessions": dropped})
 	}
@@ -492,6 +496,28 @@ func (al *AgentLoop) runAgentLoop(
 // Command dispatch has already resolved the policy for a routed message.
 func (al *AgentLoop) runPreparedTurn(ctx context.Context, agent *AgentInstance, opts processOptions) (string, error) {
 	if agent != nil && opts.Dispatch.SessionKey != "" {
+		if in := opts.Dispatch.InboundContext; in != nil {
+			if modelID := strings.TrimSpace(in.ModelID); modelID != "" {
+				if err := al.setSessionModel(agent.ID, opts.Dispatch.SessionKey, modelID, agent); err != nil {
+					logger.WarnCF("agent", "Ignoring invalid per-run model override", map[string]any{
+						"agent_id":    agent.ID,
+						"session_key": opts.Dispatch.SessionKey,
+						"model_id":    modelID,
+						"error":       err.Error(),
+					})
+				}
+			}
+			if level := strings.TrimSpace(in.ThinkingLevel); level != "" {
+				if err := al.setSessionThinking(agent.ID, opts.Dispatch.SessionKey, level); err != nil {
+					logger.WarnCF("agent", "Ignoring invalid per-run thinking override", map[string]any{
+						"agent_id":       agent.ID,
+						"session_key":    opts.Dispatch.SessionKey,
+						"thinking_level": level,
+						"error":          err.Error(),
+					})
+				}
+			}
+		}
 		if override := al.acquireSessionModelOverride(sessionModelKey{
 			agentID: agent.ID, sessionKey: opts.Dispatch.SessionKey,
 		}); override != nil {

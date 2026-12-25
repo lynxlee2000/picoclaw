@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"regexp"
 	"strings"
+
+	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
 )
 
 // EditFileTool edits a file by replacing old_text with new_text, or by
@@ -28,6 +30,10 @@ func NewEditFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.Re
 
 func (t *EditFileTool) Name() string {
 	return "edit_file"
+}
+
+func (t *EditFileTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.fs, "edit", args)
 }
 
 func (t *EditFileTool) Description() string {
@@ -130,6 +136,10 @@ func NewAppendFileTool(workspace string, restrict bool, allowPaths ...[]*regexp.
 
 func (t *AppendFileTool) Name() string {
 	return "append_file"
+}
+
+func (t *AppendFileTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return portableFileProfile(t.fs, "edit", args)
 }
 
 func (t *AppendFileTool) Description() string {

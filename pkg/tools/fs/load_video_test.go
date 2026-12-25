@@ -567,3 +567,49 @@ func TestLoadVideo_UploadDoesNotBufferTheClip(t *testing.T) {
 		t.Fatalf("allocated %d KiB while streaming a %d MiB payload", alloc>>10, videoMaxBase64>>20)
 	}
 }
+
+func TestLoadVideo_PostVideoErrorsDoNotLeakGoroutines(t *testing.T) {
+	file := writeVideo(t, t.TempDir(), "clip.mp4", fakeVideo(256))
+	client := &http.Client{Timeout: 5 * time.Second}
+
+	t.Run("CheckBinding fails before opening file", func(t *testing.T) {
+		mc := &config.ModelConfig{
+			ModelName: "vid",
+			Model:     "openrouter/google/gemini-2.5-pro",
+			Account: &config.RuntimeAccount{
+				ID:         "acct-1",
+				ConfigPath: filepath.Join(t.TempDir(), "missing-config.json"),
+				Revision:   42,
+			},
+		}
+		before := runtime.NumGoroutine()
+		// Pass a nonexistent file path to prove CheckBinding runs before os.Open.
+		_, err := postVideo(context.Background(), client, "http://127.0.0.1:1/chat/completions", mc, "{", filepath.Join(t.TempDir(), "does-not-exist.mp4"), 10)
+		if err == nil || !strings.Contains(err.Error(), "account binding") {
+			t.Fatalf("expected account binding error before os.Open, got: %v", err)
+		}
+		runtime.Gosched()
+		if after := runtime.NumGoroutine(); after > before+1 {
+			t.Fatalf("goroutine leaked on CheckBinding failure: before=%d after=%d", before, after)
+		}
+	})
+
+	t.Run("NewRequest failure closes pipe and exits encoder goroutine", func(t *testing.T) {
+		mc := &config.ModelConfig{ModelName: "vid", Model: "openrouter/google/gemini-2.5-pro"}
+		before := runtime.NumGoroutine()
+		for range 10 {
+			// Invalid control character in URL makes http.NewRequestWithContext fail.
+			_, err := postVideo(context.Background(), client, "http://127.0.0.1/\x7f", mc, "{", file, 256)
+			if err == nil {
+				t.Fatal("expected NewRequestWithContext error")
+			}
+		}
+		deadline := time.Now().Add(time.Second)
+		for runtime.NumGoroutine() > before+2 && time.Now().Before(deadline) {
+			time.Sleep(10 * time.Millisecond)
+		}
+		if after := runtime.NumGoroutine(); after > before+2 {
+			t.Fatalf("encoder goroutines leaked on NewRequest failure: before=%d after=%d", before, after)
+		}
+	})
+}

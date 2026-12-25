@@ -1741,6 +1741,8 @@ func TestRunAgentLoop_ResponseHandledToolPublishesForUserWhenSendResponseDisable
 		newStartedTestChannelManager(t, msgBus, store, "telegram", telegramChannel),
 	)
 	al.RegisterTool(&handledUserTool{})
+	cm := &recordingContextManager{}
+	al.contextManager = cm
 
 	defaultAgent := al.registry.GetDefaultAgent()
 	if defaultAgent == nil {
@@ -1768,11 +1770,14 @@ func TestRunAgentLoop_ResponseHandledToolPublishesForUserWhenSendResponseDisable
 			},
 		},
 		DefaultResponse: defaultResponse,
-		EnableSummary:   false,
+		EnableSummary:   true,
 		SendResponse:    false,
 	})
 	if err != nil {
 		t.Fatalf("runAgentLoop() error = %v", err)
+	}
+	if cm.compactCalls != 0 {
+		t.Fatalf("unexpected compaction after tool delivery: %+v", cm.lastRequest)
 	}
 	if response != "" {
 		t.Fatalf("expected no final response when tool already handled delivery, got %q", response)

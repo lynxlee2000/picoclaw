@@ -83,22 +83,6 @@ func (p *Pipeline) Finalize(
 		}
 	}
 
-	if !ts.opts.NoHistory && ts.opts.EnableSummary && saveErr == nil {
-		// Post-turn compaction reshapes the shared session for later turns, so
-		// it sizes to the agent's own window, not to whichever model (a light
-		// tier, an escalation or a fallback) happened to answer this turn.
-		al.contextManager.Compact(
-			turnCtx,
-			&CompactRequest{
-				tools:      ts.toolAccess(),
-				SessionKey: ts.sessionKey,
-				Reason:     ContextCompressReasonSummarize,
-				Budget:     usableContextTokens(ts.agent),
-			},
-		)
-		forgetSeenReads(ts.agent, ts.sessionKey)
-	}
-
 	contextUsage, _ := al.currentContextUsage(ts.toolAccess(), ts.sessionKey)
 	streamErr := finalizeConfiguredStreamingLLM(turnCtx, ts, exec, finalContent, contextUsage)
 	// If streaming never became visible, use the interim publish path

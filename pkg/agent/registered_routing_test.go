@@ -66,7 +66,7 @@ func TestP1TextOnlyVisionAgent(t *testing.T) {
 	cfg := registryForRouting(t)
 	cfg.Agents.Defaults.Auxiliary.Vision = "a"
 	cfg.Agents.Defaults.ImageModelFallbacks = []string{"b"}
-	cfg.ModelRegistry.Models[0].Declarations = map[string]config.CapabilityDeclaration{"vision": {Document: "obsolete declaration"}}
+	cfg.ModelRegistry.Models[0].Discovered = map[string]config.ModelMetadata{"models.dev": {Modalities: config.Modalities{Input: []string{"image"}}}}
 	if err := cfg.BindRegistry(""); err != nil {
 		t.Fatal(err)
 	}

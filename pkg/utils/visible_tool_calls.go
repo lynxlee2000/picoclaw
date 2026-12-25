@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"strings"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 	"github.com/sipeed/picoclaw/pkg/transcript"
 )
 
@@ -29,7 +29,7 @@ type VisibleToolCallExtraContent struct {
 }
 
 func BuildVisibleToolCalls(
-	toolCalls []providers.ToolCall,
+	toolCalls []protocoltypes.ToolCall,
 	maxArgsLen int,
 ) []VisibleToolCall {
 	if len(toolCalls) == 0 {
@@ -73,7 +73,7 @@ func FormatToolCall(id, kind, name, args, explanation string, maxLen int) Visibl
 	return call
 }
 
-func VisibleToolCallArgumentsPreview(tc providers.ToolCall, maxLen int) string {
+func VisibleToolCallArgumentsPreview(tc protocoltypes.ToolCall, maxLen int) string {
 	_, argsJSON := transcript.VisibleToolCallNameAndArguments(tc)
 	input := formatToolInput(argsJSON)
 	if maxLen > 0 {

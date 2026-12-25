@@ -226,6 +226,12 @@ func (p *Pipeline) reassembleActiveTurn(
 			req := promptBuildRequestForTurn(ts, fullHistory, exec.summary, "", nil, p.Cfg)
 			req.ActiveSkills = append([]string(nil), contextualSkills...)
 			rebuilt := ts.agent.ContextBuilder.BuildMessagesFromPrompt(req)
+			if exec.portableHookContext != "" {
+				userIdx := len(rebuilt) - len(protected) + len(ts.opts.InitialSteeringMessages)
+				if userIdx >= 0 && userIdx < len(rebuilt) && rebuilt[userIdx].Role == "user" {
+					rebuilt[userIdx].Content += "\n\n" + exec.portableHookContext
+				}
+			}
 			rebuilt = append(rebuilt, exec.loopWarnings...)
 			return resolveMediaRefsWithOptions(
 				rebuilt,

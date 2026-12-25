@@ -67,6 +67,21 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 
 	messages = resolveMediaRefsWithOptions(messages, p.MediaStore, mediaOpts, currentTurnStart)
 
+	// Agent Plugins 1.1.0 §7.3.4 (SessionStart) and §7.3.5 (UserPromptSubmit):
+	// Run SessionStart once for a new root session before its first model
+	// request, then include all returned additional_context values before the
+	// proactive context budget check so hook context is accounted for.
+	var portableContexts []string
+	if ts.parentTurnState == nil && len(history) == 0 && summary == "" {
+		ssCtx, _ := p.al.runPortableSessionStart(ctx, ts)
+		portableContexts = append(portableContexts, ssCtx...)
+	}
+	if len(ts.opts.PortableHookContext) > 0 {
+		portableContexts = append(portableContexts, ts.opts.PortableHookContext...)
+	}
+	formattedHookContext := formatPortableHookContext(portableContexts)
+	messages, standaloneHookMsg := attachTurnPortableHookContext(messages, hasInput, formattedHookContext)
+
 	if !ts.opts.NoHistory {
 		toolDefs := ts.providerTools()
 		if isOverContextBudgetForProvider(
@@ -126,12 +141,18 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 					if hasInput {
 						rebuiltCurrentTurnStart = len(rebuilt) - 1
 					}
-					return resolveMediaRefsWithOptions(rebuilt, p.MediaStore, mediaOpts, rebuiltCurrentTurnStart)
+					rebuilt = resolveMediaRefsWithOptions(rebuilt, p.MediaStore, mediaOpts, rebuiltCurrentTurnStart)
+					rebuilt, _ = attachTurnPortableHookContext(rebuilt, hasInput, formattedHookContext)
+					return rebuilt
 				},
 				ts.agent.ContextWindow,
 				toolDefs,
 				ts.agent.MaxTokens,
 			)
+			currentTurnStart = len(messages)
+			if hasInput || standaloneHookMsg {
+				currentTurnStart = len(messages) - 1
+			}
 			if dropped := originalHistoryCount - len(history); dropped > 0 {
 				logger.WarnCF("agent", "Trimmed rebuilt history after proactive compaction", map[string]any{
 					"session_key":     ts.sessionKey,
@@ -190,6 +211,13 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 		summary,
 		messages,
 	)
+
+	if standaloneHookMsg {
+		exec.loopWarnings = append(exec.loopWarnings, providers.Message{Role: "user", Content: formattedHookContext})
+	} else if formattedHookContext != "" {
+		exec.portableHookContext = formattedHookContext
+	}
+
 	exec.currentTurnStart = currentTurnStart
 	exec.activeCandidates = activeCandidates
 	exec.activeModel = activeModel
@@ -206,6 +234,21 @@ func (p *Pipeline) SetupTurn(ctx context.Context, ts *turnState) (*turnExecution
 	exec.usedLight = usedLight
 
 	return exec, nil
+}
+
+func attachTurnPortableHookContext(
+	messages []providers.Message,
+	hasInput bool,
+	formatted string,
+) (out []providers.Message, appendedStandalone bool) {
+	if formatted == "" {
+		return messages, false
+	}
+	if hasInput && len(messages) > 0 && messages[len(messages)-1].Role == "user" {
+		messages[len(messages)-1].Content += "\n\n" + formatted
+		return messages, false
+	}
+	return append(messages, providers.Message{Role: "user", Content: formatted}), true
 }
 
 // A budgeted history can contain only a suffix of the starting batch.

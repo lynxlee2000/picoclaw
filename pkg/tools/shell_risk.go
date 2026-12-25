@@ -132,6 +132,42 @@ func AssessExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, 
 	return result, true
 }
 
+// TestExecCommand evaluates command against the full exec safety guard stack
+// (hardline, custom deny, default deny, workspace boundary, risk threshold,
+// and unknown-command classification) without executing it. The boolean result
+// reports whether the guard stack is active (true for any non-nil config).
+func TestExecCommand(command string, cfg *config.Config) (ExecRiskAssessment, bool) {
+	if cfg == nil {
+		return ExecRiskAssessment{}, false
+	}
+	tool, err := NewExecToolWithConfig(cfg.WorkspacePath(), cfg.Agents.Defaults.RestrictToWorkspace, cfg)
+	if err != nil {
+		return ExecRiskAssessment{
+			Reject: true,
+			Denied: true,
+			Reason: err.Error(),
+		}, true
+	}
+	analysis := shellguard.Analyze(command)
+	if guardErr := tool.guardCommandWithAnalysis(command, cfg.WorkspacePath(), analysis); guardErr != nil {
+		return ExecRiskAssessment{
+			Reject: true,
+			Denied: true,
+			Reason: guardErr.Error(),
+		}, true
+	}
+	lower := strings.ToLower(strings.TrimSpace(command))
+	if tool.riskGuard == nil || tool.commandMatchesCommandAllowPattern(lower) {
+		return ExecRiskAssessment{}, true
+	}
+	assessment := tool.riskGuard.AssessFile(command, analysis.RiskFile)
+	return ExecRiskAssessment{
+		Unknown: assessment.Verdict == shellguard.VerdictUnknown,
+		Reject:  assessment.Verdict == shellguard.VerdictReject,
+		Reason:  assessment.Reason,
+	}, true
+}
+
 // execDenyPatternsBlock reports whether the deny layers of the exec guard
 // (hardline, custom deny, default deny) block command. It reuses the guard
 // itself on a tool that carries only those layers, so the verdict cannot drift

@@ -172,6 +172,11 @@ func (h *execUnknownCommandApprovalHook) ApproveTool(
 			Reason: "unknown commands are blocked by tools.exec.unknown_command_policy",
 		}, nil
 	}
+	// Agent Plugins 1.1.0 §7.3.6: a portable PreToolUse "allow" decision
+	// satisfies discretionary permission without overriding policies or guards.
+	if req.PortableHookAllowed {
+		return ApprovalDecision{Approved: true}, nil
+	}
 
 	return h.ask(ctx, req, command, assessment.Reason)
 }

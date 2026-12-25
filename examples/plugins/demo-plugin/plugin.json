@@ -1,6 +1,7 @@
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "demo-plugin",
+  "displayName": "Demo Plugin",
   "version": "1.0.0",
   "description": "A portable greeting skill and typed MCP greeting tool.",
   "author": { "name": "PicoClaw contributors" },

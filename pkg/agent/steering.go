@@ -42,7 +42,8 @@ func parseSteeringMode(s string) SteeringMode {
 // a turn or starts a continuation. Only Entry crosses the storage boundary.
 type turnInput struct {
 	transcript.Entry
-	origin *bus.InboundContext
+	origin      *bus.InboundContext
+	hookContext []string
 }
 
 type steeringBatch []turnInput

@@ -4,14 +4,14 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sipeed/picoclaw/pkg/providers"
+	"github.com/sipeed/picoclaw/pkg/providers/protocoltypes"
 )
 
 func TestBuildVisibleToolCalls_KeepsFullInputAlongsidePreview(t *testing.T) {
-	toolCalls := []providers.ToolCall{{
+	toolCalls := []protocoltypes.ToolCall{{
 		ID:   "call_1",
 		Type: "function",
-		Function: &providers.FunctionCall{
+		Function: &protocoltypes.FunctionCall{
 			Name:      "read_file",
 			Arguments: `{"path":"README.md","extra":"abcdefghijklmnopqrstuvwxyz"}`,
 		},
@@ -38,14 +38,14 @@ func TestBuildVisibleToolCalls_KeepsFullInputAlongsidePreview(t *testing.T) {
 
 func TestBuildVisibleToolCalls_DoesNotTruncateExplanation(t *testing.T) {
 	explanation := "Read README.md first to confirm the current project structure before editing the config example."
-	toolCalls := []providers.ToolCall{{
+	toolCalls := []protocoltypes.ToolCall{{
 		ID:   "call_1",
 		Type: "function",
-		Function: &providers.FunctionCall{
+		Function: &protocoltypes.FunctionCall{
 			Name:      "read_file",
 			Arguments: `{"path":"README.md","start_line":1,"end_line":10,"extra":"abcdefghijklmnopqrstuvwxyz"}`,
 		},
-		ExtraContent: &providers.ExtraContent{
+		ExtraContent: &protocoltypes.ExtraContent{
 			ToolFeedbackExplanation: explanation,
 		},
 	}}

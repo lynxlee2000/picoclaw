@@ -129,6 +129,21 @@ func (t *MCPTool) Name() string {
 	return MCPToolName(t.serverName, t.tool.Name)
 }
 
+// RemoteName returns the raw tool name sent in MCP tools/call requests.
+func (t *MCPTool) RemoteName() string {
+	return t.tool.Name
+}
+
+func (t *MCPTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	return &toolshared.PortableToolProfile{
+		Name: "mcp",
+		Input: toolshared.PortableMCPInput{
+			Name:      t.RemoteName(),
+			Arguments: toolshared.PortableArgsMap(args),
+		},
+	}
+}
+
 // MCPToolName returns the sanitized registry name for an MCP server/tool pair.
 func MCPToolName(serverName, toolName string) string {
 	// Prefix with server name to avoid conflicts, and sanitize components
@@ -216,13 +231,17 @@ func (t *MCPTool) Execute(ctx context.Context, args map[string]any) *toolshared.
 	if result.IsError {
 		errMsg := extractContentText(result.Content)
 		t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, true, errMsg)
-		return toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
+		res := toolshared.ErrorResult(fmt.Sprintf("MCP tool returned error: %s", errMsg)).
 			WithError(fmt.Errorf("MCP tool error: %s", errMsg))
+		res.PortableMeta = &toolshared.PortableResultMeta{MCPCallResult: result}
+		return res
 	}
 
 	t.publishRuntimeEvent(ctx, runtimeevents.KindMCPToolCallEnd, startedAt, false, "")
 	t.presentApp(ctx, args, result)
-	return t.normalizeResultContent(ctx, result.Content)
+	res := t.normalizeResultContent(ctx, result.Content)
+	res.PortableMeta = &toolshared.PortableResultMeta{MCPCallResult: result}
+	return res
 }
 
 func (t *MCPTool) publishRuntimeEvent(

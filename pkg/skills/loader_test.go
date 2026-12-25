@@ -123,7 +123,7 @@ func TestExtractFrontmatter(t *testing.T) {
 			assert.NotEmpty(t, frontmatter, "Frontmatter should be extracted for %s line endings", tc.lineEndingType)
 
 			// Parse YAML to get name and description (parseSimpleYAML now handles all line ending types)
-			yamlMeta := sl.parseSimpleYAML(frontmatter)
+			yamlMeta, _ := sl.parseSimpleYAML(frontmatter)
 			assert.Equal(
 				t,
 				tc.expectedName,
@@ -469,5 +469,65 @@ func TestBuildCatalogCapsSkills(t *testing.T) {
 	}
 	if BuildCatalog(nil) != "" {
 		t.Fatal("empty catalog must be empty string")
+	}
+}
+
+func TestLoadSkillUnifiedBehaviorAndBoundedReads(t *testing.T) {
+	tmp := t.TempDir()
+	ws := filepath.Join(tmp, "workspace")
+	global := filepath.Join(tmp, "global")
+
+	// Frontmatter name differs from directory name: LoadSkill must find it both
+	// with and without disabled skills configured.
+	createSkillDir(t, filepath.Join(ws, "skills"), "dir-alpha", "alias-alpha", "alpha desc")
+	createSkillDir(t, global, "other-skill", "other-skill", "other desc")
+
+	// Plugin skill whose body starts with a horizontal rule '---': LoadSkill
+	// must NOT strip frontmatter twice when disabled list is non-empty.
+	pluginPath := filepath.Join(tmp, "plugin-demo", "skills", "hr-body", "SKILL.md")
+	pluginRaw := "---\nname: hr-body\ndescription: Skill with horizontal rule\n---\n---\nnot: frontmatter\n---\nReal body."
+	pluginSkill, err := ParsePluginSkill("demo", pluginPath, []byte(pluginRaw))
+	require.NoError(t, err)
+
+	loader := NewSkillsLoader(ws, global, "")
+	loader.SetPluginSkills("demo", []PluginSkill{pluginSkill})
+
+	bodyNoDisabled, ok := loader.LoadSkill("alias-alpha")
+	require.True(t, ok)
+	assert.Equal(t, "# alias-alpha", bodyNoDisabled)
+
+	pluginBodyNoDisabled, ok := loader.LoadSkill("demo:hr-body")
+	require.True(t, ok)
+	assert.True(t, strings.HasPrefix(pluginBodyNoDisabled, "---\nnot: frontmatter\n---"))
+
+	// Now disable the unrelated skill so len(sl.disabled) > 0.
+	otherInfo := loader.ListSkills()[1]
+	loaderWithDisabled := NewSkillsLoader(ws, global, "").WithDisabled([]string{loader.InstallationID(otherInfo)})
+	loaderWithDisabled.SetPluginSkills("demo", []PluginSkill{pluginSkill})
+
+	bodyWithDisabled, ok := loaderWithDisabled.LoadSkill("alias-alpha")
+	require.True(t, ok)
+	assert.Equal(t, bodyNoDisabled, bodyWithDisabled)
+
+	pluginBodyWithDisabled, ok := loaderWithDisabled.LoadSkill("demo:hr-body")
+	require.True(t, ok)
+	assert.Equal(t, pluginBodyNoDisabled, pluginBodyWithDisabled)
+
+	// Oversized SKILL.md (> 1 MiB) must be rejected by RawContent and CheckInstall.
+	oversizedDir := filepath.Join(tmp, "oversized")
+	require.NoError(t, os.MkdirAll(oversizedDir, 0o755))
+	oversizedFile := filepath.Join(oversizedDir, "SKILL.md")
+	f, err := os.Create(oversizedFile)
+	require.NoError(t, err)
+	_, err = f.WriteString("---\nname: oversized\ndescription: huge\n---\n")
+	require.NoError(t, err)
+	require.NoError(t, f.Truncate(maxSkillFileBytes+1))
+	require.NoError(t, f.Close())
+
+	if _, ok := loader.RawContent(SkillInfo{Name: "oversized", Path: oversizedFile}); ok {
+		t.Fatal("RawContent accepted oversized SKILL.md")
+	}
+	if err := CheckInstall(oversizedFile, "oversized"); err == nil {
+		t.Fatal("CheckInstall accepted oversized SKILL.md")
 	}
 }

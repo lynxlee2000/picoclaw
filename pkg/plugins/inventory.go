@@ -12,6 +12,8 @@ import (
 type Installed struct {
 	ID          string
 	Name        string // manifest name, known once the plugin has been loaded
+	DisplayName string // manifest displayName when present
+	Icon        string // plugin-root-relative icon path when discovered
 	Root        string
 	State       string // runtime State, or "disabled", "pending" or "not enabled"
 	Diagnostics int
@@ -47,6 +49,8 @@ func Inventory(cfg config.PluginsConfig, workspace string, statuses []Status) []
 			byID[status.ID] = item
 		}
 		item.Name = status.Name
+		item.DisplayName = status.DisplayName
+		item.Icon = status.Icon
 		if status.State != "" {
 			item.State = string(status.State)
 		}

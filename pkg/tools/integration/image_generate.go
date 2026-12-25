@@ -140,7 +140,7 @@ func (t *ImageGenerateTool) Execute(ctx context.Context, args map[string]any) *t
 	apiKey := modelCfg.RequestKey()
 	var generate func(dst io.Writer) error
 	switch protocol {
-	case "openai":
+	case "openai", "openai-responses":
 		generate = func(dst io.Writer) error {
 			return t.generateOpenAIImage(ctx, client, apiBase, apiKey, modelID, prompt, aspect, dst)
 		}

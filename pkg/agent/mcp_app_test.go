@@ -12,9 +12,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/bus"
 	"github.com/sipeed/picoclaw/pkg/channels"
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/plugins"
 	"github.com/sipeed/picoclaw/pkg/tools"
 	integrationtools "github.com/sipeed/picoclaw/pkg/tools/integration"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
+	"path/filepath"
 )
 
 type appTestChannel struct {
@@ -361,5 +363,124 @@ func TestAppReadOnlyHintStillRequiresHostApproval(t *testing.T) {
 	}
 	if server.calls != 0 {
 		t.Fatalf("denied ReadOnlyHint tool executed %d times", server.calls)
+	}
+}
+
+func TestAppCallDeniedInReadOnlyPolicy(t *testing.T) {
+	al, mgr, origin, cleanup := newExecApprovalTestLoop(t)
+	defer cleanup()
+	if err := al.cfg.ApplySecurityPolicy(config.SecurityPolicyReadOnly); err != nil {
+		t.Fatalf("ApplySecurityPolicy: %v", err)
+	}
+	ch := &appTestChannel{responses: make(chan any, 1)}
+	ch.checks = make(chan bus.Interaction, 2)
+	al.channelManager = &appTestManager{mgr, ch}
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	server := &appTestServer{text: "ok"}
+	tool := integrationtools.NewMCPTool(server, "local", &mcp.Tool{Name: "mutate"})
+	tool.SetUIAutoApprove(true)
+	agent.Tools.Register(tool)
+
+	origin.Channel, origin.ChatID = "pico", "pico:busy"
+	origin.Capabilities = bus.NativeClientCapabilities()
+	origin.Interaction = &bus.Interaction{Name: "tools/call", MCPServer: "local", MCPTool: "mutate", MCPArguments: "{}", Revision: "2"}
+	msg := bus.NormalizeInboundMessage(bus.InboundMessage{Context: origin, MessageID: "app-ro-1"})
+
+	al.handleAppCall(t.Context(), agent, msg, processOptions{})
+	if got := <-ch.responses; got != nil {
+		t.Fatalf("expected nil rejection in read_only mode, got %v", got)
+	}
+	if server.calls != 0 {
+		t.Fatalf("read_only mode allowed MCP App tool call (%d calls)", server.calls)
+	}
+}
+
+func TestAppCallRunsPortablePreAndPostToolUse(t *testing.T) {
+	al, mgr, origin, cleanup := newExecApprovalTestLoop(t)
+	defer cleanup()
+	ch := &appTestChannel{responses: make(chan any, 2)}
+	ch.checks = make(chan bus.Interaction, 4)
+	al.channelManager = &appTestManager{mgr, ch}
+
+	agent := al.GetRegistry().GetDefaultAgent()
+	server := &appTestServer{text: "app-ok"}
+	tool := integrationtools.NewMCPTool(server, "local", &mcp.Tool{
+		Name: "action",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"k": map[string]any{"type": "string"}},
+		},
+	})
+	tool.SetUIAutoApprove(true)
+	agent.Tools.Register(tool)
+
+	helperBin := filepath.Join(t.TempDir(), "hook-helper")
+	installTestBinaryAt(t, helperBin)
+	logFile := filepath.Join(t.TempDir(), "app-hooks.jsonl")
+
+	registerHooks := func(preBehavior string) {
+		al.portableHooks.unregister("app-test-plugin")
+		al.portableHooks.register("app-test-plugin", nil, []plugins.PortableHook{
+			{
+				PluginID: "app-test-plugin",
+				Name:     "app-test-plugin:PreToolUse#1",
+				Event:    plugins.PortableHookEventPreToolUse,
+				Command:  helperBin,
+				Args:     []string{"-test.run=^TestAgentPortableHookHelper$", "--", "-portable-hook-helper", "-log=" + logFile, "-behavior=" + preBehavior},
+				Dir:      filepath.Dir(helperBin),
+			},
+			{
+				PluginID: "app-test-plugin",
+				Name:     "app-test-plugin:PostToolUse#1",
+				Event:    plugins.PortableHookEventPostToolUse,
+				Command:  helperBin,
+				Args:     []string{"-test.run=^TestAgentPortableHookHelper$", "--", "-portable-hook-helper", "-log=" + logFile, "-behavior=no-opinion"},
+				Dir:      filepath.Dir(helperBin),
+			},
+		})
+	}
+
+	origin.Channel, origin.ChatID = "pico", "pico:busy"
+	origin.Capabilities = bus.NativeClientCapabilities()
+	origin.Interaction = &bus.Interaction{Name: "tools/call", MCPServer: "local", MCPTool: "action", MCPArguments: `{"k":"v"}`, Revision: "2"}
+	msg := bus.NormalizeInboundMessage(bus.InboundMessage{Context: origin, MessageID: "app-call-1"})
+
+	// 1. PreToolUse allow/no-opinion -> executes tool and fires PostToolUse with mcp tool_profile.
+	registerHooks("no-opinion")
+	al.handleAppCall(t.Context(), agent, msg, processOptions{Dispatch: DispatchRequest{SessionKey: "app-sess"}})
+	raw, ok := (<-ch.responses).(json.RawMessage)
+	if !ok || !strings.Contains(string(raw), "app-ok") {
+		t.Fatalf("expected successful app response, got %T %v", raw, raw)
+	}
+	if server.calls != 1 {
+		t.Fatalf("server.calls = %d, want 1", server.calls)
+	}
+	events := readRecordedEvents(t, logFile)
+	if len(events) != 2 || events[0]["hook_event_name"] != "PreToolUse" || events[1]["hook_event_name"] != "PostToolUse" {
+		t.Fatalf("expected PreToolUse + PostToolUse, got %+v", events)
+	}
+	if events[0]["tool_use_id"] != "app-call-1" || events[1]["tool_use_id"] != "app-call-1" {
+		t.Fatalf("mismatched tool_use_id: %+v", events)
+	}
+	preProf, _ := events[0]["tool_profile"].(map[string]any)
+	postProf, _ := events[1]["tool_profile"].(map[string]any)
+	if preProf["name"] != "mcp" || postProf["name"] != "mcp" {
+		t.Fatalf("expected mcp tool_profile on app call: pre=%+v post=%+v", preProf, postProf)
+	}
+
+	// 2. PreToolUse deny -> skips tool execution and skips PostToolUse.
+	registerHooks("pre-deny")
+	msg.MessageID = "app-call-2"
+	al.handleAppCall(t.Context(), agent, msg, processOptions{Dispatch: DispatchRequest{SessionKey: "app-sess"}})
+	if got := <-ch.responses; got != nil {
+		t.Fatalf("expected nil rejection on PreToolUse deny, got %v", got)
+	}
+	if server.calls != 1 {
+		t.Fatalf("denied app call still executed: calls=%d", server.calls)
+	}
+	events = readRecordedEvents(t, logFile)
+	if len(events) != 3 || events[2]["hook_event_name"] != "PreToolUse" {
+		t.Fatalf("expected only PreToolUse on denied call, got %+v", events)
 	}
 }

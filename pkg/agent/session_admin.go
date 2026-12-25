@@ -168,9 +168,13 @@ func (al *AgentLoop) clearSessionEphemeralState(agent *AgentInstance, key string
 		agent = al.agentForSession(trimmed)
 	}
 	if agent == nil {
+		al.portableHooks.resetSession("", trimmed)
 		return
 	}
-	al.clearSessionModelOverride(sessionModelKey{agentID: agent.ID, sessionKey: trimmed})
+	al.portableHooks.resetSession(agent.ID, trimmed)
+	sessionKey := sessionModelKey{agentID: agent.ID, sessionKey: trimmed}
+	al.clearSessionModelOverride(sessionKey)
+	al.clearSessionThinkingOverride(sessionKey)
 	al.clearUsageAnchor(agent.ID, trimmed)
 	forgetSeenReads(agent, trimmed)
 	if agent.Tools != nil {
@@ -197,6 +201,7 @@ func (al *AgentLoop) clearSessionEphemeralState(agent *AgentInstance, key string
 func (al *AgentLoop) DeleteSession(ctx context.Context, store sessionDeleter, key string, force bool) error {
 	return al.withIdleSession(ctx, key, force, func() error {
 		scope := store.GetSessionScope(key)
+		owner := al.agentForSession(key)
 		if al.contextManager != nil {
 			if err := al.contextManager.Clear(ctx, key); err != nil {
 				return err
@@ -205,7 +210,12 @@ func (al *AgentLoop) DeleteSession(ctx context.Context, store sessionDeleter, ke
 		if err := store.DeleteSession(key); err != nil {
 			return err
 		}
-		al.clearSessionEphemeralState(nil, key)
+		al.clearSessionEphemeralState(owner, key)
+		al.clearSessionOverridesForSession(key)
+		al.clearUsageAnchorsForSession(key)
+		if owner != nil {
+			al.portableHooks.resetOtherAgentSessions(owner.ID, key)
+		}
 		if scope != nil {
 			al.refreshSessionView(ctx, scope.Channel, scope.ChatID())
 		}

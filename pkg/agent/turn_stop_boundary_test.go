@@ -22,25 +22,23 @@ type stopBoundaryManager struct {
 	phase   string
 }
 
-func (m *stopBoundaryManager) Compact(ctx context.Context, req *CompactRequest) error {
-	if m.phase == "compact" && req.SessionKey == m.key && req.Reason == ContextCompressReasonSummarize {
-		select {
-		case <-m.started:
-			return ctx.Err()
-		default:
-			close(m.started)
+func (m *stopBoundaryManager) Assemble(ctx context.Context, req *AssembleRequest) (*AssembleResponse, error) {
+	// Finalize assembles usage after committing the reply. Pause there so
+	// StopTurnAndWait races with the committed turn, not the initial prompt.
+	if m.phase == "final" && req.SessionKey == m.key {
+		history, err := req.tools.agent.Sessions.GetHistory(ctx, req.SessionKey)
+		if err != nil {
+			return nil, err
 		}
-		select {
-		case <-m.release:
-			return nil
-		case <-ctx.Done():
-			return ctx.Err()
+		if len(history) == 2 && history[1].Role == "assistant" {
+			close(m.started)
+			select {
+			case <-m.release:
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
 		}
 	}
-	return m.ContextManager.Compact(ctx, req)
-}
-
-func (m *stopBoundaryManager) Assemble(ctx context.Context, req *AssembleRequest) (*AssembleResponse, error) {
 	if m.phase == "assemble" && req.SessionKey == m.key {
 		select {
 		case <-m.started:
@@ -58,7 +56,7 @@ func TestUserStopDuringFinalCommit(t *testing.T) {
 	al, agent, cleanup := newTurnCoordTestLoop(t, &simpleConvProvider{})
 	defer cleanup()
 	key := "stop-finalize"
-	cm := &stopBoundaryManager{al.contextManager, make(chan struct{}), make(chan struct{}), key, "compact"}
+	cm := &stopBoundaryManager{al.contextManager, make(chan struct{}), make(chan struct{}), key, "final"}
 	al.contextManager = cm
 	opts := makeTestProcessOpts(key)
 	opts.Dispatch.InboundContext = &bus.InboundContext{UserRecordID: "r1", ReplyRecordID: "r1-reply"}
@@ -75,7 +73,7 @@ func TestUserStopDuringFinalCommit(t *testing.T) {
 	select {
 	case <-cm.started:
 	case err := <-done:
-		t.Fatalf("no compaction: %v", err)
+		t.Fatalf("no final usage calculation: %v", err)
 	case <-ctx.Done():
 		t.Fatal("timeout")
 	}

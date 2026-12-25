@@ -1723,6 +1723,18 @@ type WebSearchTool struct {
 	shuffleProviders func([]webSearchProvider)
 }
 
+func (t *WebSearchTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	query, ok := args["query"].(string)
+	query = strings.TrimSpace(query)
+	if !ok || query == "" {
+		return nil
+	}
+	return &toolshared.PortableToolProfile{
+		Name:  "web.search",
+		Input: toolshared.PortableWebSearchInput{Queries: []string{query}},
+	}
+}
+
 type WebSearchToolOptions struct {
 	Provider              string
 	MultiConcurrency      int
@@ -2307,6 +2319,11 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 		return &toolshared.ToolResult{
 			ForLLM:  result,
 			ForUser: result,
+			PortableMeta: &toolshared.PortableResultMeta{
+				WebSearch: &toolshared.WebSearchProfileResult{
+					Items: toolshared.ParseWebSearchItems(result),
+				},
+			},
 		}
 	}
 
@@ -2336,6 +2353,11 @@ func (t *WebSearchTool) Execute(ctx context.Context, args map[string]any) *tools
 	return &toolshared.ToolResult{
 		ForLLM:  result,
 		ForUser: result,
+		PortableMeta: &toolshared.PortableResultMeta{
+			WebSearch: &toolshared.WebSearchProfileResult{
+				Items: toolshared.ParseWebSearchItems(result),
+			},
+		},
 	}
 }
 
@@ -2346,6 +2368,17 @@ type WebFetchTool struct {
 	format          string
 	fetchLimitBytes int64
 	whitelist       *utils.PrivateHostWhitelist
+}
+
+func (t *WebFetchTool) PortableProfile(args map[string]any) *toolshared.PortableToolProfile {
+	rawURL, ok := args["url"].(string)
+	if !ok || !toolshared.IsAbsoluteHTTPURL(rawURL) {
+		return nil
+	}
+	return &toolshared.PortableToolProfile{
+		Name:  "web.fetch",
+		Input: toolshared.PortableWebFetchInput{URL: rawURL},
+	}
 }
 
 func NewWebFetchTool(maxChars int, format string, fetchLimitBytes int64) (*WebFetchTool, error) {
@@ -2511,7 +2544,14 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if resp != nil && resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResult(urlStr, resp, body)
+		res := paymentRequiredResult(urlStr, resp, body)
+		res.PortableMeta = &toolshared.PortableResultMeta{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Text:       res.ContentForLLM(),
+			},
+		}
+		return res
 	}
 
 	if err != nil {
@@ -2560,7 +2600,14 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 	if resp.StatusCode == http.StatusPaymentRequired {
 		// A 402 is not a generic fetch failure: the server has told us the
 		// resource is paid. Signal payment required without parsing x402 details.
-		return paymentRequiredResult(urlStr, resp, body)
+		res := paymentRequiredResult(urlStr, resp, body)
+		res.PortableMeta = &toolshared.PortableResultMeta{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Text:       res.ContentForLLM(),
+			},
+		}
+		return res
 	}
 
 	bodyStr := string(body)
@@ -2638,7 +2685,16 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		}
 
 		if strings.TrimSpace(text) == "" {
-			return toolshared.ErrorResult(noReadableContentMessage)
+			res := toolshared.ErrorResult(noReadableContentMessage)
+			if resp != nil && resp.StatusCode >= 100 && resp.StatusCode <= 599 {
+				res.PortableMeta = &toolshared.PortableResultMeta{
+					WebFetch: &toolshared.WebFetchProfileResult{
+						StatusCode: resp.StatusCode,
+						Text:       res.ContentForLLM(),
+					},
+				}
+			}
+			return res
 		}
 
 	default:
@@ -2671,6 +2727,12 @@ func (t *WebFetchTool) Execute(ctx context.Context, args map[string]any) *toolsh
 		// requested small maxChars must not leave a huge artifact, and a page
 		// larger than the cap still gets a head+tail artifact with a notice.
 		ArtifactMaxRunes: maxArtifactChars,
+		PortableMeta: &toolshared.PortableResultMeta{
+			WebFetch: &toolshared.WebFetchProfileResult{
+				StatusCode: resp.StatusCode,
+				Text:       header + text,
+			},
+		},
 	}
 	if truncated {
 		// Hand the large-result spill the full page so a capped fetch stays

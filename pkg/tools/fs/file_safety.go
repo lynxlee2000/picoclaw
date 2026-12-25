@@ -86,6 +86,12 @@ func (p *protectedReadFs) check(path string) error {
 	return checkSensitiveReadPath(path, p.workspace, p.restrict)
 }
 
+// ResolvePath delegates to the backend so the host, sandbox, and whitelist
+// path rules live next to the operations that use them.
+func (p *protectedReadFs) ResolvePath(path string) string {
+	return resolveToolPath(p.fileSystem, path)
+}
+
 func (p *protectedReadFs) ReadFile(path string) ([]byte, error) {
 	if err := p.check(path); err != nil {
 		return nil, err

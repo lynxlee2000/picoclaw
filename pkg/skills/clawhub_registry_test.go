@@ -38,7 +38,7 @@ func TestClawHubRegistrySearch(t *testing.T) {
 
 		json.NewEncoder(w).Encode(clawhubSearchResponse{
 			Results: []clawhubSearchResult{
-				{Score: 0.95, Slug: &slug, DisplayName: &name, Summary: &summary, Version: &version},
+				{Downloads: 692, UpdatedAt: 1790017035736, Score: 0.95, Slug: &slug, DisplayName: &name, Summary: &summary, Version: &version},
 			},
 		})
 	}))
@@ -49,6 +49,8 @@ func TestClawHubRegistrySearch(t *testing.T) {
 
 	require.NoError(t, err)
 	require.Len(t, results, 1)
+	assert.Equal(t, int64(692), results[0].Downloads)
+	assert.Equal(t, int64(1790017035736), results[0].UpdatedAt)
 	assert.Equal(t, "github", results[0].Slug)
 	assert.Equal(t, "GitHub Integration", results[0].DisplayName)
 	assert.InDelta(t, 0.95, results[0].Score, 0.001)

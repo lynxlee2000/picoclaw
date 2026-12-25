@@ -73,7 +73,7 @@ func (e *CompactionEngine) Compact(
 ) (*CompactResult, error) {
 	result := &CompactResult{}
 
-	// Phase 1: leaf compaction (synchronous, every turn)
+	// Phase 1: leaf compaction (synchronous, on compaction request)
 	summaryID, err := e.compactLeafProtected(ctx, convID, "", input.ProtectTailMessages, false)
 	if err != nil {
 		return nil, fmt.Errorf("compact leaf: %w", err)

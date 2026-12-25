@@ -196,6 +196,8 @@ func (c *PicoChannel) publishRequest(
 	}
 	stream := pc.caps.Streaming && (input.Stream == nil || *input.Stream)
 	inbound.Context.Stream = &stream
+	inbound.Context.ModelID = strings.TrimSpace(input.ModelID)
+	inbound.Context.ThinkingLevel = strings.TrimSpace(input.ThinkingLevel)
 	accepted := false
 	defer func() {
 		if accepted {

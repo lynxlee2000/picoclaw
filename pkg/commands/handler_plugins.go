@@ -29,8 +29,12 @@ func listPluginsHandler() Handler {
 				lines = append(lines, "")
 			}
 			lines = append(lines, fmt.Sprintf("- `%s`", item.ID))
-			if item.Name != "" && item.Name != item.ID {
-				lines = append(lines, fmt.Sprintf("  Name: %s", item.Name))
+			display := strings.TrimSpace(item.DisplayName)
+			if display == "" {
+				display = item.Name
+			}
+			if display != "" && display != item.ID {
+				lines = append(lines, fmt.Sprintf("  Name: %s", display))
 			}
 			lines = append(lines, fmt.Sprintf("  State: %s", item.State))
 			if item.Root != "" {

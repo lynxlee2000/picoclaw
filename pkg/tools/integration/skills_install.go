@@ -2,7 +2,7 @@ package integrationtools
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"os"
 	"path/filepath"
@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/skills"
 	toolshared "github.com/sipeed/picoclaw/pkg/tools/shared"
@@ -19,7 +18,9 @@ import (
 
 const defaultSkillRegistryName = "github"
 
-var persistInstalledSkillOriginMeta = writeOriginMeta
+var persistInstalledSkillOriginMeta = func(dir string, registry skills.SkillRegistry, slug, version string) error {
+	return skills.NewOriginMeta(registry, slug, version).Write(dir)
+}
 
 // InstallSkillTool allows the LLM agent to install skills from registries.
 // It shares the same RegistryManager that FindSkillsTool uses,
@@ -231,43 +232,6 @@ func (t *InstallSkillTool) Execute(ctx context.Context, args map[string]any) *to
 	output += "\nThe skill is now available and can be loaded in the current session."
 
 	return toolshared.SilentResult(output)
-}
-
-// originMeta tracks which registry a skill was installed from.
-type originMeta struct {
-	Version          int    `json:"version"`
-	OriginKind       string `json:"origin_kind,omitempty"`
-	Registry         string `json:"registry"`
-	Slug             string `json:"slug"`
-	RegistryURL      string `json:"registry_url,omitempty"`
-	InstalledVersion string `json:"installed_version"`
-	InstalledAt      int64  `json:"installed_at"`
-}
-
-func writeOriginMeta(targetDir string, registry skills.SkillRegistry, slug, version string) error {
-	normalizedSlug, registryURL := skills.BuildInstallMetadataForRegistryInstance(registry, slug, version)
-	registryName := ""
-	if registry != nil {
-		registryName = registry.Name()
-	}
-
-	meta := originMeta{
-		Version:          1,
-		OriginKind:       "third_party",
-		Registry:         registryName,
-		Slug:             normalizedSlug,
-		RegistryURL:      registryURL,
-		InstalledVersion: version,
-		InstalledAt:      time.Now().UnixMilli(),
-	}
-
-	data, err := json.MarshalIndent(meta, "", "  ")
-	if err != nil {
-		return err
-	}
-
-	// Use unified atomic write utility with explicit sync for flash storage reliability.
-	return fileutil.WriteFileAtomic(filepath.Join(targetDir, ".skill-origin.json"), data, 0o600)
 }
 
 func workspaceHasValidInstalledSkill(workspace, directory string) bool {

@@ -317,7 +317,7 @@ func TestInstallSkillToolAllowsGitHubURLSlug(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(workspace, "skills", "pr-review", ".skill-origin.json"))
 	require.NoError(t, err)
 
-	var meta originMeta
+	var meta skills.OriginMeta
 	require.NoError(t, json.Unmarshal(data, &meta))
 	assert.Equal(t, "third_party", meta.OriginKind)
 	assert.Equal(t, "github", meta.Registry)
@@ -348,7 +348,7 @@ func TestInstallSkillToolPreservesGitHubSourceURLWithEnterpriseRegistry(t *testi
 	data, err := os.ReadFile(filepath.Join(workspace, "skills", "pr-review", ".skill-origin.json"))
 	require.NoError(t, err)
 
-	var meta originMeta
+	var meta skills.OriginMeta
 	require.NoError(t, json.Unmarshal(data, &meta))
 	assert.Equal(t, "synthetic-lab/octofriend/.agents/skills/pr-review", meta.Slug)
 	assert.Equal(t, slug, meta.RegistryURL)

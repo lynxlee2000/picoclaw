@@ -263,7 +263,16 @@ func (t *ExecTool) runSync(
 		forLLM += "\n\n" + timeoutBackgroundGuidance
 	}
 
-	return newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	res := newExecResult(forLLM, forUser, outcome.err != nil, outcome.err, artifactPath, spillCapped)
+	if outcome.exitCode != nil {
+		res.PortableMeta = &toolshared.PortableResultMeta{
+			Shell: &toolshared.ShellProfileResult{
+				Output:   view.Text,
+				ExitCode: *outcome.exitCode,
+			},
+		}
+	}
+	return res
 }
 
 // foregroundRun is a started foreground command whose merged output is being

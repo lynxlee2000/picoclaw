@@ -102,3 +102,92 @@ func SchemaProperties(schema any) []SchemaProperty {
 	}
 	return params
 }
+
+// ParameterSummary is the wire-neutral summary of a tool input parameter
+// shared by MCP dashboards and tool catalog responses.
+type ParameterSummary struct {
+	Name        string `json:"name"`
+	Type        string `json:"type,omitempty"`
+	Required    bool   `json:"required"`
+	Description string `json:"description,omitempty"`
+}
+
+// SummarizeParameters converts a JSON Schema object into sorted parameter
+// summaries, preserving rich type descriptors (array<T>, union, enum) and
+// optionally transforming every string through transform (for example a redactor).
+func SummarizeParameters(schema any, transform func(string) string) []ParameterSummary {
+	schemaMap := SchemaMap(schema)
+	properties, ok := schemaMap["properties"].(map[string]any)
+	if !ok || len(properties) == 0 {
+		return []ParameterSummary{}
+	}
+	required := make(map[string]struct{})
+	switch values := schemaMap["required"].(type) {
+	case []string:
+		for _, name := range values {
+			required[name] = struct{}{}
+		}
+	case []any:
+		for _, value := range values {
+			if name, ok := value.(string); ok {
+				required[name] = struct{}{}
+			}
+		}
+	}
+	names := make([]string, 0, len(properties))
+	for name := range properties {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	apply := func(s string) string {
+		if transform != nil {
+			return transform(s)
+		}
+		return s
+	}
+	result := make([]ParameterSummary, 0, len(names))
+	for _, name := range names {
+		param := ParameterSummary{Name: apply(name)}
+		_, param.Required = required[name]
+		if property, ok := properties[name].(map[string]any); ok {
+			param.Type = apply(summarizeSchemaType(property))
+			if description, ok := property["description"].(string); ok {
+				param.Description = apply(strings.TrimSpace(description))
+			}
+		}
+		result = append(result, param)
+	}
+	return result
+}
+
+func summarizeSchemaType(property map[string]any) string {
+	switch value := property["type"].(type) {
+	case string:
+		if value == "array" {
+			if items, ok := property["items"].(map[string]any); ok {
+				if itemType, ok := items["type"].(string); ok && itemType != "" {
+					return "array<" + itemType + ">"
+				}
+			}
+		}
+		return value
+	case []any:
+		parts := make([]string, 0, len(value))
+		for _, entry := range value {
+			if text, ok := entry.(string); ok {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, " | ")
+	}
+	if _, ok := property["enum"]; ok {
+		return "enum"
+	}
+	if _, ok := property["oneOf"]; ok {
+		return "union"
+	}
+	if _, ok := property["anyOf"]; ok {
+		return "union"
+	}
+	return ""
+}
