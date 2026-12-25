@@ -61,6 +61,28 @@ func TestReplyActionsAfterCard(t *testing.T) {
 				},
 			}))
 			f.snapshot(t, fmt.Sprintf("reply-card-%d", size.w))
+			if phone {
+				for _, name := range []string{"复制消息", "引用消息", "本轮用量", "复制我的消息", "引用我的消息"} {
+					f.checkButtons(t, name, 0)
+				}
+				f.pane.ui.list.ScrollTo(0, ui.Start)
+				f.Frame()
+				f.longPressPick(t, question, "复制我的消息")
+				if got := f.Clipboard(); got != question {
+					t.Errorf("copied question = %q", got)
+				}
+				f.pane.ui.list.ScrollToEnd()
+				f.Frame()
+				f.longPressPick(t, "三乡镇有雨", "复制消息")
+				if got := f.Clipboard(); got != first+"\n\n"+second {
+					t.Errorf("copied reply = %q", got)
+				}
+				f.longPressPick(t, "三乡镇有雨", "引用消息")
+				if f.pane.input.quote != first+"\n\n"+second || !f.Focused("消息") {
+					t.Errorf("quoted reply = %q, focused = %v", f.pane.input.quote, f.Focused("消息"))
+				}
+				return
+			}
 			for _, name := range []string{"复制消息", "引用消息", "本轮用量"} {
 				f.checkButtons(t, name, 1)
 			}

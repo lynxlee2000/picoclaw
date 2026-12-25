@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -77,7 +78,7 @@ func workingStatus(c *ui.Context, since time.Time, l locales.Messages) {
 	}
 	workHeading(c, false, func() {
 		ui.Text(c, label).Role(ui.RoleStatus).TextColor(t.TextMuted).FontSize(t.Rem(.92)).
-			FontFeatures("tnum").PaddingX(t.Space(1))
+			FontFeatures("tnum").PaddingX(t.Space(1)).ContentTransition(motion.NumericTransition)
 	})
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image/png"
 	"log"
+	"sync"
 
 	"github.com/egoist/mygo"
 	"github.com/egoist/mygo/ui"
@@ -12,6 +13,7 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/ui/chat"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
+	"github.com/sipeed/picoclaw/app/internal/ui/settings"
 	"github.com/sipeed/picoclaw/app/internal/ui/shell"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
@@ -19,7 +21,7 @@ import (
 
 // Each UIKit tab retains its own view tree. Only chat owns the Gateway
 // callbacks and Stage. Appearance preferences live on the persisted state.
-func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.Window, func()) {
+func newIOSTabs(state *shell.State, slots shell.Slots, panel *settings.View, pane *chat.Pane) (*mygo.Window, func()) {
 	pane.FloatingComposer = true
 	var tabs *mygo.Tabs
 	var openSettings func()
@@ -41,8 +43,14 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		}
 		if i != 0 {
 			pane.CancelVoice()
+			pane.DismissOverlays()
+			pane.PauseMedia()
 		}
-		updateDock(0)
+		depth := float32(0)
+		if i == 0 && slots.Onboarding != nil && slots.Onboarding.Active() {
+			depth = 1
+		}
+		updateDock(depth)
 		roots[i].Invalidate()
 	}
 	selectTab := func(i int) {
@@ -73,28 +81,58 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		}
 
 		var drawerProgress float32
+		chromeDepth := func() float32 {
+			depth := s.DrawerProgress()
+			if s.SheetOpen || (content.Onboarding != nil && content.Onboarding.Active()) {
+				depth = 1
+			}
+			if s == state {
+				depth = max(depth, pane.OverlayDepth())
+			}
+			return depth
+		}
 		var win *mygo.Window
 		win = mygo.NewWindow(mygo.WindowOptions{
 			Hidden: true, Title: title, BackgroundColor: "light-dark(#fcfcfd, #17171a)",
 			Content: ui.View(func(c *ui.Context) {
 				s.ThemeMode = state.ThemeMode
+				depth := chromeDepth()
 				if s == state {
-					pane.DrawerDepth = s.DrawerProgress()
+					pane.DrawerDepth = depth
 				}
 				shell.View(c, s, content)
-				if drawerProgress != s.DrawerProgress() {
+				depth = chromeDepth()
+				depthChanged := drawerProgress != depth
+				var action func()
+				if depthChanged {
 					if tabs != nil && roots[tabs.Selected()] != win {
 						pending = nil
 						drawerProgress = 0
 						return
 					}
-					drawerProgress = s.DrawerProgress()
-					updateDock(drawerProgress)
-					if drawerProgress == 0 && pending != nil {
-						action := pending
+					drawerProgress = depth
+				}
+				if drawerProgress == 0 && pending != nil {
+					if tabs != nil && roots[tabs.Selected()] != win {
 						pending = nil
-						action()
+					} else {
+						action = pending
+						pending = nil
 					}
+				}
+				if depthChanged || action != nil {
+					nextDepth := drawerProgress
+					win.Update(func() {
+						if tabs != nil && roots[tabs.Selected()] != win {
+							return
+						}
+						if depthChanged {
+							updateDock(nextDepth)
+						}
+						if action != nil {
+							action()
+						}
+					})
 				}
 			}),
 		})
@@ -102,16 +140,31 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			win.OnClosed(mygo.App.OnLocaleChanged(func(locale string) {
 				if content.NativeSettingsList {
 					win.SetTitle(locales.In(locale).Settings())
-				} else if content.Settings != nil {
-					win.SetTitle(content.Settings.DetailTitle(locale))
+				} else if panel != nil {
+					win.SetTitle(panel.DetailTitle(locale))
 				}
 			}))
 		}
 		win.OnFocus(func() {
-			updateDock(s.DrawerProgress())
+			drawerProgress = chromeDepth()
+			updateDock(drawerProgress)
 			win.Invalidate()
 		})
 		return win
+	}
+
+	var infoIconOnce sync.Once
+	var infoIconBytes []byte
+	getInfoIcon := func() []byte {
+		infoIconOnce.Do(func() {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, icons.SVG("info").Image(66, 66, nil)); err != nil {
+				log.Printf("encode settings about icon: %v", err)
+				return
+			}
+			infoIconBytes = buf.Bytes()
+		})
+		return infoIconBytes
 	}
 
 	openSettings = func() {
@@ -120,12 +173,15 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			return
 		}
 		pane.CancelVoice()
+		pane.DismissOverlays()
+		pane.PauseMedia()
 		settingsTab = tabs.Selected()
 		s := shell.New()
 		s.Tab = store.TabSettings
 		s.UseNativeNavigation(openSettings)
 		content := shell.DefaultSlots(s)
 		content.Settings = slots.Settings
+		content.AppearancePrefs = slots.AppearancePrefs
 		if content.Settings != nil {
 			content.Settings.Open()
 		}
@@ -136,7 +192,22 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		}
 		content.NativeSettingsList = true
 		settingsWin = newPage(s, content, locales.Settings())
-		if panel := content.Settings; panel != nil {
+		if panel != nil {
+			setAboutBarItem := func(locale string) {
+				if settingsWin == nil {
+					return
+				}
+				mygo.SetBarItems(settingsWin, mygo.BarItem{
+					Title:  locales.In(locale).PrefAbout(),
+					Symbol: "info.circle",
+					Icon:   getInfoIcon(),
+					OnClick: func() {
+						panel.ShowAbout()
+					},
+				})
+			}
+			setAboutBarItem(mygo.App.Locale())
+			settingsWin.OnClosed(mygo.App.OnLocaleChanged(setAboutBarItem))
 			panel.DismissDetail = func() {
 				if detailWin != nil {
 					detailWin.Pop()
@@ -154,6 +225,7 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 				detailState.UseNativeNavigation(openSettings)
 				detailContent := shell.DefaultSlots(detailState)
 				detailContent.Settings = panel
+				detailContent.AppearancePrefs = slots.AppearancePrefs
 				detailContent.CloseSettings = panel.DismissDetail
 				detailWin = newPage(detailState, detailContent, title)
 				detailWin.OnClosed(func() {
@@ -167,9 +239,9 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			}
 		}
 		settingsWin.OnClosed(func() {
-			if slots.Settings != nil {
-				slots.Settings.PresentDetail, slots.Settings.DismissDetail = nil, nil
-				slots.Settings.Close()
+			if panel != nil {
+				panel.PresentDetail, panel.DismissDetail = nil, nil
+				panel.Close()
 			}
 			settingsWin = nil
 			if tabs.Selected() == settingsTab {
@@ -189,6 +261,7 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 			s.Tab = tab.Tab
 			content = shell.DefaultSlots(s)
 			content.Settings = slots.Settings
+			content.AppearancePrefs = slots.AppearancePrefs
 		}
 		s.UseNativeNavigation(openSettings)
 		win := newPage(s, content, "")
@@ -225,13 +298,6 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 	}
 	updateLabels(mygo.App.Locale())
 	mygo.App.OnLocaleChanged(updateLabels)
-	// UIKit can be waiting for MyGo's startup event to return. Create
-	// the backing view off the Go event loop, then publish it to chat.
-	go func() {
-		if glass := iosnav.ComposerGlass(); glass != nil {
-			roots[0].Update(func() { pane.ComposerGlass = glass })
-		}
-	}()
 	return roots[0], func() {
 		for _, root := range roots {
 			root.Invalidate()
@@ -241,9 +307,6 @@ func newIOSTabs(state *shell.State, slots shell.Slots, pane *chat.Pane) (*mygo.W
 		}
 		if detailWin != nil {
 			detailWin.Invalidate()
-		}
-		if i := tabs.Selected(); i != 0 && states[i].DrawerOpen {
-			roots[i].Invalidate()
 		}
 	}
 }

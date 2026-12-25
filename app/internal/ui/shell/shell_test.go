@@ -26,19 +26,8 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 		t.Fatal("idle desktop skeleton requested extra frames")
 	}
 
-	// Verify desktop left nav buttons are compact icon-only squares (no text nodes for inactive tabs),
-	// accessible by label, aligned in a single slim 52px vertical column, and vertically centered.
-	assertNoTextNode := func(name string) {
-		t.Helper()
-		for _, a := range tt.AccessAll() {
-			if a.Name == name && a.Role != ui.RoleButton {
-				t.Fatalf("unexpected non-button text node %q (role=%v)", name, a.Role)
-			}
-		}
-	}
-	assertNoTextNode("Feed")
-	assertNoTextNode("Explore & Capabilities")
-
+	// Verify desktop unified sidebar renders full-width primary destination rows
+	// stacked cleanly at the top of the 248px sidebar below the title bar.
 	// Theme and language toggles must not appear in the shell chrome.
 	for _, removed := range []string{"Dark", "Light", "EN", "中文"} {
 		if _, ok := tt.AccessByRole(ui.RoleButton, removed); ok {
@@ -48,46 +37,38 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 
 	chatBtn, ok := tt.AccessByRole(ui.RoleButton, "Chat")
 	if !ok || !chatBtn.Checked {
-		t.Fatalf("missing or unselected Chat rail button: %+v, ok=%v", chatBtn, ok)
+		t.Fatalf("missing or unselected Chat sidebar button: %+v, ok=%v", chatBtn, ok)
 	}
 	feedBtn, ok := tt.AccessByRole(ui.RoleButton, "Feed")
 	if !ok {
-		t.Fatal("missing Feed rail button")
+		t.Fatal("missing Feed sidebar button")
 	}
 	exploreBtn, ok := tt.AccessByRole(ui.RoleButton, "Explore & Capabilities")
 	if !ok {
-		t.Fatal("missing Explore & Capabilities rail button")
+		t.Fatal("missing Explore & Capabilities sidebar button")
 	}
 	for _, b := range []ui.AccessInfo{chatBtn, feedBtn, exploreBtn} {
-		if math.Abs(float64(b.Bounds.W-theme.RailBtnSize)) > 0.5 ||
-			math.Abs(float64(b.Bounds.H-theme.RailBtnSize)) > 0.5 {
-			t.Fatalf("rail button %q not square icon-only %dx%d: %+v", b.Name, theme.RailBtnSize, theme.RailBtnSize, b.Bounds)
+		if b.Bounds.W < 180 || b.Bounds.X+b.Bounds.W > theme.LeftWidth || b.Bounds.H < 40 {
+			t.Fatalf("sidebar nav button %q has unexpected bounds inside %dpx sidebar: %+v", b.Name, theme.LeftWidth, b.Bounds)
 		}
 	}
 	if math.Abs(float64(chatBtn.Bounds.X-feedBtn.Bounds.X)) > 0.5 ||
-		math.Abs(float64(feedBtn.Bounds.X-exploreBtn.Bounds.X)) > 0.5 {
-		t.Fatalf("rail buttons not aligned in a single vertical column: chat=%+v feed=%+v explore=%+v",
+		math.Abs(float64(feedBtn.Bounds.X-exploreBtn.Bounds.X)) > 0.5 ||
+		math.Abs(float64(chatBtn.Bounds.W-feedBtn.Bounds.W)) > 0.5 {
+		t.Fatalf("sidebar nav buttons not aligned vertically: chat=%+v feed=%+v explore=%+v",
 			chatBtn.Bounds, feedBtn.Bounds, exploreBtn.Bounds)
 	}
 	if !(chatBtn.Bounds.Y < feedBtn.Bounds.Y && feedBtn.Bounds.Y < exploreBtn.Bounds.Y) {
-		t.Fatalf("rail buttons not stacked vertically in order: chat=%+v feed=%+v explore=%+v",
+		t.Fatalf("sidebar nav buttons not stacked vertically in order: chat=%+v feed=%+v explore=%+v",
 			chatBtn.Bounds, feedBtn.Bounds, exploreBtn.Bounds)
 	}
-	railCenterX := chatBtn.Bounds.X + chatBtn.Bounds.W/2
-	if math.Abs(float64(railCenterX-theme.RailWidth/2)) > 0.5 {
-		t.Fatalf("rail did not stay slim at %dpx: centerX=%.1f", theme.RailWidth, railCenterX)
-	}
-	groupCenterY := (chatBtn.Bounds.Y + exploreBtn.Bounds.Y + exploreBtn.Bounds.H) / 2
-	if math.Abs(float64(groupCenterY-380)) > 2 {
-		t.Fatalf("rail buttons not vertically centered: centerY=%.1f want=380", groupCenterY)
-	}
-	if chatBtn.Bounds.Y <= 26 {
-		t.Fatalf("rail button overlaps macOS traffic lights: %+v", chatBtn.Bounds)
+	if chatBtn.Bounds.Y < theme.TopBarHeight {
+		t.Fatalf("sidebar nav button overlaps title bar: %+v", chatBtn.Bounds)
 	}
 
-	// Clicking icon-only rail buttons switches tabs.
+	// Clicking sidebar nav buttons switches tabs.
 	if err := tt.Click("Feed"); err != nil {
-		t.Fatalf("click Feed rail button: %v", err)
+		t.Fatalf("click Feed sidebar button: %v", err)
 	}
 	if state.Tab != store.TabFeed {
 		t.Fatalf("state.Tab = %v, want TabFeed", state.Tab)
@@ -96,16 +77,14 @@ func TestSkeletonDesktopAndNarrow(t *testing.T) {
 		t.Fatal("content slot did not switch to Feed")
 	}
 
-	// Switch locale to zh-Hans and verify localized rail labels and slots.
+	// Switch locale to zh-Hans and verify localized sidebar labels and slots.
 	tt.SetLocale("zh-Hans")
 	tt.Frame()
 	for _, want := range []string{"对话", "动态", "探索与能力"} {
 		if _, ok := tt.AccessByRole(ui.RoleButton, want); !ok {
-			t.Fatalf("missing zh-Hans rail button %q", want)
+			t.Fatalf("missing zh-Hans sidebar button %q", want)
 		}
 	}
-	assertNoTextNode("对话")
-	assertNoTextNode("探索与能力")
 	if tt.HasText("舞台") {
 		t.Fatal("right sidebar placeholder should not render")
 	}
@@ -286,7 +265,7 @@ func TestToastViewportPlacementAndDismiss(t *testing.T) {
 	if !ok || b.W <= 0 || b.H <= 0 {
 		t.Fatalf("missing styled toast: %+v %q", b, tt.Texts())
 	}
-	leftEdge := float32(theme.RailWidth + 1 + theme.LeftWidth)
+	leftEdge := float32(theme.LeftWidth)
 	rightEdge := float32(1160)
 	wantCenter := (leftEdge + rightEdge) / 2
 	gotCenter := b.X + b.W/2
@@ -634,5 +613,40 @@ func TestNativeDrawerRotationDuringDismissal(t *testing.T) {
 	tt.Advance(time.Second)
 	if s.DrawerOpen || s.DrawerProgress() != 0 {
 		t.Fatalf("drawer stuck after rotation at %v", s.DrawerProgress())
+	}
+}
+
+type stubOnboarding struct {
+	active bool
+}
+
+func (o *stubOnboarding) Active() bool { return o.active }
+func (o *stubOnboarding) View(c *ui.Context, p theme.Palette, _ bool) {
+	ui.Column(c).Fill().Center().Children(func() {
+		ui.Text(c, "Onboarding Active").TextColor(p.Text)
+		if ui.PrimaryButton(c, "Done Onboarding").Clicked() {
+			o.active = false
+		}
+	})
+}
+
+func TestShellRendersOnboardingWhenActive(t *testing.T) {
+	s := shell.New()
+	slots := shell.DefaultSlots(s)
+	ob := &stubOnboarding{active: true}
+	slots.Onboarding = ob
+	tt := ui.NewTester(func(c *ui.Context) { shell.View(c, s, slots) }, 1160, 760)
+	tt.SetLocale("en")
+	tt.Frame()
+
+	if !tt.HasText("Onboarding Active") {
+		t.Fatal("expected shell to render active onboarding view")
+	}
+	if err := tt.Click("Done Onboarding"); err != nil {
+		t.Fatalf("click onboarding done: %v", err)
+	}
+	tt.Frame()
+	if ob.active || tt.HasText("Onboarding Active") {
+		t.Fatal("expected shell to return to workspace once onboarding finishes")
 	}
 }

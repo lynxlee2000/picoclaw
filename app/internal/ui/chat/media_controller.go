@@ -12,6 +12,7 @@ import (
 	"github.com/egoist/mygo/audio"
 	_ "github.com/egoist/mygo/audio/mp3"
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/locales"
@@ -76,7 +77,7 @@ type videoSnapshot struct {
 }
 
 // mediaController encapsulates off-thread image/video poster decoding, active
-// audio/video playback, file saving, and deferred save-result toasts for a single Pane.
+// audio/video playback, and file saving for a single Pane.
 type mediaController struct {
 	images        map[string]*mediaImageEntry
 	visible       []string
@@ -89,7 +90,6 @@ type mediaController struct {
 	audio         *activeAudio
 	openAudio     func([]byte) (audioPlayer, error)
 	openVideo     func([]byte) (*ui.VideoPlayer, error)
-	toast         string
 }
 
 func defaultOpenAudio(data []byte) (audioPlayer, error) {
@@ -130,13 +130,6 @@ func (m *mediaController) videoState(url string) videoSnapshot {
 		failed:  v.failed,
 		active:  v.active,
 		player:  v.player,
-	}
-}
-
-func (m *mediaController) flushToast(c *ui.Context) {
-	if m.toast != "" {
-		c.Toast(m.toast)
-		m.toast = ""
 	}
 }
 
@@ -195,6 +188,17 @@ func (m *mediaController) dropVideo(address string) {
 
 func (m *mediaController) pauseVideos() {
 	m.pauseOtherVideos("")
+}
+
+func (m *mediaController) pauseAll() {
+	m.pauseVideos()
+	if a := m.audio; a != nil {
+		if a.loading {
+			m.stopAudio()
+		} else if a.player != nil && a.player.Playing() {
+			a.player.Pause()
+		}
+	}
 }
 
 func (m *mediaController) pauseOtherVideos(keep string) {
@@ -477,8 +481,13 @@ func (m *mediaController) showVideos(p *Pane, rows []timelineRow, first, last in
 		}
 	}
 	for url, entry := range m.videos {
-		if entry.loading && !entry.active && entry.lastUsed != m.videoFrame {
+		if entry.lastUsed == m.videoFrame {
+			continue
+		}
+		if entry.loading && !entry.active {
 			m.dropVideo(url)
+		} else if !entry.active && entry.player != nil && entry.player.Playing() {
+			entry.player.Pause()
 		}
 	}
 	m.visibleVideos = append(m.visibleVideos[:0], pending[:n]...)
@@ -632,7 +641,7 @@ func (m *mediaController) save(p *Pane, file protocol.Attachment, l locales.Mess
 		if err != nil {
 			p.dispatch(func() {
 				if ctx.Err() == nil {
-					m.toast = l.ChatSaveFailed(name)
+					p.notify(l.ChatSaveFailed(name))
 				}
 			})
 			return
@@ -649,10 +658,76 @@ func (m *mediaController) save(p *Pane, file protocol.Attachment, l locales.Mess
 				return
 			}
 			if err != nil {
-				m.toast = l.ChatSaveFailed(name)
+				p.notify(l.ChatSaveFailed(name))
 			} else {
-				m.toast = l.ChatSavedFile(filepath.Base(target))
+				p.notify(l.ChatSavedFile(filepath.Base(target)))
 			}
 		})
+	}()
+}
+
+func (m *mediaController) share(p *Pane, file protocol.Attachment, text string, l locales.Messages) {
+	ctx := p.ctx
+	if file.URL == "" {
+		if text != "" {
+			go func() {
+				if err := mygo.Share(mygo.ShareOptions{Text: text}); err != nil {
+					p.dispatch(func() {
+						if ctx.Err() == nil {
+							p.notify(l.ChatPreviewUnavailable())
+						}
+					})
+				}
+			}()
+		}
+		return
+	}
+	name := strings.TrimSpace(file.Filename)
+	if name == "" {
+		name = filepath.Base(file.URL)
+	}
+	if name == "" || name == "." || name == "/" {
+		name = "attachment"
+	}
+	read := p.store.AttachmentReader(p.gateway)
+	go func() {
+		data, err := read(ctx, file.URL)
+		if err != nil {
+			p.dispatch(func() {
+				if ctx.Err() == nil {
+					p.notify(l.ChatPreviewUnavailable())
+				}
+			})
+			return
+		}
+		dir, err := os.MkdirTemp("", "picobot-share-*")
+		if err != nil {
+			p.dispatch(func() {
+				if ctx.Err() == nil {
+					p.notify(l.ChatSaveFailed(name))
+				}
+			})
+			return
+		}
+		path := filepath.Join(dir, filepath.Base(name))
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			_ = os.RemoveAll(dir)
+			p.dispatch(func() {
+				if ctx.Err() == nil {
+					p.notify(l.ChatSaveFailed(name))
+				}
+			})
+			return
+		}
+		if err := mygo.Share(mygo.ShareOptions{Text: text, Files: []string{path}}); err != nil {
+			_ = os.RemoveAll(dir)
+			p.dispatch(func() {
+				if ctx.Err() == nil {
+					p.notify(l.ChatSaveFailed(name))
+				}
+			})
+			return
+		}
+		time.AfterFunc(2*time.Minute, func() { _ = os.RemoveAll(dir) })
 	}()
 }

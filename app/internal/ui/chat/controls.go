@@ -12,13 +12,16 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/voice"
 	"github.com/sipeed/picoclaw/app/locales"
 )
 
 func actionButtonWithTooltip(c *ui.Context, icon, label, tooltip string, size float32, danger, disabled bool) ui.Element {
 	t := c.Theme()
-	b := message.ActionFocus(ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(tooltip)).Disabled(disabled).Size(size, size).Radius(size / 2).Center()
+	b := message.ActionFocus(ui.ButtonBase(c.Key(icon)).Label(label).Tooltip(tooltip)).Disabled(disabled).
+		Size(size, size).Radius(size / 2).Center().Background(ui.Transparent).
+		Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 	color := t.TextMuted
 	if !disabled && (b.Hovered() || b.Focused()) {
 		b.Background(t.SurfacePressed)
@@ -27,7 +30,12 @@ func actionButtonWithTooltip(c *ui.Context, icon, label, tooltip string, size fl
 	if danger && !disabled {
 		color = t.Danger
 	}
-	b.Children(func() { icons.Draw(c, icon, t.Space(5), color) })
+	b.Children(func() {
+		glyph := icons.Draw(c, icon, t.Space(5), color)
+		if !disabled {
+			motion.PressScale(b, glyph, 0.86)
+		}
+	})
 	return b
 }
 
@@ -100,9 +108,6 @@ func (p *Pane) startRecording(l locales.Messages, provider, selection string) {
 			p.dispatch(func() {
 				if p.recording == r {
 					r.active = true
-					if !p.frameNow.IsZero() {
-						r.started = p.frameNow
-					}
 				}
 			})
 		}, r.wave.Push)

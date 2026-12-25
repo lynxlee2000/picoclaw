@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown/parser"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/textutil"
 )
@@ -48,7 +49,7 @@ func quoteExcerpt(text string) string {
 }
 
 // Render the same quote inside a sent bubble and above the draft editor.
-func quoteView(c *ui.Context, text string, input *draft, l locales.Messages) {
+func quoteView(c *ui.Context, text string, input *draft, selectable bool, l locales.Messages) {
 	t := c.Theme()
 	box := ui.Row(c).Gap(t.Space(2)).AlignItems(ui.Center).BorderStartWidth(t.Space(.65)).
 		BorderColor(t.Accent).PaddingStart(t.Space(2.5))
@@ -69,7 +70,7 @@ func quoteView(c *ui.Context, text string, input *draft, l locales.Messages) {
 				input.quote = ""
 				c.Invalidate()
 			}
-		} else {
+		} else if selectable {
 			excerpt.Selectable()
 		}
 	})
@@ -149,7 +150,8 @@ func (p *Pane) selectionActions(c *ui.Context, body ui.Element) {
 	}
 	ui.Overlay(c, func() {
 		menu := ui.Column(c).Key(selectionMenuKey{body: body.ID(), gen: state.gen}).Absolute().Top(y).Left(x).Width(width).Height(height).Padding(padding).KeepFocus().
-			Background(t.Surface).Border(1, t.Border).Radius(t.Radius).Shadow(0, t.Space(1), t.Space(4), 0, ui.RGBA(0, 0, 0, .14))
+			Background(t.Surface).Border(1, t.Border).Radius(t.Radius).Shadow(0, t.Space(1), t.Space(4), 0, ui.RGBA(0, 0, 0, .14)).
+			Transition(motion.PopoverTransition)
 		if menu.OverlayShortcut(0, ui.KeyEscape) || menu.PressedOutside() {
 			state.dismissed = true
 			c.Invalidate()

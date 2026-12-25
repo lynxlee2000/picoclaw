@@ -64,10 +64,12 @@ func TestTranscriptSpacing(t *testing.T) {
 			tool := f.bounds(t, ui.RoleDisclosure, "read_file · 已完成")
 			body, more := text("结论。"), text("说明。")
 			one, two := text("第一项"), text("第二项")
-			copyButton := f.bounds(t, ui.RoleButton, "复制消息")
 			if width == 375 {
 				check("touch header including vertical padding", fold.H, 36)
 				check("fold to work including divider", thought.Y-fold.Y-fold.H, 1+6)
+				if _, ok := f.AccessByRole(ui.RoleButton, "复制消息"); ok {
+					t.Fatal("phone transcript should not show inline message toolbar")
+				}
 			} else {
 				check("fold to work including divider", thought.Y-fold.Y-fold.H, 8+1+6)
 			}
@@ -77,9 +79,12 @@ func TestTranscriptSpacing(t *testing.T) {
 			check("paragraph gap", more.Y-body.Y-body.H, 10)
 			check("streamed paragraph position", more.Y-body.Y, streamGap)
 			check("list item gap", two.Y-one.Y-one.H, 4)
-			check("footer gap", copyButton.Y-two.Y-two.H, 6)
-			check("footer height", copyButton.H, actionHeight)
-			check("footer alignment", copyButton.X, body.X)
+			if width != 375 {
+				copyButton := f.bounds(t, ui.RoleButton, "复制消息")
+				check("footer gap", copyButton.Y-two.Y-two.H, 6)
+				check("footer height", copyButton.H, actionHeight)
+				check("footer alignment", copyButton.X, body.X)
+			}
 
 			f.click(t, "思考过程")
 			f.Advance(time.Second)
@@ -384,7 +389,6 @@ func TestScrollToBottomInterruptedAndDynamic(t *testing.T) {
 		}
 	})
 }
-
 
 func TestRecentChatNavigation(t *testing.T) {
 	f := testGateway(t,

@@ -42,6 +42,7 @@ func (p *Pane) Sidebar(c *ui.Context, palette theme.Palette, narrow bool) bool {
 	gateway, selected, sessions := p.sidebarData()
 	gutter := t.Space(3)
 	create := ui.Button(c, l.ChatNew()).AlignSelf(ui.Stretch).MarginX(gutter).Disabled(gateway == "" || p.connecting)
+	navigation.ShortcutNewChat.Decorate(create, l.ChatNew(), !p.phone)
 	if narrow {
 		create.MinHeight(theme.CircleSize)
 	}
@@ -103,6 +104,15 @@ func (p *Pane) sidebarData() (string, string, []protocol.SessionSummary) {
 
 func unlistedChat(sessions []protocol.SessionSummary, id string) bool {
 	return id != "" && id != store.MainChatID && !slices.ContainsFunc(sessions, func(s protocol.SessionSummary) bool { return s.ChatID == id })
+}
+
+// NewChat creates or focuses an unsent chat on the active gateway.
+func (p *Pane) NewChat() bool {
+	gateway, selected, sessions := p.sidebarData()
+	if gateway == "" || p.connecting {
+		return false
+	}
+	return p.createChat(gateway, selected, sessions)
 }
 
 func (p *Pane) createChat(gateway, selected string, sessions []protocol.SessionSummary) bool {

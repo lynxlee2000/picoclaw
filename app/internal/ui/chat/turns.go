@@ -62,18 +62,12 @@ func groupTurns(messages []*store.ChatMessage) []turnGroup {
 
 func (p *Pane) timelineRows(s store.Snapshot) []timelineRow {
 	messages := s.Messages
-	if p.HideTools || p.HideStream {
+	if p.HideStream {
 		messages = slices.DeleteFunc(slices.Clone(messages), func(m *store.ChatMessage) bool {
 			if m.ApprovalCard != nil || m.ArtifactCard != nil || m.FailoverInfo != nil || m.Stopped || m.Surface != nil {
 				return false
 			}
-			if p.HideTools && m.Kind == "tool" {
-				if m.ToolCard != nil && (m.ToolCard.State == "error" || m.ToolCard.State == "failed") {
-					return false
-				}
-				return true
-			}
-			return p.HideStream && s.Typing && !m.Done && (m.Kind == "assistant" || m.Kind == "thought" || m.Kind == "normal") && (m.TurnID == s.CurrentTurnID || s.CurrentTurnID == "")
+			return s.Typing && !m.Done && (m.Kind == "assistant" || m.Kind == "thought" || m.Kind == "normal") && (m.TurnID == s.CurrentTurnID || s.CurrentTurnID == "")
 		})
 	}
 	groups := groupTurns(messages)
@@ -263,10 +257,17 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 			if m := turn[i]; m.Kind == "tool" && m.Tag != "tool_feedback" && m.ToolCard != nil {
 				lastCall = i
 			}
-			if collapse && !h.expandable && foldableWork(turn[i]) && !p.pendingApproval(turn[i].ApprovalCard) {
-				h.expandable = true
-			}
 			i++
+		}
+		if collapse {
+			for j := first; j < i; j++ {
+				m := turn[j]
+				work := foldableWork(m) || j < lastCall && isPlainText(m)
+				if work && !p.pendingApproval(m.ApprovalCard) && !p.hiddenToolMessage(m) {
+					h.expandable = true
+					break
+				}
+			}
 		}
 		if h.expandable || !hasHeader && showSummary && first < i {
 			if h.continued {
@@ -288,7 +289,7 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		for j := first; j < i; j++ {
 			m := turn[j]
 			work := foldableWork(m) || j < lastCall && isPlainText(m)
-			if p.pendingApproval(m.ApprovalCard) || h.expandable && !h.expanded && work {
+			if p.pendingApproval(m.ApprovalCard) || p.hiddenToolMessage(m) || h.expandable && !h.expanded && work {
 				continue
 			}
 			rows = append(
@@ -298,6 +299,19 @@ func (p *Pane) appendTurn(rows []timelineRow, group turnGroup, state store.Turn,
 		}
 	}
 	return rows
+}
+
+func (p *Pane) hiddenToolMessage(m *store.ChatMessage) bool {
+	if !p.HideTools || m == nil {
+		return false
+	}
+	if m.ApprovalCard != nil || m.ArtifactCard != nil || m.FailoverInfo != nil || m.Stopped || m.Surface != nil {
+		return false
+	}
+	if m.Kind == "tool" {
+		return m.ToolCard == nil || (m.ToolCard.State != "error" && m.ToolCard.State != "failed")
+	}
+	return (m.Kind == "assistant" || m.Kind == "normal") && m.Tag == "tool_feedback" && len(m.Media) == 0
 }
 
 func elapsedBetween(start, end time.Time) int64 {

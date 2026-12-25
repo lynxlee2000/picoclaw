@@ -8,6 +8,7 @@ import (
 
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/locales"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -89,13 +90,15 @@ func (c catalog) lookup(kind string) *source {
 	return nil
 }
 
-func (p *Pane) refresh() {
+func (p *Pane) refresh(clearExisting bool) {
 	if p.cancelLoad != nil {
 		p.cancelLoad()
 	}
-	for _, src := range p.catalog {
-		if src.remote {
-			src.Items, src.loading, src.failed = nil, p.gateway.Available(), false
+	if clearExisting {
+		for _, src := range p.catalog {
+			if src.remote {
+				src.Items, src.loading, src.failed = nil, p.gateway.Available(), false
+			}
 		}
 	}
 	if !p.gateway.Available() {
@@ -106,10 +109,17 @@ func (p *Pane) refresh() {
 		if src == nil || !src.remote {
 			return
 		}
-		src.Items = make([]composer.Item, len(update.Items))
+		items := make([]composer.Item, len(update.Items))
 		for i, item := range update.Items {
-			src.Items[i] = composer.Item(item)
+			items[i] = composer.Item{
+				ID:      item.ID,
+				Label:   item.Label,
+				Detail:  item.Detail,
+				Caption: item.Caption,
+				Icon:    icons.DecodeLogo(item.Logo),
+			}
 		}
+		src.Items = items
 		src.loading, src.failed = false, update.Err != nil
 	})
 }

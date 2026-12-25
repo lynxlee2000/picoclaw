@@ -15,6 +15,7 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/iosnav"
+	"github.com/sipeed/picoclaw/app/internal/preferences"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
@@ -60,6 +61,7 @@ type conversationUI struct {
 	bottomScroll       bottomScroll
 	failovers          map[any]bool
 	openStatsKey       any
+	mobileMenu         mobileMessageMenu
 	contextPopoverOpen bool
 	dismissedChatErr   string
 }
@@ -112,6 +114,7 @@ func (d *draft) setProblem(problem string) {
 // by MyGo, never a pairing code, live client, or editor.
 type Pane struct {
 	OpenModelSettings                   func()
+	Prefs                               *preferences.Preferences
 	ModifierSend, HideStream, HideTools bool
 	ComposerGlass                       ui.PlatformView
 	DrawerDepth                         float32
@@ -138,6 +141,9 @@ type Pane struct {
 		Prune(string)
 	}
 
+	// StartQRScanner opens the native camera QR scanner on iOS/Android.
+	StartQRScanner func(func(string)) (QRScanner, error)
+
 	record                             recordFunc
 	recording                          *recording
 	speech                             *speechPanel
@@ -149,7 +155,9 @@ type Pane struct {
 	ctx                                context.Context
 	cancel, cancelLoad                 context.CancelFunc
 	gateway                            store.GatewayRef
+	settingsEpoch                      uint64
 	catalog                            catalog
+	modelState                         chatModelState
 	current                            conversation
 	input                              *draft
 	drafts                             map[conversation]*draft
@@ -158,9 +166,13 @@ type Pane struct {
 	reviewToken                        string
 	approvals                          map[string]*approvalPrompt
 	viewer                             attachment.Viewer
-	md                                 markdown.Options
+	md, mdPhone                        markdown.Options
 	connecting, connectFailed, pairing bool
 	address, code                      string
+	scanner                            QRScanner
+	scannerGen                         uint64
+	overlayGen                         uint64
+	pairError                          string
 	frameNow                           time.Time
 	sidebarReady                       bool
 	sidebarGateway, sidebarSelected    string
@@ -194,9 +206,36 @@ func (p *Pane) flushToasts(c *ui.Context) {
 }
 
 func (p *Pane) dispatch(fn func()) {
-	if p != nil && p.store != nil && p.store.Dispatch != nil {
-		p.store.Dispatch(fn)
+	if p != nil && p.store != nil {
+		if d := p.store.Dispatcher(); d != nil {
+			d(fn)
+		}
 	}
+}
+
+// DismissOverlays closes any transient popovers, sheets, preview viewers,
+// pairing modals, or native message overlays owned by the chat pane.
+func (p *Pane) DismissOverlays() {
+	if p == nil {
+		return
+	}
+	p.modelState.picker.Open = false
+	p.dismissMobileOverlay()
+	p.ui.mobileMenu.statsOpen = false
+	p.ui.openStatsKey = nil
+	p.ui.contextPopoverOpen = false
+	p.reviewToken = ""
+	p.viewer.Close()
+	p.stopScanner()
+	p.pairing = false
+}
+
+// PauseMedia pauses any active inline audio or video playback in the pane.
+func (p *Pane) PauseMedia() {
+	if p == nil {
+		return
+	}
+	p.media.pauseAll()
 }
 
 func (p *Pane) clockNow() time.Time {
@@ -209,8 +248,10 @@ func (p *Pane) clockNow() time.Time {
 func New(s *store.AppStore, phone bool) *Pane {
 	ctx, cancel := context.WithCancel(context.Background())
 	cat := newCatalog()
-	return &Pane{record: defaultRecorder(), phone: phone, store: s, ctx: ctx, cancel: cancel, catalog: cat, input: &draft{Composer: cat.editor("")},
-		drafts: make(map[conversation]*draft), ui: newConversationUI(), md: chatMarkdownOptions()}
+	p := &Pane{record: defaultRecorder(), phone: phone, store: s, ctx: ctx, cancel: cancel, catalog: cat, input: &draft{Composer: cat.editor("")},
+		drafts: make(map[conversation]*draft), ui: newConversationUI(), md: chatMarkdownOptions(), mdPhone: chatMarkdownOptions()}
+	p.mdPhone.ShareSelection = true
+	return p
 }
 
 func (p *Pane) closeSentPreviews() {
@@ -220,6 +261,8 @@ func (p *Pane) closeSentPreviews() {
 }
 
 func (p *Pane) Close() {
+	p.stopScanner()
+	p.dismissMobileOverlay()
 	p.CancelVoice()
 	p.viewer.Close()
 	p.closeSentPreviews()
@@ -255,6 +298,12 @@ func (p *Pane) Update(change store.Change) {
 			if gone.Matches(key.gateway, entry.sessionKey, key.chat) {
 				closeDraftAttachments(entry.attachments)
 				delete(p.drafts, key)
+			}
+		}
+		for key := range p.modelState.sessions {
+			if gone.Matches(key.gateway, "", key.chat) {
+				delete(p.modelState.sessions, key)
+				delete(p.modelState.sessionMutGen, key)
 			}
 		}
 	}
@@ -341,47 +390,61 @@ func (p *Pane) bind(snapshot store.Snapshot) {
 		return
 	}
 	gateway := snapshot.ActiveConnection
-	if p.gateway != gateway {
+	gwChanged := p.gateway != gateway
+	epochChanged := !gwChanged && p.settingsEpoch != snapshot.SettingsEpoch
+	if gwChanged {
 		p.CancelVoice()
 		p.viewer.Close()
 		p.media.clear()
 		p.gateway = gateway
-		p.refresh()
+		p.settingsEpoch = snapshot.SettingsEpoch
+		p.modelState.resetForGateway()
+		p.refresh(true)
+	} else if epochChanged {
+		p.settingsEpoch = snapshot.SettingsEpoch
+		p.refresh(false)
 	}
-	if key == p.current {
+	keyChanged := key != p.current
+	if keyChanged {
+		p.dismissMobileOverlay()
+		p.CancelVoice()
+		p.reviewToken = ""
+		p.slots, p.approvalSlotsState = composer.SlotState{}, composer.SlotState{}
+		p.viewer.Close()
+		if d := p.input.Draft(); len(d) > 0 || p.input.quote != "" || len(p.input.attachments) > 0 || p.input.sending || len(p.input.attachmentLoads) > 0 {
+			line, _, _ := strings.Cut(strings.TrimSpace(d.String()), "\n")
+			if line == "" {
+				line, _, _ = strings.Cut(p.input.quote, "\n")
+			}
+			if line == "" && len(p.input.attachments) > 0 {
+				line = p.input.attachments[0].Filename
+			}
+			p.input.title = textutil.TruncateRunes(line, 48)
+			p.drafts[p.current] = p.input
+		}
+		p.input = p.drafts[key]
+		delete(p.drafts, key)
+		if p.input == nil {
+			p.input = &draft{Composer: p.catalog.editor(key.gateway)}
+			// A draft started before connecting contains only literal text.
+			if p.current.gateway == "" && p.drafts[p.current] != nil {
+				p.input.Restore(p.drafts[p.current].Draft())
+				delete(p.drafts, p.current)
+			}
+		}
 		p.input.sessionKey = snapshot.ActiveSession.Key
-		return
+		p.current = key
+		p.closeSentPreviews()
+		p.ui = newConversationUI()
+		p.media.clear()
+	} else {
+		p.input.sessionKey = snapshot.ActiveSession.Key
 	}
-	p.CancelVoice()
-	p.reviewToken = ""
-	p.slots, p.approvalSlotsState = composer.SlotState{}, composer.SlotState{}
-	p.viewer.Close()
-	if d := p.input.Draft(); len(d) > 0 || p.input.quote != "" || len(p.input.attachments) > 0 || p.input.sending || len(p.input.attachmentLoads) > 0 {
-		line, _, _ := strings.Cut(strings.TrimSpace(d.String()), "\n")
-		if line == "" {
-			line, _, _ = strings.Cut(p.input.quote, "\n")
-		}
-		if line == "" && len(p.input.attachments) > 0 {
-			line = p.input.attachments[0].Filename
-		}
-		p.input.title = textutil.TruncateRunes(line, 48)
-		p.drafts[p.current] = p.input
+	if gwChanged || epochChanged {
+		p.refreshModelState()
+	} else if keyChanged {
+		p.refreshSessionModelSettings()
 	}
-	p.input = p.drafts[key]
-	delete(p.drafts, key)
-	if p.input == nil {
-		p.input = &draft{Composer: p.catalog.editor(key.gateway)}
-		// A draft started before connecting contains only literal text.
-		if p.current.gateway == "" && p.drafts[p.current] != nil {
-			p.input.Restore(p.drafts[p.current].Draft())
-			delete(p.drafts, p.current)
-		}
-	}
-	p.input.sessionKey = snapshot.ActiveSession.Key
-	p.current = key
-	p.closeSentPreviews()
-	p.ui = newConversationUI()
-	p.media.clear()
 }
 
 // Keep state across list virtualization but release retired instances even
@@ -438,8 +501,13 @@ func (p *Pane) send(l locales.Messages) {
 		input.setProblem(err.Error())
 		return
 	}
+	sess := p.activeSessionSettings()
 	if len(input.attachments) == 0 {
-		id, err := p.store.SendMessage(text)
+		id, err := p.store.SendChatRequest(client.ChatRequest{
+			Content:       text,
+			ModelID:       sess.ModelID,
+			ThinkingLevel: sess.ThinkingLevel,
+		})
 		p.finishSend(input, d, store.Result[string]{Value: id, Err: err}, l)
 		return
 	}
@@ -449,7 +517,12 @@ func (p *Pane) send(l locales.Messages) {
 	for i, file := range input.attachments {
 		files[i] = file.Attachment
 	}
-	result := p.store.SendChatRequestAsync(client.ChatRequest{Content: text, Attachments: files})
+	result := p.store.SendChatRequestAsync(client.ChatRequest{
+		Content:       text,
+		Attachments:   files,
+		ModelID:       sess.ModelID,
+		ThinkingLevel: sess.ThinkingLevel,
+	})
 	go func() {
 		r := <-result
 		p.dispatch(func() {
@@ -571,7 +644,10 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 	}
 	// Showing the scroll-to-bottom button must not remount the editor and
 	// take keyboard focus from a disclosure in the timeline.
-	composerBox := chatColumn(c.Key("composer"), narrow).OnUnmount(p.CancelVoice).Gap(t.Space(2))
+	composerBox := chatColumn(c.Key("composer"), narrow).OnUnmount(func() {
+		p.CancelVoice()
+		p.PauseMedia()
+	}).Gap(t.Space(2))
 	if p.FloatingComposer {
 		previous := p.composerBounds.Bounds(c).H
 		svc := c.Services()
@@ -636,11 +712,16 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		if p.recording != nil {
 			content = func(height float32) { p.recordingWaveform(c, l, height) }
 		}
+		if !connected || needsModel || p.recording != nil {
+			p.modelState.picker.Open = false
+		}
 		if input.View(c, composer.Options{
-			History:     p.inputHistory,
-			Glass:       p.ComposerGlass,
-			DrawerDepth: p.DrawerDepth,
-			Inline:      p.FloatingComposer && p.recording == nil && (p.speech == nil || !p.speech.open),
+			History:       p.inputHistory,
+			Glass:         p.ComposerGlass,
+			FloatingGlass: p.FloatingComposer,
+			DrawerDepth:   p.DrawerDepth,
+			Inline:       p.FloatingComposer && p.recording == nil && (p.speech == nil || !p.speech.open),
+			KeepExpanded: p.modelState.picker.Open,
 			Label:       l.ComposerLabel(), Placeholder: l.ComposerHint(), EmptyText: l.ComposerEmpty(), SubmitLabel: l.ComposerSend(),
 			Content:        content,
 			TrailingAction: stop,
@@ -648,12 +729,15 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 			AutoFocus: desktop, EnterSends: desktop && !p.ModifierSend, HasAttachments: len(input.attachments) > 0,
 			Quote: func() {
 				if input.quote != "" {
-					quoteView(c, input.quote, input, l)
+					quoteView(c, input.quote, input, false, l)
 				}
 			},
 			Preview: func() { input.attachmentPreviews(c, l, p.openAttachment) },
 			LeadingAction: func(size float32) {
 				p.attachmentButton(c, l, size, !canAttach || loadingAttachments)
+				if connected && !needsModel && p.recording == nil && (!p.FloatingComposer || input.Focused(c) || len(input.Draft()) > 0 || p.modelState.picker.Open) {
+					p.modelPickerControl(c, palette, l, narrow)
+				}
 			},
 			TrailingMeta: func(size float32) {
 				if p.recording != nil {
@@ -679,10 +763,11 @@ func (p *Pane) View(c *ui.Context, palette theme.Palette, narrow bool) {
 		Copied: l.ChatPreviewCopied(), Save: l.ChatSaveFile(), Loading: l.ChatPreviewLoading(), Unavailable: l.ChatPreviewUnavailable(),
 		Video: videoControlsLabels(l),
 	})
+	p.handleFavoriteShortcuts(c, l)
 	if !desktop {
+		p.mobileMessageSheet(c, l)
 		p.pairDialog(c, l)
 	}
-	p.media.flushToast(c)
 	p.flushToasts(c)
 }
 
@@ -722,7 +807,7 @@ func (p *Pane) stepBottomScroll(c *ui.Context) {
 		b.stop()
 		return
 	}
-	if b.hasCommitted && p.ui.scroll.Y != b.committedY {
+	if b.hasCommitted && p.ui.scroll.Y < b.committedY-2 {
 		b.stop()
 		return
 	}
@@ -824,7 +909,7 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		if item.header != nil {
 			p.renderTurnHeader(c, item.header, s.WorkingSince, l)
 		} else {
-			showActions := item.message.Kind != "user" || p.phone || narrow || i == len(visible)-1
+			showActions := !p.phone && (item.message.Kind != "user" || narrow || i == len(visible)-1)
 			p.messageRow(c, item, p.ui.list.Key(i), s.Typing, showActions, l)
 		}
 		if item.waiting {
@@ -868,6 +953,14 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		} else if tail > 0 {
 			col.PaddingBottom(tail + t.Space(2))
 		}
+		if p.phone && covered > 120 && i+1 == rows && i > 0 && i < len(visible) {
+			// Mobile message actions live in the context menu. Keep enough room
+			// below a collapsed work header for its opening line and two touch rows
+			// when the keyboard is up, so expanding it preserves the scroll anchor.
+			if heading := visible[i-1].header; heading != nil && heading.expandable && !heading.expanded {
+				col.MinHeight(tail + t.Space(25))
+			}
+		}
 		col.Children(func() { row(i) })
 	})
 	if p.FloatingComposer {
@@ -875,30 +968,44 @@ func (p *Pane) timeline(c *ui.Context, s store.Snapshot, l locales.Messages, nar
 		// MyGo already extends a bottom-aligned list below the home indicator.
 		list.MarginTop(-top)
 		if top > 0 {
-			// Fade the rows themselves behind the system clock and icons.
-			_, h := c.Size()
-			if covered > 120 {
-				h -= covered
-			}
-			end := min(.45, (top+t.Space(4))/max(1, h))
-			list.MaskLinearGradient(ui.LinearGradient{Angle: 180, From: ui.RGBA(0, 0, 0, .10), To: ui.RGB(0, 0, 0), Start: end * .62, End: end})
-			ui.Box(c.Key("timeline-status-blur")).Absolute().Left(0).Right(0).Top(-top).Height(top + 8).
-				PassThrough().Material(glass.Blur{Radius: 9, Mask: &ui.LinearGradient{
-				Angle: 0, From: ui.Transparent, To: ui.RGB(0, 0, 0), End: .65,
-			}})
+			// Fade scrolled rows behind the system clock and icons with a
+			// plain gradient scrim. Masking the list itself forces CPU clip
+			// masks and GPU pipeline stalls for every rounded card inside it.
+			ui.Box(c.Key("timeline-status-fade")).Absolute().Left(0).Right(0).Top(-top).Height(top + t.Space(4)).
+				PassThrough().LinearGradient(ui.LinearGradient{
+				Angle: 180,
+				Stops: []ui.GradientStop{
+					{Color: t.Background.Alpha(.96), At: 0},
+					{Color: t.Background.Alpha(.82), At: .62},
+					{Color: t.Background.Alpha(0), At: 1},
+				},
+			})
 		}
-		// Anchor the blur to the floating controls. A taller draft must
-		// not extend the frosted area farther up the message history.
+		// Anchor the edge blur and fade to the floating controls. A taller
+		// draft must not extend the frosted area farther up the message history.
 		_, home := iosnav.DrawerInsets(0, covered)
-		under, height := covered, home+108
+		under, height := covered, home+116
 		if covered > 120 {
 			// The keyboard replaces the tab strip.
-			under, height = 0, 64
+			under, height = 0, 72
 		}
+		// Use a single-pass backdrop blur feathered by a stationary clip mask
+		// (cached across scroll frames) instead of multi-level progressive blur.
 		ui.Box(c.Key("timeline-bottom-blur")).Absolute().Left(0).Right(0).Bottom(-under).Height(height).
-			PassThrough().Material(glass.Blur{Radius: 18, Mask: &ui.LinearGradient{
-			Angle: 180, From: ui.Transparent, To: ui.RGB(0, 0, 0), Start: .12, End: .73,
-		}})
+			PassThrough().
+			MaskLinearGradient(ui.LinearGradient{
+				Angle: 180, From: ui.Transparent, To: ui.RGB(0, 0, 0), Start: .05, End: .62,
+			}).
+			Material(glass.Blur{Radius: 22})
+		ui.Box(c.Key("timeline-bottom-fade")).Absolute().Left(0).Right(0).Bottom(-under).Height(height).
+			PassThrough().LinearGradient(ui.LinearGradient{
+			Angle: 180,
+			Stops: []ui.GradientStop{
+				{Color: t.Background.Alpha(0), At: 0},
+				{Color: t.Background.Alpha(.42), At: .48},
+				{Color: t.Background.Alpha(.78), At: .88},
+			},
+		})
 	}
 	first, last := p.ui.list.Visible()
 	p.media.showImages(p, visible, first, last)

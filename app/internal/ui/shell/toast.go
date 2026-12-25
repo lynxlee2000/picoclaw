@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
@@ -96,7 +97,13 @@ func toastInsets(c *ui.Context, s *State, narrow bool) (left, right, top float32
 	t := c.Theme()
 	if !narrow {
 		if !s.full {
-			left = theme.RailWidth + 1 + s.LeftWidth
+			if s.Tab == store.TabSettings {
+				if s.activeSettings == nil || !s.activeSettings.SidebarCollapsed() {
+					left = theme.LeftWidth
+				}
+			} else if !s.LeftCollapsed {
+				left = s.LeftWidth
+			}
 		}
 		top = desktopTopBandHeight(c.TitleBar()) + t.Space(2)
 		return left, 0, top

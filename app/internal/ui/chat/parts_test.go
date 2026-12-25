@@ -136,13 +136,21 @@ func TestQuoteAndCopy(t *testing.T) {
 		}
 		const answer = "第一行**原文**\n\n第二行文字。"
 		f.receive(teststream.AssistantText("", "reply", answer, true)...)
-		f.click(t, "复制消息")
+		if phone {
+			f.longPressPick(t, "第二行文字。", "复制消息")
+		} else {
+			f.click(t, "复制消息")
+		}
 		if f.Clipboard() != answer {
 			t.Fatalf("copy: %q", f.Clipboard())
 		}
 		f.click(t, "消息")
 		f.Type("已有草稿")
-		f.click(t, "引用消息")
+		if phone {
+			f.longPressPick(t, "第二行文字。", "引用消息")
+		} else {
+			f.click(t, "引用消息")
+		}
 		f.Frame()
 		if f.pane.input.quote != answer || !f.Focused("消息") || f.pane.input.Draft().String() != "已有草稿" {
 			t.Fatalf("quote/focus/draft: %q %v %q", f.pane.input.quote, f.Focused("消息"), f.pane.input.Draft())
@@ -156,7 +164,11 @@ func TestQuoteAndCopy(t *testing.T) {
 		if f.pane.input.quote != "" || f.pane.input.Draft().String() != "已有草稿" {
 			t.Fatal("remove lost draft")
 		}
-		f.click(t, "引用消息")
+		if phone {
+			f.longPressPick(t, "第二行文字。", "引用消息")
+		} else {
+			f.click(t, "引用消息")
+		}
 		f.Type("，继续")
 		f.click(t, "发送")
 		f.checkFrame(t, "> 第一行**原文**\n> \n> 第二行文字。\n\n已有草稿，继续")
@@ -522,7 +534,7 @@ func TestQuoteWithAttachmentAndKeyboard(t *testing.T) {
 	f.UsePointer(ui.PointerTouch, 1)
 	f.SetInsets(44, 0, 330, 0)
 	f.receive(teststream.AssistantText("", "answer", "先核对图表，再检查单位。", true)...)
-	f.click(t, "引用消息")
+	f.longPressPick(t, "先核对图表，再检查单位。", "引用消息")
 	f.Type("帮我检查这张图")
 	addImage := func() {
 		f.SetClipboardData(transfer.New(transfer.NewItem(transfer.Bytes(transfer.PNG, clipboardPNG(t)))))
@@ -543,7 +555,7 @@ func TestQuoteWithAttachmentAndKeyboard(t *testing.T) {
 	if len(f.pane.input.attachments) != 1 {
 		t.Fatal("removing quote discarded the image")
 	}
-	f.click(t, "引用消息")
+	f.longPressPick(t, "先核对图表，再检查单位。", "引用消息")
 	f.click(t, "移除 粘贴的图片.png")
 	if f.pane.input.quote == "" {
 		t.Fatal("removing the image discarded the quote")
@@ -568,7 +580,6 @@ func TestQuoteWithAttachmentAndKeyboard(t *testing.T) {
 func TestSelectionMenuTouch(t *testing.T) {
 	f := newHarness(t, 375, 812, true)
 	f.ready(t)
-	f.pane.phone = true
 	f.SetLocale("en")
 	f.SetDark(true)
 	f.SetInsets(44, 0, 330, 0)
@@ -611,7 +622,7 @@ func TestFloatingQuote(t *testing.T) {
 	f.SetInsets(44, 0, 300, 0)
 	answer := strings.Repeat("**原文**链接 [主页](https://example.org) 继续检查第二段。\n\n", 5)
 	f.receive(teststream.AssistantText("", "reply", answer, true)...)
-	f.click(t, "引用消息")
+	f.longPressPick(t, "原文链接 主页 继续检查第二段。", "引用消息")
 	f.Type("继续")
 	f.Advance(time.Second)
 	f.snapshot(t, "inline-quote")

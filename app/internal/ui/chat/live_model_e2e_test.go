@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/sipeed/picoclaw/app/internal/testgateway"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
 	"github.com/sipeed/picoclaw/pkg/agent"
 	"github.com/sipeed/picoclaw/pkg/config"
@@ -120,7 +121,7 @@ func TestLiveModelChat(t *testing.T) {
 		t.Fatal("could not initialize the configured model provider")
 	}
 	t.Logf("LIVE model alias=%q id=%q provider=%T", alias, id, provider)
-	f, _, al := fullStackChatWithConfig(t, provider, func(cfg *config.Config) {
+	local, al := testgateway.StartWithModel(t, provider, model, func(cfg *config.Config) {
 		cfg.Agents.Defaults.ModelName = alias
 		cfg.Agents.Defaults.Provider = model.Provider
 		cfg.ModelRegistry = config.NewModelRegistry()
@@ -137,6 +138,7 @@ func TestLiveModelChat(t *testing.T) {
 		cfg.Tools.Exec.AllowRemote = true
 		cfg.Tools.Exec.UnknownCommandPolicy = config.ExecUnknownCommandAsk
 	})
+	f := connectChatClient(t, local)
 	probe := &liveChatProbe{}
 	if err := al.MountHook(agent.NamedHook("live-chat-test", probe)); err != nil {
 		t.Fatal(err)
@@ -197,8 +199,20 @@ func TestLiveModelChat(t *testing.T) {
 		}
 		return ""
 	}
+	f.wait(t, func() bool { return f.pane.snapshot.CanSend && !f.pane.snapshot.ChatLoading && !f.pane.connecting })
+	f.Advance(time.Second)
+	if !f.Focused("消息") {
+		f.click(t, "消息")
+	}
 	f.Type("请直接调用一次 exec，参数仅用 action=run 和 command=./report.sh。等待我审批。脚本会打印一条随机校验码和一个网址。执行后第一段只输出原样校验码，第二段把该网址写成标题为「Go 文档」的 Markdown 链接。不要调用其他工具。")
+	f.Frame()
+	f.Advance(time.Second)
 	f.click(t, "发送")
+	f.Frame()
+	if len(f.pane.snapshot.Messages) == 0 {
+		f.snapshot(t, "live-send-failed")
+		t.Fatalf("no outgoing message after clicking send: draft=%d, canSend=%t", len(f.pane.input.Draft().String()), f.pane.snapshot.CanSend)
+	}
 	wait("approval", func() bool {
 		return f.HasText("允许一次") && f.HasText("exec · 待审批") || answer() != "" && !f.pane.snapshot.Typing
 	})

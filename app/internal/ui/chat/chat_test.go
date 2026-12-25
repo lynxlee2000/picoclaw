@@ -498,7 +498,7 @@ func TestDesktopContextToGateway(t *testing.T) {
 	if !f.HasText("已收到") || len(f.pane.input.Draft()) != 0 {
 		t.Fatalf("chat failed to settle: %q, %q", f.Texts(), f.pane.input.Draft())
 	}
-	if b, ok := f.Find("新建会话"); !ok || b.X+b.W > theme.RailWidth+theme.LeftWidth {
+	if b, ok := f.Find("新建会话"); !ok || b.X+b.W > theme.LeftWidth {
 		t.Fatal("new chat should stay in the sidebar after the first reply")
 	}
 	f.snapshot(t, "chat-sent")
@@ -804,7 +804,7 @@ func TestDesktopGuttersAndAttachmentOnlyMessage(t *testing.T) {
 	f.Frame()
 	left, leftOK := f.Find("添加附件")
 	right, rightOK := f.Find("发送")
-	leftGutter := left.X - theme.RailWidth - theme.LeftWidth
+	leftGutter := left.X - theme.LeftWidth
 	rightGutter := width - right.X - right.W
 	if !leftOK || !rightOK || min(leftGutter, rightGutter) < 130 || max(leftGutter-rightGutter, rightGutter-leftGutter) > 12 {
 		t.Fatalf("composer is not centered with wide gutters: left %.1f, right %.1f", leftGutter, rightGutter)

@@ -48,7 +48,11 @@ func fullStackChatWithConfig(t *testing.T, provider providers.LLMProvider, confi
 func fullStackChatWithHTTP(t *testing.T, provider providers.LLMProvider, configure func(*config.Config), wrap func(http.Handler) http.Handler) (*harness, testgateway.Local, *agent.AgentLoop) {
 	t.Helper()
 	localHost, al := testgateway.Start(t, provider, configure, wrap)
-	// Connect real MyGo AppStore + shell + chat.Pane directly to the real Gateway!
+	return connectChatClient(t, localHost), localHost, al
+}
+
+func connectChatClient(t *testing.T, localHost testgateway.Local) *harness {
+	t.Helper()
 	updates := make(chan func(), 256)
 	appStore := store.NewAppStore(t.Context(), nil, localHost)
 	t.Cleanup(appStore.Close)
@@ -74,5 +78,5 @@ func fullStackChatWithHTTP(t *testing.T, provider providers.LLMProvider, configu
 	f.wait(t, func() bool {
 		return appStore.Snapshot().ChatConnected && tt.HasText("有什么可以帮你？")
 	})
-	return f, localHost, al
+	return f
 }

@@ -50,7 +50,7 @@ func (p *Pane) speechButton(c *ui.Context, l locales.Messages, size float32) {
 	showingDownload := s != nil && s.open && s.busy && speechDownloading(m)
 	preparing := s != nil && s.open && s.busy && speechPreparing(m)
 	controls := ui.Row(c.Key("speech")).Gap(t.Space(1.5)).Shrink(1).MinWidth(size)
-	if showingDownload && (controls.PressedOutside() || c.Shortcut(0, ui.KeyEscape)) {
+	if showingDownload && (controls.PressedOutside() || (!p.input.PickerOpen() && controls.OverlayShortcut(0, ui.KeyEscape))) {
 		s.open = false
 		showingDownload = false
 	}

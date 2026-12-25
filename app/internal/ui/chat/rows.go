@@ -5,7 +5,9 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
+	"github.com/sipeed/picoclaw/app/internal/iosnav"
 	"github.com/sipeed/picoclaw/app/internal/store"
 	"github.com/sipeed/picoclaw/app/internal/ui/attachment"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
@@ -19,7 +21,7 @@ func (p *Pane) messageRow(c *ui.Context, row timelineRow, key any, typing, showA
 	m := *row.message
 	slots := p.messageParts(m, key, typing && row.active, l)
 	if reply := row.footer; reply != nil {
-		if reply.text != "" || reply.usage != nil {
+		if !p.phone && (reply.text != "" || reply.usage != nil) {
 			slots.Actions = func(c *ui.Context) {
 				if reply.text != "" {
 					p.messageActions(c, reply.text, l.MessageCopy(), l.MessageQuote())
@@ -32,7 +34,27 @@ func (p *Pane) messageRow(c *ui.Context, row timelineRow, key any, typing, showA
 	if p.MessageSlots != nil {
 		slots = p.MessageSlots(m, slots)
 	}
-	message.View(c, slots, message.Options{User: m.Kind == "user", AlwaysShowActions: showActions})
+	opts := message.Options{User: m.Kind == "user", AlwaysShowActions: showActions}
+	if p.phone {
+		target := p.mobileMessageTarget(row, l)
+		if target.hasAny() {
+			if iosnav.HasNativeMessageMenu() {
+				opts.OnLongPress = func(bounds ui.Rect) {
+					p.openMobileOverlay(c, row, key, bounds, target, l)
+				}
+				if target.text != "" {
+					opts.OnDoubleTap = func(bounds ui.Rect) {
+						p.openMobileSelect(c, bounds, target, l)
+					}
+				}
+			} else {
+				opts.ContextMenu = func(menu *ui.Menu) {
+					p.buildMobileMessageMenu(c, menu, target, l)
+				}
+			}
+		}
+	}
+	message.View(c, slots, opts)
 }
 
 func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales.Messages) message.Slots {
@@ -79,11 +101,11 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 					}
 				}
 				native.View(c, st, native.Options{
-					Media: p.store.AttachmentReader(p.gateway), Web: p.WebHost, Item: m.Surface, OnOpenStage: func() { p.store.OpenStage(m.Surface.SurfaceID) }, Pending: m.PendingAction,
+					Media: p.store.AttachmentReader(p.gateway), Web: p.WebHost, Item: m.Surface, OnOpenStage: func() { p.store.OpenStage(m.Surface.SurfaceID) }, Pending: m.PendingAction, NoSelect: p.phone,
 					OnAction: onAction,
 				})
 			} else if strings.TrimSpace(m.Text) != "" {
-				messageMarkdown(c, m.Text, m.Done, &p.md)
+				messageMarkdown(c, m.Text, m.Done, p.markdownOptions())
 			}
 		}
 	default:
@@ -94,10 +116,17 @@ func (p *Pane) messageParts(m store.ChatMessage, key any, active bool, l locales
 	return slots
 }
 
+func (p *Pane) markdownOptions() *markdown.Options {
+	if p.phone {
+		return &p.mdPhone
+	}
+	return &p.md
+}
+
 func (p *Pane) markdownBody(m store.ChatMessage) message.Slot {
 	return func(c *ui.Context) {
-		body := messageMarkdown(c, m.Text, m.Done, &p.md)
-		if m.Done {
+		body := messageMarkdown(c, m.Text, m.Done, p.markdownOptions())
+		if m.Done && !p.phone {
 			p.selectionActions(c, body)
 		}
 	}
@@ -118,18 +147,23 @@ func (p *Pane) userParts(m store.ChatMessage, l locales.Messages) message.Slots 
 		quote, text = sent.quote, sent.text.String()
 	}
 	if quote != "" {
-		slots.Quote = func(c *ui.Context) { quoteView(c, quote, nil, l) }
+		slots.Quote = func(c *ui.Context) { quoteView(c, quote, nil, !p.phone, l) }
 	}
 	if text != "" {
 		slots.Body = func(c *ui.Context) {
 			if local {
-				composer.Message(c, sent.text)
+				composer.MessageSelectable(c, sent.text, !p.phone)
 			} else {
-				ui.Text(c, text).Selectable()
+				el := ui.Text(c, text)
+				if !p.phone {
+					el.Selectable()
+				}
 			}
 		}
-		slots.Actions = func(c *ui.Context) {
-			p.messageActions(c, text, l.MessageCopyUser(), l.MessageQuoteUser())
+		if !p.phone {
+			slots.Actions = func(c *ui.Context) {
+				p.messageActions(c, text, l.MessageCopyUser(), l.MessageQuoteUser())
+			}
 		}
 	}
 	previews := make([]attachment.Preview, len(m.Media))
