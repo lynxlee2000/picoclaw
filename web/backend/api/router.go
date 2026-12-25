@@ -129,7 +129,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	h.registerWecomRoutes(mux)
 }
 
-// Shutdown gracefully shuts down the handler, stopping the gateway if it was started by this handler.
+// Shutdown gracefully shuts down the handler, closing offline management
+// resources and stopping the gateway if it was started by this handler.
 func (h *Handler) Shutdown() {
+	if h.management != nil {
+		h.management.Close()
+	}
 	h.StopGateway()
 }

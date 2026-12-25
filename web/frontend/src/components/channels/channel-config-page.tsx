@@ -1,6 +1,7 @@
 import { IconLoader2 } from "@tabler/icons-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { toast } from "sonner"
 
 import {
   type ChannelConfig,
@@ -9,6 +10,7 @@ import {
   getChannelsCatalog,
   patchAppConfig,
 } from "@/api/channels"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import { type ArrayFieldFlusher } from "@/components/channels/channel-array-list-field"
 import {
   normalizeAllowFromValues,
@@ -542,6 +544,14 @@ export function ChannelConfigPage({ channelName }: ChannelConfigPageProps) {
         gateway?.restartRequired === true,
       )
     } catch (e) {
+      if (isSettingsConflict(e)) {
+        clearSharedConfigRevision()
+        await loadData(true)
+        const conflictMessage = t("registry.conflict")
+        setServerError(conflictMessage)
+        toast.error(conflictMessage)
+        return
+      }
       const message =
         e instanceof Error ? e.message : t("channels.page.saveError")
       setServerError(message)
@@ -682,6 +692,7 @@ export function ChannelConfigPage({ channelName }: ChannelConfigPageProps) {
               onEnabledChange={(nextEnabled) =>
                 void handleWecomEnabledChange(nextEnabled)
               }
+              onConflict={() => void loadData(true)}
             />
             <GenericForm
               config={editConfig}

@@ -15,7 +15,6 @@
     "keyHint": "每行一把密钥，留空保留原设置。",
     "replace": "替换整组密钥",
     "clearKeys": "清除密钥",
-    "locked": "网关未配置安全存储。可以先保存空账号。",
     "changeTarget": "更换目标会清除原授权并停用所属模型。",
     "none": "免认证",
     "search": "搜索账号或上游 ID",
@@ -64,12 +63,22 @@
     "params": "模型参数",
     "global": "全局参数",
     "inherit": "留空继承全局或协议默认值",
-    "reset": "清除覆盖",
     "temperature": "采样温度",
     "max_tokens": "最大输出",
     "context_window": "上下文窗口",
     "purposes": "能力与用途",
-    "document": "供应商文档依据",
+    "metaInputLimit": "最大输入 Token",
+    "metaInputModes": "输入模态",
+    "metaOutputModes": "输出模态",
+    "metaReasoning": "思考",
+    "metaToolCall": "工具调用",
+    "metaStructuredOutput": "结构化输出",
+    "metaAttachment": "附件",
+    "metaReasoningBudget": "思考预算",
+    "metaReasoningToggle": "可开关",
+    "upstreamSource": "供应商",
+    "discoveryUnavailable": "暂时无法获取模型能力目录，请稍后重试。",
+    "discoverCapabilities": "按模型 ID 发现能力",
     "denied": "明确不支持",
     "supported": "支持",
     "noAdapter": "网关无适配",
@@ -83,7 +92,15 @@
     "logout": "退出授权",
     "openAuth": "打开授权页",
     "poll": "检查授权",
-    "invalid": "原选择不可用"
+    "invalid": "原选择不可用",
+    "oauthToken": "OAuth 令牌",
+    "oauthPending": "等待授权完成…",
+    "request_timeout": "请求超时（秒）",
+    "rpm": "每分钟请求数（RPM）",
+    "streaming": "流式输出",
+    "thinking_level": "思考强度",
+    "max_tokens_field": "最大 Token 字段名",
+    "tool_schema_transform": "工具 Schema 转换"
   },
   "a2ui": {
     "retry": "提交未成功。输入已保留，请重新提交。",
@@ -459,288 +476,11 @@
     "build": "构建",
     "version_unknown": "未知"
   },
-  "credentials": {
-    "description": "管理已支持服务商的 OAuth 与 Token 凭据。",
-    "loading": "正在加载凭据...",
-    "providers": {
-      "openai": {
-        "description": "支持浏览器 OAuth、设备码和 Token 登录。"
-      },
-      "anthropic": {
-        "description": "使用 Token 登录 Claude。"
-      },
-      "antigravity": {
-        "description": "使用浏览器 OAuth 登录 Google Cloud Code Assist。"
-      }
-    },
-    "status": {
-      "connected": "已连接",
-      "needsRefresh": "即将过期",
-      "expired": "已过期",
-      "notLoggedIn": "未登录"
-    },
-    "actions": {
-      "browser": "浏览器 OAuth",
-      "deviceCode": "设备码",
-      "stopLoading": "停止加载",
-      "saveToken": "保存",
-      "logout": "退出登录"
-    },
-    "logoutDialog": {
-      "title": "确认退出登录？",
-      "description": "这将删除 {{provider}} 的已保存凭据。"
-    },
-    "fields": {
-      "openaiToken": "OpenAI Token",
-      "anthropicToken": "Anthropic Token"
-    },
-    "labels": {
-      "account": "账号",
-      "email": "邮箱",
-      "project": "项目"
-    },
-    "errors": {
-      "loadFailed": "加载凭据失败",
-      "flowFailed": "查询授权流程失败",
-      "loginFailed": "登录失败",
-      "logoutFailed": "退出登录失败",
-      "invalidBrowserResponse": "浏览器登录响应无效",
-      "invalidDeviceResponse": "设备码响应无效",
-      "popupBlocked": "无法打开新标签页，请允许弹窗后重试。"
-    },
-    "flow": {
-      "current": "当前授权状态",
-      "pending": "等待授权中...",
-      "success": "认证成功",
-      "error": "认证失败",
-      "expired": "授权会话已过期"
-    },
-    "device": {
-      "title": "OpenAI 设备码登录",
-      "description": "请打开验证页面并输入下方代码，此页面会自动刷新授权状态。",
-      "code": "用户代码",
-      "url": "验证地址",
-      "polling": "正在轮询登录状态...",
-      "open": "打开验证页面"
-    }
-  },
   "models": {
-    "description": "为 AI 服务商配置 API Key。只有已配置的模型可用于对话。",
     "defaultChangeSuccess": "默认模型已更新。",
-    "unsavedPrompt": "当前修改尚未保存，保存后才会写入模型配置。",
-    "restartHint": "模型配置保存后需要重启服务才能生效。",
     "loadError": "加载模型列表失败",
-    "retry": "重试",
-    "providerCatalogUnavailable": "后端 Provider catalog 暂不可用，待模型 API 成功加载后才能选择新的 Provider。",
-    "noDefaultHintPrefix": "尚未设置默认模型，点击",
-    "noDefaultHintSuffix": "设为默认。",
-    "status": {
-      "available": "可用",
-      "unconfigured": "未配置",
-      "unreachable": "服务不可达"
-    },
-    "badge": {
-      "default": "默认",
-      "virtual": "虚拟"
-    },
-    "action": {
-      "edit": "编辑 API Key",
-      "setDefault": "设为默认",
-      "addToFallback": "加入回退链",
-      "removeFromFallback": "移出回退链",
-      "delete": "删除模型",
-      "setDefaultDisabled": {
-        "unavailable": "无法将不可用的模型设为默认",
-        "isDefault": "该模型已是默认模型",
-        "isVirtual": "无法将虚拟模型设为默认",
-        "unsupportedProvider": "该服务商不能设为默认聊天模型。"
-      },
-      "addToFallbackDisabled": {
-        "isDefault": "默认模型不能加入回退链"
-      },
-      "deleteDisabled": {
-        "isDefault": "无法删除默认模型"
-      }
-    },
-    "defaultChain": {
-      "button": "回退链",
-      "title": "默认模型与回退链",
-      "manage": "管理链路",
-      "summary_one": "{{model}}，{{count}} 个回退模型",
-      "summary_other": "{{model}}，{{count}} 个回退模型",
-      "noDefault": "尚未选择默认模型。",
-      "dialogTitle": "编辑回退链",
-      "dialogDescription": "查看并调整默认模型失败后的回退顺序。",
-      "defaultModel": "默认模型",
-      "fallbackChain": "回退链",
-      "empty": "尚未添加回退模型。可在模型卡片中将模型加入回退链。",
-      "moveTop": "移到顶部",
-      "moveUp": "上移",
-      "moveDown": "下移",
-      "moveBottom": "移到底部",
-      "remove": "移出链路",
-      "saveSuccess": "默认模型链已保存。",
-      "unsaved": "默认模型或回退链已更改，保存后才会应用新的链路。"
-    },
-    "defaultOnSave": {
-      "label": "默认模型",
-      "description": "保存后自动将该模型设置为默认模型。",
-      "unsupportedProvider": "该服务商可以保存在模型列表中，但不能作为默认聊天模型使用。"
-    },
-    "add": {
-      "button": "添加模型",
-      "title": "添加自定义模型",
-      "description": "添加兼容 OpenAI 或原生协议的模型端点。",
-      "modelName": "模型别名",
-      "modelNamePlaceholder": "例如 my-gpt4",
-      "modelNameHint": "用于在对话中识别此模型的简短名称。",
-      "modelId": "模型标识符",
-      "modelIdPlaceholder": "例如 gpt-4o 或 openai/gpt-4o",
-      "modelIdHint": "此字段将作为所选 Provider 的规范模型 ID 使用。若模型标识符本身包含斜杠（如 openai/gpt-5.4），将作为完整 ID 保留，不会再次拆分 Provider。",
-      "errorRequired": "此字段为必填项。",
-      "errorDuplicateModelName": "模型别名已存在，请使用其他名称。",
-      "saveError": "添加模型失败",
-      "saveSuccess": "模型已添加。",
-      "confirm": "添加模型"
-    },
-    "delete": {
-      "title": "确认删除模型？",
-      "description": "「{{name}}」将从模型列表中永久移除，此操作不可撤销。",
-      "confirm": "删除"
-    },
     "advanced": {
       "toggle": "高级选项"
-    },
-    "field": {
-      "provider": "Provider",
-      "providerPlaceholder": "请选择 Provider",
-      "providerHint": "请选择一个由后端 catalog 提供的 Provider；“模型标识符”字段会按该 Provider 的规范模型 ID 解释。",
-      "providerInvalid": "当前 Provider 无效，请重新选择一个受支持的 Provider。",
-      "apiBase": "API Base URL",
-      "apiKey": "API Key",
-      "apiKeyPlaceholder": "请输入 API Key",
-      "apiKeyPlaceholderSet": "留空保持原有 Key 不变",
-      "proxy": "HTTP 代理",
-      "proxyHint": "可选。例如 http://127.0.0.1:7890",
-      "authMethod": "认证方式",
-      "authMethodHint": "认证方式：oauth、token。留空表示使用 API Key 认证。",
-      "authMethodManagedHint": "该 Provider 的认证方式由系统自动管理。",
-      "connectMode": "连接模式",
-      "connectModeHint": "CLI 型服务商的连接模式：stdio 或 grpc。",
-      "workspace": "工作目录",
-      "workspaceHint": "CLI 型服务商的工作目录路径（如 GitHub Copilot）。",
-      "requestTimeout": "请求超时（秒）",
-      "requestTimeoutHint": "等待响应的最大秒数，0 表示使用默认值。",
-      "providerSort": "Provider 排序",
-      "providerSortHint": "OpenRouter provider 路由偏好：price、throughput 或 latency。留空使用默认路由。",
-      "rpm": "速率限制（RPM）",
-      "rpmHint": "每分钟最大请求数，0 表示不限制。",
-      "thinkingLevel": "思考级别",
-      "thinkingLevelHint": "留空则不传 thinking_level，使用 Provider 默认值。可选值：off、low、medium、high、xhigh、adaptive。",
-      "providerDefault": "Provider 默认",
-      "maxTokensField": "Max Tokens 字段名",
-      "maxTokensFieldHint": "覆盖请求中 max_tokens 的字段名，例如 max_completion_tokens。",
-      "maxTokens": "最大输出 Token 数",
-      "maxTokensHint": "覆盖此模型的 agents.defaults.max_tokens。留空则继承全局值。",
-      "temperature": "温度",
-      "temperatureHint": "覆盖此模型的 agents.defaults.temperature。留空则继承全局值；0 是有效值。",
-      "contextWindow": "上下文窗口",
-      "contextWindowHint": "此模型的上下文窗口大小（Token 数）。留空则继承全局值。",
-      "inherit": "继承",
-      "samplingError": {
-        "number": "请输入有效数字。",
-        "integer": "请输入整数。",
-        "negative": "数值不能为负数。"
-      },
-      "toolSchemaTransform": "工具 Schema 转换",
-      "toolSchemaTransformHint": "可选的工具 JSON Schema 兼容性转换。留空表示保持原生行为。当前支持值：simple。",
-      "streamingEnabled": "流式输出",
-      "streamingEnabledHint": "请求未指定流式偏好时使用此设置。Pico 对话默认请求流式输出，仍需频道允许。",
-      "extraBody": "Extra Body",
-      "extraBodyHint": "要注入到请求体中的额外 JSON 字段，例如 {\"reasoning_split\": true}。",
-      "customHeaders": "Custom Headers",
-      "customHeadersHint": "要注入到每个请求中的额外 HTTP Headers，例如 {\"X-Source\": \"coding-plan\"}。",
-      "sessionHeader": "会话请求头",
-      "sessionHeaderHint": "每对话稳定会话 ID 的请求头名称（OpenCode Go 等中转服务需要）。每个请求将自动携带当前对话的会话 ID。",
-      "selectProviderFirst": "请先选择服务商",
-      "invalidJson": "JSON 格式不正确"
-    },
-    "edit": {
-      "title": "配置 {{name}}",
-      "apiKeyHint": "已设置 API Key，留空表示不修改。",
-      "oauthNote": "该服务商使用 OAuth 认证，无需 API Key。",
-      "saveError": "保存失败",
-      "saveSuccess": "模型配置已保存。"
-    },
-    "fetch": {
-      "title": "获取可用模型",
-      "description": "从上游服务商获取模型列表。",
-      "providerLabel": "服务商：",
-      "needApiKey": "请先输入 API Key 再获取模型。",
-      "fetching": "正在获取模型...",
-      "retry": "重试",
-      "filterPlaceholder": "筛选模型...",
-      "found": "已找到 {{count}} 个模型",
-      "found_plural": "已找到 {{count}} 个模型",
-      "shown": "（显示 {{count}} 个）",
-      "selectAll": "全选",
-      "deselectAll": "取消全选",
-      "fill": "填充 {{count}} 个选中的模型",
-      "fill_plural": "填充 {{count}} 个选中的模型",
-      "failed": "获取模型失败"
-    },
-    "catalog": {
-      "button": "已保存目录",
-      "title": "已保存的模型目录",
-      "description": "之前获取的模型列表，按 API Key 分别存储。选择模型以添加到配置中。",
-      "loading": "正在加载目录...",
-      "empty": "暂无已保存的模型目录。从服务商获取模型后将自动保存。",
-      "filterPlaceholder": "筛选模型...",
-      "models": "个模型",
-      "fetchedAt": "获取于",
-      "delete": "删除目录",
-      "refresh": "从上游刷新",
-      "found": "共 {{count}} 个模型",
-      "found_plural": "共 {{count}} 个模型",
-      "selectAll": "全选",
-      "deselectAll": "取消全选",
-      "addSelected": "添加 {{count}} 个选中模型",
-      "addSuccess": "已添加 {{count}} 个模型到配置中。",
-      "needApiKey": "这些模型需要 API Key。导入后需要配置凭证才能使用。"
-    },
-    "test": {
-      "title": "测试模型连通性",
-      "description": "验证模型端点是否可达且配置正确。",
-      "modelLabel": "模型：",
-      "identifierLabel": "标识符：",
-      "endpointLabel": "端点：",
-      "testConnection": "测试连接",
-      "testing": "正在测试连接...",
-      "success": "连接成功",
-      "responseTime": "响应时间：{{ms}}ms",
-      "failed": "连接失败",
-      "status": "状态：{{status}}",
-      "testFailed": "测试失败",
-      "testAgain": "重新测试"
-    },
-    "validation": {
-      "whitespace": "模型标识符不能包含空格",
-      "leadingSlash": "不应以 / 开头",
-      "consecutiveSlash": "不应包含连续的 /",
-      "useProvider": "将使用 \"{{provider}}\" 作为服务商",
-      "defaultToOpenAI": "未指定服务商，默认使用 OpenAI",
-      "emptyModel": "模型名称不能为空",
-      "shouldUse": "\"{{provider}}\" 应使用 \"{{alias}}\"",
-      "didYouMean": "您是否想输入 \"{{closest}}\"？",
-      "unknownProvider": "未知服务商 \"{{provider}}\"",
-      "parsed": "服务商={{provider}}，模型={{model}}"
-    },
-    "combobox": {
-      "selectProvider": "选择服务商...",
-      "searchProvider": "搜索服务商...",
-      "noProvider": "未找到服务商。",
-      "noCatalog": "Provider catalog 暂不可用。",
-      "local": "本地"
     }
   },
   "channels": {
@@ -1148,6 +888,24 @@
         "reconnect": "重新连接",
         "reconnect_all": "全部重新连接",
         "reconnect_success": "MCP 服务器已重新连接。",
+        "oauth_saved": "已保存 OAuth 凭据",
+        "oauth_required": "需要 OAuth 登录",
+        "oauth_hint": "以下选项可留空。保存后，请在服务列表中登录。",
+        "oauth_clientID": "客户端 ID",
+        "oauth_issuer": "签发方地址",
+        "oauth_scopes": "权限范围（空格分隔）",
+        "oauth_callbackPort": "回调端口",
+        "oauth_login": "OAuth 登录",
+        "oauth_logout": "退出登录",
+        "oauth_open": "打开授权页",
+        "oauth_manual": "手动填写回调地址",
+        "oauth_remote": "若浏览器无法连接网关，请粘贴跳转后的完整地址。",
+        "oauth_callback": "回调地址",
+        "oauth_submit": "提交",
+        "oauth_pending": "等待授权…",
+        "oauth_error": "OAuth 授权失败或已过期。",
+        "oauth_cancel": "取消",
+        "oauth_confirm": "删除 {{name}} 已保存的登录凭据？",
         "reconnect_all_success": "MCP 服务器已全部重新连接。",
         "reconnect_all_idle": "所有已启用的 MCP 服务器均处于空闲状态；下次调用工具时会自动启动。",
         "reconnect_error": "无法重新连接 MCP 服务器。",
@@ -1161,7 +919,6 @@
         "runtime_unavailable_hint": "已显示配置的服务器，但无法获取实时连接和工具数据。",
         "deferred": "延迟发现",
         "server_enabled": "启用服务器",
-        "deferred_mode": "延迟发现",
         "enabled": "已启用",
         "disabled": "已禁用",
         "tool_count": "{{count}} 个工具",
@@ -1276,7 +1033,13 @@
             "cloud": "云服务",
             "utility": "实用工具"
           }
-        }
+        },
+        "oauth_logout_title": "退出 {{name}} 登录？",
+        "oauth_invalid_callback": "回调地址无效。请粘贴包含 state 和 code 参数的完整回调 URL。",
+        "oauth_login_in_progress": "该服务器已有正在进行的 OAuth 登录流程。",
+        "oauth_flow_expired": "OAuth 授权会话已过期，请重新开始。",
+        "oauth_invalid_config": "MCP 服务器的 OAuth 配置无效。",
+        "oauth_logout_failed": "清除已保存的 OAuth 凭据失败。"
       },
       "subagents": {
         "title": "子代理",
@@ -1531,7 +1294,8 @@
       "factory_reset_confirm_desc": "这将把所有配置重置为出厂默认值。API 密钥和安全凭证将被保留。当前配置将被备份。",
       "factory_reset_confirm": "确认重置",
       "factory_reset_success": "配置已重置为出厂默认值。",
-      "factory_reset_error": "重置配置失败。"
+      "factory_reset_error": "重置配置失败。",
+      "pattern_detector_error": "检测命令规则失败。"
     },
     "logs": {
       "log_level_error": "更新日志等级失败。",

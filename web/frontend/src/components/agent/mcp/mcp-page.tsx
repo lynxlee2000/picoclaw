@@ -26,6 +26,7 @@ import {
   updateMCPServer,
   updateMCPServerSettings,
 } from "@/api/mcp"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import { PageHeader } from "@/components/page-header"
 import {
   AlertDialog,
@@ -63,6 +64,7 @@ import {
   buildMCPConfigForm,
   buildMCPServerPatch,
 } from "./mcp-form"
+import { MCPOAuth } from "./mcp-oauth"
 import { MCPServerDialog } from "./mcp-server-dialog"
 import { MCPSettingsTab } from "./mcp-settings-tab"
 import { MCPStatusBadge } from "./mcp-status-badge"
@@ -101,6 +103,15 @@ export function MCPPage() {
     void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
     void queryClient.invalidateQueries({ queryKey: ["config"] })
   }
+  const handleMutationError = (error: unknown, fallbackMessage: string) => {
+    if (isSettingsConflict(error)) {
+      clearSharedConfigRevision()
+      refreshAfterMutation()
+      toast.error(t("registry.conflict"))
+      return
+    }
+    toast.error(error instanceof Error ? error.message : fallbackMessage)
+  }
   const saveServerMutation = useMutation({
     mutationFn: ({
       name,
@@ -125,11 +136,7 @@ export function MCPPage() {
       )
     },
     onError: (error) =>
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : t("pages.agent.mcp.mutation_error"),
-      ),
+      handleMutationError(error, t("pages.agent.mcp.mutation_error")),
   })
   const removeMutation = useMutation({
     mutationFn: (name: string) => removeMCPServer(name),
@@ -138,7 +145,8 @@ export function MCPPage() {
       refreshAfterMutation()
       toast.success(t("pages.agent.mcp.remove_success"))
     },
-    onError: () => toast.error(t("pages.agent.mcp.mutation_error")),
+    onError: (error) =>
+      handleMutationError(error, t("pages.agent.mcp.mutation_error")),
   })
   const settingsMutation = useMutation({
     mutationFn: ({
@@ -152,7 +160,8 @@ export function MCPPage() {
       refreshAfterMutation()
       toast.success(t("pages.agent.mcp.settings_success"))
     },
-    onError: () => toast.error(t("pages.agent.mcp.mutation_error")),
+    onError: (error) =>
+      handleMutationError(error, t("pages.agent.mcp.mutation_error")),
   })
   const reconnectMutation = useMutation({
     mutationFn: (name: string) => reconnectMCPServer(name),
@@ -231,10 +240,7 @@ export function MCPPage() {
       }
       void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
       toast.success(
-        t(
-          "pages.agent.mcp.reconnect_all_success",
-          "MCP servers reconnected.",
-        ),
+        t("pages.agent.mcp.reconnect_all_success", "MCP servers reconnected."),
       )
     } catch (error) {
       toast.error(
@@ -617,6 +623,10 @@ function ServerCard({
   }) => void
 }) {
   const { t } = useTranslation()
+  const needsLogin =
+    server.oauth_enabled &&
+    !server.oauth_saved &&
+    server.error?.includes("MCP OAuth authorization required")
   return (
     <Card className="border-border/40 hover:border-border/80 gap-4 py-5 shadow-none transition-all duration-300 hover:shadow-[0_4px_20px_-4px_rgba(0,0,0,0.05)] sm:rounded-2xl dark:hover:shadow-[0_4px_20px_-4px_rgba(255,255,255,0.02)]">
       <CardHeader className="grid-cols-[1fr_auto] px-5">
@@ -625,7 +635,17 @@ function ServerCard({
             <h2 className="font-mono text-base font-semibold break-all">
               {server.name}
             </h2>
-            <MCPStatusBadge status={server.status} />
+            {!needsLogin && <MCPStatusBadge status={server.status} />}
+            {server.oauth_enabled && (
+              <Badge variant="secondary">
+                {server.oauth_saved
+                  ? t("pages.agent.mcp.oauth_saved", "OAuth credentials saved")
+                  : t(
+                      "pages.agent.mcp.oauth_required",
+                      "OAuth sign-in required",
+                    )}
+              </Badge>
+            )}
             <Badge variant={server.enabled ? "secondary" : "outline"}>
               {server.enabled
                 ? t("pages.agent.mcp.enabled", "Enabled")
@@ -652,13 +672,14 @@ function ServerCard({
           </div>
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
+          {server.oauth_enabled && (
+            <MCPOAuth server={server} disabled={actionsDisabled} />
+          )}
           <Button
             type="button"
             variant="outline"
             size="sm"
-            disabled={
-              actionsDisabled || reconnectDisabled || reconnecting
-            }
+            disabled={actionsDisabled || reconnectDisabled || reconnecting}
             onClick={() => onReconnect(server)}
           >
             {reconnecting ? (
@@ -744,7 +765,7 @@ function ServerCard({
             </code>
           </div>
         )}
-        {server.error && (
+        {server.error && !needsLogin && (
           <div className="border-destructive/20 bg-destructive/5 text-destructive rounded-lg border p-3 text-xs leading-relaxed break-words">
             <div className="mb-1 flex items-center gap-2 font-semibold">
               <IconAlertTriangle className="size-4" />
@@ -778,6 +799,11 @@ function dashboardServerToForm(server: MCPServer): MCPServerForm {
     envText: "{}",
     envFile: "",
     inheritEnv: false,
+    oauth: !!server.oauth_enabled,
+    clientID: "",
+    issuer: "",
+    scopes: "",
+    callbackPort: "",
     headersText: "{}",
   }
 }

@@ -1,7 +1,5 @@
 import { launcherFetch } from "@/api/http"
-import { settingsClient } from "@/api/settings"
-
-const mcpFetch = settingsClient("/api/agents/mcp")
+import { configFetch } from "@/api/settings"
 
 export type MCPConnectionStatus =
   "connected" | "error" | "disconnected" | "connecting" | "idle" | "disabled"
@@ -20,6 +18,8 @@ export interface MCPTool {
 }
 
 export interface MCPServer {
+  oauth_enabled?: boolean
+  oauth_saved?: boolean
   name: string
   enabled: boolean
   configured_enabled: boolean
@@ -89,7 +89,7 @@ function sanitizeResponse(data: MCPDashboardResponse): MCPDashboardResponse {
 }
 
 export async function getMCPDashboard(): Promise<MCPDashboardResponse> {
-  const response = await mcpFetch("/api/agents/mcp")
+  const response = await configFetch("/api/agents/mcp")
   if (!response.ok) {
     throw new Error(`API error: ${response.status} ${response.statusText}`)
   }
@@ -97,17 +97,33 @@ export async function getMCPDashboard(): Promise<MCPDashboardResponse> {
 }
 
 async function patchMCPConfig(patch: object): Promise<void> {
-  const response = await mcpFetch("/api/config", {
+  const response = await configFetch("/api/config", {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tools: { mcp: patch } }),
   })
   if (response.ok) return
 
+  let message = `API error: ${response.status} ${response.statusText}`
   const detail = await response.text().catch(() => "")
-  throw new Error(
-    detail || `API error: ${response.status} ${response.statusText}`,
-  )
+  if (detail.trim()) {
+    try {
+      const body = JSON.parse(detail) as {
+        error?: string
+        errors?: string[]
+      }
+      if (Array.isArray(body.errors) && body.errors.length > 0) {
+        message = body.errors.join("; ")
+      } else if (typeof body.error === "string" && body.error.trim() !== "") {
+        message = body.error
+      } else {
+        message = detail.trim()
+      }
+    } catch {
+      message = detail.trim()
+    }
+  }
+  throw Object.assign(new Error(message), { status: response.status })
 }
 
 async function patchMCPServers(
@@ -185,4 +201,45 @@ export async function reconnectMCPServer(name: string): Promise<void> {
   throw new Error(
     detail.trim() || `API error: ${response.status} ${response.statusText}`,
   )
+}
+
+export interface MCPLogin {
+  flow_id: string
+  status: "pending" | "success" | "error" | "cancelled"
+  auth_url?: string
+}
+
+export class MCPOAuthError extends Error {
+  status: number
+  code: string
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
+  }
+}
+
+export async function mcpOAuth(
+  server: string,
+  action: "login" | "logout" | "poll" | "cancel",
+  flow_id?: string,
+  callback?: string,
+  signal?: AbortSignal,
+): Promise<MCPLogin> {
+  const res = await launcherFetch("/api/oauth/mcp/" + action, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ server, flow_id, callback, client: "web" }),
+    signal,
+  })
+  if (!res.ok) {
+    const body = (await res.json().catch(() => null)) as {
+      error?: string
+      message?: string
+    } | null
+    const code = body?.error ?? ""
+    const msg = body?.message || code || `MCP OAuth failed (${res.status})`
+    throw new MCPOAuthError(res.status, code, msg)
+  }
+  return res.json()
 }

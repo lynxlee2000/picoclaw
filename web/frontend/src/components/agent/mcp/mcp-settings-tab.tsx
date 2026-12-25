@@ -5,6 +5,7 @@ import { toast } from "sonner"
 
 import { getAppConfig } from "@/api/channels"
 import { updateMCPRuntimeSettings } from "@/api/mcp"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import { Field, SwitchCardField } from "@/components/shared-form"
 import { Button } from "@/components/ui/button"
 import {
@@ -77,6 +78,13 @@ export function MCPSettingsTab() {
       )
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        void queryClient.invalidateQueries({ queryKey: ["agents", "mcp"] })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message

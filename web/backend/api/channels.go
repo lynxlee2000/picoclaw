@@ -69,15 +69,15 @@ func (h *Handler) handleGetChannelConfig(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	cfg, err := config.LoadConfig(h.configPath)
-	if err != nil {
-		http.Error(w, "Failed to load config", http.StatusInternalServerError)
+	cfg, ok := h.readConfigSnapshot(w, r)
+	if !ok {
 		return
 	}
 
 	resp := buildChannelConfigResponse(cfg, item)
 
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	if err := json.NewEncoder(w).Encode(resp); err != nil {
 		http.Error(w, "Failed to encode response", http.StatusInternalServerError)
 	}

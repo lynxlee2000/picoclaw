@@ -45,9 +45,13 @@ vi.mock("@/api/http", () => ({
 vi.mock("@/api/launcher-auth", () => ({
   postLauncherDashboardSetup: vi.fn(),
 }))
-vi.mock("@/api/models", () => ({
-  getModels: vi.fn(),
-}))
+vi.mock("@/api/models", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/models")>()
+  return {
+    ...actual,
+    getModels: vi.fn(),
+  }
+})
 vi.mock("@/api/system", () => ({
   getAutoStartStatus: vi.fn(),
   getLauncherConfig: vi.fn(),
@@ -257,6 +261,156 @@ describe("ConfigPage save contract", () => {
       expect(getAppConfig).toHaveBeenCalledOnce()
       expect(toast.error).toHaveBeenCalledWith("reload failed")
     })
+  })
+
+  it("submits model_id values (not display labels) for auxiliary compaction, vision, and image generation selects", async () => {
+    if (!HTMLElement.prototype.hasPointerCapture) {
+      HTMLElement.prototype.hasPointerCapture = () => false
+    }
+    if (!HTMLElement.prototype.scrollIntoView) {
+      HTMLElement.prototype.scrollIntoView = () => {}
+    }
+
+    vi.mocked(getModels).mockResolvedValueOnce({
+      default_model: "mdl_primary_000",
+      etag: "fixture",
+      fallback_chain: [],
+      models: [
+        {
+          model_id: "mdl_chat_001",
+          provider_id: "prov_1",
+          provider_name: "OpenAI",
+          protocol: "openai",
+          auth_type: "api_key",
+          upstream_id: "gpt-4o-mini",
+          name: "GPT-4o Mini",
+          enabled: true,
+          eligible: ["chat"],
+          problems: {},
+          params: {},
+          effective_params: {},
+          parameters: [],
+          parameter_rules: {},
+        },
+        {
+          model_id: "mdl_vis_002",
+          provider_id: "prov_1",
+          provider_name: "OpenAI",
+          protocol: "openai",
+          auth_type: "api_key",
+          upstream_id: "gpt-4o",
+          name: "GPT-4o",
+          enabled: true,
+          eligible: ["chat", "vision"],
+          problems: {},
+          params: {},
+          effective_params: {},
+          parameters: [],
+          parameter_rules: {},
+        },
+        {
+          model_id: "mdl_img_003",
+          provider_id: "prov_1",
+          provider_name: "OpenAI",
+          protocol: "openai",
+          auth_type: "api_key",
+          upstream_id: "gpt-image-1",
+          name: "GPT Image 1",
+          enabled: true,
+          eligible: ["image_generation"],
+          problems: {},
+          params: {},
+          effective_params: {},
+          parameters: [],
+          parameter_rules: {},
+        },
+      ],
+    })
+
+    renderConfigPage()
+    await screen.findByDisplayValue("~/.picoclaw/workspace")
+
+    const chooseOption = async (triggerLabel: string, optionText: string) => {
+      const trigger = screen.getByRole("combobox", { name: triggerLabel })
+      fireEvent.keyDown(trigger, { key: "ArrowDown" })
+      const option = await screen.findByRole("option", { name: optionText })
+      fireEvent.click(option)
+    }
+
+    await chooseOption(
+      "pages.config.auxiliary_compaction",
+      "OpenAI · gpt-4o-mini · at_001",
+    )
+    await chooseOption(
+      "pages.config.auxiliary_vision",
+      "OpenAI · gpt-4o · is_002",
+    )
+    await chooseOption(
+      "pages.config.image_generate_model",
+      "OpenAI · gpt-image-1 · mg_003",
+    )
+
+    expect(
+      screen.queryByText("pages.config.auxiliary_missing_warning"),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText("pages.config.image_generate_missing_warning"),
+    ).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }))
+
+    await waitFor(() => {
+      expect(patchAppConfig).toHaveBeenCalledOnce()
+    })
+
+    const [patch] = vi.mocked(patchAppConfig).mock.calls[0] as [
+      {
+        agents: {
+          defaults: { auxiliary: { compaction: string; vision: string } }
+        }
+        tools: { image_generate: { model_name: string } }
+      },
+      string,
+    ]
+    expect(patch.agents.defaults.auxiliary.compaction).toBe("mdl_chat_001")
+    expect(patch.agents.defaults.auxiliary.vision).toBe("mdl_vis_002")
+    expect(patch.tools.image_generate.model_name).toBe("mdl_img_003")
+  })
+
+  it("immediately updates baseRevision from patchAppConfig ETag so rapid consecutive saves do not send stale If-Match", async () => {
+    vi.mocked(launcherFetch)
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify(BASE_CONFIG), {
+          status: 200,
+          headers: { "Content-Type": "application/json", ETag: "config-v1" },
+        }),
+      )
+      // Keep the background refetch pending so the second save runs before refetch resolves.
+      .mockImplementation(() => new Promise(() => {}))
+    vi.mocked(patchAppConfig)
+      .mockResolvedValueOnce({ status: "ok", etag: "config-v2" })
+      .mockResolvedValueOnce({ status: "ok", etag: "config-v3" })
+
+    renderConfigPage()
+    const workspaceInput = await screen.findByDisplayValue(
+      "~/.picoclaw/workspace",
+    )
+
+    fireEvent.change(workspaceInput, { target: { value: "/tmp/ws-1" } })
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }))
+
+    await waitFor(() => {
+      expect(patchAppConfig).toHaveBeenCalledTimes(1)
+    })
+    expect(vi.mocked(patchAppConfig).mock.calls[0]?.[1]).toBe("config-v1")
+
+    fireEvent.change(workspaceInput, { target: { value: "/tmp/ws-2" } })
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }))
+
+    await waitFor(() => {
+      expect(patchAppConfig).toHaveBeenCalledTimes(2)
+    })
+    expect(vi.mocked(patchAppConfig).mock.calls[1]?.[1]).toBe("config-v2")
   })
 })
 

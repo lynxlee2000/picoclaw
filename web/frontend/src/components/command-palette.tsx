@@ -14,7 +14,7 @@ import {
   type TablerIcon,
 } from "@tabler/icons-react"
 import { useNavigate } from "@tanstack/react-router"
-import { useSetAtom, useStore } from "jotai"
+import { useSetAtom } from "jotai"
 import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
@@ -28,6 +28,7 @@ import {
   setDefaultModel,
 } from "@/api/models"
 import { type SessionSummary, getSessions } from "@/api/sessions"
+import { isSettingsConflict } from "@/api/settings"
 import {
   CommandDialog,
   CommandEmpty,
@@ -49,7 +50,7 @@ import {
 import { usePicoChat } from "@/hooks/use-pico-chat"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { composerInsertionAtom } from "@/store/chat"
-import { gatewayAtom } from "@/store/gateway"
+import { refreshGatewayState } from "@/store/gateway"
 import { modelsRevisionAtom } from "@/store/models"
 
 const SESSION_LIMIT = 50
@@ -96,7 +97,6 @@ function selectableModels(models: ModelInfo[]): ModelInfo[] {
 export function CommandPalette() {
   const { t } = useTranslation()
   const navigate = useNavigate()
-  const jotaiStore = useStore()
   const { activeSessionId, newChat, switchSession } = usePicoChat()
   const setComposerInsertion = useSetAtom(composerInsertionAtom)
   const bumpModelsRevision = useSetAtom(modelsRevisionAtom)
@@ -173,19 +173,34 @@ export function CommandPalette() {
     setOpen(false)
     if (modelName === defaultModelName) return
 
+    const selectedModel = models.find((m) => m.model_id === modelName)
+    const displayName = selectedModel ? modelLabel(selectedModel) : modelName
+
     void (async () => {
       try {
         await setDefaultModel(modelName, etag)
         setDefaultModelName(modelName)
         bumpModelsRevision((revision) => revision + 1)
+        const gateway = await refreshGatewayState({ force: true })
         showSaveSuccessOrRestartToast(
           t,
           t("models.defaultChangeSuccess"),
-          modelName,
-          jotaiStore.get(gatewayAtom).restartRequired,
+          displayName,
+          gateway?.restartRequired === true,
         )
       } catch (error) {
         console.error("Failed to set default model:", error)
+        if (isSettingsConflict(error)) {
+          toast.error(t("registry.conflict"))
+          void getModels()
+            .then((data) => {
+              setModels(data.models)
+              setEtag(data.etag)
+              setDefaultModelName(data.default_model)
+            })
+            .catch(() => {})
+          return
+        }
         toast.error(
           error instanceof Error ? error.message : t("models.loadError"),
         )

@@ -1,4 +1,4 @@
-import { launcherFetch } from "@/api/http"
+import { configFetch } from "@/api/settings"
 
 export interface ToolSupportItem {
   name: string
@@ -47,8 +47,11 @@ export interface WebSearchConfigResponse {
   settings: Record<string, WebSearchProviderConfig>
 }
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await launcherFetch(path, options)
+async function requestResponse(
+  path: string,
+  options?: RequestInit,
+): Promise<Response> {
+  const res = await configFetch(path, options)
   if (!res.ok) {
     let message = `API error: ${res.status} ${res.statusText}`
     try {
@@ -64,8 +67,13 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     } catch {
       // ignore invalid body
     }
-    throw new Error(message)
+    throw Object.assign(new Error(message), { status: res.status })
   }
+  return res
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const res = await requestResponse(path, options)
   return res.json() as Promise<T>
 }
 
@@ -82,7 +90,7 @@ export async function setToolState(
   if (write !== undefined) {
     body.write = write
   }
-  return request<ToolActionResponse>(
+  const res = await requestResponse(
     `/api/tools/${encodeURIComponent(name)}/state`,
     {
       method: "PUT",
@@ -90,6 +98,9 @@ export async function setToolState(
       body: JSON.stringify(body),
     },
   )
+  return (await res
+    .json()
+    .catch(() => ({ status: "ok" }))) as ToolActionResponse
 }
 
 export async function getWebSearchConfig(): Promise<WebSearchConfigResponse> {
@@ -99,9 +110,20 @@ export async function getWebSearchConfig(): Promise<WebSearchConfigResponse> {
 export async function updateWebSearchConfig(
   payload: WebSearchConfigResponse,
 ): Promise<WebSearchConfigResponse> {
-  return request<WebSearchConfigResponse>("/api/tools/web-search-config", {
+  const res = await requestResponse("/api/tools/web-search-config", {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   })
+  const body = (await res.json().catch(() => null)) as
+    (WebSearchConfigResponse & Record<string, unknown>) | null
+  if (
+    res.status === 202 ||
+    !body ||
+    typeof body !== "object" ||
+    !("settings" in body)
+  ) {
+    return getWebSearchConfig()
+  }
+  return body
 }

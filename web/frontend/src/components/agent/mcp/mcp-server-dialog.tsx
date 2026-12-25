@@ -234,6 +234,44 @@ export function MCPServerDialog({
                 />
               </label>
 
+              <label className="flex items-center gap-2 text-sm">
+                <Switch
+                  checked={form.oauth}
+                  disabled={saving}
+                  onCheckedChange={(value) => update("oauth", value)}
+                />
+                OAuth
+              </label>
+              {form.oauth && (
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <p className="text-muted-foreground text-xs sm:col-span-2">
+                    {t(
+                      "pages.agent.mcp.oauth_hint",
+                      "Optional settings. Save, then sign in from the server list.",
+                    )}
+                  </p>
+                  {(
+                    ["clientID", "issuer", "scopes", "callbackPort"] as const
+                  ).map((key, index) => (
+                    <label key={key} className="grid gap-1 text-sm">
+                      {t(
+                        "pages.agent.mcp.oauth_" + key,
+                        [
+                          "Client ID",
+                          "Issuer URL",
+                          "Scopes (space separated)",
+                          "Callback port",
+                        ][index]!,
+                      )}
+                      <Input
+                        value={form[key]}
+                        disabled={saving}
+                        onChange={(e) => update(key, e.target.value)}
+                      />
+                    </label>
+                  ))}
+                </div>
+              )}
               <label
                 className="grid gap-2 text-sm font-medium"
                 htmlFor="mcp-headers"

@@ -12,7 +12,6 @@ import (
 
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/health"
-	"github.com/sipeed/picoclaw/pkg/logger"
 )
 
 var (
@@ -40,15 +39,6 @@ func gatewayReloadTarget() (string, string, bool) {
 	host := gatewayProbeHost(pidData.Host)
 	baseURL := "http://" + net.JoinHostPort(host, strconv.Itoa(pidData.Port))
 	return baseURL, pidData.Token, true
-}
-
-// reloadGatewayAfterModelSave applies a saved model configuration to a running
-// gateway. Failure to reload does not fail the save: the config is already
-// persisted and the dashboard will keep showing the restart-required banner.
-func (h *Handler) reloadGatewayAfterModelSave(cfg *config.Config) {
-	if err := h.reloadGatewayAfterConfigSave(cfg); err != nil {
-		logger.Warnf("gateway reload after model config change failed: %v", err)
-	}
 }
 
 // reloadGatewayAfterConfigSave reloads a running gateway so model changes take

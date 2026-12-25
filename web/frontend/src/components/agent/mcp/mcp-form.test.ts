@@ -147,3 +147,32 @@ describe("buildMCPServerPatch", () => {
     })
   })
 })
+
+describe("MCP OAuth settings", () => {
+  it("preserves public client settings and clears OAuth on opt-out or stdio", () => {
+    const oauth = {
+      client_id: "desktop",
+      issuer: "https://login.example",
+      scopes: ["read", "write"],
+      callback_port: 4312,
+    }
+    const remote = { type: "http", url: "https://example.com/mcp", oauth }
+    const form = buildMCPConfigForm({
+      tools: { mcp: { servers: { remote } } },
+    }).servers.remote!
+    expect(buildMCPServerPatch("remote", form).oauth).toEqual(oauth)
+    expect(
+      buildMCPServerPatch("remote", { ...form, oauth: false }).oauth,
+    ).toBeNull()
+    expect(
+      buildMCPServerPatch("remote", { ...form, type: "stdio", command: "test" })
+        .oauth,
+    ).toBeNull()
+    expect(() =>
+      buildMCPServerPatch("remote", {
+        ...form,
+        headersText: '{"authorization":"Bearer test"}',
+      }),
+    ).toThrow("Authorization")
+  })
+})

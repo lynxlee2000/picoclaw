@@ -25,17 +25,14 @@ var (
 )
 
 func (h *Handler) registerMCPRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("POST /api/oauth/mcp/{action}", h.serveManagement)
 	mux.HandleFunc("GET /api/agents/mcp", h.handleGetMCPStatus)
 	mux.HandleFunc("POST /api/agents/mcp/reconnect", h.handleReconnectMCPServer)
 }
 
 func (h *Handler) handleGetMCPStatus(w http.ResponseWriter, r *http.Request) {
-	cfg, err := config.LoadConfig(h.configPath)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
-		return
-	}
-	if _, ok := h.webRevision(w, r, false); !ok {
+	cfg, ok := h.readConfigSnapshot(w, r)
+	if !ok {
 		return
 	}
 	response := staticMCPDashboardResponse(cfg)
@@ -44,6 +41,7 @@ func (h *Handler) handleGetMCPStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	picomcp.SanitizeDashboardResponseWithServers(&response, cfg.Tools.MCP.Servers)
 	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(response)
 }
 

@@ -16,6 +16,11 @@ export interface MCPServerForm {
   envText: string
   envFile: string
   inheritEnv: boolean
+  oauth: boolean
+  clientID: string
+  issuer: string
+  scopes: string
+  callbackPort: string
   headersText: string
 }
 
@@ -30,6 +35,11 @@ export const EMPTY_MCP_SERVER_FORM: MCPServerForm = {
   envText: "{}",
   envFile: "",
   inheritEnv: false,
+  oauth: false,
+  clientID: "",
+  issuer: "",
+  scopes: "",
+  callbackPort: "",
   headersText: "{}",
 }
 
@@ -105,6 +115,7 @@ function mapMCPServer(name: string, value: unknown): MCPServerForm {
   const url = asString(cfg.url)
   const env = asRecord(cfg.env)
   const headers = asRecord(cfg.headers)
+  const oauth = asRecord(cfg.oauth)
 
   return {
     name,
@@ -117,6 +128,11 @@ function mapMCPServer(name: string, value: unknown): MCPServerForm {
     envText: JSON.stringify(env, null, 2),
     envFile: asString(cfg.env_file),
     inheritEnv: cfg.inherit_env === true,
+    oauth: !!cfg.oauth,
+    clientID: asString(oauth.client_id),
+    issuer: asString(oauth.issuer),
+    scopes: Array.isArray(oauth.scopes) ? oauth.scopes.join(" ") : "",
+    callbackPort: asNumberString(oauth.callback_port, ""),
     headersText: JSON.stringify(headers, null, 2),
   }
 }
@@ -215,6 +231,7 @@ export function buildMCPServerPatch(
       inherit_env: form.inheritEnv,
       url: null,
       headers: null,
+      oauth: null,
     }
   }
 
@@ -238,6 +255,16 @@ export function buildMCPServerPatch(
     form.headersText,
     `MCP server ${name} headers`,
   )
+  if (
+    form.oauth &&
+    Object.keys(headers).some((key) => key.toLowerCase() === "authorization")
+  ) {
+    throw new Error("OAuth cannot be combined with an Authorization header.")
+  }
+  const port = Number(form.callbackPort)
+  if (form.oauth && (!Number.isInteger(port) || port < 0 || port > 65535)) {
+    throw new Error("Invalid OAuth callback port.")
+  }
   const baselineHeaders = baseline
     ? parseJSONObjectField(
         baseline.headersText,
@@ -249,6 +276,14 @@ export function buildMCPServerPatch(
     ...common,
     type: form.type,
     url,
+    oauth: form.oauth
+      ? {
+          client_id: form.clientID.trim() || null,
+          issuer: form.issuer.trim() || null,
+          scopes: form.scopes.trim() ? form.scopes.trim().split(/\s+/) : null,
+          callback_port: port || null,
+        }
+      : null,
     headers: buildStringMapMergePatch(headers, baselineHeaders),
     command: null,
     args: null,

@@ -288,3 +288,26 @@ func assertStoredMCPSecrets(t *testing.T, configPath, name string) {
 		t.Fatalf("stored MCP secrets changed: %#v", server)
 	}
 }
+
+func TestMCPOAuthOfflineRoutes(t *testing.T) {
+	resetGatewayTestState(t)
+	t.Setenv(config.EnvHome, t.TempDir())
+	path := t.TempDir() + "/config.json"
+	cfg := config.DefaultConfig()
+	cfg.Tools.MCP.Servers["demo"] = config.MCPServerConfig{Type: "sse", URL: "https://example.com/mcp", OAuth: &config.MCPOAuthConfig{}}
+	if err := config.SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	NewHandler(path).registerMCPRoutes(mux)
+	r := httptest.NewRecorder()
+	mux.ServeHTTP(r, httptest.NewRequest("GET", "/api/agents/mcp", nil))
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"oauth_enabled":true`) {
+		t.Fatal(r.Body.String())
+	}
+	r = httptest.NewRecorder()
+	mux.ServeHTTP(r, httptest.NewRequest("POST", "/api/oauth/mcp/logout", strings.NewReader(`{"server":"demo"}`)))
+	if r.Code != 200 || !strings.Contains(r.Body.String(), `"status":"success"`) {
+		t.Fatalf("%d: %s", r.Code, r.Body.String())
+	}
+}

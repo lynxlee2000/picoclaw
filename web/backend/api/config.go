@@ -8,7 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"reflect"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -16,6 +16,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/modelregistry"
 )
 
@@ -36,24 +37,34 @@ func (h *Handler) applyRuntimeLogLevel() {
 	logger.SetLevelFromString(config.ResolveGatewayLogLevel(h.configPath))
 }
 
-// handleGetConfig returns the complete system configuration.
-//
-//	GET /api/config
-func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
-	// The ETag must describe the very bytes shown in the editor. A second
-	// read here could tag an old document with a newer writer's revision.
+// readConfigSnapshot reads the configuration snapshot once, sets the matching
+// ETag response header, and parses the configuration from those exact bytes.
+func (h *Handler) readConfigSnapshot(w http.ResponseWriter, r *http.Request) (*config.Config, bool) {
 	pair, ok := h.webRevision(w, r, false)
 	if !ok {
-		return
+		return nil, false
 	}
 	cfg := config.DefaultConfig()
 	if pair.Data != nil {
 		var err error
 		cfg, err = config.ParseControlConfigSnapshot(h.configPath, pair.Data, pair.Security)
 		if err != nil {
-			writeConfigProblem(w, 500, "config_read_failed")
-			return
+			writeConfigProblem(w, http.StatusInternalServerError, "config_read_failed")
+			return nil, false
 		}
+	}
+	return cfg, true
+}
+
+// handleGetConfig returns the complete system configuration.
+//
+//	GET /api/config
+func (h *Handler) handleGetConfig(w http.ResponseWriter, r *http.Request) {
+	// The ETag must describe the very bytes shown in the editor. A second
+	// read here could tag an old document with a newer writer's revision.
+	cfg, ok := h.readConfigSnapshot(w, r)
+	if !ok {
+		return
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
@@ -97,7 +108,7 @@ func (h *Handler) handleUpdateConfig(w http.ResponseWriter, r *http.Request) {
 		writeConfigProblem(w, 400, code)
 		return
 	}
-	if err = normalizeChannelArrayFields(raw); err != nil {
+	if err = controlapi.NormalizeChannelArrayFields(raw); err != nil {
 		http.Error(w, fmt.Sprintf("Invalid channel array field: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -213,21 +224,8 @@ func (h *Handler) handlePatchConfig(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	mergeMap(base, patch)
-
-	// When the patch updates dm_scope, the old derived dimensions from the
-	// base must be cleared so that ApplyDmScope() can re-derive them from
-	// the new dm_scope value. Otherwise the stale dimensions survive the
-	// merge and ApplyDmScope() exits early due to its precedence guard.
-	if sess, ok := base["session"].(map[string]any); ok {
-		if patchSess, patchHasSession := patch["session"].(map[string]any); patchHasSession {
-			if _, hasDmScope := patchSess["dm_scope"]; hasDmScope {
-				if _, hasDimsInPatch := patchSess["dimensions"]; !hasDimsInPatch {
-					delete(sess, "dimensions")
-				}
-			}
-		}
-	}
-	if err = normalizeChannelArrayFields(base); err != nil {
+	controlapi.ClearStaleSessionDimensions(base, patch)
+	if err = controlapi.NormalizeChannelArrayFields(base); err != nil {
 		http.Error(w, fmt.Sprintf("Invalid channel array field: %v", err), http.StatusBadRequest)
 		return
 	}
@@ -358,6 +356,13 @@ func (h *Handler) handleTestCommandPatterns(w http.ResponseWriter, r *http.Reque
 func validateConfig(cfg *config.Config) []string {
 	var errs []string
 
+	for name, server := range cfg.Tools.MCP.Servers {
+		if server.OAuth != nil {
+			if err := mcp.ValidateOAuthConfig(server); err != nil {
+				errs = append(errs, fmt.Sprintf("MCP %s: %v", name, err))
+			}
+		}
+	}
 	// Validate the runtime models derived from the registry.
 	if err := cfg.ValidateModelList(); err != nil {
 		errs = append(errs, err.Error())
@@ -525,193 +530,6 @@ func mergeMap(dst, src map[string]any) {
 	}
 }
 
-func asMapField(value map[string]any, key string) (map[string]any, bool) {
-	raw, exists := value[key]
-	if !exists {
-		return nil, false
-	}
-	m, isMap := raw.(map[string]any)
-	return m, isMap
-}
-
-var (
-	allowFromHiddenCharsRe = regexp.MustCompile("[\u200B\u200C\u200D\u200E\u200F\u202A-\u202E\u2060-\u2069\uFEFF]")
-	allowFromSplitRe       = regexp.MustCompile("[,\uFF0C、;；\r\n\t]+")
-	conservativeSplitRe    = regexp.MustCompile("[,\uFF0C\r\n\t]+")
-)
-
-type stringArrayParserOptions struct {
-	stripHiddenChars bool
-}
-
-func normalizeChannelArrayFields(raw map[string]any) error {
-	channelsMap, hasChannels := asMapField(raw, "channel_list")
-	if !hasChannels {
-		return nil
-	}
-
-	defaultCfg := config.DefaultConfig()
-	for channelName, rawChannel := range channelsMap {
-		chMap, ok := rawChannel.(map[string]any)
-		if !ok {
-			continue
-		}
-
-		if rawAllowFrom, exists := chMap["allow_from"]; exists {
-			normalized, err := normalizeStringArrayValue(rawAllowFrom, stringArrayParserOptions{
-				stripHiddenChars: true,
-			})
-			if err != nil {
-				return fmt.Errorf("channel_list.%s.allow_from: %w", channelName, err)
-			}
-			chMap["allow_from"] = normalized
-		}
-
-		if groupTrigger, ok := asMapField(chMap, "group_trigger"); ok {
-			if rawPrefixes, exists := groupTrigger["prefixes"]; exists {
-				normalized, err := normalizeStringArrayValue(rawPrefixes, stringArrayParserOptions{})
-				if err != nil {
-					return fmt.Errorf("channel_list.%s.group_trigger.prefixes: %w", channelName, err)
-				}
-				groupTrigger["prefixes"] = normalized
-			}
-		}
-
-		settingsMap, hasSettings := asMapField(chMap, "settings")
-		if !hasSettings {
-			continue
-		}
-
-		settingsType := channelSettingsType(defaultCfg, channelName, chMap)
-		if settingsType == nil {
-			continue
-		}
-
-		for i := range settingsType.NumField() {
-			field := settingsType.Field(i)
-			if !field.IsExported() || !isStringSliceType(field.Type) {
-				continue
-			}
-			jsonKey := strings.Split(field.Tag.Get("json"), ",")[0]
-			if jsonKey == "" || jsonKey == "-" {
-				continue
-			}
-			rawValue, exists := settingsMap[jsonKey]
-			if !exists {
-				continue
-			}
-
-			options := stringArrayParserOptions{}
-			if jsonKey == "allow_from" {
-				options.stripHiddenChars = true
-			}
-			normalized, err := normalizeStringArrayValue(rawValue, options)
-			if err != nil {
-				return fmt.Errorf("channel_list.%s.settings.%s: %w", channelName, jsonKey, err)
-			}
-			settingsMap[jsonKey] = normalized
-		}
-	}
-	return nil
-}
-
-func channelSettingsType(
-	defaultCfg *config.Config,
-	channelName string,
-	channelMap map[string]any,
-) reflect.Type {
-	if channelType, _ := channelMap["type"].(string); channelType != "" {
-		if bc := defaultCfg.Channels.GetByType(channelType); bc != nil {
-			if decoded, err := bc.GetDecoded(); err == nil && decoded != nil {
-				return derefType(reflect.TypeOf(decoded))
-			}
-		}
-	}
-
-	if bc := defaultCfg.Channels.Get(channelName); bc != nil {
-		if decoded, err := bc.GetDecoded(); err == nil && decoded != nil {
-			return derefType(reflect.TypeOf(decoded))
-		}
-	}
-
-	return nil
-}
-
-func derefType(typ reflect.Type) reflect.Type {
-	for typ != nil && typ.Kind() == reflect.Pointer {
-		typ = typ.Elem()
-	}
-	return typ
-}
-
-func isStringSliceType(typ reflect.Type) bool {
-	typ = derefType(typ)
-	return typ != nil && typ.Kind() == reflect.Slice && typ.Elem().Kind() == reflect.String
-}
-
-func normalizeStringArrayValue(value any, options stringArrayParserOptions) ([]string, error) {
-	switch typed := value.(type) {
-	case nil:
-		return nil, nil
-	case string:
-		return parseStringArrayValue(typed, options), nil
-	case float64:
-		return normalizeStringArrayItems([]string{fmt.Sprintf("%.0f", typed)}, options), nil
-	case []string:
-		return normalizeStringArrayItems(typed, options), nil
-	case []any:
-		items := make([]string, 0, len(typed))
-		for _, item := range typed {
-			switch raw := item.(type) {
-			case string:
-				items = append(items, raw)
-			case float64:
-				items = append(items, fmt.Sprintf("%.0f", raw))
-			default:
-				return nil, fmt.Errorf("unsupported list item type %T", item)
-			}
-		}
-		return normalizeStringArrayItems(items, options), nil
-	default:
-		return nil, fmt.Errorf("unsupported list field type %T", value)
-	}
-}
-
-func parseStringArrayValue(raw string, options stringArrayParserOptions) []string {
-	if strings.TrimSpace(raw) == "" {
-		return []string{}
-	}
-	splitRe := conservativeSplitRe
-	if options.stripHiddenChars {
-		splitRe = allowFromSplitRe
-	}
-	return normalizeStringArrayItems(splitRe.Split(raw, -1), options)
-}
-
-func normalizeStringArrayItems(items []string, options stringArrayParserOptions) []string {
-	result := make([]string, 0, len(items))
-	seen := make(map[string]struct{}, len(items))
-	for _, item := range items {
-		normalized := item
-		if options.stripHiddenChars {
-			normalized = allowFromHiddenCharsRe.ReplaceAllString(normalized, "")
-		}
-		normalized = strings.TrimSpace(normalized)
-		if normalized == "" {
-			continue
-		}
-		if _, exists := seen[normalized]; exists {
-			continue
-		}
-		seen[normalized] = struct{}{}
-		result = append(result, normalized)
-	}
-	if len(result) == 0 {
-		return []string{}
-	}
-	return result
-}
-
 // Require the revision the editor actually saw, including changes made
 // through the native app and changes to the companion credentials alone.
 func (h *Handler) webRevision(w http.ResponseWriter, r *http.Request, write bool) (config.ConfigSnapshot, bool) {
@@ -747,14 +565,22 @@ func writeConfigProblem(w http.ResponseWriter, status int, code string) {
 }
 
 func (h *Handler) commitWebConfig(w http.ResponseWriter, r *http.Request, candidate *config.Config, body []byte) bool {
-	pair, ok := h.webRevision(w, r, true)
-	if !ok {
-		return false
-	}
 	if _, _, running := gatewayReloadTarget(); running || r.Header.Get("Authorization") != "" {
 		req := r.Clone(r.Context())
 		req.Body = io.NopCloser(bytes.NewReader(body))
-		h.serveManagement(w, req)
+		rec := h.serveManagementRecorded(req, "")
+		copyResponseHeaders(w.Header(), rec.header)
+		w.WriteHeader(rec.status)
+		_, _ = w.Write(rec.body.Bytes())
+		if rec.status >= 200 && rec.status < 300 {
+			h.applyRuntimeLogLevel()
+		}
+		return false
+	}
+	h.configMu.Lock()
+	defer h.configMu.Unlock()
+	pair, ok := h.webRevision(w, r, true)
+	if !ok {
 		return false
 	}
 	before := config.DefaultConfig()
@@ -772,6 +598,17 @@ func (h *Handler) commitWebConfig(w http.ResponseWriter, r *http.Request, candid
 	}
 	if candidate.Revision != before.Revision {
 		writeConfigProblem(w, 412, "config_changed")
+		return false
+	}
+	if err = controlapi.ValidateMCPReauthorize(before, candidate); err != nil {
+		var issue *modelregistry.Problem
+		if errors.As(err, &issue) {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(issue.Status)
+			_ = json.NewEncoder(w).Encode(issue)
+		} else {
+			writeConfigProblem(w, 400, "invalid_config")
+		}
 		return false
 	}
 	if err = modelregistry.ValidateChange(before, candidate, h.configPath); err != nil {
@@ -794,6 +631,7 @@ func (h *Handler) commitWebConfig(w http.ResponseWriter, r *http.Request, candid
 		writeConfigProblem(w, 500, "config_write_failed")
 		return false
 	}
+	controlapi.CleanupOrphanedMCPOAuth(filepath.Dir(h.configPath), before, candidate)
 	w.Header().Set("ETag", controlapi.SnapshotTag(committed))
 	return true
 }

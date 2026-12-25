@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import {
   type SubagentAgent,
   type SubagentDashboard,
@@ -62,6 +63,12 @@ export function useSubagentsPage() {
       void queryClient.invalidateQueries({ queryKey: ["tools"] })
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        void queryClient.invalidateQueries({ queryKey: SUBAGENTS_QUERY_KEY })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message

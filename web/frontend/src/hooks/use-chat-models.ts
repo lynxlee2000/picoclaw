@@ -7,8 +7,10 @@ import {
   type ModelInfo,
   eligibleModels,
   getModels,
+  modelLabel,
   setDefaultModel,
 } from "@/api/models"
+import { isSettingsConflict } from "@/api/settings"
 import { showSaveSuccessOrRestartToast } from "@/lib/restart-required"
 import { refreshGatewayState } from "@/store/gateway"
 import { modelsRevisionAtom } from "@/store/models"
@@ -76,10 +78,13 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
           syncDefaultModelName(data.default_model)
           const gateway = await refreshGatewayState({ force: true })
           if (requestId !== setDefaultRequestIdRef.current) return
+          const selectedModel = data.models.find(
+            (m) => m.model_id === modelName,
+          )
           showSaveSuccessOrRestartToast(
             t,
             t("models.defaultChangeSuccess"),
-            modelName,
+            selectedModel ? modelLabel(selectedModel) : modelName,
             gateway?.restartRequired === true,
           )
         })
@@ -89,6 +94,11 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
       } catch (err) {
         if (requestId !== setDefaultRequestIdRef.current) return
         console.error("Failed to set default model:", err)
+        if (isSettingsConflict(err)) {
+          toast.error(t("registry.conflict"))
+          void loadModels()
+          return
+        }
         toast.error(err instanceof Error ? err.message : t("models.loadError"))
       } finally {
         if (requestId === setDefaultRequestIdRef.current) {
@@ -96,7 +106,7 @@ export function useChatModels({ isConnected }: UseChatModelsOptions) {
         }
       }
     },
-    [defaultModelName, syncDefaultModelName, t],
+    [defaultModelName, loadModels, syncDefaultModelName, t],
   )
 
   const available = useMemo(

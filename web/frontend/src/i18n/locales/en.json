@@ -15,7 +15,6 @@
     "keyHint": "One key per line. Leave blank to keep the current keys.",
     "replace": "Replace all keys",
     "clearKeys": "Clear keys",
-    "locked": "Set up encrypted storage on the Gateway before adding keys. You can save an empty account now.",
     "changeTarget": "Changing the endpoint clears authorization and disables its models.",
     "none": "No authentication",
     "search": "Search accounts or upstream IDs",
@@ -64,12 +63,22 @@
     "params": "Model parameters",
     "global": "Global parameters",
     "inherit": "Leave blank to inherit defaults",
-    "reset": "Reset overrides",
     "temperature": "Temperature",
     "max_tokens": "Maximum output",
     "context_window": "Context window",
     "purposes": "Capabilities and uses",
-    "document": "Provider documentation",
+    "metaInputLimit": "Max input tokens",
+    "metaInputModes": "Input",
+    "metaOutputModes": "Output",
+    "metaReasoning": "Reasoning",
+    "metaToolCall": "Tool calling",
+    "metaStructuredOutput": "Structured output",
+    "metaAttachment": "Attachments",
+    "metaReasoningBudget": "Reasoning budget",
+    "metaReasoningToggle": "On / off",
+    "upstreamSource": "Provider",
+    "discoveryUnavailable": "Capability catalog unavailable. Try again later.",
+    "discoverCapabilities": "Discover by model ID",
     "denied": "Not supported",
     "supported": "Supported",
     "noAdapter": "No adapter",
@@ -83,7 +92,15 @@
     "logout": "Sign out",
     "openAuth": "Open sign-in page",
     "poll": "Check sign-in",
-    "invalid": "Selection unavailable"
+    "invalid": "Selection unavailable",
+    "oauthToken": "OAuth token",
+    "oauthPending": "Waiting for authorization…",
+    "request_timeout": "Request timeout (s)",
+    "rpm": "Requests per minute (RPM)",
+    "streaming": "Streaming",
+    "thinking_level": "Thinking level",
+    "max_tokens_field": "Max tokens field",
+    "tool_schema_transform": "Tool schema transform"
   },
   "a2ui": {
     "retry": "Could not send. Your input was kept. Please submit again.",
@@ -493,288 +510,11 @@
     "build": "Build",
     "version_unknown": "Unknown"
   },
-  "credentials": {
-    "description": "Manage OAuth and token-based credentials for supported providers.",
-    "loading": "Loading credentials...",
-    "providers": {
-      "openai": {
-        "description": "Supports browser OAuth, device code, and token login."
-      },
-      "anthropic": {
-        "description": "Uses token login for Claude access."
-      },
-      "antigravity": {
-        "description": "Uses browser OAuth for Google Cloud Code Assist."
-      }
-    },
-    "status": {
-      "connected": "Connected",
-      "needsRefresh": "Needs refresh",
-      "expired": "Expired",
-      "notLoggedIn": "Not logged in"
-    },
-    "actions": {
-      "browser": "Browser OAuth",
-      "deviceCode": "Device Code",
-      "stopLoading": "Stop Loading",
-      "saveToken": "Save",
-      "logout": "Logout"
-    },
-    "logoutDialog": {
-      "title": "Logout provider?",
-      "description": "This will remove your saved credential for {{provider}}."
-    },
-    "fields": {
-      "openaiToken": "OpenAI token",
-      "anthropicToken": "Anthropic token"
-    },
-    "labels": {
-      "account": "Account",
-      "email": "Email",
-      "project": "Project"
-    },
-    "errors": {
-      "loadFailed": "Failed to load credentials",
-      "flowFailed": "Failed to check authentication flow",
-      "loginFailed": "Login failed",
-      "logoutFailed": "Logout failed",
-      "invalidBrowserResponse": "Invalid browser login response",
-      "invalidDeviceResponse": "Invalid device code response",
-      "popupBlocked": "Unable to open a new tab. Please allow popups and try again."
-    },
-    "flow": {
-      "current": "Current authentication status",
-      "pending": "Waiting for authorization...",
-      "success": "Authentication successful",
-      "error": "Authentication failed",
-      "expired": "Authentication session expired"
-    },
-    "device": {
-      "title": "OpenAI Device Login",
-      "description": "Open the verification page and enter the code below. This page will refresh automatically.",
-      "code": "User Code",
-      "url": "Verification URL",
-      "polling": "Polling login status...",
-      "open": "Open Verification Page"
-    }
-  },
   "models": {
-    "description": "Configure API keys for AI providers. Only configured models are available for chat.",
     "defaultChangeSuccess": "Default model updated.",
-    "unsavedPrompt": "This change has not been saved yet. Save to write it into the model configuration.",
-    "restartHint": "Model configuration changes take effect after the gateway restarts.",
     "loadError": "Failed to load models",
-    "retry": "Retry",
-    "providerCatalogUnavailable": "The backend provider catalog is unavailable. New provider selections are disabled until the Models API loads successfully.",
-    "noDefaultHintPrefix": "No default model set yet. Click",
-    "noDefaultHintSuffix": "to set one.",
-    "status": {
-      "available": "Available",
-      "unconfigured": "Not configured",
-      "unreachable": "Service unreachable"
-    },
-    "badge": {
-      "default": "Default",
-      "virtual": "Virtual"
-    },
-    "action": {
-      "edit": "Edit API key",
-      "setDefault": "Set as default",
-      "addToFallback": "Add to fallback chain",
-      "removeFromFallback": "Remove from fallback chain",
-      "delete": "Delete model",
-      "setDefaultDisabled": {
-        "unavailable": "Cannot set unavailable model as default",
-        "isDefault": "Already the default model",
-        "isVirtual": "Cannot set virtual model as default",
-        "unsupportedProvider": "This provider cannot be used as the default chat model."
-      },
-      "addToFallbackDisabled": {
-        "isDefault": "Default model cannot be added to the fallback chain"
-      },
-      "deleteDisabled": {
-        "isDefault": "Cannot delete the default model"
-      }
-    },
-    "defaultChain": {
-      "button": "Fallback Chain",
-      "title": "Default Model and Fallback Chain",
-      "manage": "Manage Chain",
-      "summary_one": "{{model}} with {{count}} fallback",
-      "summary_other": "{{model}} with {{count}} fallbacks",
-      "noDefault": "No default model selected yet.",
-      "dialogTitle": "Edit Fallback Chain",
-      "dialogDescription": "Review and reorder the fallback models used after the default model fails.",
-      "defaultModel": "Default model",
-      "fallbackChain": "Fallback chain",
-      "empty": "No fallback models added yet. Use the model cards to add backups.",
-      "moveTop": "Move to top",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
-      "moveBottom": "Move to bottom",
-      "remove": "Remove from chain",
-      "saveSuccess": "Default model chain saved.",
-      "unsaved": "The default model or fallback chain has changed. Save to apply the updated chain."
-    },
-    "defaultOnSave": {
-      "label": "Default Model",
-      "description": "Automatically set this model as default after saving.",
-      "unsupportedProvider": "This provider can be saved in the model list but cannot be used as the default chat model."
-    },
-    "add": {
-      "button": "Add Model",
-      "title": "Add Custom Model",
-      "description": "Add an OpenAI-compatible or native model endpoint.",
-      "modelName": "Model Alias",
-      "modelNamePlaceholder": "e.g. my-gpt4",
-      "modelNameHint": "A short name used to identify this model in conversations.",
-      "modelId": "Model Identifier",
-      "modelIdPlaceholder": "e.g. gpt-4o or openai/gpt-4o",
-      "modelIdHint": "This field is treated as the canonical model ID for the selected provider. If the identifier itself contains a slash (for example openai/gpt-5.4), it is preserved as-is and not split again.",
-      "errorRequired": "This field is required.",
-      "errorDuplicateModelName": "Model alias already exists. Please use a different name.",
-      "saveError": "Failed to add model",
-      "saveSuccess": "Model added.",
-      "confirm": "Add Model"
-    },
-    "delete": {
-      "title": "Delete Model?",
-      "description": "\"{{name}}\" will be permanently removed from your model list. This cannot be undone.",
-      "confirm": "Delete"
-    },
     "advanced": {
       "toggle": "Advanced options"
-    },
-    "field": {
-      "provider": "Provider",
-      "providerPlaceholder": "Select a provider",
-      "providerHint": "Choose a provider from the backend catalog; Model Identifier will be interpreted as that provider's canonical model ID.",
-      "providerInvalid": "The current provider is invalid. Please choose a supported provider.",
-      "selectProviderFirst": "Select a provider first",
-      "apiBase": "API Base URL",
-      "apiKey": "API Key",
-      "apiKeyPlaceholder": "Enter your API key",
-      "apiKeyPlaceholderSet": "Leave blank to keep existing key",
-      "proxy": "HTTP Proxy",
-      "proxyHint": "Optional. e.g. http://127.0.0.1:7890",
-      "authMethod": "Auth Method",
-      "authMethodHint": "Authentication method: oauth, token. Leave blank for API key auth.",
-      "authMethodManagedHint": "This provider's auth method is managed by the system.",
-      "connectMode": "Connect Mode",
-      "connectModeHint": "Connection mode for CLI-based providers: stdio or grpc.",
-      "workspace": "Workspace Path",
-      "workspaceHint": "Working directory for CLI-based providers (e.g. GitHub Copilot).",
-      "requestTimeout": "Request Timeout (s)",
-      "requestTimeoutHint": "Maximum seconds to wait for a response. 0 = use default.",
-      "providerSort": "Provider Sort",
-      "providerSortHint": "OpenRouter provider routing preference: price, throughput, or latency. Leave blank to use the default routing.",
-      "rpm": "Rate Limit (RPM)",
-      "rpmHint": "Maximum requests per minute. 0 = no limit.",
-      "thinkingLevel": "Thinking Level",
-      "thinkingLevelHint": "Leave blank to omit thinking_level and use the provider default. Values: off, low, medium, high, xhigh, adaptive.",
-      "providerDefault": "provider default",
-      "maxTokensField": "Max Tokens Field",
-      "maxTokensFieldHint": "Override the request field name for max tokens, e.g. max_completion_tokens.",
-      "maxTokens": "Max Output Tokens",
-      "maxTokensHint": "Overrides agents.defaults.max_tokens for this model. Leave empty to inherit the global value.",
-      "temperature": "Temperature",
-      "temperatureHint": "Overrides agents.defaults.temperature for this model. Leave empty to inherit the global value; 0 is a valid value.",
-      "contextWindow": "Context Window",
-      "contextWindowHint": "Context window size in tokens for this model. Leave empty to inherit the global value.",
-      "inherit": "inherit",
-      "samplingError": {
-        "number": "Enter a valid number.",
-        "integer": "Enter a whole number.",
-        "negative": "Value cannot be negative."
-      },
-      "toolSchemaTransform": "Tool Schema Transform",
-      "toolSchemaTransformHint": "Optional compatibility transform for tool JSON schemas. Leave blank for native behavior. Supported values: simple.",
-      "streamingEnabled": "Streaming Output",
-      "streamingEnabledHint": "Default for requests without a streaming preference. Pico chat requests streaming by default. The channel must allow streaming.",
-      "extraBody": "Extra Body",
-      "extraBodyHint": "Additional JSON fields to inject into the request body, e.g. {\"reasoning_split\": true}.",
-      "customHeaders": "Custom Headers",
-      "customHeadersHint": "Additional HTTP headers to inject into every request, e.g. {\"X-Source\": \"coding-plan\"}.",
-      "sessionHeader": "Session Header",
-      "sessionHeaderHint": "Header name for a per-conversation session ID (e.g. required by OpenCode Go relays). Every request carries the stable session ID of the active conversation.",
-      "invalidJson": "Invalid JSON format"
-    },
-    "edit": {
-      "title": "Configure {{name}}",
-      "apiKeyHint": "A key is already set. Leave blank to keep it unchanged.",
-      "oauthNote": "This provider uses OAuth — no API key required.",
-      "saveError": "Failed to save",
-      "saveSuccess": "Model configuration saved."
-    },
-    "fetch": {
-      "title": "Fetch Available Models",
-      "description": "Fetch model list from the upstream provider.",
-      "providerLabel": "Provider:",
-      "needApiKey": "Please enter an API Key first to fetch models.",
-      "fetching": "Fetching models...",
-      "retry": "Retry",
-      "filterPlaceholder": "Filter models...",
-      "found": "Found {{count}} model",
-      "found_plural": "Found {{count}} models",
-      "shown": "({{count}} shown)",
-      "selectAll": "Select All",
-      "deselectAll": "Deselect All",
-      "fill": "Fill {{count}} Selected Model",
-      "fill_plural": "Fill {{count}} Selected Models",
-      "failed": "Failed to fetch models"
-    },
-    "catalog": {
-      "button": "Saved Catalogs",
-      "title": "Saved Model Catalogs",
-      "description": "Previously fetched model lists, stored per API key. Select models to add to your configuration.",
-      "loading": "Loading catalogs...",
-      "empty": "No saved catalogs yet. Fetch models from a provider to save a catalog.",
-      "filterPlaceholder": "Filter models...",
-      "models": "models",
-      "fetchedAt": "Fetched",
-      "delete": "Delete catalog",
-      "refresh": "Refresh from upstream",
-      "found": "Found {{count}} model",
-      "found_plural": "Found {{count}} models",
-      "selectAll": "Select All",
-      "deselectAll": "Deselect All",
-      "addSelected": "Add {{count}} Selected",
-      "addSuccess": "Added {{count}} model(s) to configuration.",
-      "needApiKey": "These models require an API key. You'll need to configure credentials after import."
-    },
-    "test": {
-      "title": "Test Model Connectivity",
-      "description": "Verify that the model endpoint is reachable and configured correctly.",
-      "modelLabel": "Model:",
-      "identifierLabel": "Identifier:",
-      "endpointLabel": "Endpoint:",
-      "testConnection": "Test Connection",
-      "testing": "Testing connection...",
-      "success": "Connection successful",
-      "responseTime": "Response time: {{ms}}ms",
-      "failed": "Connection failed",
-      "status": "Status: {{status}}",
-      "testFailed": "Test failed",
-      "testAgain": "Test Again"
-    },
-    "validation": {
-      "whitespace": "Model identifier cannot contain whitespace",
-      "leadingSlash": "Should not start with /",
-      "consecutiveSlash": "Should not contain consecutive /",
-      "useProvider": "Will use \"{{provider}}\" as provider",
-      "defaultToOpenAI": "No provider specified, defaults to OpenAI",
-      "emptyModel": "Model name cannot be empty",
-      "shouldUse": "\"{{provider}}\" should use \"{{alias}}\"",
-      "didYouMean": "Did you mean \"{{closest}}\"?",
-      "unknownProvider": "Unknown provider \"{{provider}}\"",
-      "parsed": "provider={{provider}}, model={{model}}"
-    },
-    "combobox": {
-      "selectProvider": "Select provider...",
-      "searchProvider": "Search provider...",
-      "noProvider": "No provider found.",
-      "noCatalog": "Provider catalog unavailable.",
-      "local": "local"
     }
   },
   "channels": {
@@ -1292,6 +1032,24 @@
         "reconnect": "Reconnect",
         "reconnect_all": "Reconnect all",
         "reconnect_success": "MCP server reconnected.",
+        "oauth_saved": "OAuth credentials saved",
+        "oauth_required": "OAuth sign-in required",
+        "oauth_hint": "Optional settings. Save, then sign in from the server list.",
+        "oauth_clientID": "Client ID",
+        "oauth_issuer": "Issuer URL",
+        "oauth_scopes": "Scopes (space separated)",
+        "oauth_callbackPort": "Callback port",
+        "oauth_login": "Sign in with OAuth",
+        "oauth_logout": "Sign out",
+        "oauth_open": "Open authorization page",
+        "oauth_manual": "Enter redirect URL manually",
+        "oauth_remote": "If your browser cannot reach the gateway, paste the full redirect URL here.",
+        "oauth_callback": "Redirect URL",
+        "oauth_submit": "Submit",
+        "oauth_pending": "Waiting for authorization…",
+        "oauth_error": "OAuth authorization failed or expired.",
+        "oauth_cancel": "Cancel",
+        "oauth_confirm": "Remove saved credentials for {{name}}?",
         "reconnect_all_success": "MCP servers reconnected.",
         "reconnect_all_idle": "All enabled MCP servers are idle; they start on the next tool call.",
         "reconnect_error": "Could not reconnect the MCP server.",
@@ -1419,7 +1177,13 @@
             "cloud": "Cloud",
             "utility": "Utilities"
           }
-        }
+        },
+        "oauth_logout_title": "Sign out of {{name}}?",
+        "oauth_invalid_callback": "Invalid redirect URL. Paste the full callback URL including state and code.",
+        "oauth_login_in_progress": "Another OAuth sign-in is already in progress for this server.",
+        "oauth_flow_expired": "OAuth sign-in expired. Please start again.",
+        "oauth_invalid_config": "MCP server OAuth configuration is invalid.",
+        "oauth_logout_failed": "Failed to remove saved OAuth credentials."
       }
     },
     "config": {
@@ -1596,7 +1360,8 @@
       "factory_reset_confirm_desc": "This will reset all configuration to factory defaults. API keys and security credentials will be preserved. A backup of the current config will be created.",
       "factory_reset_confirm": "Reset to Defaults",
       "factory_reset_success": "Configuration has been reset to factory defaults.",
-      "factory_reset_error": "Failed to reset configuration."
+      "factory_reset_error": "Failed to reset configuration.",
+      "pattern_detector_error": "Failed to test command patterns."
     },
     "logs": {
       "log_level_error": "Failed to update log level.",

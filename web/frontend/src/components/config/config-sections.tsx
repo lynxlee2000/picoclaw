@@ -421,10 +421,7 @@ export function AuxiliaryModelFields({
               {t("pages.config.auxiliary_inherit")}
             </SelectItem>
             {slotOptions(form.auxiliaryCompaction).map((name) => (
-              <SelectItem
-                key={labels[name] ?? name}
-                value={labels[name] ?? name}
-              >
+              <SelectItem key={name} value={name}>
                 {labels[name] ?? name}
               </SelectItem>
             ))}
@@ -459,10 +456,7 @@ export function AuxiliaryModelFields({
               {t("pages.config.auxiliary_inherit")}
             </SelectItem>
             {slotOptions(form.auxiliaryVision, visionModelNames).map((name) => (
-              <SelectItem
-                key={labels[name] ?? name}
-                value={labels[name] ?? name}
-              >
+              <SelectItem key={name} value={name}>
                 {labels[name] ?? name}
               </SelectItem>
             ))}
@@ -498,10 +492,7 @@ export function AuxiliaryModelFields({
             </SelectItem>
             {slotOptions(form.imageGenerateModelName, allModelNames).map(
               (name) => (
-                <SelectItem
-                  key={labels[name] ?? name}
-                  value={labels[name] ?? name}
-                >
+                <SelectItem key={name} value={name}>
                   {labels[name] ?? name}
                 </SelectItem>
               ),

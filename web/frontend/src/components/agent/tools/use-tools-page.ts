@@ -3,6 +3,7 @@ import { useDeferredValue, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import {
   type WebSearchConfigResponse,
   getTools,
@@ -77,6 +78,12 @@ export function useToolsPage() {
       void queryClient.invalidateQueries({ queryKey: ["tools"] })
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        void queryClient.invalidateQueries({ queryKey: ["tools"] })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message
@@ -114,6 +121,12 @@ export function useToolsPage() {
       void queryClient.invalidateQueries({ queryKey: ["tools"] })
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        void queryClient.invalidateQueries({ queryKey: ["tools"] })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message
@@ -146,6 +159,16 @@ export function useToolsPage() {
       void queryClient.invalidateQueries({ queryKey: ["tools"] })
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        setWebSearchDraftOverride(null)
+        void queryClient.invalidateQueries({
+          queryKey: ["tools", "web-search-config"],
+        })
+        void queryClient.invalidateQueries({ queryKey: ["tools"] })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message

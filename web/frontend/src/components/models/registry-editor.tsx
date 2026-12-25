@@ -124,12 +124,10 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
         return
       }
       case "purposes": {
-        const declarations: Record<string, string> = {}
-        for (const use of purposes) if (get(use)) declarations[use] = get(use)
         void apply(
-          "models/by-id/" + edit.model.model_id + "/declarations",
-          "PUT",
-          { declarations },
+          "models/by-id/" + edit.model.model_id + "/discover",
+          "POST",
+          {},
         )
       }
     }
@@ -219,7 +217,7 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
                   ) && <option value="oauth">OAuth</option>}
                 </select>
               </label>
-              {auth === "api_key" && registry.secure_storage && (
+              {auth === "api_key" && (
                 <div
                   key={JSON.stringify([protocol, address, auth])}
                   className="space-y-2"
@@ -247,11 +245,6 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
                   </p>
                 </div>
               )}
-              {auth !== "none" && !registry.secure_storage && (
-                <p className="text-muted-foreground text-sm">
-                  {label("locked")}
-                </p>
-              )}
               {targetChanged && (
                 <label className="text-destructive">
                   <span>
@@ -278,7 +271,7 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
           )}
           {edit.kind === "login" && (
             <label>
-              OAuth token
+              {label("oauthToken")}
               <Input
                 type="password"
                 name="token"
@@ -322,7 +315,11 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
                       }
                       name={k}
                       placeholder={String(
-                        model ? (registry.global[k] ?? "") : "",
+                        model
+                          ? (model.effective_params[k] ??
+                              registry.global[k] ??
+                              "")
+                          : "",
                       )}
                       defaultValue={String(params[k] ?? "")}
                     />
@@ -331,37 +328,30 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
               ))}
             </>
           )}
+          {edit.kind === "purposes" && edit.model.metadata && (
+            <MetadataRows model={edit.model} label={label} />
+          )}
           {edit.kind === "purposes" &&
             purposes.map((use) => {
-              const a = edit.model.upstream_evidence?.[use],
-                b = edit.model.gateway_evidence?.[use]
+              const value = edit.model.capabilities?.[use]
+              const source = edit.model.capability_sources?.[use]
+              const origin =
+                source === "upstream" ? label("upstreamSource") : source
               const status =
-                a === false || b === false
-                  ? "denied"
-                  : edit.model.problems[use] === "no_adapter"
-                    ? "noAdapter"
-                    : a || b
+                edit.model.problems[use] === "no_adapter"
+                  ? "noAdapter"
+                  : value === undefined
+                    ? "unknown"
+                    : value
                       ? "supported"
-                      : null
+                      : "denied"
               return (
-                <label key={use}>
-                  <span className="flex items-center justify-between">
-                    {label(use)}
-                    {status && (
-                      <span className="text-muted-foreground">
-                        {label(status)}
-                      </span>
-                    )}
+                <div key={use} className="flex items-center justify-between">
+                  {label(use)}
+                  <span className="text-muted-foreground">
+                    {[label(status), origin].filter(Boolean).join(" · ")}
                   </span>
-                  {!status && (
-                    <Input
-                      name={use}
-                      placeholder={label("document")}
-                      maxLength={1024}
-                      defaultValue={edit.model.declarations?.[use]?.document}
-                    />
-                  )}
-                </label>
+                </div>
               )
             })}
           <DialogFooter>
@@ -374,7 +364,11 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
               {label("cancel")}
             </Button>
             <Button disabled={busy} type="submit">
-              {busy ? label("apply") : label("save")}
+              {busy
+                ? label("apply")
+                : label(
+                    edit.kind === "purposes" ? "discoverCapabilities" : "save",
+                  )}
             </Button>
           </DialogFooter>
         </form>
@@ -383,8 +377,73 @@ export function RegistryEditor({ registry, edit, busy, close, apply }: Props) {
   )
 }
 
+const PARAMETER_LABEL_KEYS = new Set([
+  "temperature",
+  "max_tokens",
+  "context_window",
+  "request_timeout",
+  "rpm",
+  "streaming",
+  "thinking_level",
+  "max_tokens_field",
+  "tool_schema_transform",
+])
+
 function labelField(k: string, label: (k: string) => string) {
-  return ["temperature", "max_tokens", "context_window"].includes(k)
-    ? label(k)
-    : k
+  return PARAMETER_LABEL_KEYS.has(k) ? label(k) : k
+}
+
+function MetadataRows({
+  model,
+  label,
+}: {
+  model: ModelInfo
+  label: (key: string) => string
+}) {
+  const m = model.metadata
+  if (!m) return null
+  const flag = (value?: boolean) =>
+    value === undefined ? undefined : label(value ? "supported" : "denied")
+  const reasoning = m.reasoning_options
+    ?.map((o) => {
+      if (o.type === "toggle") return label("metaReasoningToggle")
+      if (o.type === "budget_tokens")
+        return (
+          label("metaReasoningBudget") +
+          " " +
+          (o.min ?? "…") +
+          "–" +
+          (o.max ?? "…")
+        )
+      return o.values?.join(" / ") || o.type
+    })
+    .join(" · ")
+  const rows = [
+    ["context_window", m.limits?.context],
+    ["metaInputLimit", m.limits?.input],
+    ["max_tokens", m.limits?.output],
+    ["metaInputModes", m.input_modalities?.join(" · ")],
+    ["metaOutputModes", m.output_modalities?.join(" · ")],
+    ["metaReasoning", reasoning || flag(m.reasoning)],
+    ["metaToolCall", flag(m.tool_call)],
+    ["metaStructuredOutput", flag(m.structured_output)],
+    ["temperature", flag(m.temperature)],
+    ["metaAttachment", flag(m.attachment)],
+  ] as const
+  if (!rows.some(([, v]) => v != null)) return null
+  return (
+    <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-2 border-b pb-4 text-sm">
+      {rows.map(
+        ([k, v]) =>
+          v != null && (
+            <div key={k} className="contents">
+              <dt>{label(k)}</dt>
+              <dd className="text-muted-foreground text-right break-words">
+                {v}
+              </dd>
+            </div>
+          ),
+      )}
+    </dl>
+  )
 }

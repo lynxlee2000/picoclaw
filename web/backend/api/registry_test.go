@@ -39,7 +39,11 @@ func TestWebRegistryCrossWriter(t *testing.T) {
 	if strings.TrimSpace(initial.Body.String()) != "[]" {
 		t.Fatal("expected empty provider list")
 	}
-	account := `{"name":"Test","protocol":"ollama","auth_type":"none"}`
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Write([]byte(`{"data":[{"id":"Org/Model","context_length":65536,"capabilities":{"chat":true}}]}`))
+	}))
+	defer api.Close()
+	account := `{"name":"Test","protocol":"openai","auth_type":"none","api_base":"` + api.URL + `/v1"}`
 	call("POST", "providers", account, "", 428)
 	res := call("POST", "providers", account, initial.Header().Get("ETag"), 200)
 	pid := res.Header().Get("X-PicoClaw-Resource-ID")
@@ -72,12 +76,12 @@ func TestWebRegistryCrossWriter(t *testing.T) {
 	}
 	latest = fresh.Header().Get("ETag")
 	call("POST", "models/default", `{"model_id":"`+id+`"}`, latest, 409)
-	d := call("PUT", "models/by-id/"+id+"/declarations", `{"declarations":{"chat":"vendor manual 3.1"}}`, latest, 200)
+	d := call("POST", "providers/"+pid+"/refresh", "{}", latest, 200)
 	chosen := call("PUT", "models/default-chain", `{"default_model":"`+id+`","fallback_chain":[]}`, d.Header().Get("ETag"), 200)
 	call("PATCH", "models/by-id/"+id, `{"enabled":false}`, chosen.Header().Get("ETag"), 409)
 	call("POST", "models/default", `{"model_name":"Org/Model"}`, chosen.Header().Get("ETag"), 400)
 	if body := call("GET", "models/eligible?purpose=vision", "", "", 200).Body.String(); strings.TrimSpace(body) != "[]" {
-		t.Fatal("chat declaration granted image access")
+		t.Fatal("chat metadata granted image access")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil || bytes.Contains(raw, []byte("model_list")) || !bytes.Contains(raw, []byte(id)) {
@@ -86,6 +90,13 @@ func TestWebRegistryCrossWriter(t *testing.T) {
 	call("POST", "models/fetch", "{}", "", 404)
 	call("DELETE", "models/0", "", "", 404)
 	call("POST", "models/test-inline", "{}", "", 404)
+
+	// Local management also retains the provider's model metadata.
+	items = nil
+	if err := json.Unmarshal(call("GET", "models", "", "", 200).Body.Bytes(), &items); err != nil || len(items) != 1 || items[0].Metadata.Limits.Context != 65536 {
+		t.Fatal("offline metadata missing")
+	}
+
 }
 
 func TestWebRegistryCannotEscalateDevice(t *testing.T) {

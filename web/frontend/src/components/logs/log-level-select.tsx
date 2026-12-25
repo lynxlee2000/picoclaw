@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { type AppConfig, getAppConfig, patchAppConfig } from "@/api/channels"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import {
   Select,
   SelectContent,
@@ -69,6 +70,12 @@ export function LogLevelSelect() {
       await refreshGatewayState({ force: true })
     } catch (error) {
       setLogLevel(previousLevel)
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message

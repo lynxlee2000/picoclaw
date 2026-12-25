@@ -9,7 +9,13 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
 import type { ChannelConfig } from "@/api/channels"
-import { patchAppConfig, pollWecomFlow, startWecomFlow } from "@/api/channels"
+import {
+  getAppConfig,
+  patchAppConfig,
+  pollWecomFlow,
+  startWecomFlow,
+} from "@/api/channels"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import { Button } from "@/components/ui/button"
 import {
   Card,
@@ -21,19 +27,14 @@ import {
 import { Switch } from "@/components/ui/switch"
 
 type BindingState =
-  | "idle"
-  | "loading"
-  | "waiting"
-  | "scaned"
-  | "confirmed"
-  | "expired"
-  | "error"
+  "idle" | "loading" | "waiting" | "scaned" | "confirmed" | "expired" | "error"
 
 interface WecomFormProps {
   config: ChannelConfig
   isEdit: boolean
   onBindSuccess?: () => void
   onEnabledChange?: (enabled: boolean) => void
+  onConflict?: () => void
 }
 
 function asString(value: unknown): string {
@@ -45,6 +46,7 @@ export function WecomForm({
   isEdit,
   onBindSuccess,
   onEnabledChange,
+  onConflict,
 }: WecomFormProps) {
   const { t } = useTranslation()
 
@@ -140,14 +142,21 @@ export function WecomForm({
         setEnabled(checked)
         onEnabledChange?.(checked)
       } catch (e) {
-        setToggleError(
-          e instanceof Error ? e.message : t("channels.wecom.errorGeneric"),
-        )
+        if (isSettingsConflict(e)) {
+          clearSharedConfigRevision()
+          await getAppConfig().catch(() => {})
+          onConflict?.()
+          setToggleError(t("registry.conflict"))
+        } else {
+          setToggleError(
+            e instanceof Error ? e.message : t("channels.wecom.errorGeneric"),
+          )
+        }
       } finally {
         setToggleSaving(false)
       }
     },
-    [existingBotID, onEnabledChange, t, toggleSaving],
+    [existingBotID, onConflict, onEnabledChange, t, toggleSaving],
   )
 
   const handleBind = async () => {

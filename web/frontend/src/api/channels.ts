@@ -25,14 +25,26 @@ interface ChannelsCatalogResponse {
 interface ConfigActionResponse {
   status: string
   errors?: string[]
+  etag?: string
 }
 
 const BASE_URL = ""
 
-async function request<T>(path: string, options?: RequestInit): Promise<T> {
-  const res = await (
-    path.startsWith("/api/config") ? configFetch : launcherFetch
-  )(`${BASE_URL}${path}`, options)
+function usesConfigRevision(path: string): boolean {
+  return (
+    path.startsWith("/api/config") ||
+    (path.startsWith("/api/channels/") && path.endsWith("/config"))
+  )
+}
+
+async function requestWithResponse<T>(
+  path: string,
+  options?: RequestInit,
+): Promise<{ data: T; response: Response }> {
+  const res = await (usesConfigRevision(path) ? configFetch : launcherFetch)(
+    `${BASE_URL}${path}`,
+    options,
+  )
   if (!res.ok) {
     let message = `API error: ${res.status} ${res.statusText}`
     try {
@@ -51,7 +63,12 @@ async function request<T>(path: string, options?: RequestInit): Promise<T> {
     }
     throw Object.assign(new Error(message), { status: res.status })
   }
-  return res.json() as Promise<T>
+  return { data: (await res.json()) as T, response: res }
+}
+
+async function request<T>(path: string, options?: RequestInit): Promise<T> {
+  const { data } = await requestWithResponse<T>(path, options)
+  return data
 }
 
 export async function getChannelsCatalog(): Promise<ChannelsCatalogResponse> {
@@ -74,23 +91,37 @@ export async function patchAppConfig(
   patch: Record<string, unknown>,
   revision?: string,
 ): Promise<ConfigActionResponse> {
-  return request<ConfigActionResponse>("/api/config", {
-    method: "PATCH",
-    headers: {
-      "Content-Type": "application/json",
-      ...(revision ? { "If-Match": revision } : {}),
+  const { data, response } = await requestWithResponse<ConfigActionResponse>(
+    "/api/config",
+    {
+      method: "PATCH",
+      headers: {
+        "Content-Type": "application/json",
+        ...(revision ? { "If-Match": revision } : {}),
+      },
+      body: JSON.stringify(patch),
     },
-    body: JSON.stringify(patch),
-  })
+  )
+  const etag =
+    response.headers.get("ETag") ||
+    (typeof data.etag === "string" && data.etag ? data.etag : undefined)
+  return etag ? { ...data, etag } : data
 }
 
 export async function resetAppConfig(
   revision?: string,
 ): Promise<ConfigActionResponse> {
-  return request<ConfigActionResponse>("/api/config/reset", {
-    method: "POST",
-    headers: revision ? { "If-Match": revision } : undefined,
-  })
+  const { data, response } = await requestWithResponse<ConfigActionResponse>(
+    "/api/config/reset",
+    {
+      method: "POST",
+      headers: revision ? { "If-Match": revision } : undefined,
+    },
+  )
+  const etag =
+    response.headers.get("ETag") ||
+    (typeof data.etag === "string" && data.etag ? data.etag : undefined)
+  return etag ? { ...data, etag } : data
 }
 
 // WeChat QR login flow API

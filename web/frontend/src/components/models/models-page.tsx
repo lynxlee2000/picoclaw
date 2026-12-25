@@ -4,6 +4,7 @@ import {
   IconCheck,
   IconChevronRight,
   IconDatabase,
+  IconLoader2,
   IconPlus,
   IconRefresh,
   IconSettings,
@@ -12,7 +13,7 @@ import {
 } from "@tabler/icons-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSetAtom } from "jotai"
-import { useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
@@ -57,7 +58,9 @@ interface Flow {
   auth_url?: string
   verify_url?: string
   user_code?: string
+  interval?: number
   status: string
+  error?: string
 }
 const loadKey = ["provider-registry"]
 
@@ -77,6 +80,7 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
   const [question, ask] = useState<Question | null>(null)
   const [search, filter] = useState("")
   const [flow, setFlow] = useState<Flow | null>(null)
+  const [polling, setPolling] = useState(false)
 
   const reload = async () => {
     bump((n) => n + 1)
@@ -93,6 +97,19 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
         ask(null)
         toast.error(label("conflict"))
         await query.refetch()
+        return
+      }
+      if (
+        error.code === "capabilities_unknown" ||
+        error.code === "capability_source_unavailable"
+      ) {
+        toast.error(
+          label(
+            error.code === "capabilities_unknown"
+              ? "unknown"
+              : "discoveryUnavailable",
+          ),
+        )
         return
       }
       if (error.paths.length) {
@@ -222,9 +239,75 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
       } else if (value.status === "pending") setFlow(value)
       else {
         setFlow(null)
-        throw new RegistryError(409, "authorization_failed")
+        throw new RegistryError(409, value.error || "authorization_failed")
       }
     })
+
+  const oauthCallbacksRef = useRef({ reload, report, label })
+  useEffect(() => {
+    oauthCallbacksRef.current = { reload, report, label }
+  })
+
+  const activeFlowID = flow?.status === "pending" ? flow.flow_id : ""
+  const activeFlowInterval = flow?.interval
+
+  useEffect(() => {
+    if (!activeFlowID) return
+    const controller = new AbortController()
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const toDelayMs = (seconds?: number) => Math.max(1, seconds ?? 2) * 1000
+
+    const schedule = (ms: number) => {
+      timer = setTimeout(() => {
+        void tick()
+      }, ms)
+    }
+
+    const tick = async () => {
+      if (controller.signal.aborted) return
+      setPolling(true)
+      try {
+        const { value } = await registryRequest<Flow>(
+          "oauth/flows/" + encodeURIComponent(activeFlowID) + "/poll",
+          "POST",
+          undefined,
+          undefined,
+          controller.signal,
+        )
+        if (controller.signal.aborted) return
+        if (value.status === "success") {
+          setFlow(null)
+          await oauthCallbacksRef.current.reload()
+          if (!controller.signal.aborted) {
+            toast.success(oauthCallbacksRef.current.label("saved"))
+          }
+        } else if (value.status === "pending") {
+          setFlow(value)
+          schedule(toDelayMs(value.interval ?? activeFlowInterval))
+        } else {
+          setFlow(null)
+          await oauthCallbacksRef.current.report(
+            new RegistryError(409, value.error || "authorization_failed"),
+          )
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return
+        setFlow(null)
+        await oauthCallbacksRef.current.report(error)
+      } finally {
+        if (!controller.signal.aborted) {
+          setPolling(false)
+        }
+      }
+    }
+
+    schedule(toDelayMs(activeFlowInterval))
+    return () => {
+      controller.abort()
+      if (timer !== undefined) clearTimeout(timer)
+      setPolling(false)
+    }
+  }, [activeFlowID, activeFlowInterval])
 
   const needle = search.trim().toLowerCase()
   const groups = (data?.accounts ?? [])
@@ -274,7 +357,7 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
         <div className="mx-auto max-w-5xl space-y-6 px-4 pt-5 pb-16 sm:px-7">
           {(query.isPending || busy) && (
             <p role="status" className="text-muted-foreground text-sm">
-              {busy ? label("apply") : t("common.loading")}
+              {busy ? label("apply") : t("labels.loading")}
             </p>
           )}
           {query.isError && (
@@ -462,11 +545,6 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
                   aria-label={label("search")}
                 />
               </div>
-              {!data.secure_storage && (
-                <p className="text-muted-foreground text-sm">
-                  {label("locked")}
-                </p>
-              )}
               {groups.map(({ account, models }) => {
                 const route = "providers/" + account.provider_id
                 return (
@@ -504,10 +582,7 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
                           <Button
                             size="sm"
                             variant="outline"
-                            disabled={
-                              busy ||
-                              (!account.configured && !data.secure_storage)
-                            }
+                            disabled={busy}
                             onClick={() => oauth(account)}
                           >
                             {label(account.configured ? "logout" : "login")}
@@ -832,7 +907,20 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
       >
         <DialogContent>
           <DialogTitle>{label("login")}</DialogTitle>
-          <DialogDescription>{flow?.user_code}</DialogDescription>
+          <DialogDescription
+            className={flow?.user_code ? undefined : "sr-only"}
+          >
+            {flow?.user_code || label("oauthPending")}
+          </DialogDescription>
+          {flow?.status === "pending" && (
+            <p
+              role="status"
+              className="text-muted-foreground flex items-center gap-2 text-sm"
+            >
+              <IconLoader2 className="size-4 animate-spin" />
+              {label("oauthPending")}
+            </p>
+          )}
           {authTarget?.startsWith("https://") && (
             <a
               className="text-primary underline"
@@ -843,7 +931,7 @@ export function ModelsPage({ credentials = false }: { credentials?: boolean }) {
               {label("openAuth")}
             </a>
           )}
-          <Button onClick={poll} disabled={busy}>
+          <Button onClick={poll} disabled={busy || polling}>
             {label("poll")}
           </Button>
         </DialogContent>

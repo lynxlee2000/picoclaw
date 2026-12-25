@@ -1,3 +1,7 @@
+import {
+  clearSharedConfigRevision,
+  recordConfigRevision,
+} from "@/api/config-revision"
 import { launcherFetch } from "@/api/http"
 
 export const purposes = [
@@ -21,6 +25,45 @@ export interface Account {
   enabled_count: number
   can_fetch: boolean
 }
+export interface ModelMetadata {
+  name?: string
+  family?: string
+  kind?: string
+  description?: string
+  canonical_id?: string
+  status?: string
+  released?: string
+  updated?: string
+  knowledge?: string
+  input_modalities?: string[]
+  output_modalities?: string[]
+  limits?: { context?: number; input?: number; output?: number }
+  reasoning?: boolean
+  reasoning_options?: {
+    type: string
+    values?: string[]
+    min?: number
+    max?: number
+  }[]
+  tool_call?: boolean
+  structured_output?: boolean
+  temperature?: boolean
+  attachment?: boolean
+  open_weights?: boolean
+  pricing?: Partial<
+    Record<
+      | "input"
+      | "output"
+      | "cache_read"
+      | "cache_write"
+      | "reasoning"
+      | "input_audio"
+      | "output_audio",
+      number
+    >
+  >
+}
+
 export interface ModelInfo {
   model_id: string
   provider_id: string
@@ -34,15 +77,17 @@ export interface ModelInfo {
   eligible: Purpose[]
   problems: Partial<Record<Purpose, string>>
   upstream_evidence?: Partial<Record<Purpose, boolean>>
-  gateway_evidence?: Partial<Record<Purpose, boolean>>
-  declarations?: Partial<Record<Purpose, { document: string }>>
+  metadata?: ModelMetadata
+  metadata_by_source?: Record<string, ModelMetadata>
+  capabilities?: Partial<Record<Purpose, boolean>>
+  capability_sources?: Partial<Record<Purpose, string>>
   params: Params
   effective_params: Params
   parameters: string[]
   parameter_rules: Record<
     string,
     {
-      source: "default" | "global" | "model"
+      source: "default" | "global" | "model" | "catalog"
       minimum?: number
       maximum?: number
       choices?: string[]
@@ -121,6 +166,7 @@ export async function registryRequest<T>(
   method = "GET",
   body?: unknown,
   etag?: string,
+  signal?: AbortSignal,
 ) {
   const res = await launcherFetch("/api/" + route, {
     method,
@@ -129,6 +175,7 @@ export async function registryRequest<T>(
       ...(etag ? { "If-Match": etag } : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   })
   if (!res.ok) {
     const problem = await res.json().catch(() => ({}))
@@ -139,9 +186,13 @@ export async function registryRequest<T>(
         (problem.field ? [problem.field] : []),
     )
   }
+  const responseTag = res.headers.get("ETag") || ""
+  if (responseTag) {
+    recordConfigRevision(responseTag)
+  }
   return {
     value: res.status === 204 ? (undefined as T) : ((await res.json()) as T),
-    etag: res.headers.get("ETag") || "",
+    etag: responseTag,
     status: res.status,
   }
 }
@@ -214,7 +265,12 @@ export async function writeRegistry(
 ) {
   if (!etag) throw new RegistryError(428, "config_revision_required")
   const reply = await registryRequest<ConfigRead>(route, method, body, etag)
-  return waitForOperation(reply.value?.operation)
+  try {
+    return await waitForOperation(reply.value?.operation)
+  } catch (err) {
+    clearSharedConfigRevision()
+    throw err
+  }
 }
 export async function setDefaultModel(id: string, etag: string) {
   return writeRegistry("models/default", "POST", { model_id: id }, etag)

@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/health"
 	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/netbind"
@@ -1338,11 +1339,19 @@ func (h *Handler) gatewayStatusData() map[string]any {
 	gateway.mu.Lock()
 	bootConfigSignature := gateway.bootConfigSignature
 	gateway.mu.Unlock()
-	data["gateway_restart_required"] = gatewayRestartRequiredBySignature(
+	restartRequired := gatewayRestartRequiredBySignature(
 		bootConfigSignature,
 		currentConfigSignature,
 		gatewayStatus,
 	)
+	if restartRequired && cfg != nil && pidData != nil && !pidData.Embedded && h.gatewayAppliedConfigMatches(pidData, cfg) {
+		h.markGatewayConfigApplied(cfg)
+		if configDefaultModel != "" {
+			data["boot_default_model"] = configDefaultModel
+		}
+		restartRequired = false
+	}
+	data["gateway_restart_required"] = restartRequired
 
 	if pidData != nil && pidData.Embedded {
 		data["gateway_start_allowed"] = false
@@ -1361,6 +1370,39 @@ func (h *Handler) gatewayStatusData() map[string]any {
 	}
 
 	return data
+}
+
+// gatewayAppliedConfigMatches queries the live Gateway's control plane to
+// verify whether an asynchronous or external hot-reload already applied cfg's
+// exact revision. Failures fall back to the local signature comparison.
+func (h *Handler) gatewayAppliedConfigMatches(pidData *ppid.PidFileData, cfg *config.Config) bool {
+	if pidData == nil || pidData.Port <= 0 || pidData.Token == "" || cfg == nil || cfg.Revision == 0 {
+		return false
+	}
+	host := gatewayProbeHost(pidData.Host)
+	target := "http://" + net.JoinHostPort(host, strconv.Itoa(pidData.Port)) + "/v1/config"
+	req, err := http.NewRequest(http.MethodGet, target, nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Authorization", "Bearer "+pidData.Token)
+	client := http.Client{Timeout: 500 * time.Millisecond}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	var env protocol.ConfigEnvelope
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(&env); err != nil {
+		return false
+	}
+	return env.Operation != nil &&
+		env.Operation.Status == "applied" &&
+		env.Operation.Applied == cfg.Revision &&
+		env.Operation.Persisted == cfg.Revision
 }
 
 // handleGatewayLogs returns buffered gateway logs, optionally incrementally.

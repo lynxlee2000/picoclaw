@@ -1,7 +1,7 @@
 import { IconCode, IconDeviceFloppy, IconTag } from "@tabler/icons-react"
 import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { Link } from "@tanstack/react-router"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
@@ -69,6 +69,7 @@ export function ConfigPage() {
   const [showFactoryResetDialog, setShowFactoryResetDialog] = useState(false)
 
   const [baseRevision, setBaseRevision] = useState("")
+  const lastAppliedDataRef = useRef<typeof data>(undefined)
   const configDirty = JSON.stringify(form) !== JSON.stringify(baseline)
   const { data, isLoading, error } = useQuery({
     queryKey: ["config", "editor"],
@@ -114,7 +115,9 @@ export function ConfigPage() {
   })
 
   useEffect(() => {
-    if (!data || configDirty || data.etag === baseRevision) return
+    if (!data || configDirty || data === lastAppliedDataRef.current) return
+    lastAppliedDataRef.current = data
+    if (data.etag === baseRevision) return
     const parsed = buildFormFromConfig(data.value)
     setBaseRevision(data.etag)
     setForm(parsed)
@@ -216,7 +219,10 @@ export function ConfigPage() {
 
   const handleFactoryReset = async () => {
     try {
-      await resetAppConfig(baseRevision)
+      const result = await resetAppConfig(baseRevision)
+      if (result?.etag) {
+        setBaseRevision(result.etag)
+      }
       const fresh = await getAppConfig()
       const parsed = buildFormFromConfig(fresh)
       setForm(parsed)
@@ -225,6 +231,11 @@ export function ConfigPage() {
       await refreshGatewayState()
       toast.success(t("pages.config.factory_reset_success"))
     } catch (err) {
+      if (isSettingsConflict(err)) {
+        toast.error(t("registry.conflict"))
+        void queryClient.invalidateQueries({ queryKey: ["config"] })
+        return
+      }
       toast.error(
         err instanceof Error
           ? err.message
@@ -267,8 +278,11 @@ export function ConfigPage() {
       const configPatch = configDirty ? buildConfigPatch(form) : null
 
       if (configPatch) {
-        await patchAppConfig(configPatch, baseRevision)
+        const result = await patchAppConfig(configPatch, baseRevision)
         configPatched = true
+        if (result?.etag) {
+          setBaseRevision(result.etag)
+        }
         setBaseline(form)
         queryClient.invalidateQueries({ queryKey: ["config"] })
       }

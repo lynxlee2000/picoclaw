@@ -15,7 +15,6 @@
     "keyHint": "Každý klíč na samostatný řádek. Ponechte prázdné pro zachování klíčů.",
     "replace": "Nahradit všechny klíče",
     "clearKeys": "Odstranit klíče",
-    "locked": "Před přidáním klíčů nastavte šifrované úložiště na bráně. Prázdný účet lze uložit hned.",
     "changeTarget": "Změna cíle zruší ověření a zakáže jeho modely.",
     "none": "Bez ověření",
     "search": "Hledat účty nebo ID modelů",
@@ -64,12 +63,22 @@
     "params": "Parametry modelu",
     "global": "Globální parametry",
     "inherit": "Pro převzetí výchozí hodnoty nechte prázdné",
-    "reset": "Obnovit výchozí hodnoty",
     "temperature": "Teplota",
     "max_tokens": "Maximální výstup",
     "context_window": "Kontextové okno",
     "purposes": "Schopnosti a možnosti použití",
-    "document": "Dokumentace poskytovatele",
+    "metaInputLimit": "Maximum vstupních tokenů",
+    "metaInputModes": "Vstup",
+    "metaOutputModes": "Výstup",
+    "metaReasoning": "Uvažování",
+    "metaToolCall": "Volání nástrojů",
+    "metaStructuredOutput": "Strukturovaný výstup",
+    "metaAttachment": "Přílohy",
+    "metaReasoningBudget": "Rozpočet uvažování",
+    "metaReasoningToggle": "Zapnout / vypnout",
+    "upstreamSource": "Poskytovatel",
+    "discoveryUnavailable": "Katalog schopností není dostupný. Zkuste to později.",
+    "discoverCapabilities": "Zjistit podle ID modelu",
     "denied": "Nepodporováno",
     "supported": "Podporováno",
     "noAdapter": "Chybí adaptér",
@@ -83,7 +92,15 @@
     "logout": "Odhlásit se",
     "openAuth": "Otevřít přihlášení",
     "poll": "Ověřit přihlášení",
-    "invalid": "Výběr není dostupný"
+    "invalid": "Výběr není dostupný",
+    "oauthToken": "OAuth token",
+    "oauthPending": "Čekání na autorizaci…",
+    "request_timeout": "Časový limit požadavku (s)",
+    "rpm": "Požadavky za minutu (RPM)",
+    "streaming": "Streamování",
+    "thinking_level": "Úroveň uvažování",
+    "max_tokens_field": "Pole pro max. počet tokenů",
+    "tool_schema_transform": "Transformace schématu nástrojů"
   },
   "a2ui": {
     "retry": "Odeslání se nezdařilo. Údaje byly zachovány. Odešlete je znovu.",
@@ -493,288 +510,11 @@
     "build": "Sestavení",
     "version_unknown": "Neznámá"
   },
-  "credentials": {
-    "description": "Správa OAuth a token přihlašovacích údajů pro podporované providery.",
-    "loading": "Načítám přihlašovací údaje...",
-    "providers": {
-      "openai": {
-        "description": "Podporuje browser OAuth, device code a token přihlášení."
-      },
-      "anthropic": {
-        "description": "Používá token přihlášení pro přístup ke Claude."
-      },
-      "antigravity": {
-        "description": "Používá browser OAuth pro Google Cloud Code Assist."
-      }
-    },
-    "status": {
-      "connected": "Připojeno",
-      "needsRefresh": "Vyžaduje obnovení",
-      "expired": "Vypršelo",
-      "notLoggedIn": "Nepřihlášeno"
-    },
-    "actions": {
-      "browser": "OAuth v prohlížeči",
-      "deviceCode": "Kód zařízení",
-      "stopLoading": "Zastavit načítání",
-      "saveToken": "Uložit",
-      "logout": "Odhlásit"
-    },
-    "logoutDialog": {
-      "title": "Odhlásit providera?",
-      "description": "Tím se odstraní uložené přihlašovací údaje pro {{provider}}."
-    },
-    "fields": {
-      "openaiToken": "Token OpenAI",
-      "anthropicToken": "Token Anthropic"
-    },
-    "labels": {
-      "account": "Účet",
-      "email": "E-mail",
-      "project": "Projekt"
-    },
-    "errors": {
-      "loadFailed": "Načtení přihlašovacích údajů selhalo",
-      "flowFailed": "Ověření auth flow selhalo",
-      "loginFailed": "Přihlášení selhalo",
-      "logoutFailed": "Odhlášení selhalo",
-      "invalidBrowserResponse": "Neplatná odpověď browser přihlášení",
-      "invalidDeviceResponse": "Neplatná odpověď device code",
-      "popupBlocked": "Nelze otevřít novou záložku. Povolte prosím pop-upy a zkuste to znovu."
-    },
-    "flow": {
-      "current": "Aktuální stav autentizace",
-      "pending": "Čekám na autorizaci...",
-      "success": "Autentizace úspěšná",
-      "error": "Autentizace selhala",
-      "expired": "Autentizační relace vypršela"
-    },
-    "device": {
-      "title": "Přihlášení k OpenAI pomocí kódu zařízení",
-      "description": "Otevřete ověřovací stránku a zadejte níže uvedený kód. Tato stránka se obnoví automaticky.",
-      "code": "Uživatelský kód",
-      "url": "Ověřovací URL",
-      "polling": "Zjišťuji stav přihlášení...",
-      "open": "Otevřít ověřovací stránku"
-    }
-  },
   "models": {
-    "description": "Nastavení API klíčů pro AI providery. V chatu jsou dostupné pouze nakonfigurované modely.",
     "defaultChangeSuccess": "Výchozí model aktualizován.",
-    "unsavedPrompt": "Tato změna ještě nebyla uložena. Uložte ji do konfigurace modelu.",
-    "restartHint": "Změny konfigurace modelu se projeví po restartu gateway.",
     "loadError": "Načtení modelů selhalo",
-    "retry": "Zkusit znovu",
-    "providerCatalogUnavailable": "Katalog poskytovatelů backendu není dostupný. Výběr nových poskytovatelů je zakázán, dokud se API modelů úspěšně nenačte.",
-    "noDefaultHintPrefix": "Zatím není nastaven žádný výchozí model. Klikněte na",
-    "noDefaultHintSuffix": "pro nastavení.",
-    "status": {
-      "available": "Dostupný",
-      "unconfigured": "Nenakonfigurován",
-      "unreachable": "Služba nedostupná"
-    },
-    "badge": {
-      "default": "Výchozí",
-      "virtual": "Virtuální"
-    },
-    "action": {
-      "edit": "Upravit API klíč",
-      "setDefault": "Nastavit jako výchozí",
-      "addToFallback": "Přidat do fallback řetězce",
-      "removeFromFallback": "Odebrat z fallback řetězce",
-      "delete": "Smazat model",
-      "setDefaultDisabled": {
-        "unavailable": "Nedostupný model nelze nastavit jako výchozí",
-        "isDefault": "Již je výchozím modelem",
-        "isVirtual": "Virtuální model nelze nastavit jako výchozí",
-        "unsupportedProvider": "Tento poskytovatel podporuje pouze ASR a nemůže být výchozím modelem chatu."
-      },
-      "addToFallbackDisabled": {
-        "isDefault": "Výchozí model nelze přidat do fallback řetězce"
-      },
-      "deleteDisabled": {
-        "isDefault": "Výchozí model nelze smazat"
-      }
-    },
-    "defaultChain": {
-      "button": "Fallback řetězec",
-      "title": "Výchozí model a fallback řetězec",
-      "manage": "Spravovat řetězec",
-      "summary_one": "{{model}} s {{count}} fallbackem",
-      "summary_other": "{{model}} s {{count}} fallbacky",
-      "noDefault": "Zatím není vybrán žádný výchozí model.",
-      "dialogTitle": "Upravit fallback řetězec",
-      "dialogDescription": "Zkontrolujte a změňte pořadí fallback modelů použitých po selhání výchozího modelu.",
-      "defaultModel": "Výchozí model",
-      "fallbackChain": "Fallback řetězec",
-      "empty": "Zatím nebyly přidány žádné fallback modely. Záložní modely přidejte z karet modelů.",
-      "moveTop": "Přesunout nahoru",
-      "moveUp": "Posunout výš",
-      "moveDown": "Posunout níž",
-      "moveBottom": "Přesunout dolů",
-      "remove": "Odebrat z řetězce",
-      "saveSuccess": "Řetězec výchozího modelu uložen.",
-      "unsaved": "Výchozí model nebo fallback řetězec se změnil. Uložte změny pro použití aktualizovaného řetězce."
-    },
-    "defaultOnSave": {
-      "label": "Výchozí model",
-      "description": "Po uložení automaticky nastavit tento model jako výchozí.",
-      "unsupportedProvider": "Tento poskytovatel může být uložen v seznamu modelů, ale nemůže být použit jako výchozí model chatu."
-    },
-    "add": {
-      "button": "Přidat model",
-      "title": "Přidat vlastní model",
-      "description": "Přidejte OpenAI-kompatibilní nebo nativní endpoint modelu.",
-      "modelName": "Alias modelu",
-      "modelNamePlaceholder": "např. my-gpt4",
-      "modelNameHint": "Krátký název pro identifikaci modelu v konverzacích.",
-      "modelId": "Identifikátor modelu",
-      "modelIdPlaceholder": "např. gpt-4o nebo openai/gpt-4o",
-      "modelIdHint": "Pokud není uveden Provider, hodnoty jako openai/gpt-4o se interpretují ve formátu provider/model. Je-li Provider uveden, toto pole se bere jako kanonické ID modelu a neparsuje se z něj prefix providera.",
-      "errorRequired": "Toto pole je povinné.",
-      "errorDuplicateModelName": "Alias modelu již existuje. Použijte jiný název.",
-      "saveError": "Přidání modelu selhalo",
-      "saveSuccess": "Model přidán.",
-      "confirm": "Přidat model"
-    },
-    "delete": {
-      "title": "Smazat model?",
-      "description": "\"{{name}}\" bude trvale odstraněn ze seznamu modelů. Tuto akci nelze vrátit.",
-      "confirm": "Smazat"
-    },
     "advanced": {
       "toggle": "Pokročilé možnosti"
-    },
-    "field": {
-      "provider": "Poskytovatel",
-      "providerPlaceholder": "např. openai",
-      "providerHint": "Volitelné. Pokud je uvedeno, použije se jako skutečný provider a Identifikátor modelu se bere jako kanonické ID.",
-      "providerInvalid": "Aktuální poskytovatel je neplatný. Vyberte podporovaného poskytovatele.",
-      "selectProviderFirst": "Nejprve vyberte poskytovatele",
-      "apiBase": "Základní URL API",
-      "apiKey": "Klíč API",
-      "apiKeyPlaceholder": "Zadejte API klíč",
-      "apiKeyPlaceholderSet": "Ponechte prázdné pro zachování stávajícího klíče",
-      "proxy": "HTTP proxy",
-      "proxyHint": "Volitelné. např. http://127.0.0.1:7890",
-      "authMethod": "Metoda autentizace",
-      "authMethodHint": "Metoda autentizace: oauth, token. Ponechte prázdné pro autentizaci API klíčem.",
-      "authMethodManagedHint": "Tento poskytovatel spravuje režim ověřování automaticky.",
-      "connectMode": "Režim připojení",
-      "connectModeHint": "Režim připojení pro CLI-based providery: stdio nebo grpc.",
-      "workspace": "Cesta k workspace",
-      "workspaceHint": "Pracovní adresář pro CLI-based providery (např. GitHub Copilot).",
-      "requestTimeout": "Timeout požadavku (s)",
-      "requestTimeoutHint": "Maximální počet sekund čekání na odpověď. 0 = použít výchozí.",
-      "providerSort": "Řazení poskytovatelů",
-      "providerSortHint": "Priorita při směrování přes OpenRouter: cena, propustnost nebo odezva. Pro výchozí směrování ponechte prázdné.",
-      "rpm": "Limit požadavků (RPM)",
-      "rpmHint": "Maximální počet požadavků za minutu. 0 = bez omezení.",
-      "thinkingLevel": "Úroveň uvažování",
-      "thinkingLevelHint": "Rozšířený thinking budget: off, low, medium, high, xhigh, adaptive.",
-      "providerDefault": "výchozí poskytovatele",
-      "maxTokensField": "Pole Max Tokens",
-      "maxTokensFieldHint": "Přepsat název pole požadavku pro max tokens, např. max_completion_tokens.",
-      "maxTokens": "Maximální počet výstupních tokenů",
-      "maxTokensHint": "Přepíše agents.defaults.max_tokens pro tento model. Ponechte prázdné pro zdědění globální hodnoty.",
-      "temperature": "Teplota",
-      "temperatureHint": "Přepíše agents.defaults.temperature pro tento model. Ponechte prázdné pro zdědění globální hodnoty; 0 je platná hodnota.",
-      "contextWindow": "Kontextové okno",
-      "contextWindowHint": "Velikost kontextového okna v tokenech pro tento model. Ponechte prázdné pro zdědění globální hodnoty.",
-      "inherit": "zdědit",
-      "samplingError": {
-        "number": "Zadejte platné číslo.",
-        "integer": "Zadejte celé číslo.",
-        "negative": "Hodnota nesmí být záporná."
-      },
-      "toolSchemaTransform": "Transformace schématu nástroje",
-      "toolSchemaTransformHint": "Volitelná transformace kompatibility pro JSON schémata nástrojů. Ponechte prázdné pro nativní chování. Podporované hodnoty: simple.",
-      "streamingEnabled": "Streamované výstupy",
-      "streamingEnabledHint": "Výchozí nastavení pro požadavky bez volby streamování. Chat Pico ve výchozím stavu žádá o streamování. Kanál musí streamování povolit.",
-      "extraBody": "Další pole těla požadavku",
-      "extraBodyHint": "Dodatečná JSON pole pro vložení do těla požadavku, např. {\"reasoning_split\": true}.",
-      "customHeaders": "Vlastní hlavičky",
-      "customHeadersHint": "Dodatečné HTTP hlavičky vkládané do každého požadavku, např. {\"X-Source\": \"coding-plan\"}.",
-      "sessionHeader": "Hlavička relace",
-      "sessionHeaderHint": "Název hlavičky pro stabilní ID relace (vyžadují např. přenosy OpenCode Go). Každý požadavek ponese ID aktivní konverzace.",
-      "invalidJson": "Neplatný formát JSON"
-    },
-    "edit": {
-      "title": "Nastavení {{name}}",
-      "apiKeyHint": "Klíč je již nastaven. Ponechte prázdné pro zachování beze změny.",
-      "oauthNote": "Tento provider používá OAuth — API klíč není vyžadován.",
-      "saveError": "Uložení selhalo",
-      "saveSuccess": "Konfigurace modelu uložena."
-    },
-    "fetch": {
-      "title": "Načíst dostupné modely",
-      "description": "Načíst seznam modelů od poskytovatele.",
-      "providerLabel": "Poskytovatel:",
-      "needApiKey": "Nejprve zadejte API klíč pro načtení modelů.",
-      "fetching": "Načítání modelů...",
-      "retry": "Zkusit znovu",
-      "filterPlaceholder": "Filtrovat modely...",
-      "found": "Nalezen {{count}} model",
-      "found_plural": "Nalezeno {{count}} modelů",
-      "shown": "(zobrazeno {{count}})",
-      "selectAll": "Vybrat vše",
-      "deselectAll": "Zrušit výběr všech",
-      "fill": "Doplnit {{count}} vybraný model",
-      "fill_plural": "Doplnit {{count}} vybrané modely",
-      "failed": "Načtení modelů selhalo"
-    },
-    "catalog": {
-      "button": "Uložené katalogy",
-      "title": "Uložené katalogy modelů",
-      "description": "Dříve načtené seznamy modelů, uložené podle API klíče. Vyberte modely a přidejte je do konfigurace.",
-      "loading": "Načítání katalogů...",
-      "empty": "Zatím žádné uložené katalogy. Načtěte modely od poskytovatele a uložte katalog.",
-      "filterPlaceholder": "Filtrovat modely...",
-      "models": "modely",
-      "fetchedAt": "Načteno",
-      "delete": "Smazat katalog",
-      "refresh": "Aktualizovat ze zdroje",
-      "found": "Nalezen {{count}} model",
-      "found_plural": "Nalezeno {{count}} modelů",
-      "selectAll": "Vybrat vše",
-      "deselectAll": "Zrušit výběr všech",
-      "addSelected": "Přidat {{count}} vybrané",
-      "addSuccess": "Přidáno {{count}} modelů do konfigurace.",
-      "needApiKey": "Tyto modely vyžadují API klíč. Po importu bude nutné nastavit přihlašovací údaje."
-    },
-    "test": {
-      "title": "Test připojení modelu",
-      "description": "Ověřit, že je endpoint modelu dostupný a správně nakonfigurovaný.",
-      "modelLabel": "Model:",
-      "identifierLabel": "Identifikátor:",
-      "endpointLabel": "Koncový bod:",
-      "testConnection": "Testovat připojení",
-      "testing": "Testuji připojení...",
-      "success": "Připojení úspěšné",
-      "responseTime": "Doba odezvy: {{ms}} ms",
-      "failed": "Připojení selhalo",
-      "status": "Stav: {{status}}",
-      "testFailed": "Test selhal",
-      "testAgain": "Testovat znovu"
-    },
-    "validation": {
-      "whitespace": "Identifikátor modelu nesmí obsahovat mezery",
-      "leadingSlash": "Nesmí začínat lomítkem /",
-      "consecutiveSlash": "Nesmí obsahovat po sobě jdoucí lomítka /",
-      "useProvider": "Bude použit '{{provider}}' jako poskytovatel",
-      "defaultToOpenAI": "Žádný poskytovatel nezadán, výchozí je OpenAI",
-      "emptyModel": "Název modelu nesmí být prázdný",
-      "shouldUse": "'{{provider}}' by měl používat '{{alias}}'",
-      "didYouMean": "Mysleli jste '{{closest}}'?",
-      "unknownProvider": "Neznámý poskytovatel '{{provider}}'",
-      "parsed": "poskytovatel={{provider}}, model={{model}}"
-    },
-    "combobox": {
-      "selectProvider": "Vyberte poskytovatele...",
-      "searchProvider": "Hledat poskytovatele...",
-      "noProvider": "Žádný poskytovatel nenalezen.",
-      "noCatalog": "Katalog poskytovatele není dostupný.",
-      "local": "lokální"
     }
   },
   "channels": {
@@ -1366,6 +1106,24 @@
         "command_placeholder": "např. npx",
         "url_placeholder": "https://example.com/mcp",
         "env_file_placeholder": "Cesta k souboru prostředí (volitelné)",
+        "oauth_saved": "Přihlašovací údaje OAuth jsou uložené",
+        "oauth_required": "Vyžaduje se přihlášení OAuth",
+        "oauth_hint": "Volitelná nastavení. Uložte a poté se přihlaste ze seznamu serverů.",
+        "oauth_clientID": "ID klienta",
+        "oauth_issuer": "URL vydavatele",
+        "oauth_scopes": "Rozsahy (oddělené mezerou)",
+        "oauth_callbackPort": "Port zpětného volání",
+        "oauth_login": "Přihlásit se přes OAuth",
+        "oauth_logout": "Odhlásit se",
+        "oauth_open": "Otevřít autorizační stránku",
+        "oauth_manual": "Zadat URL přesměrování ručně",
+        "oauth_remote": "Pokud váš prohlížeč nemůže dosáhnout gateway, vložte sem celou adresu přesměrování.",
+        "oauth_callback": "URL přesměrování",
+        "oauth_submit": "Odeslat",
+        "oauth_pending": "Čekání na autorizaci…",
+        "oauth_error": "Autorizace OAuth selhala nebo vypršela.",
+        "oauth_cancel": "Zrušit",
+        "oauth_confirm": "Odebrat uložené přihlašovací údaje pro {{name}}?",
         "open_settings": "Otevřít nastavení",
         "settings": {
           "description": "Konfigurujte MCP servery bez ruční úpravy souboru config.json.",
@@ -1419,7 +1177,13 @@
             "cloud": "Cloud",
             "utility": "Pomocné nástroje"
           }
-        }
+        },
+        "oauth_logout_title": "Odhlásit se ze serveru {{name}}?",
+        "oauth_invalid_callback": "Neplatná URL přesměrování. Vložte prosím celou adresu přesměrování včetně parametrů state a code.",
+        "oauth_login_in_progress": "Pro tento server již probíhá jiné přihlášení OAuth.",
+        "oauth_flow_expired": "Relace přihlášení OAuth vypršela. Začněte prosím znovu.",
+        "oauth_invalid_config": "Konfigurace OAuth serveru MCP je neplatná.",
+        "oauth_logout_failed": "Nepodařilo se odebrat uložené přihlašovací údaje OAuth."
       }
     },
     "config": {
@@ -1596,7 +1360,8 @@
       "factory_reset_confirm_desc": "Tímto obnovíte veškerou konfiguraci na tovární nastavení. API klíče a bezpečnostní údaje budou zachovány. Záloha aktuální konfigurace bude vytvořena.",
       "factory_reset_confirm": "Obnovit výchozí nastavení",
       "factory_reset_success": "Konfigurace byla obnovena na tovární nastavení.",
-      "factory_reset_error": "Obnovení konfigurace selhalo."
+      "factory_reset_error": "Obnovení konfigurace selhalo.",
+      "pattern_detector_error": "Testování vzorů příkazů selhalo."
     },
     "logs": {
       "log_level_error": "Aktualizace úrovně logování selhala.",

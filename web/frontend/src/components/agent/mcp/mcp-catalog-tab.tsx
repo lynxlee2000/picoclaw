@@ -20,6 +20,7 @@ import { useTranslation } from "react-i18next"
 import { toast } from "sonner"
 
 import { installMCPServer } from "@/api/mcp"
+import { clearSharedConfigRevision, isSettingsConflict } from "@/api/settings"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent } from "@/components/ui/card"
@@ -112,6 +113,12 @@ export function MCPCatalogTab({
       onInstalled()
     },
     onError: (error) => {
+      if (isSettingsConflict(error)) {
+        clearSharedConfigRevision()
+        onInstalled()
+        toast.error(t("registry.conflict"))
+        return
+      }
       toast.error(
         error instanceof Error
           ? error.message

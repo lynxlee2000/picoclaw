@@ -531,8 +531,8 @@ func TestGatewayStartReadyAllowsEmptyAndUnusableDefaults(t *testing.T) {
 			cfg.Agents.Defaults.ModelName = id
 			cfg.ModelRegistry.Providers = []config.ProviderAccount{{ID: "p", Name: "Gateway", Protocol: "openai", AuthType: "api_key", APIBase: "https://example.org/v1"}}
 			cfg.ModelRegistry.Models = []config.RegisteredModel{
-				{ID: "asr-only", ProviderID: "p", UpstreamID: "asr", Enabled: true, Gateway: config.PurposeEvidence{"transcription": true}},
-				{ID: "missing-credential", ProviderID: "p", UpstreamID: "chat", Enabled: true, Gateway: config.PurposeEvidence{"chat": true}},
+				{ID: "asr-only", ProviderID: "p", UpstreamID: "asr", Enabled: true, Upstream: config.PurposeEvidence{"transcription": true}},
+				{ID: "missing-credential", ProviderID: "p", UpstreamID: "chat", Enabled: true, Upstream: config.PurposeEvidence{"chat": true}},
 			}
 			path := filepath.Join(t.TempDir(), "config.json")
 			if err := config.SaveConfig(path, cfg); err != nil {

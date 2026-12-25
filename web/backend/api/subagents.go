@@ -1,6 +1,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -95,15 +96,11 @@ func (h *Handler) registerSubagentRoutes(mux *http.ServeMux) {
 }
 
 func (h *Handler) handleGetSubagents(w http.ResponseWriter, r *http.Request) {
-	cfg, err := config.LoadConfig(h.configPath)
-	if err != nil {
-		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
+	cfg, ok := h.readConfigSnapshot(w, r)
+	if !ok {
 		return
 	}
-
-	if _, ok := h.webRevision(w, r, false); !ok {
-		return
-	}
+	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, buildSubagentDashboard(cfg))
 }
 
@@ -154,9 +151,6 @@ func (h *Handler) handleUpdateSubagents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	h.configMu.Lock()
-	defer h.configMu.Unlock()
-
 	cfg, err := config.LoadConfig(h.configPath)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("Failed to load config: %v", err), http.StatusInternalServerError)
@@ -182,8 +176,23 @@ func (h *Handler) handleUpdateSubagents(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	patch := r.Clone(r.Context())
-	patch.Method = "PATCH"
+	patch.Method = http.MethodPatch
 	patch.URL.Path = "/api/config"
+	if _, _, running := gatewayReloadTarget(); running || r.Header.Get("Authorization") != "" {
+		patch.Body = io.NopCloser(bytes.NewReader(body))
+		rec := h.serveManagementRecorded(patch, "/v1/config")
+		copyResponseHeaders(w.Header(), rec.header)
+		if rec.status >= 300 || rec.status == http.StatusAccepted {
+			w.WriteHeader(rec.status)
+			_, _ = w.Write(rec.body.Bytes())
+			return
+		}
+		if latest, loadErr := config.LoadConfig(h.configPath); loadErr == nil && latest != nil {
+			cfg = latest
+		}
+		writeJSON(w, buildSubagentDashboard(cfg))
+		return
+	}
 	if !h.commitWebConfig(w, patch, cfg, body) {
 		return
 	}
