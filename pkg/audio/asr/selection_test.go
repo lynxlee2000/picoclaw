@@ -131,3 +131,61 @@ func TestP1WhisperAccountSelectionFromDisk(t *testing.T) {
 		t.Fatalf("expected one cloud request and no fallback, valid=%d wrong=%d err=%v", valid.Load(), wrong.Load(), err)
 	}
 }
+
+func TestBoundTranscriberMultiKeyPrebuildsAndReusesHTTPClient(t *testing.T) {
+	var seenAuth []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		fmt.Fprint(w, `{"text":"ok"}`)
+	}))
+	defer api.Close()
+
+	audioPath := filepath.Join(t.TempDir(), "sample.wav")
+	if err := os.WriteFile(audioPath, []byte("test"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	mc := &config.ModelConfig{
+		ModelName: "m_asr",
+		Provider:  "openai",
+		Model:     "whisper-1",
+		APIBase:   api.URL + "/v1",
+		Proxy:     "http://127.0.0.1:8080",
+		Enabled:   true,
+		Account:   &config.RuntimeAccount{ID: "p_asr"},
+		Uses:      config.PurposeEvidence{config.PurposeASR: true},
+		APIKeys:   config.SimpleSecureStrings("k1", "k2"),
+	}
+	// Verify WhisperTranscriber applies proxy via common.NewHTTPClient.
+	trWithProxy := NewWhisperTranscriber(mc)
+	if trWithProxy == nil || trWithProxy.httpClient == nil {
+		t.Fatal("expected whisper transcriber")
+	}
+	if _, ok := trWithProxy.httpClient.Transport.(*http.Transport); !ok {
+		t.Fatalf("expected bounded *http.Transport, got %T", trWithProxy.httpClient.Transport)
+	}
+
+	mc.Proxy = ""
+	cfg := &config.Config{ModelList: config.SecureModelList{mc}}
+	_, tr := SelectTranscriber(cfg)
+	bound, ok := tr.(*boundTranscriber)
+	if !ok {
+		t.Fatalf("expected *boundTranscriber, got %T", tr)
+	}
+	if len(bound.clients) != 2 {
+		t.Fatalf("expected 2 prebuilt slot clients, got %d", len(bound.clients))
+	}
+	w0 := bound.clients[0].(*WhisperTranscriber)
+	w1 := bound.clients[1].(*WhisperTranscriber)
+	if w0.httpClient != w1.httpClient {
+		t.Fatal("multi-key boundTranscriber did not share httpClient/Transport across slots")
+	}
+	for range 3 {
+		if _, err := tr.Transcribe(t.Context(), audioPath); err != nil {
+			t.Fatalf("Transcribe error = %v", err)
+		}
+	}
+	if strings.Join(seenAuth, ",") != "Bearer k1,Bearer k2,Bearer k1" {
+		t.Fatalf("rotation order = %v, want [Bearer k1 Bearer k2 Bearer k1]", seenAuth)
+	}
+}

@@ -1,6 +1,6 @@
 # Text to speech
 
-Register a provider account, then add a speech synthesis model. The Gateway evaluates the `tts` purpose independently from transcription and chat. Review the upstream evidence, or document the capability when it is unknown. Enable the model, then set `voice.tts_model_name` to its internal ID.
+Register a provider account, then add a speech synthesis model. The Gateway evaluates the `tts` purpose independently from transcription and chat. Refresh the provider catalog to check for speech synthesis support. Enable the model, then set `voice.tts_model_name` to its internal ID.
 
 ```json
 {"voice":{"tts_model_name":"MODEL_ID"}}

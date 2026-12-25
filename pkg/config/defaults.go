@@ -10,9 +10,10 @@ import (
 	"path/filepath"
 
 	"github.com/sipeed/picoclaw/pkg"
+	modeltypes "github.com/sipeed/picoclaw/pkg/modelregistry/types"
 )
 
-const DefaultModelMaxTokens = 32768
+const DefaultModelMaxTokens = modeltypes.DefaultModelMaxTokens
 
 // DefaultConfig returns the default configuration for PicoClaw.
 func DefaultConfig() *Config {

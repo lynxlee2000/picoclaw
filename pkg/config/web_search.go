@@ -1,57 +1,27 @@
 package config
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config/schema"
+)
 
 // WebSearchProviderSettings is the editable configuration of one web-search
 // provider. Secret values are never populated on read; APIKeySet only reports
 // whether a credential is stored.
-type WebSearchProviderSettings struct {
-	Enabled    bool     `json:"enabled"`
-	MaxResults int      `json:"max_results"`
-	BaseURL    string   `json:"base_url,omitempty"`
-	APIKey     string   `json:"api_key,omitempty"`
-	APIKeys    []string `json:"api_keys,omitempty"`
-	Model      string   `json:"model,omitempty"`
-	APIKeySet  bool     `json:"api_key_set,omitempty"`
-}
-
-var webSearchProviderNames = []string{
-	"sogou",
-	"duckduckgo",
-	"gemini",
-	"brave",
-	"tavily",
-	"kagi",
-	"keenable",
-	"perplexity",
-	"searxng",
-	"glm_search",
-	"baidu_search",
-}
+type WebSearchProviderSettings = schema.WebSearchProviderSettings
 
 // WebSearchProviderNames returns the selectable web-search provider IDs.
 //
 // The returned slice is shared and must be treated as read-only.
 func WebSearchProviderNames() []string {
-	return webSearchProviderNames
+	return schema.WebSearchProviderNames()
 }
 
 // NormalizeWebSearchProviderName canonicalizes a provider name from the API.
 // "auto" and "multi" are virtual providers and are accepted as-is.
 func NormalizeWebSearchProviderName(provider string) (string, bool) {
-	normalized := strings.ToLower(strings.TrimSpace(provider))
-	switch normalized {
-	case "", "auto":
-		return "auto", true
-	case "multi":
-		return "multi", true
-	}
-	for _, name := range webSearchProviderNames {
-		if normalized == name {
-			return normalized, true
-		}
-	}
-	return "", false
+	return schema.NormalizeWebSearchProviderName(provider)
 }
 
 // SearchProviderSettings returns the editable settings of a provider. The
@@ -150,6 +120,8 @@ func (w *WebToolsConfig) SetSearchProviderSettings(name string, s WebSearchProvi
 		w.Gemini.Model = strings.TrimSpace(s.Model)
 		if key := strings.TrimSpace(s.APIKey); key != "" {
 			w.Gemini.APIKey = *NewSecureString(key)
+		} else if s.APIKeys != nil && len(s.APIKeys) == 0 {
+			w.Gemini.APIKey = SecureString{}
 		}
 	case "brave":
 		w.Brave.Enabled = s.Enabled
@@ -160,23 +132,35 @@ func (w *WebToolsConfig) SetSearchProviderSettings(name string, s WebSearchProvi
 	case "tavily":
 		w.Tavily.Enabled = s.Enabled
 		w.Tavily.MaxResults = s.MaxResults
-		w.Tavily.BaseURL = strings.TrimSpace(s.BaseURL)
+		nextBase := strings.TrimSpace(s.BaseURL)
+		baseChanged := nextBase != strings.TrimSpace(w.Tavily.BaseURL)
+		w.Tavily.BaseURL = nextBase
 		if keys, ok := normalizeWebSearchAPIKeys(s.APIKeys, s.APIKey); ok {
 			w.Tavily.SetAPIKeys(keys)
+		} else if baseChanged {
+			w.Tavily.SetAPIKeys(nil)
 		}
 	case "kagi":
 		w.Kagi.Enabled = s.Enabled
 		w.Kagi.MaxResults = s.MaxResults
-		w.Kagi.BaseURL = strings.TrimSpace(s.BaseURL)
+		nextBase := strings.TrimSpace(s.BaseURL)
+		baseChanged := nextBase != strings.TrimSpace(w.Kagi.BaseURL)
+		w.Kagi.BaseURL = nextBase
 		if keys, ok := normalizeWebSearchAPIKeys(s.APIKeys, s.APIKey); ok {
 			w.Kagi.SetAPIKeys(keys)
+		} else if baseChanged {
+			w.Kagi.SetAPIKeys(nil)
 		}
 	case "keenable":
 		w.Keenable.Enabled = s.Enabled
 		w.Keenable.MaxResults = s.MaxResults
-		w.Keenable.BaseURL = strings.TrimSpace(s.BaseURL)
+		nextBase := strings.TrimSpace(s.BaseURL)
+		baseChanged := nextBase != strings.TrimSpace(w.Keenable.BaseURL)
+		w.Keenable.BaseURL = nextBase
 		if keys, ok := normalizeWebSearchAPIKeys(s.APIKeys, s.APIKey); ok {
 			w.Keenable.SetAPIKeys(keys)
+		} else if baseChanged {
+			w.Keenable.SetAPIKeys(nil)
 		}
 	case "perplexity":
 		w.Perplexity.Enabled = s.Enabled
@@ -191,16 +175,24 @@ func (w *WebToolsConfig) SetSearchProviderSettings(name string, s WebSearchProvi
 	case "glm_search":
 		w.GLMSearch.Enabled = s.Enabled
 		w.GLMSearch.MaxResults = s.MaxResults
-		w.GLMSearch.BaseURL = strings.TrimSpace(s.BaseURL)
+		nextBase := strings.TrimSpace(s.BaseURL)
+		baseChanged := nextBase != strings.TrimSpace(w.GLMSearch.BaseURL)
+		w.GLMSearch.BaseURL = nextBase
 		if key := strings.TrimSpace(s.APIKey); key != "" {
 			w.GLMSearch.APIKey = *NewSecureString(key)
+		} else if baseChanged || (s.APIKeys != nil && len(s.APIKeys) == 0) {
+			w.GLMSearch.APIKey = SecureString{}
 		}
 	case "baidu_search":
 		w.BaiduSearch.Enabled = s.Enabled
 		w.BaiduSearch.MaxResults = s.MaxResults
-		w.BaiduSearch.BaseURL = strings.TrimSpace(s.BaseURL)
+		nextBase := strings.TrimSpace(s.BaseURL)
+		baseChanged := nextBase != strings.TrimSpace(w.BaiduSearch.BaseURL)
+		w.BaiduSearch.BaseURL = nextBase
 		if key := strings.TrimSpace(s.APIKey); key != "" {
 			w.BaiduSearch.APIKey = *NewSecureString(key)
+		} else if baseChanged || (s.APIKeys != nil && len(s.APIKeys) == 0) {
+			w.BaiduSearch.APIKey = SecureString{}
 		}
 	default:
 		return false

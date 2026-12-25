@@ -1769,3 +1769,88 @@ func TestCreateProviderFromConfig_InvalidToolSchemaTransform(t *testing.T) {
 		t.Fatalf("error = %v, want mention tool_schema_transform", err)
 	}
 }
+
+func TestOpenAIExplicitRequestFormat(t *testing.T) {
+	for protocol, path := range map[string]string{"openai": "/v1/chat/completions", "openai-responses": "/v1/responses"} {
+		t.Run(protocol, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != path {
+					t.Errorf("got %s, want %s", r.URL.Path, path)
+				}
+				http.Error(w, "stop after routing", http.StatusBadRequest)
+			}))
+			defer server.Close()
+			cfg := &config.ModelConfig{Provider: protocol, Model: "gpt-test", APIBase: server.URL + "/v1"}
+			cfg.SetAPIKey("test-key")
+			p, model, err := CreateProviderFromConfig(cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = p.Chat(t.Context(), []Message{{Role: "user", Content: "hello"}}, nil, model, nil)
+			if err == nil || !strings.Contains(err.Error(), "stop after routing") {
+				t.Fatalf("expected mock server response, got %v", err)
+			}
+		})
+	}
+}
+
+func TestAnthropicMessagesKeylessAndCustomHeaders(t *testing.T) {
+	var gotAPIKey, gotCustom string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAPIKey = r.Header.Get("X-Api-Key")
+		gotCustom = r.Header.Get("X-Test-Header")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+	}))
+	defer srv.Close()
+
+	// Keyless account (auth_method=none) using chat_format="anthropic-messages" must succeed at runtime.
+	mc := &config.ModelConfig{
+		Provider:      "ollama",
+		AuthMethod:    "none",
+		ModelName:     "local-claude",
+		Model:         "qwen3",
+		APIBase:       srv.URL + "/v1",
+		Enabled:       true,
+		Uses:          config.PurposeEvidence{config.PurposeChat: true},
+		CustomHeaders: map[string]string{"X-Test-Header": "present"},
+		Account:       &config.RuntimeAccount{ID: "p_local", ChatFormat: "anthropic-messages"},
+	}
+	p, id, err := CreateProviderFromConfig(mc)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig() error = %v", err)
+	}
+	resp, err := p.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, id, map[string]any{"max_tokens": 64})
+	if err != nil {
+		t.Fatalf("Chat() error = %v", err)
+	}
+	if resp.Content != "ok" {
+		t.Fatalf("Content = %q, want ok", resp.Content)
+	}
+	if gotAPIKey != "" {
+		t.Fatalf("unexpected X-Api-Key header on keyless request: %q", gotAPIKey)
+	}
+	if gotCustom != "present" {
+		t.Fatalf("X-Test-Header = %q, want present", gotCustom)
+	}
+
+	// alibaba-coding-anthropic must also forward CustomHeaders.
+	gotCustom = ""
+	aliCfg := &config.ModelConfig{
+		Provider:      "alibaba-coding-anthropic",
+		Model:         "qwen3.6-plus",
+		APIBase:       srv.URL + "/v1",
+		CustomHeaders: map[string]string{"X-Test-Header": "ali-header"},
+	}
+	aliCfg.SetAPIKey("sk-ali")
+	aliProvider, aliModel, err := CreateProviderFromConfig(aliCfg)
+	if err != nil {
+		t.Fatalf("CreateProviderFromConfig(alibaba-coding-anthropic) error = %v", err)
+	}
+	if _, err := aliProvider.Chat(t.Context(), []Message{{Role: "user", Content: "hi"}}, nil, aliModel, map[string]any{"max_tokens": 64}); err != nil {
+		t.Fatalf("alibaba-coding-anthropic Chat() error = %v", err)
+	}
+	if gotCustom != "ali-header" {
+		t.Fatalf("alibaba-coding-anthropic X-Test-Header = %q, want ali-header", gotCustom)
+	}
+}

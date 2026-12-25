@@ -5,9 +5,11 @@ import (
 	"errors"
 	"net/url"
 	"strings"
+
+	"github.com/sipeed/picoclaw/pkg/config/schema"
 )
 
-const DefaultSpeechModel = "qwen3-asr-0.6b-q8"
+const DefaultSpeechModel = schema.DefaultSpeechModel
 
 type LocalVoiceConfig struct {
 	Model              string `json:"model,omitempty"                env:"PICOCLAW_VOICE_LOCAL_MODEL"`

@@ -755,6 +755,10 @@ func isValidChannelType(channelType string) bool {
 // After calling this method, callers can safely use b.extend via Decode()
 // without re-parsing raw Settings.
 func InitChannelList(channels ChannelsConfig) error {
+	return initChannelList(channels, true)
+}
+
+func initChannelList(channels ChannelsConfig, applyEnv bool) error {
 	// Step 1 & 3: validate type and decode into typed settings
 	for name, bc := range channels {
 		if bc == nil {
@@ -778,11 +782,13 @@ func InitChannelList(channels ChannelsConfig) error {
 			if err := bc.Decode(target); err != nil {
 				return fmt.Errorf("channel %q failed to decode settings: %w", name, err)
 			}
-			// Apply env overrides for channel-specific fields via struct tags
-			if err := env.Parse(target); err != nil {
-				// Non-fatal: some env vars may not apply
+			if applyEnv {
+				// Apply env overrides for channel-specific fields via struct tags
+				if err := env.Parse(target); err != nil {
+					// Non-fatal: some env vars may not apply
+				}
+				applyTelegramStreamingEnvCompat(target)
 			}
-			applyTelegramStreamingEnvCompat(target)
 			if err := validateChannelStreamingConfig(name, target); err != nil {
 				return err
 			}

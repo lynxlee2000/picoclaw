@@ -576,8 +576,7 @@ func (p *Provider) Chat(
 }
 
 func (p *Provider) usesResponsesAPI() bool {
-	u, err := url.Parse(strings.TrimSpace(p.apiBase))
-	return p.providerName == "openai" && err == nil && u.Hostname() == "api.openai.com"
+	return p.providerName == "openai-responses"
 }
 
 func (p *Provider) responsesRequestBody(

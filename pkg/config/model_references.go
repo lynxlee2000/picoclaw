@@ -3,13 +3,11 @@ package config
 import (
 	"fmt"
 	"slices"
+
+	modeltypes "github.com/sipeed/picoclaw/pkg/modelregistry/types"
 )
 
-type ModelReference struct {
-	ModelID string `json:"model_id"`
-	Purpose string `json:"purpose"`
-	Path    string `json:"path"`
-}
+type ModelReference = modeltypes.ModelReference
 
 // ModelReferences and release use exactly the same set of bindings. Paths
 // are descriptive, never interpreted as arbitrary JSON pointers.
@@ -40,7 +38,7 @@ func (c *Config) walkModelReferences(visit func(ModelReference, func())) {
 		if *id == "" {
 			return
 		}
-		visit(ModelReference{*id, purpose, path}, func() {
+		visit(ModelReference{ModelID: *id, Purpose: purpose, Path: path}, func() {
 			*id = ""
 			if extra != nil {
 				extra()
@@ -50,7 +48,7 @@ func (c *Config) walkModelReferences(visit func(ModelReference, func())) {
 	many := func(ids *[]string, purpose, path string) {
 		for i, id := range *ids {
 			if id != "" {
-				visit(ModelReference{id, purpose, fmt.Sprintf("%s[%d]", path, i)}, func() {
+				visit(ModelReference{ModelID: id, Purpose: purpose, Path: fmt.Sprintf("%s[%d]", path, i)}, func() {
 					*ids = slices.Delete(slices.Clone(*ids), i, i+1)
 				})
 			}
@@ -88,6 +86,7 @@ func (c *Config) walkModelReferences(visit func(ModelReference, func())) {
 	one(&c.Tools.LoadVideo.ModelName, PurposeVideo, "tools.load_video.model_name", func() { c.Tools.LoadVideo.Enabled = false })
 	one(&c.Voice.ModelName, PurposeASR, "voice.model_name", nil)
 	one(&c.Voice.TTSModelName, PurposeTTS, "voice.tts_model_name", nil)
+	one(&c.Evolution.Model, PurposeChat, "evolution.model", nil)
 }
 
 func (c *Config) ReferencesTo(ids ...string) []ModelReference {
@@ -116,4 +115,5 @@ func (c *Config) clearObsoleteSelections() {
 	c.Tools.LoadVideo.ModelName = ""
 	c.Voice.ModelName = ""
 	c.Voice.TTSModelName = ""
+	c.Evolution.Model = ""
 }

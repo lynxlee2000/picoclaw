@@ -402,3 +402,71 @@ func TestSynthesizeAndStore_UsesStreamProvidedAudioMetadata(t *testing.T) {
 		t.Fatalf("filename extension = %q, want %q", filepath.Ext(meta.Filename), ".mp3")
 	}
 }
+
+func TestDetectTTSHandlesNilEntryAndPrebuildsSharedMultiKeyClients(t *testing.T) {
+	var seenAuth []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenAuth = append(seenAuth, r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("audio"))
+	}))
+	defer srv.Close()
+
+	mc := &config.ModelConfig{
+		ModelName: "tts-multi",
+		Provider:  "openai",
+		Model:     "tts-1",
+		APIBase:   srv.URL + "/v1",
+		Enabled:   true,
+		Account:   &config.RuntimeAccount{ID: "p_tts"},
+		Uses:      config.PurposeEvidence{config.PurposeTTS: true},
+		APIKeys:   config.SimpleSecureStrings("k1", "k2"),
+	}
+	cfg := &config.Config{
+		ModelList: config.SecureModelList{nil, mc},
+	}
+	p := DetectTTS(cfg)
+	reg, ok := p.(*registeredTTS)
+	if !ok {
+		t.Fatalf("DetectTTS() type = %T, want *registeredTTS", p)
+	}
+	if len(reg.clients) != 2 {
+		t.Fatalf("expected 2 prebuilt slot clients, got %d", len(reg.clients))
+	}
+	c0 := reg.clients[0].(*OpenAITTSProvider)
+	c1 := reg.clients[1].(*OpenAITTSProvider)
+	if c0.httpClient != c1.httpClient {
+		t.Fatal("registeredTTS did not share httpClient/Transport across slots")
+	}
+	for range 3 {
+		stream, err := reg.Synthesize(t.Context(), "hi")
+		if err != nil {
+			t.Fatalf("Synthesize error = %v", err)
+		}
+		_, _ = io.ReadAll(stream)
+		_ = stream.Close()
+	}
+	if strings.Join(seenAuth, ",") != "Bearer k1,Bearer k2,Bearer k1" {
+		t.Fatalf("rotation order = %v, want [Bearer k1 Bearer k2 Bearer k1]", seenAuth)
+	}
+}
+
+func TestTTSResponseBodySizeLimits(t *testing.T) {
+	// Test readLimitedTTSBody used by MimoTTSProvider.
+	if got, err := readLimitedTTSBody(strings.NewReader("12345"), 5); err != nil || string(got) != "12345" {
+		t.Fatalf("exact limit failed: got=%q err=%v", string(got), err)
+	}
+	if _, err := readLimitedTTSBody(strings.NewReader("123456"), 5); err == nil {
+		t.Fatal("expected error when mimo TTS body exceeds limit")
+	}
+
+	// Test limitedReadCloser used by OpenAITTSProvider.
+	exact := newLimitedReadCloser(io.NopCloser(strings.NewReader("12345")), 5)
+	if got, err := io.ReadAll(exact); err != nil || string(got) != "12345" {
+		t.Fatalf("limitedReadCloser exact limit failed: got=%q err=%v", string(got), err)
+	}
+	over := newLimitedReadCloser(io.NopCloser(strings.NewReader("123456")), 5)
+	if _, err := io.ReadAll(over); err == nil {
+		t.Fatal("expected error when openai TTS stream exceeds limit")
+	}
+}

@@ -1,27 +1,17 @@
 package common
 
-import (
-	"fmt"
-	"strings"
-)
+import "github.com/sipeed/picoclaw/pkg/config"
 
 const (
-	ToolSchemaTransformOff    = ""
-	ToolSchemaTransformSimple = "simple"
+	ToolSchemaTransformOff    = config.ToolSchemaTransformOff
+	ToolSchemaTransformSimple = config.ToolSchemaTransformSimple
 )
 
 // NormalizeToolSchemaTransform resolves user-facing aliases to a canonical
 // transform mode. Empty values and explicit "off"-style values disable schema
 // transformation.
 func NormalizeToolSchemaTransform(raw string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "", "off", "none", "native":
-		return ToolSchemaTransformOff, nil
-	case "simple", "basic", "strict", "flat":
-		return ToolSchemaTransformSimple, nil
-	default:
-		return "", fmt.Errorf("unsupported tool_schema_transform %q (supported: off, simple)", raw)
-	}
+	return config.NormalizeToolSchemaTransform(raw)
 }
 
 // TransformToolDefinitions clones tool definitions and applies the configured

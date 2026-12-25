@@ -7,13 +7,25 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/sipeed/picoclaw/pkg/config"
 )
 
+var defaultModelsListClient = &http.Client{Timeout: 30 * time.Second}
+
 // UpstreamModelEntry is a single item from an OpenAI-compatible /models endpoint,
 // supporting both the {"data":[...]} envelope and bare-array response shapes.
 type UpstreamModelEntry struct {
+	ContextLength    int                      `json:"context_length,omitempty"`
+	MaxInput         int                      `json:"max_input_tokens,omitempty"`
+	MaxOutput        int                      `json:"max_output_tokens,omitempty"`
+	Kind             string                   `json:"type,omitempty"`
+	Reasoning        *bool                    `json:"reasoning,omitempty"`
+	ToolCall         *bool                    `json:"tool_call,omitempty"`
+	StructuredOutput *bool                    `json:"structured_output,omitempty"`
+	Temperature      *bool                    `json:"temperature,omitempty"`
+	ReasoningOptions []config.ReasoningOption `json:"reasoning_options,omitempty"`
 	config.Modalities
 	ID          string `json:"id"`
 	Name        string `json:"name"`
@@ -21,10 +33,10 @@ type UpstreamModelEntry struct {
 	OwnedBy     string `json:"owned_by"`
 }
 
-// ListUpstreamModels GETs fetchURL using client (nil = http.DefaultClient), adding
-// headers, and decodes both the {"data":[...]} envelope and bare-array shapes used
-// by OpenAI-compatible servers. Auth and timeout are the caller's responsibility:
-// set them via headers and client respectively.
+// ListUpstreamModels GETs fetchURL using client (nil uses a default client with
+// a 30s timeout), adding headers, and decodes both the {"data":[...]} envelope
+// and bare-array shapes used by OpenAI-compatible servers. Auth is the caller's
+// responsibility via headers.
 func ListUpstreamModels(
 	ctx context.Context,
 	fetchURL string,
@@ -32,7 +44,7 @@ func ListUpstreamModels(
 	headers http.Header,
 ) ([]UpstreamModelEntry, error) {
 	if client == nil {
-		client = http.DefaultClient
+		client = defaultModelsListClient
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fetchURL, nil)
 	if err != nil {
@@ -101,7 +113,11 @@ func (m *UpstreamModelEntry) UnmarshalJSON(b []byte) error {
 	type entry UpstreamModelEntry
 	var raw struct {
 		*entry
-		Architecture config.Modalities `json:"architecture"`
+		TopProvider struct {
+			MaxCompletion int `json:"max_completion_tokens"`
+		} `json:"top_provider"`
+		Limit        config.TokenLimits `json:"limit"`
+		Architecture config.Modalities  `json:"architecture"`
 		Modalities   struct {
 			Input  []string `json:"input"`
 			Output []string `json:"output"`
@@ -111,6 +127,18 @@ func (m *UpstreamModelEntry) UnmarshalJSON(b []byte) error {
 	raw.entry = (*entry)(m)
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
+	}
+	if m.ContextLength == 0 {
+		m.ContextLength = raw.Limit.Context
+	}
+	if m.MaxInput == 0 {
+		m.MaxInput = raw.Limit.Input
+	}
+	if m.MaxOutput == 0 {
+		m.MaxOutput = raw.TopProvider.MaxCompletion
+	}
+	if m.MaxOutput == 0 {
+		m.MaxOutput = raw.Limit.Output
 	}
 	// Preserve independently authoritative negative statements in nested
 	// metadata even when another provider field reports a positive value.
@@ -153,4 +181,22 @@ func (m *UpstreamModelEntry) UnmarshalJSON(b []byte) error {
 		m.Capabilities = nested.Merge(caps)
 	}
 	return nil
+}
+
+func (m UpstreamModelEntry) ModelMetadata() config.ModelMetadata {
+	flag := func(explicit *bool, key string) *bool {
+		if explicit != nil {
+			return explicit
+		}
+		if v, ok := m.Capabilities[key]; ok {
+			return &v
+		}
+		return nil
+	}
+	return config.ModelMetadata{
+		Name: m.Name, Description: m.Description, Kind: m.Kind, Modalities: m.Modalities,
+		Limits:    config.TokenLimits{Context: m.ContextLength, Input: m.MaxInput, Output: m.MaxOutput},
+		Reasoning: flag(m.Reasoning, "reasoning"), ReasoningOptions: m.ReasoningOptions,
+		ToolCall: flag(m.ToolCall, "tool_call"), StructuredOutput: flag(m.StructuredOutput, "structured_output"), Temperature: flag(m.Temperature, "temperature"),
+	}
 }

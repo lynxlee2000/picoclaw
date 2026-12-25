@@ -16,9 +16,9 @@ import (
 	"golang.org/x/net/http/httpguts"
 
 	"github.com/sipeed/picoclaw/pkg"
+	"github.com/sipeed/picoclaw/pkg/config/schema"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/logger"
-	providercommon "github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 // CurrentVersion is the latest config schema version
@@ -265,7 +265,7 @@ type ExposePath struct {
 
 // FilterSensitiveData filters sensitive values from content before sending to LLM.
 // This prevents the LLM from seeing its own credentials.
-// Uses strings.Replacer for O(n+m) performance (computed once per SecurityConfig).
+// Uses strings.Replacer for O(n+m) performance (computed once per Config).
 // Short content (below FilterMinLength) is returned unchanged for performance.
 func (c *Config) FilterSensitiveData(content string) string {
 	if c == nil {
@@ -324,7 +324,7 @@ type BuildInfo struct {
 }
 
 // MarshalJSON implements custom JSON marshaling for Config
-// to omit providers section when empty and session when empty.
+// to omit session when empty.
 func (c *Config) MarshalJSON() ([]byte, error) {
 	type Alias Config
 	aux := &struct {
@@ -783,6 +783,7 @@ func (c LoopDetectionConfig) Normalized() LoopDetectionConfig {
 
 type AgentDefaults struct {
 	Workspace                 string          `json:"workspace"                       env:"PICOCLAW_AGENTS_DEFAULTS_WORKSPACE"`
+	SecurityPolicy            string          `json:"security_policy,omitempty"       env:"PICOCLAW_AGENTS_DEFAULTS_SECURITY_POLICY"`
 	RestrictToWorkspace       bool            `json:"restrict_to_workspace"           env:"PICOCLAW_AGENTS_DEFAULTS_RESTRICT_TO_WORKSPACE"`
 	AllowReadOutsideWorkspace bool            `json:"allow_read_outside_workspace"    env:"PICOCLAW_AGENTS_DEFAULTS_ALLOW_READ_OUTSIDE_WORKSPACE"`
 	Provider                  string          `json:"-"` // Optional protocol for injected in-process providers only.
@@ -954,8 +955,7 @@ func (d *AgentDefaults) IsToolFeedbackSeparateMessagesEnabled() bool {
 	return d.ToolFeedback.SeparateMessages
 }
 
-// GetModelName returns the effective model name for the agent defaults.
-// It prefers the new "model_name" field but falls back to "model" for backward compatibility.
+// GetModelName returns the configured model name for the agent defaults.
 func (d *AgentDefaults) GetModelName() string {
 	return d.ModelName
 }
@@ -1397,8 +1397,9 @@ func (c ModelStreamingConfig) IsZero() bool {
 // codex-cli, github-copilot, and named OpenAI-compatible protocols such as
 // groq, deepseek, modelscope, and novita.
 type ModelConfig struct {
-	Account *RuntimeAccount `json:"-" yaml:"-"`
-	Uses    PurposeEvidence `json:"-" yaml:"-"`
+	Metadata ModelMetadata   `json:"-" yaml:"-"`
+	Account  *RuntimeAccount `json:"-" yaml:"-"`
+	Uses     PurposeEvidence `json:"-" yaml:"-"`
 	// Required fields
 	ModelName string `json:"model_name"` // User-facing alias for the model
 	Provider  string `json:"provider"`   // Provider name for routing and selection. When empty, provider resolution infers it from Model.
@@ -1434,9 +1435,7 @@ type ModelConfig struct {
 
 	APIKeys SecureStrings `json:"api_keys,omitzero" yaml:"api_keys,omitempty"` // API authentication keys (multiple keys for failover)
 
-	// Enabled indicates whether this model entry is active. When omitted in
-	// existing configs, the field is inferred during load: models with API keys
-	// or the reserved "local-model" name are auto-enabled.
+	// Enabled indicates whether this model entry is active.
 	Enabled bool `json:"enabled,omitempty" yaml:"enabled,omitempty"`
 	// UserAgent is the user agent string to use for HTTP requests.
 	UserAgent string `json:"user_agent,omitempty" yaml:"-"`
@@ -1464,10 +1463,10 @@ func (c *ModelConfig) Validate() error {
 	if c.Model == "" {
 		return fmt.Errorf("model is required")
 	}
-	if _, err := providercommon.NormalizeToolSchemaTransform(c.ToolSchemaTransform); err != nil {
+	if _, err := NormalizeToolSchemaTransform(c.ToolSchemaTransform); err != nil {
 		return err
 	}
-	if _, err := providercommon.NormalizeProviderSort(c.ProviderSort); err != nil {
+	if _, err := NormalizeProviderSort(c.ProviderSort); err != nil {
 		return err
 	}
 	if c.MaxTokens < 0 {
@@ -1822,19 +1821,19 @@ func (c ExecConfig) IsRiskClassifierEnabled() bool {
 
 // DefaultExecTimeoutSeconds is the foreground command timeout used when
 // tools.exec.timeout_seconds is unset or zero.
-const DefaultExecTimeoutSeconds = 180
+const DefaultExecTimeoutSeconds = schema.DefaultExecTimeoutSeconds
 
 // DefaultExecApprovalTimeoutSeconds is how long an unknown-command approval
 // prompt waits when tools.exec.approval_timeout_seconds is unset or zero.
-const DefaultExecApprovalTimeoutSeconds = 300
+const DefaultExecApprovalTimeoutSeconds = schema.DefaultExecApprovalTimeoutSeconds
 
 // MaxExecForegroundTimeoutSeconds caps a single foreground exec invocation.
 // Requests above the cap are promoted to a tracked background session.
-const MaxExecForegroundTimeoutSeconds = 600
+const MaxExecForegroundTimeoutSeconds = schema.MaxExecForegroundTimeoutSeconds
 
 // DefaultExecMaxOutputChars bounds foreground exec output before it is
 // truncated to a head+tail window with an omission notice.
-const DefaultExecMaxOutputChars = 50000
+const DefaultExecMaxOutputChars = schema.DefaultExecMaxOutputChars
 
 // Unknown command policies. They control commands the AST risk classifier
 // cannot map to a known command: dynamic command names, opaque shells, and
@@ -1842,28 +1841,17 @@ const DefaultExecMaxOutputChars = 50000
 const (
 	// ExecUnknownCommandAsk requests approval from the originating user. When
 	// no interactive user is available, the command is denied.
-	ExecUnknownCommandAsk = "ask"
+	ExecUnknownCommandAsk = schema.ExecUnknownCommandAsk
 	// ExecUnknownCommandAllow runs unknown commands without approval.
-	ExecUnknownCommandAllow = "allow"
+	ExecUnknownCommandAllow = schema.ExecUnknownCommandAllow
 	// ExecUnknownCommandBlock rejects unknown commands without asking.
-	ExecUnknownCommandBlock = "block"
+	ExecUnknownCommandBlock = schema.ExecUnknownCommandBlock
 )
 
 // ParseExecUnknownCommandPolicy validates and normalizes an unknown-command
 // policy. An empty value means ask.
 func ParseExecUnknownCommandPolicy(value string) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(value)) {
-	case "", ExecUnknownCommandAsk:
-		return ExecUnknownCommandAsk, nil
-	case ExecUnknownCommandAllow:
-		return ExecUnknownCommandAllow, nil
-	case ExecUnknownCommandBlock:
-		return ExecUnknownCommandBlock, nil
-	default:
-		return ExecUnknownCommandAsk, fmt.Errorf(
-			"unknown command policy %q, must be one of: ask, allow, block", value,
-		)
-	}
+	return schema.ParseExecUnknownCommandPolicy(value)
 }
 
 // GetUnknownCommandPolicy returns the normalized policy, defaulting to ask.
@@ -1873,6 +1861,71 @@ func (c ExecConfig) GetUnknownCommandPolicy() string {
 		return ExecUnknownCommandAsk
 	}
 	return policy
+}
+
+const (
+	// SecurityPolicyDefault enforces workspace restriction and asks approval
+	// for unknown exec commands while blocking high-risk commands.
+	SecurityPolicyDefault = schema.SecurityPolicyDefault
+	// SecurityPolicyReadOnly restricts the agent to read-only / planning tools.
+	SecurityPolicyReadOnly = schema.SecurityPolicyReadOnly
+	// SecurityPolicyFullAccess relaxes workspace restriction and exec approval
+	// gates while keeping the immutable hardline safety floor active.
+	SecurityPolicyFullAccess = schema.SecurityPolicyFullAccess
+)
+
+// ParseSecurityPolicy validates and normalizes a global security policy preset.
+// Empty string normalizes to SecurityPolicyDefault.
+func ParseSecurityPolicy(value string) (string, error) {
+	return schema.ParseSecurityPolicy(value)
+}
+
+// EffectiveSecurityPolicy reports which global security preset best matches the
+// current configuration.
+func (c *Config) EffectiveSecurityPolicy() string {
+	if c == nil {
+		return SecurityPolicyDefault
+	}
+	if strings.EqualFold(strings.TrimSpace(c.Agents.Defaults.SecurityPolicy), SecurityPolicyReadOnly) {
+		return SecurityPolicyReadOnly
+	}
+	if !c.Agents.Defaults.RestrictToWorkspace &&
+		!c.Tools.Exec.EnableDenyPatterns &&
+		!c.Tools.Exec.IsRiskClassifierEnabled() &&
+		!c.Tools.Exec.IsDefaultDenyEnabled() &&
+		c.Tools.Exec.GetUnknownCommandPolicy() == ExecUnknownCommandAllow {
+		return SecurityPolicyFullAccess
+	}
+	return SecurityPolicyDefault
+}
+
+// ApplySecurityPolicy updates the global workspace and exec guard knobs to match
+// the chosen security preset.
+func (c *Config) ApplySecurityPolicy(policy string) error {
+	if c == nil {
+		return fmt.Errorf("config is nil")
+	}
+	normalized, err := ParseSecurityPolicy(policy)
+	if err != nil {
+		return err
+	}
+	boolPtr := func(v bool) *bool { return &v }
+	c.Agents.Defaults.SecurityPolicy = normalized
+	switch normalized {
+	case SecurityPolicyReadOnly, SecurityPolicyDefault:
+		c.Agents.Defaults.RestrictToWorkspace = true
+		c.Tools.Exec.EnableDenyPatterns = true
+		c.Tools.Exec.DefaultDenyEnabled = boolPtr(true)
+		c.Tools.Exec.RiskClassifierEnabled = boolPtr(true)
+		c.Tools.Exec.UnknownCommandPolicy = ExecUnknownCommandAsk
+	case SecurityPolicyFullAccess:
+		c.Agents.Defaults.RestrictToWorkspace = false
+		c.Tools.Exec.EnableDenyPatterns = false
+		c.Tools.Exec.DefaultDenyEnabled = boolPtr(false)
+		c.Tools.Exec.RiskClassifierEnabled = boolPtr(false)
+		c.Tools.Exec.UnknownCommandPolicy = ExecUnknownCommandAllow
+	}
+	return nil
 }
 
 func (c ExecConfig) GetTimeoutSeconds() int {
@@ -2168,12 +2221,7 @@ func (c *SkillRegistryConfig) DecodeParam(target any) error {
 
 // MCPOAuthConfig enables browser-based OAuth for a remote MCP server.
 // Empty client_id uses dynamic client registration.
-type MCPOAuthConfig struct {
-	ClientID     string   `json:"client_id,omitempty"`
-	Issuer       string   `json:"issuer,omitempty"`
-	Scopes       []string `json:"scopes,omitempty"`
-	CallbackPort int      `json:"callback_port,omitempty"`
-}
+type MCPOAuthConfig = schema.MCPOAuthConfig
 
 // MCPServerConfig defines configuration for a single MCP server
 type MCPServerConfig struct {
@@ -2306,6 +2354,7 @@ func LoadConfig(path string) (*Config, error) {
 
 	// Load config based on detected version
 	var cfg *Config
+	migratedFromV2 := false
 	switch versionInfo.Version {
 	case 2:
 		// V2→V3 migration: rename channels→channel_list, convert flat→nested
@@ -2342,8 +2391,14 @@ func LoadConfig(path string) (*Config, error) {
 			return nil, err
 		}
 
-		cfg, err = loadConfig(migrated)
-		if err != nil {
+		if err = withResolver(filepath.Dir(path), func() error {
+			var loadErr error
+			cfg, loadErr = loadConfig(migrated)
+			if loadErr != nil {
+				return loadErr
+			}
+			return initChannelList(cfg.Channels, false)
+		}); err != nil {
 			return nil, err
 		}
 
@@ -2351,30 +2406,28 @@ func LoadConfig(path string) (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
-
-		defer func(cfg *Config) {
-			_ = SaveConfig(path, cfg)
-		}(cfg)
-		logger.InfoF(
-			"config migrate success",
-			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
-		)
+		migratedFromV2 = true
 	case CurrentVersion:
 		// Current version
-		cfg, err = loadConfig(data)
-		if err != nil {
-			logger.ErrorCF(
-				"config",
-				"Failed to load config: "+err.Error(),
-				map[string]any{"path": path},
-			)
-			return nil, err
-		}
-		// Load security configuration
 		secPath := securityPath(path)
-		err = mergeSecurityConfig(cfg, snapshot.Security, secPath)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return nil, fmt.Errorf("failed to load security config: %w", err)
+		if err = withResolver(filepath.Dir(path), func() error {
+			var loadErr error
+			cfg, loadErr = loadConfig(data)
+			if loadErr != nil {
+				logger.ErrorCF(
+					"config",
+					"Failed to load config: "+loadErr.Error(),
+					map[string]any{"path": path},
+				)
+				return loadErr
+			}
+			// Load security configuration
+			if secErr := mergeSecurityConfig(cfg, snapshot.Security, secPath); secErr != nil && !errors.Is(secErr, os.ErrNotExist) {
+				return fmt.Errorf("failed to load security config: %w", secErr)
+			}
+			return nil
+		}); err != nil {
+			return nil, err
 		}
 
 	default:
@@ -2383,14 +2436,30 @@ func LoadConfig(path string) (*Config, error) {
 
 	applyLegacyBindingsMigration(data, cfg)
 
+	if migratedFromV2 {
+		if err = SaveConfig(path, cfg); err != nil {
+			logger.ErrorCF(
+				"config",
+				"Failed to save migrated config: "+err.Error(),
+				map[string]any{"path": path},
+			)
+			return nil, fmt.Errorf("failed to save migrated config: %w", err)
+		}
+		logger.InfoF(
+			"config migrate success",
+			map[string]any{"from": versionInfo.Version, "to": CurrentVersion},
+		)
+	}
+
 	gatewayHostBeforeEnv := cfg.Gateway.Host
 
-	if err = env.Parse(cfg); err != nil {
-		return nil, err
-	}
-	applySkillsRegistryEnvCompat(cfg)
-
-	if err = InitChannelList(cfg.Channels); err != nil {
+	if err = withResolver(filepath.Dir(path), func() error {
+		if err := env.Parse(cfg); err != nil {
+			return err
+		}
+		applySkillsRegistryEnvCompat(cfg)
+		return InitChannelList(cfg.Channels)
+	}); err != nil {
 		return nil, err
 	}
 	if err = cfg.ValidateTurnProfile(); err != nil {
@@ -2404,6 +2473,11 @@ func LoadConfig(path string) (*Config, error) {
 	}
 	if err = cfg.ValidateTokenBudgets(); err != nil {
 		return nil, err
+	}
+	if policy := strings.TrimSpace(cfg.Agents.Defaults.SecurityPolicy); policy != "" {
+		if err = cfg.ApplySecurityPolicy(policy); err != nil {
+			return nil, fmt.Errorf("invalid security_policy: %w", err)
+		}
 	}
 	cfg.Gateway.Host, err = resolveGatewayHostFromEnv(gatewayHostBeforeEnv)
 	if err != nil {

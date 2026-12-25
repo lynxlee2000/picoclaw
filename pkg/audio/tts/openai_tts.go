@@ -36,6 +36,40 @@ type openAITTSAudioStream struct {
 	contentType string
 }
 
+type limitedReadCloser struct {
+	rc        io.ReadCloser
+	limit     int64
+	remaining int64
+}
+
+func newLimitedReadCloser(rc io.ReadCloser, limit int64) io.ReadCloser {
+	return &limitedReadCloser{rc: rc, limit: limit, remaining: limit}
+}
+
+func (l *limitedReadCloser) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	if l.remaining <= 0 {
+		var probe [1]byte
+		n, err := l.rc.Read(probe[:])
+		if n > 0 {
+			return 0, fmt.Errorf("TTS response exceeds %d bytes limit", l.limit)
+		}
+		return 0, err
+	}
+	if int64(len(p)) > l.remaining {
+		p = p[:l.remaining]
+	}
+	n, err := l.rc.Read(p)
+	l.remaining -= int64(n)
+	return n, err
+}
+
+func (l *limitedReadCloser) Close() error {
+	return l.rc.Close()
+}
+
 func (s *openAITTSAudioStream) AudioFileMeta() (string, string) {
 	return s.fileExt, s.contentType
 }
@@ -199,7 +233,7 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 
 	if resp.StatusCode != http.StatusOK {
 		defer resp.Body.Close()
-		body, readErr := io.ReadAll(resp.Body)
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, maxTTSErrorBytes))
 		if readErr != nil {
 			body = []byte(fmt.Sprintf("(failed to read error body: %v)", readErr))
 		}
@@ -209,7 +243,7 @@ func (t *OpenAITTSProvider) doSpeechRequest(
 		}
 	}
 
-	return resp.Body, nil
+	return newLimitedReadCloser(resp.Body, maxTTSResponseBytes), nil
 }
 
 func shouldRetryWithoutResponseFormat(body string) bool {

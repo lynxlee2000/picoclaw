@@ -8,10 +8,11 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
-	"time"
 
 	"github.com/sipeed/picoclaw/pkg/credential"
+	modeltypes "github.com/sipeed/picoclaw/pkg/modelregistry/types"
 )
 
 const RegistryVersion = 1
@@ -24,53 +25,16 @@ type ModelRegistry struct {
 	GlobalParams  ModelParams       `json:"global_params"`
 }
 
-type ProviderAccount struct {
-	ID         string `json:"provider_id"`
-	Name       string `json:"name"`
-	Protocol   string `json:"protocol"`
-	APIBase    string `json:"api_base"`
-	AuthType   string `json:"auth_type"`
-	Generation uint64 `json:"generation"`
-}
+type (
+	ProviderAccount = modeltypes.ProviderAccount
+	RegisteredModel = modeltypes.RegisteredModel
+	ModelParams     = modeltypes.ModelParams
+)
 
-// ProviderSecret holds references only. Resolved values live in the runtime projection.
+// ProviderSecret stores literal credentials or references in .security.yml only.
 type ProviderSecret struct {
 	Keys  []string `yaml:"api_keys,omitempty" json:"-"`
 	OAuth string   `yaml:"oauth,omitempty" json:"-"`
-}
-
-type CapabilityDeclaration struct {
-	Document string    `json:"document"`
-	By       string    `json:"by"`
-	At       time.Time `json:"at"`
-}
-
-type RegisteredModel struct {
-	ID           string                           `json:"model_id"`
-	ProviderID   string                           `json:"provider_id"`
-	UpstreamID   string                           `json:"upstream_id"`
-	Name         string                           `json:"name"`
-	Enabled      bool                             `json:"enabled"`
-	Source       string                           `json:"source"`
-	Missing      bool                             `json:"missing,omitempty"`
-	LastSeen     *time.Time                       `json:"last_seen,omitempty"`
-	Upstream     PurposeEvidence                  `json:"upstream_evidence,omitempty"`
-	Gateway      PurposeEvidence                  `json:"gateway_evidence,omitempty"`
-	Declarations map[string]CapabilityDeclaration `json:"declarations,omitempty"`
-	Params       ModelParams                      `json:"params"`
-	Fallbacks    []string                         `json:"fallbacks,omitempty"`
-}
-
-type ModelParams struct {
-	Temperature         *float64 `json:"temperature,omitempty"`
-	MaxTokens           *int     `json:"max_tokens,omitempty"`
-	ContextWindow       *int     `json:"context_window,omitempty"`
-	RPM                 *int     `json:"rpm,omitempty"`
-	RequestTimeout      *int     `json:"request_timeout,omitempty"`
-	ThinkingLevel       *string  `json:"thinking_level,omitempty"`
-	MaxTokensField      *string  `json:"max_tokens_field,omitempty"`
-	ToolSchemaTransform *string  `json:"tool_schema_transform,omitempty"`
-	Streaming           *bool    `json:"streaming,omitempty"`
 }
 
 func NewModelRegistry() *ModelRegistry {
@@ -97,64 +61,10 @@ func (r *ModelRegistry) Model(id string) *RegisteredModel {
 	}
 	return nil
 }
-func (m RegisteredModel) Evidence() PurposeEvidence {
-	out := m.Upstream.Merge(m.Gateway)
-	for p, d := range m.Declarations {
-		if _, known := out[p]; !known && strings.TrimSpace(d.Document) != "" {
-			out[p] = true
-		}
-	}
-	return out
-}
-func (p ModelParams) Inherit(g ModelParams) ModelParams {
-	if p.Temperature == nil {
-		p.Temperature = g.Temperature
-	}
-	if p.MaxTokens == nil {
-		p.MaxTokens = g.MaxTokens
-	}
-	if p.ContextWindow == nil {
-		p.ContextWindow = g.ContextWindow
-	}
-	return p
-}
 
 // ParameterChoices supplies the closed sets used for validation and editing.
 func ParameterChoices(name string) []string {
-	switch name {
-	case "thinking_level":
-		return []string{"off", "low", "medium", "high", "xhigh", "adaptive"}
-	case "max_tokens_field":
-		return []string{"max_tokens", "max_completion_tokens"}
-	case "tool_schema_transform":
-		return []string{"simple"}
-	case "streaming":
-		return []string{"true", "false"}
-	}
-	return nil
-}
-
-func (p ModelParams) Validate(global bool) error {
-	if p.Temperature != nil && (*p.Temperature < 0 || *p.Temperature > 2) {
-		return errors.New("temperature must be in [0, 2]")
-	}
-	for k, v := range map[string]*int{"max_tokens": p.MaxTokens, "context_window": p.ContextWindow, "rpm": p.RPM, "request_timeout": p.RequestTimeout} {
-		if v != nil && (*v < 1 || *v > 2147483647) {
-			return fmt.Errorf("%s must be a positive 32-bit integer", k)
-		}
-	}
-	if p.MaxTokens != nil && p.ContextWindow != nil && *p.MaxTokens > *p.ContextWindow {
-		return errors.New("max_tokens exceeds context_window")
-	}
-	if global && (p.RPM != nil || p.RequestTimeout != nil || p.ThinkingLevel != nil || p.MaxTokensField != nil || p.ToolSchemaTransform != nil || p.Streaming != nil) {
-		return errors.New("only temperature, max_tokens and context_window are global")
-	}
-	for name, value := range map[string]*string{"thinking_level": p.ThinkingLevel, "max_tokens_field": p.MaxTokensField, "tool_schema_transform": p.ToolSchemaTransform} {
-		if value != nil && !slices.Contains(ParameterChoices(name), *value) {
-			return fmt.Errorf("invalid %s", name)
-		}
-	}
-	return nil
+	return modeltypes.ParameterChoices(name)
 }
 
 func (r *ModelRegistry) Validate() error {
@@ -169,6 +79,9 @@ func (r *ModelRegistry) Validate() error {
 	for i, p := range r.Providers {
 		if p.ID == "" || ids[p.ID] || strings.TrimSpace(p.Name) == "" || p.Protocol == "" || strings.ContainsAny(p.ID, "/ \t\r\n") {
 			return fmt.Errorf("model_registry.providers[%d]: invalid or duplicate account", i)
+		}
+		if !p.ValidChatFormat() {
+			return fmt.Errorf("model_registry.providers[%d].chat_format invalid", i)
 		}
 		ids[p.ID] = true
 		if p.AuthType != "api_key" && p.AuthType != "oauth" && p.AuthType != "none" {
@@ -189,6 +102,9 @@ func (r *ModelRegistry) Validate() error {
 		}
 		ids[m.ID] = true
 		pairs[pair] = true
+		if !m.Overrides.Valid() {
+			return fmt.Errorf("model_registry.models[%d].capability_overrides invalid", i)
+		}
 		if err := m.Params.Inherit(r.GlobalParams).Validate(false); err != nil {
 			return fmt.Errorf("model_registry.models[%d].params: %w", i, err)
 		}
@@ -239,13 +155,39 @@ func validReference(v string) bool {
 	return strings.HasPrefix(v, credential.FileScheme) || strings.HasPrefix(v, credential.EncScheme)
 }
 
+// RegistryKeyAt resolves exactly one stored slot. RegistryKeys deduplicates
+// values and skips missing references, so its indices are not editor slots.
+func (c *Config) RegistryKeyAt(pid string, index int) (string, error) {
+	keys := c.ProviderSecrets[pid].Keys
+	if index < 0 || index >= len(keys) {
+		return "", errors.New("unknown key slot")
+	}
+	key, err := credential.NewResolver(filepath.Dir(c.registryPath)).Resolve(keys[index])
+	return strings.TrimSpace(key), err
+}
+
+// RegistryKeyPreviews preserves slot order even for unresolved references.
+// Never expose the original value, a credential file path or ciphertext.
+func (c *Config) RegistryKeyPreviews(pid string) []string {
+	keys := c.ProviderSecrets[pid].Keys
+	previews := make([]string, len(keys))
+	for i := range keys {
+		previews[i] = "••••••••"
+		key, err := c.RegistryKeyAt(pid, i)
+		if err == nil {
+			runes := []rune(strings.TrimSpace(key))
+			if len(runes) >= 12 {
+				previews[i] += string(runes[len(runes)-4:])
+			}
+		}
+	}
+	return previews
+}
+
 func (c *Config) RegistryKeys(pid string) SecureStrings {
 	var result SecureStrings
 	resolver := credential.NewResolver(filepath.Dir(c.registryPath))
 	for _, v := range c.ProviderSecrets[pid].Keys {
-		if !validReference(v) {
-			continue
-		}
 		key, err := resolver.Resolve(v)
 		key = strings.TrimSpace(key)
 		if err != nil || key == "" || slices.ContainsFunc(result, func(k *SecureString) bool { return k.String() == key }) {
@@ -256,14 +198,37 @@ func (c *Config) RegistryKeys(pid string) SecureStrings {
 	return result
 }
 
+// RegistryOAuth resolves the stored OAuth grant for provider pid directly from
+// ProviderSecrets without relying on enabled models in ModelList.
+func (c *Config) RegistryOAuth(pid string) *SecureString {
+	if c == nil {
+		return nil
+	}
+	v := c.ProviderSecrets[pid].OAuth
+	if v == "" {
+		return nil
+	}
+	data, err := credential.NewResolver(filepath.Dir(c.registryPath)).Resolve(v)
+	if err != nil || !json.Valid([]byte(data)) {
+		return nil
+	}
+	return &SecureString{raw: v, resolved: data}
+}
+
+// ProtectProviderCredential preserves literal values when encryption is not configured.
+// With a passphrase, encryption failures must never downgrade to plaintext.
+func ProtectProviderCredential(pass, value string) (string, error) {
+	if pass == "" {
+		return value, nil
+	}
+	return credential.Encrypt(pass, "", value)
+}
+
 // ProtectKeys accepts raw key material only. A remote caller cannot use a key
 // field as a request to read an arbitrary credential file on the Gateway.
 func ProtectKeys(values []string) (ProviderSecret, error) {
 	var s ProviderSecret
 	pass := credential.PassphraseProvider()
-	if pass == "" {
-		return s, errors.New("credential_store_locked")
-	}
 	seen := map[string]bool{}
 	for _, v := range values {
 		v = strings.TrimSpace(v)
@@ -274,7 +239,7 @@ func ProtectKeys(values []string) (ProviderSecret, error) {
 			return s, errors.New("invalid_key")
 		}
 		seen[v] = true
-		enc, err := credential.Encrypt(pass, "", v)
+		enc, err := ProtectProviderCredential(pass, v)
 		if err != nil {
 			return ProviderSecret{}, errors.New("credential_store_unavailable")
 		}
@@ -289,12 +254,41 @@ func ProtectKeys(values []string) (ProviderSecret, error) {
 // RuntimeAccount is shared by all enabled models belonging to one account.
 // Only real requests advance its cursor.
 type RuntimeAccount struct {
+	ChatFormat string
 	ID         string
 	Generation uint64
 	ConfigPath string
 	Revision   uint64
 	OAuth      *SecureString
+	oauthMu    sync.RWMutex
+	oauth      *SecureString
+	oauthSet   bool
 	cursor     atomic.Uint64
+}
+
+// GetOAuth returns the latest OAuth credential for this account.
+func (a *RuntimeAccount) GetOAuth() *SecureString {
+	if a == nil {
+		return nil
+	}
+	a.oauthMu.RLock()
+	defer a.oauthMu.RUnlock()
+	if a.oauthSet {
+		return a.oauth
+	}
+	return a.OAuth
+}
+
+// SetOAuth caches an updated OAuth credential on this account without mutating
+// the initial OAuth field read during config redaction setup.
+func (a *RuntimeAccount) SetOAuth(oauth *SecureString) {
+	if a == nil {
+		return
+	}
+	a.oauthMu.Lock()
+	a.oauth = oauth
+	a.oauthSet = true
+	a.oauthMu.Unlock()
 }
 
 func (a *RuntimeAccount) Next(n int) int {
@@ -343,19 +337,18 @@ func (c *Config) BindRegistry(path string) error {
 		p := r.Provider(m.ProviderID)
 		a := accounts[p.ID]
 		if a == nil {
-			a = &RuntimeAccount{ID: p.ID, Generation: p.Generation, ConfigPath: c.registryPath, Revision: c.Revision}
+			a = &RuntimeAccount{ID: p.ID, ChatFormat: p.ChatFormat, Generation: p.Generation, ConfigPath: c.registryPath, Revision: c.Revision}
 			accounts[p.ID] = a
 			if p.AuthType == "api_key" {
 				keys[p.ID] = c.RegistryKeys(p.ID)
 			}
-			if v := c.ProviderSecrets[p.ID].OAuth; p.AuthType == "oauth" && validReference(v) {
-				if data, err := credential.NewResolver(filepath.Dir(c.registryPath)).Resolve(v); err == nil && json.Valid([]byte(data)) {
-					a.OAuth = &SecureString{raw: v, resolved: data}
-				}
+			if p.AuthType == "oauth" {
+				a.OAuth = c.RegistryOAuth(p.ID)
 			}
 		}
-		params := m.Params.Inherit(r.GlobalParams)
-		mc := &ModelConfig{ModelName: m.ID, Provider: p.Protocol, Model: m.UpstreamID, APIBase: p.APIBase, AuthMethod: p.AuthType, Account: a, Uses: m.Evidence(),
+		metadata := m.Metadata()
+		params := metadata.EffectiveParams(m.Params.Inherit(r.GlobalParams))
+		mc := &ModelConfig{ModelName: m.ID, Provider: p.Protocol, Model: m.UpstreamID, APIBase: p.APIBase, AuthMethod: p.AuthType, Account: a, Uses: m.Evidence(), Metadata: metadata,
 			APIKeys: keys[p.ID], Enabled: true, Fallbacks: slices.Clone(m.Fallbacks),
 			Temperature: params.Temperature, MaxTokens: valueOrZero(params.MaxTokens), ContextWindow: valueOrZero(params.ContextWindow),
 			RPM: valueOrZero(params.RPM), RequestTimeout: valueOrZero(params.RequestTimeout), ThinkingLevel: valueOrZero(params.ThinkingLevel),
@@ -373,4 +366,17 @@ func (m *ModelConfig) RequestKey() string {
 		return ""
 	}
 	return m.APIKeys[m.Account.Next(len(m.APIKeys))].String()
+}
+
+// ProtocolFamily groups alternate request formats for the same provider.
+// Credentials still require an identical base URL and authentication method.
+func ProtocolFamily(id string) string {
+	return modeltypes.ProtocolFamily(id)
+}
+
+// GenericChatFormats lists the portable HTTP formats for providers without
+// their own protocol family. The empty override retains vendor-specific
+// Chat Completions behavior (reasoning, tool calls, and request defaults).
+func GenericChatFormats(provider string) []string {
+	return modeltypes.GenericChatFormats(provider)
 }

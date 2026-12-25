@@ -148,7 +148,7 @@ func createProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 	}
 
 	switch protocol {
-	case "openai":
+	case "openai", "openai-responses":
 		// OpenAI with OAuth/token auth (Codex-style)
 		if authMethod == "oauth" || authMethod == "token" {
 			provider, err := createCodexAuthProvider()
@@ -348,36 +348,30 @@ func createProviderFromConfig(cfg *config.ModelConfig) (LLMProvider, string, err
 		provider.SetProviderName(protocol)
 		return finalizeProviderFromConfig(provider, modelID, cfg)
 
-	case "anthropic-messages":
-		// Anthropic Messages API with native format (HTTP-based, no SDK)
-		apiBase := cfg.APIBase
-		if apiBase == "" {
-			apiBase = "https://api.anthropic.com/v1"
-		}
-		if cfg.APIKey() == "" {
-			return nil, "", fmt.Errorf("api_key is required for anthropic-messages protocol (model: %s)", cfg.Model)
-		}
-		return finalizeProviderFromConfig(anthropicmessages.NewProviderWithTimeout(
-			cfg.APIKey(),
-			apiBase,
-			userAgent,
-			cfg.RequestTimeout,
-		), modelID, cfg)
-
-	case "alibaba-coding-anthropic":
-		// Alibaba Coding Plan with Anthropic-compatible API
+	case "anthropic-messages", "alibaba-coding-anthropic":
+		// Anthropic Messages API with native format (HTTP-based, no SDK), including
+		// Alibaba Coding Plan's Anthropic-compatible endpoint.
 		apiBase := cfg.APIBase
 		if apiBase == "" {
 			apiBase = getDefaultAPIBase(protocol)
 		}
-		if cfg.APIKey() == "" {
-			return nil, "", fmt.Errorf("api_key is required for %q protocol (model: %s)", protocol, cfg.Model)
+		allowEmptyKey := authMethod == "none" || !requiresAPIKeyForEndpoint(protocol, apiBase)
+		if cfg.APIKey() == "" && !allowEmptyKey {
+			return nil, "", missingAPIKeyError(protocol, apiBase)
 		}
-		return finalizeProviderFromConfig(anthropicmessages.NewProviderWithTimeout(
+		opts := []anthropicmessages.Option{
+			anthropicmessages.WithProxy(cfg.Proxy),
+			anthropicmessages.WithCustomHeaders(cfg.CustomHeaders),
+		}
+		if allowEmptyKey {
+			opts = append(opts, anthropicmessages.WithAllowEmptyAPIKey())
+		}
+		return finalizeProviderFromConfig(anthropicmessages.NewProviderWithOptions(
 			cfg.APIKey(),
 			apiBase,
 			userAgent,
 			cfg.RequestTimeout,
+			opts...,
 		), modelID, cfg)
 
 	case "antigravity":

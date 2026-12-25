@@ -94,3 +94,17 @@ func TestP1TextOnlyVisionConflictingMetadata(t *testing.T) {
 		}
 	}
 }
+
+func TestListUpstreamModelsNilClientHasBoundedTimeout(t *testing.T) {
+	if defaultModelsListClient == nil || defaultModelsListClient.Timeout <= 0 {
+		t.Fatalf("defaultModelsListClient must have a positive timeout, got %+v", defaultModelsListClient)
+	}
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"data":[{"id":"m1"}]}`)
+	}))
+	defer s.Close()
+	items, err := ListUpstreamModels(t.Context(), s.URL, nil, nil)
+	if err != nil || len(items) != 1 || items[0].ID != "m1" {
+		t.Fatalf("ListUpstreamModels(nil client) = %v, %v", items, err)
+	}
+}

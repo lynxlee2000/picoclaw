@@ -10,9 +10,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 // ElevenLabsTranscriber uses the ElevenLabs Scribe API for speech-to-text.
@@ -24,8 +26,13 @@ type ElevenLabsTranscriber struct {
 }
 
 func NewElevenLabsTranscriber(apiKey, apiBase, modelID string) *ElevenLabsTranscriber {
+	return newElevenLabsTranscriber(apiKey, apiBase, modelID, "")
+}
+
+func newElevenLabsTranscriber(apiKey, apiBase, modelID, proxy string) *ElevenLabsTranscriber {
 	logger.DebugCF("voice", "Creating ElevenLabs transcriber", map[string]any{"has_api_key": apiKey != ""})
 
+	apiBase = strings.TrimRight(strings.TrimSpace(apiBase), "/")
 	if apiBase == "" {
 		apiBase = "https://api.elevenlabs.io"
 	}
@@ -33,14 +40,13 @@ func NewElevenLabsTranscriber(apiKey, apiBase, modelID string) *ElevenLabsTransc
 		return nil
 	}
 
+	client := common.NewHTTPClient(proxy)
+	client.Timeout = 120 * time.Second
 	return &ElevenLabsTranscriber{
-		apiKey:  apiKey,
-		apiBase: apiBase,
-		modelID: modelID,
-		httpClient: &http.Client{
-			Timeout:       120 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		apiKey:     apiKey,
+		apiBase:    apiBase,
+		modelID:    modelID,
+		httpClient: client,
 	}
 }
 
@@ -88,7 +94,7 @@ func (t *ElevenLabsTranscriber) Transcribe(ctx context.Context, audioFilePath st
 		return nil, fmt.Errorf("failed to close multipart writer: %w", err)
 	}
 
-	url := t.apiBase + "/v1/speech-to-text"
+	url := strings.TrimRight(t.apiBase, "/") + "/v1/speech-to-text"
 	req, err := http.NewRequestWithContext(ctx, "POST", url, &requestBody)
 	if err != nil {
 		logger.ErrorCF("voice", "Failed to create request", map[string]any{"error": err})

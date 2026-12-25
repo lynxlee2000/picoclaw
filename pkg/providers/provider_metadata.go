@@ -41,6 +41,15 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 		Aliases:        []string{"gpt"},
 		httpAPI:        true,
 	},
+	"openai-responses": {
+		DisplayName:    "OpenAI Responses",
+		IconSlug:       "openai",
+		Domain:         "openai.com",
+		DefaultAPIBase: "https://api.openai.com/v1",
+		SupportsFetch:  true,
+		Priority:       99,
+		httpAPI:        true,
+	},
 	"anthropic": {
 		DisplayName:    "Anthropic",
 		IconSlug:       "anthropic",
@@ -239,6 +248,7 @@ var modelProviderOptionsByName = map[string]ModelProviderOption{
 	"antigravity": {
 		DisplayName:        "Google Code Assist",
 		Domain:             "antigravity.google",
+		DefaultAPIBase:     "https://cloudcode-pa.googleapis.com",
 		EmptyAPIKeyAllowed: true,
 		DefaultAuthMethod:  "oauth",
 		AuthMethodLocked:   true,

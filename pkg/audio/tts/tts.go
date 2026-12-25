@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -12,6 +13,11 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/media"
 	"github.com/sipeed/picoclaw/pkg/providers"
+)
+
+const (
+	maxTTSResponseBytes = 64 << 20 // 64 MiB cap on TTS response payloads
+	maxTTSErrorBytes    = 64 << 10 // 64 KiB cap on TTS error bodies
 )
 
 type TTSProvider interface {
@@ -24,11 +30,11 @@ type ttsAudioMetaProvider interface {
 }
 
 type registeredTTS struct {
-	model *config.ModelConfig
-	first TTSProvider
+	model   *config.ModelConfig
+	clients []TTSProvider
 }
 
-func (t *registeredTTS) Name() string { return t.first.Name() }
+func (t *registeredTTS) Name() string { return t.clients[0].Name() }
 func (t *registeredTTS) Synthesize(ctx context.Context, text string) (io.ReadCloser, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -36,10 +42,7 @@ func (t *registeredTTS) Synthesize(ctx context.Context, text string) (io.ReadClo
 	if err := t.model.CheckBinding(config.PurposeTTS); err != nil {
 		return nil, err
 	}
-	p := t.first
-	if len(t.model.APIKeys) > 1 {
-		p = ttsTransport(t.model, t.model.RequestKey())
-	}
+	p := t.clients[t.model.Account.Next(len(t.clients))]
 	return p.Synthesize(ctx, text)
 }
 
@@ -48,7 +51,36 @@ func providerFromModelConfig(mc *config.ModelConfig) TTSProvider {
 		return nil
 	}
 	if mc.Account != nil {
-		return &registeredTTS{model: mc, first: ttsTransport(mc, mc.APIKey())}
+		keys := make([]string, 0, max(1, len(mc.APIKeys)))
+		for _, k := range mc.APIKeys {
+			if k != nil && strings.TrimSpace(k.String()) != "" {
+				keys = append(keys, strings.TrimSpace(k.String()))
+			}
+		}
+		if len(keys) == 0 {
+			keys = []string{""}
+		}
+		clients := make([]TTSProvider, 0, len(keys))
+		var sharedHTTP *http.Client
+		for _, key := range keys {
+			p := ttsTransport(mc, key)
+			switch typed := p.(type) {
+			case *MimoTTSProvider:
+				if sharedHTTP == nil {
+					sharedHTTP = typed.httpClient
+				} else {
+					typed.httpClient = sharedHTTP
+				}
+			case *OpenAITTSProvider:
+				if sharedHTTP == nil {
+					sharedHTTP = typed.httpClient
+				} else {
+					typed.httpClient = sharedHTTP
+				}
+			}
+			clients = append(clients, p)
+		}
+		return &registeredTTS{model: mc, clients: clients}
 	}
 	if mc.APIKey() == "" {
 		return nil
@@ -108,6 +140,9 @@ func DetectTTS(cfg *config.Config) TTSProvider {
 		}
 	}
 	for _, mc := range cfg.ModelList {
+		if mc == nil {
+			continue
+		}
 		if mc.Account != nil {
 			if p := providerFromModelConfig(mc); p != nil {
 				return p

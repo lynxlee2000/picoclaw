@@ -52,14 +52,15 @@ const (
 // Provider implements Anthropic Messages API via HTTP (without SDK).
 // It supports custom endpoints that use Anthropic's native message format.
 type Provider struct {
-	apiKey        string
-	apiBase       string
-	httpClient    *http.Client
-	userAgent     string
-	proxy         string
-	customHeaders map[string]string
-	session       common.SessionHeader
-	tokenSource   func() (string, error)
+	apiKey           string
+	apiBase          string
+	httpClient       *http.Client
+	userAgent        string
+	proxy            string
+	customHeaders    map[string]string
+	session          common.SessionHeader
+	tokenSource      func() (string, error)
+	allowEmptyAPIKey bool
 }
 
 // Option customizes a Provider built with NewProviderWithOptions.
@@ -96,6 +97,12 @@ func (p *Provider) SetSessionHeader(name, fallback string) {
 // oauth beta header, and streaming responses.
 func WithTokenSource(tokenSource func() (string, error)) Option {
 	return func(p *Provider) { p.tokenSource = tokenSource }
+}
+
+// WithAllowEmptyAPIKey permits requests without an API key (for keyless local
+// proxies or accounts configured with auth_type="none").
+func WithAllowEmptyAPIKey() Option {
+	return func(p *Provider) { p.allowEmptyAPIKey = true }
 }
 
 // SupportsThinking implements providers.ThinkingCapable.
@@ -192,7 +199,7 @@ func (p *Provider) doChat(
 		}
 		apiKey = token
 	}
-	if strings.TrimSpace(apiKey) == "" {
+	if strings.TrimSpace(apiKey) == "" && (!p.allowEmptyAPIKey || oauth) {
 		return nil, fmt.Errorf("API key not configured")
 	}
 
@@ -225,7 +232,7 @@ func (p *Provider) doChat(
 	if oauth {
 		req.Header.Set("Authorization", "Bearer "+apiKey)
 		req.Header.Set("Anthropic-Beta", anthropicOAuthBetaHeader)
-	} else {
+	} else if strings.TrimSpace(apiKey) != "" {
 		req.Header.Set("X-Api-Key", apiKey)
 	}
 	if stream {

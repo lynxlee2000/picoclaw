@@ -3,6 +3,7 @@ package asr
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 	"time"
 
@@ -61,7 +62,7 @@ func transcriberFromModelConfig(mc *config.ModelConfig, explicit bool) Transcrib
 	switch providers.TranscriptionAdapter(protocol, modelID) {
 	case "elevenlabs":
 		if mc.APIKey() != "" {
-			if tr := NewElevenLabsTranscriber(mc.APIKey(), mc.APIBase, modelID); tr != nil {
+			if tr := newElevenLabsTranscriber(mc.APIKey(), mc.APIBase, modelID, mc.Proxy); tr != nil {
 				if mc.RequestTimeout > 0 {
 					tr.httpClient.Timeout = time.Duration(mc.RequestTimeout) * time.Second
 				}
@@ -90,11 +91,11 @@ func DetectTranscriber(cfg *config.Config) Transcriber {
 }
 
 type boundTranscriber struct {
-	model  *config.ModelConfig
-	single Transcriber
+	model   *config.ModelConfig
+	clients []Transcriber
 }
 
-func (t *boundTranscriber) Name() string { return t.single.Name() }
+func (t *boundTranscriber) Name() string { return t.clients[0].Name() }
 func (t *boundTranscriber) Target() (string, string, uint64) {
 	return t.model.ModelName, t.model.Account.ID, t.model.Account.Generation
 }
@@ -105,16 +106,58 @@ func (t *boundTranscriber) Transcribe(ctx context.Context, path string) (*Transc
 	if err := t.model.CheckBinding(config.PurposeASR); err != nil {
 		return nil, err
 	}
-	if len(t.model.APIKeys) < 2 {
-		return t.single.Transcribe(ctx, path)
-	}
-	mc := *t.model
-	mc.APIKeys = config.SecureStrings{mc.APIKeys[mc.Account.Next(len(mc.APIKeys))]}
-	tr := transcriberFromModelConfig(&mc, true)
-	if tr == nil {
+	if len(t.clients) == 0 {
 		return nil, errors.New("asr_unavailable")
 	}
+	tr := t.clients[t.model.Account.Next(len(t.clients))]
 	return tr.Transcribe(ctx, path)
+}
+
+func newBoundTranscriber(mc *config.ModelConfig, explicit bool) Transcriber {
+	if usableTranscriptionConfig(mc) == nil {
+		return nil
+	}
+	protocol, modelID := providers.ExtractProtocol(mc)
+	adapter := providers.TranscriptionAdapter(protocol, modelID)
+	if adapter == "audio-model" || len(mc.APIKeys) < 2 {
+		tr := transcriberFromModelConfig(mc, explicit)
+		if tr == nil {
+			return nil
+		}
+		return &boundTranscriber{model: mc, clients: []Transcriber{tr}}
+	}
+	clients := make([]Transcriber, 0, len(mc.APIKeys))
+	var sharedHTTP *http.Client
+	for _, key := range mc.APIKeys {
+		if key == nil || strings.TrimSpace(key.String()) == "" {
+			continue
+		}
+		slotMC := *mc
+		slotMC.APIKeys = config.SecureStrings{key}
+		tr := transcriberFromModelConfig(&slotMC, explicit)
+		if tr == nil {
+			continue
+		}
+		switch typed := tr.(type) {
+		case *WhisperTranscriber:
+			if sharedHTTP == nil {
+				sharedHTTP = typed.httpClient
+			} else {
+				typed.httpClient = sharedHTTP
+			}
+		case *ElevenLabsTranscriber:
+			if sharedHTTP == nil {
+				sharedHTTP = typed.httpClient
+			} else {
+				typed.httpClient = sharedHTTP
+			}
+		}
+		clients = append(clients, tr)
+	}
+	if len(clients) == 0 {
+		return nil
+	}
+	return &boundTranscriber{model: mc, clients: clients}
 }
 
 // SelectTranscriber returns the actual model so an auto choice can be pinned before capture.
@@ -127,10 +170,13 @@ func SelectTranscriber(cfg *config.Config) (*config.ModelConfig, Transcriber) {
 		if mc == nil || (name != "" && name != mc.ModelName) {
 			continue
 		}
-		if tr := transcriberFromModelConfig(mc, name != ""); tr != nil {
-			if mc.Account != nil {
-				tr = &boundTranscriber{mc, tr}
+		if mc.Account != nil {
+			if tr := newBoundTranscriber(mc, name != ""); tr != nil {
+				return mc, tr
 			}
+			continue
+		}
+		if tr := transcriberFromModelConfig(mc, name != ""); tr != nil {
 			return mc, tr
 		}
 	}

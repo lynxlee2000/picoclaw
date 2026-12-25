@@ -42,6 +42,7 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 		providers.ResolveAPIBase(modelCfg),
 		modelID,
 		protocol,
+		modelCfg.Proxy,
 	)
 	if tr == nil {
 		return nil
@@ -58,22 +59,21 @@ func NewWhisperTranscriber(modelCfg *config.ModelConfig) *WhisperTranscriber {
 	return tr
 }
 
-func newWhisperTranscriber(apiKey, apiBase, modelID, providerName string) *WhisperTranscriber {
+func newWhisperTranscriber(apiKey, apiBase, modelID, providerName, proxy string) *WhisperTranscriber {
 	if modelID == "" {
 		return nil
 	}
 	if providerName == "" {
 		providerName = "whisper"
 	}
+	client := common.NewHTTPClient(proxy)
+	client.Timeout = 60 * time.Second
 	return &WhisperTranscriber{
 		apiKey:       apiKey,
 		apiBase:      strings.TrimRight(apiBase, "/"),
 		modelID:      modelID,
 		providerName: providerName,
-		httpClient: &http.Client{
-			Timeout:       60 * time.Second,
-			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-		},
+		httpClient:   client,
 	}
 }
 

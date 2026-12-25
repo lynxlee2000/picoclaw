@@ -79,9 +79,9 @@ func TestOpenAIProviderUsesResponsesAPI(t *testing.T) {
 	defer server.Close()
 
 	p := NewProvider("key", server.URL, "")
-	p.SetProviderName("openai")
+	p.SetProviderName("openai-responses")
 	messages := []Message{{Role: "system", Content: "system prompt"}, {Role: "user", Content: "hello"}}
-	result, err := p.responsesChat(t.Context(), messages, nil, "gpt-test", map[string]any{"max_tokens": 12})
+	result, err := p.Chat(t.Context(), messages, nil, "gpt-test", map[string]any{"max_tokens": 12})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,7 +92,7 @@ func TestOpenAIProviderUsesResponsesAPI(t *testing.T) {
 	}
 
 	var streamed string
-	result, err = p.responsesStream(t.Context(), messages, nil, "gpt-test", nil, func(chunk StreamChunk) {
+	result, err = p.ChatStreamEvents(t.Context(), messages, nil, "gpt-test", nil, func(chunk StreamChunk) {
 		streamed = chunk.Content
 	})
 	if err != nil {
@@ -102,6 +102,12 @@ func TestOpenAIProviderUsesResponsesAPI(t *testing.T) {
 		t.Fatalf("stream response/request = %#v / %#v, delta=%q", result, requestBody, streamed)
 	}
 
+	p.SetProviderName("openai")
+	official := NewProvider("key", "https://api.openai.com/v1", "")
+	official.SetProviderName("openai")
+	if official.usesResponsesAPI() {
+		t.Fatal("official host must default to Chat Completions")
+	}
 	result, err = p.Chat(t.Context(), messages, nil, "deepseek/deepseek-r1", nil)
 	if err != nil {
 		t.Fatal(err)

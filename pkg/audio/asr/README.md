@@ -10,7 +10,7 @@ Configure **PicoBot → Settings → Voice input**. Cloud accounts and local spe
 
 ## Cloud model
 
-Create an account and fetch its catalog or add the exact upstream ID. The Gateway supports Whisper-style endpoints, ElevenLabs `scribe_v1` and compatible audio-input chat adapters. A chat model needs separate transcription evidence. For an unknown capability an administrator can cite the provider's documentation. Enable the model before selecting it.
+Create an account and fetch its catalog or add the exact upstream ID. The Gateway supports Whisper-style endpoints, ElevenLabs `scribe_v1` and compatible audio-input chat adapters. A chat model needs separate transcription evidence. Refresh the provider catalog to check for transcription support. Enable the model before selecting it.
 
 Set `voice.model_name` to the registered internal ID. An empty value selects the first eligible transcriber in registry order. An explicit ID never chooses a different cloud account. Missing credentials disqualify a key-based account. An explicitly keyless custom endpoint must also have an appropriate adapter.
 

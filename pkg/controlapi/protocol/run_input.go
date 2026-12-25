@@ -45,7 +45,9 @@ type PartMetadata struct {
 }
 
 type RunOptions struct {
-	Stream *bool `json:"stream,omitempty"`
+	Stream        *bool  `json:"stream,omitempty"`
+	ModelID       string `json:"model_id,omitempty"`
+	ThinkingLevel string `json:"thinking_level,omitempty"`
 }
 
 // UserInput is an internal normalized request, not a second wire format.
@@ -54,6 +56,8 @@ type UserInput struct {
 	Content         string
 	Attachments     []Attachment
 	Stream          *bool
+	ModelID         string
+	ThinkingLevel   string
 }
 
 func NewRunInput(threadID, runID string, input UserInput) (RunAgentInput, error) {
@@ -93,8 +97,12 @@ func NewRunInput(threadID, runID string, input UserInput) (RunAgentInput, error)
 		ProtocolVersion: AGUIProtocolVersion,
 		Messages:        []InputMessage{m},
 	}
-	if input.Stream != nil {
-		r.ForwardedProps, err = json.Marshal(RunOptions{Stream: input.Stream})
+	if input.Stream != nil || strings.TrimSpace(input.ModelID) != "" || strings.TrimSpace(input.ThinkingLevel) != "" {
+		r.ForwardedProps, err = json.Marshal(RunOptions{
+			Stream:        input.Stream,
+			ModelID:       strings.TrimSpace(input.ModelID),
+			ThinkingLevel: strings.TrimSpace(input.ThinkingLevel),
+		})
 	}
 	return r, err
 }
@@ -129,7 +137,12 @@ func (r RunAgentInput) Input() (UserInput, error) {
 			return UserInput{}, err
 		}
 	}
-	input := UserInput{ClientMessageID: msg.ID, Stream: options.Stream}
+	input := UserInput{
+		ClientMessageID: msg.ID,
+		Stream:          options.Stream,
+		ModelID:         strings.TrimSpace(options.ModelID),
+		ThinkingLevel:   strings.TrimSpace(options.ThinkingLevel),
+	}
 	raw := bytes.TrimSpace(msg.Content)
 	if len(raw) > 0 && raw[0] == '"' {
 		if err := json.Unmarshal(raw, &input.Content); err != nil {

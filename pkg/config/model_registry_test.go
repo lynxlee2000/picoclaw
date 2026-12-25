@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -58,25 +59,36 @@ func TestRegistryRetiresOldModelData(t *testing.T) {
 	}
 }
 
-func TestRegistryRejectPlaintextAndRemoteReferences(t *testing.T) {
+func TestRegistryPlaintextAndRemoteReferences(t *testing.T) {
 	path, c := registryFixture(t)
 	t.Setenv(credential.PassphraseEnvVar, "")
-	if _, err := ProtectKeys([]string{"x"}); err == nil {
-		t.Fatal("plaintext fallback")
+	secret, err := ProtectKeys([]string{"test-literal", "test-literal"})
+	if err != nil || len(secret.Keys) != 1 {
+		t.Fatal("failed to prepare literal keys", err)
 	}
-	c.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"unsafe-plaintext"}}
-	if err := SaveConfig(path, c); err == nil {
-		t.Fatal("plaintext binding persisted")
+	c.ProviderSecrets["p1"] = secret
+	if err = SaveConfig(path, c); err != nil {
+		t.Fatal(err)
 	}
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("partial configuration persisted")
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
 	}
-	mustSetupSSHKey(t)
-	t.Setenv(credential.PassphraseEnvVar, "password")
+	if keys := loaded.RegistryKeys("p1"); len(keys) != 1 || keys[0].String() != "test-literal" {
+		t.Fatal("literal key did not survive reload")
+	}
 	for _, v := range []string{"file://unexpected", "enc://copied", " ", "a\r\nb"} {
 		if _, err := ProtectKeys([]string{v}); err == nil {
 			t.Fatal("unsafe credential accepted")
 		}
+	}
+}
+
+func TestRegistryEncryptionFailureDoesNotWriteLiteral(t *testing.T) {
+	t.Setenv(credential.PassphraseEnvVar, "configured")
+	t.Setenv("PICOCLAW_SSH_KEY_PATH", filepath.Join(t.TempDir(), "missing"))
+	if secret, err := ProtectKeys([]string{"test-key"}); err == nil || len(secret.Keys) != 0 {
+		t.Fatal("expected encryption failure without plaintext fallback")
 	}
 }
 
@@ -236,7 +248,7 @@ func TestConfigWriteConcurrentAndInterrupted(t *testing.T) {
 
 func TestRecoveryPreservesDenialsAndClearedAuthorizations(t *testing.T) {
 	path, c := registryFixture(t)
-	c.ModelRegistry.Models[0].Declarations = map[string]CapabilityDeclaration{PurposeVision: {Document: "old doc"}}
+	c.ModelRegistry.Models[0].Discovered = map[string]ModelMetadata{"models.dev": {Modalities: Modalities{Input: []string{"image"}}}}
 	c.ModelRegistry.Models[0].Upstream = PurposeEvidence{PurposeChat: true}
 	c.ModelRegistry.Providers[1].AuthType = "oauth"
 	c.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"file://unrelated"}}
@@ -276,7 +288,7 @@ func TestRecoveryPreservesDenialsAndClearedAuthorizations(t *testing.T) {
 		t.Fatal(err)
 	}
 	m := recovered.ModelRegistry.Model("m1")
-	if supported, known := m.Evidence()[PurposeVision]; !known || supported || len(m.Declarations) != 0 || m.Name == "unapplied" {
+	if supported, known := m.Evidence()[PurposeVision]; !known || supported || m.Name == "unapplied" {
 		t.Fatal("restore lost a denial or retained an ordinary edit")
 	}
 	if a.CheckBinding(PurposeVision) == nil || a.CheckBinding(PurposeChat) != nil || b.CheckBinding(PurposeChat) == nil {
@@ -319,11 +331,11 @@ func TestReleaseRequiresExactReferenceAndDoesNotDeleteModels(t *testing.T) {
 	c.Voice.TTSModelName = "m1"
 	c.Agents.List = []AgentConfig{{Model: &AgentModelConfig{Primary: "m1", Fallbacks: []string{"m2"}}, Subagents: &SubagentsConfig{Model: &AgentModelConfig{Primary: "m1"}}}}
 	c.Agents.Defaults.Auxiliary.Compaction = "m1"
-	bad := ModelReference{"m2", PurposeChat, "agents.defaults.model_name"}
+	bad := ModelReference{ModelID: "m2", Purpose: PurposeChat, Path: "agents.defaults.model_name"}
 	if c.ReleaseModelReference(bad) || c.Agents.Defaults.ModelName != "m1" {
 		t.Fatal("wrong model affected binding")
 	}
-	bad = ModelReference{"m1", PurposeVision, "agents.defaults.model_name"}
+	bad = ModelReference{ModelID: "m1", Purpose: PurposeVision, Path: "agents.defaults.model_name"}
 	if c.ReleaseModelReference(bad) {
 		t.Fatal("wrong purpose affected binding")
 	}
@@ -384,4 +396,190 @@ func TestSecondConfigFileFailureRestoresCredentialPair(t *testing.T) {
 	if _, err = os.Stat(securityPath(path) + ".pending"); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("recovery record not retired")
 	}
+}
+
+func TestReadConfigSnapshotRecoversPendingWithoutLockFile(t *testing.T) {
+	path, c := registryFixture(t)
+	c.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"file://orig"}}
+	if err := SaveConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ReadConfigSnapshot(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Remove the lock file while leaving a .pending journal and torn files behind.
+	if err = os.Remove(securityPath(path) + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	record, err := json.Marshal(previousConfig{filepath.Base(path), before})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(securityPath(path)+".pending", record, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(securityPath(path), []byte("provider_secrets:\n  p1: {}\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(`{"version":3,"config_revision":999}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered, err := ReadConfigSnapshot(path)
+	if err != nil {
+		t.Fatalf("ReadConfigSnapshot() error = %v", err)
+	}
+	if !bytes.Equal(recovered.Data, before.Data) || !bytes.Equal(recovered.Security, before.Security) {
+		t.Fatal("ReadConfigSnapshot did not recover pending journal when lock file was absent")
+	}
+	if _, err = os.Stat(securityPath(path) + ".pending"); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("pending journal was not removed after recovery")
+	}
+}
+
+func TestCheckBindingSkipsSecurityFileAndHandlesReadOnlyLock(t *testing.T) {
+	path, c := registryFixture(t)
+	c.ModelRegistry.Models[0].Upstream = PurposeEvidence{PurposeChat: true}
+	if err := SaveConfig(path, c); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mc, err := loaded.GetModelConfig("m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Corrupt .security.yml; CheckBinding only inspects config.json.
+	if err := os.WriteFile(securityPath(path), []byte(":::invalid-yaml\n\t["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := mc.CheckBinding(PurposeChat); err != nil {
+		t.Fatalf("CheckBinding() failed when only .security.yml was unreadable/corrupt: %v", err)
+	}
+
+	// Verify concurrent shared-lock reads work even when the lock file and
+	// directory are read-only (Unix only, non-root).
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		lockPath := securityPath(path) + ".lock"
+		dir := filepath.Dir(path)
+		if err := os.Chmod(lockPath, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dir, 0o500); err != nil {
+			_ = os.Chmod(lockPath, 0o600)
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			_ = os.Chmod(dir, 0o700)
+			_ = os.Chmod(lockPath, 0o600)
+		})
+		var wg sync.WaitGroup
+		errs := make(chan error, 8)
+		for range 8 {
+			wg.Go(func() {
+				errs <- mc.CheckBinding(PurposeChat)
+			})
+		}
+		wg.Wait()
+		close(errs)
+		for err := range errs {
+			if err != nil {
+				t.Fatalf("CheckBinding() in read-only directory failed: %v", err)
+			}
+		}
+	}
+}
+
+func TestPreserveRestrictionsDiscoveredDenialsProtocolFamilyAndCommentOnlySecurity(t *testing.T) {
+	t.Run("retains negative discovered evidence and strips conflicting override", func(t *testing.T) {
+		path, c := registryFixture(t)
+		c.ModelRegistry.Models[0].Upstream = PurposeEvidence{PurposeChat: true}
+		c.ModelRegistry.Models[0].Discovered = map[string]ModelMetadata{
+			"models.dev": {Modalities: Modalities{Input: []string{"text", "image"}, Output: []string{"text"}}},
+		}
+		c.ModelRegistry.Models[0].Overrides = ModelOverrides{Input: []string{"text", "image"}}
+		if err := SaveConfig(path, c); err != nil {
+			t.Fatal(err)
+		}
+		before, err := ReadConfigSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.ModelRegistry.Models[0].Discovered = map[string]ModelMetadata{
+			"models.dev": {Modalities: Modalities{Input: []string{"text"}, Output: []string{"text"}}},
+		}
+		c.ModelRegistry.Models[0].Overrides = ModelOverrides{}
+		target, err := CommitConfig(path, c, &before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = RestoreConfig(path, target, before); err != nil {
+			t.Fatalf("RestoreConfig() error = %v", err)
+		}
+		recovered, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m := recovered.ModelRegistry.Model("m1")
+		if supported, known := m.Evidence()[PurposeVision]; !known || supported {
+			t.Fatalf("discovered vision denial was lost on restore: evidence=%v overrides=%+v", m.Evidence(), m.Overrides)
+		}
+	})
+
+	t.Run("preserves cleared authorization across protocol family switch and comment-only old security", func(t *testing.T) {
+		path, c := registryFixture(t)
+		c.ModelRegistry.Providers[0].Protocol = "openai"
+		c.ProviderSecrets["p1"] = ProviderSecret{Keys: []string{"file://k1"}}
+		if err := SaveConfig(path, c); err != nil {
+			t.Fatal(err)
+		}
+		before, err := ReadConfigSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Switch within the same protocol family (openai -> openai-responses) and clear credentials.
+		c.ModelRegistry.Providers[0].Protocol = "openai-responses"
+		c.ModelRegistry.Providers[0].Generation++
+		delete(c.ProviderSecrets, "p1")
+		target, err := CommitConfig(path, c, &before)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = RestoreConfig(path, target, before); err != nil {
+			t.Fatalf("RestoreConfig() across protocol family failed: %v", err)
+		}
+		recovered, err := LoadConfig(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(recovered.ProviderSecrets["p1"].Keys) != 0 {
+			t.Fatal("cleared credential was resurrected after same-family protocol switch")
+		}
+		if recovered.ModelRegistry.Provider("p1").Generation != c.ModelRegistry.Providers[0].Generation {
+			t.Fatal("provider generation was not advanced to invalidate old binding")
+		}
+
+		// Comment-only previous .security.yml must not block rollback.
+		before2, err := ReadConfigSnapshot(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before2CommentOnly := ConfigSnapshot{Data: before2.Data, Security: []byte("# only comments\n\n")}
+		c2, err := ParseControlConfigSnapshot(path, before2.Data, before2.Security)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c2.ModelRegistry.Providers[0].Generation++
+		delete(c2.ProviderSecrets, "p1")
+		target2, err := CommitConfig(path, c2, &before2)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = RestoreConfig(path, target2, before2CommentOnly); err != nil {
+			t.Fatalf("RestoreConfig() with comment-only previous .security.yml failed: %v", err)
+		}
+	})
 }

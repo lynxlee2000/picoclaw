@@ -119,4 +119,29 @@ func TestElevenLabsTranscribe(t *testing.T) {
 			t.Fatal("unavailable model should not produce a transcriber")
 		}
 	})
+
+	t.Run("trims trailing slashes on apiBase", func(t *testing.T) {
+		var gotPath string
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			gotPath = r.URL.Path
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(TranscriptionResponse{Text: "trimmed"})
+		}))
+		defer srv.Close()
+
+		tr := NewElevenLabsTranscriber("sk_test", srv.URL+"///", "scribe_v1")
+		if tr == nil {
+			t.Fatal("expected transcriber")
+		}
+		if tr.apiBase != srv.URL {
+			t.Fatalf("apiBase = %q, want %q", tr.apiBase, srv.URL)
+		}
+		resp, err := tr.Transcribe(context.Background(), audioPath)
+		if err != nil {
+			t.Fatalf("Transcribe() error = %v", err)
+		}
+		if gotPath != "/v1/speech-to-text" || resp.Text != "trimmed" {
+			t.Fatalf("path=%q text=%q", gotPath, resp.Text)
+		}
+	})
 }

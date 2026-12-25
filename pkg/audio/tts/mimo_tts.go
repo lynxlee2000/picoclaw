@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/providers/common"
 )
 
 type MimoTTSProvider struct {
@@ -65,17 +66,8 @@ func NewMimoTTSProvider(apiKey string, apiBase string, model string, proxyURL st
 		model = "mimo-v2-tts"
 	}
 
-	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }, Timeout: 60 * time.Second}
-	if proxyURL != "" {
-		if pURL, err := url.Parse(proxyURL); err == nil {
-			client.Transport = &http.Transport{Proxy: http.ProxyURL(pURL)}
-		} else {
-			logger.WarnF(
-				"NewMimoTTSProvider: invalid proxy URL; proceeding without proxy",
-				map[string]any{"proxyURL": proxyURL, "error": err},
-			)
-		}
-	}
+	client := common.NewHTTPClient(proxyURL)
+	client.Timeout = 60 * time.Second
 
 	return &MimoTTSProvider{
 		apiKey:     apiKey,
@@ -127,13 +119,14 @@ func (t *MimoTTSProvider) Synthesize(ctx context.Context, text string) (io.ReadC
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response: %w", err)
+	if resp.StatusCode != http.StatusOK {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, maxTTSErrorBytes))
+		return nil, fmt.Errorf("API error (status %d)", resp.StatusCode)
 	}
 
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("API error (status %d)", resp.StatusCode)
+	body, err := readLimitedTTSBody(resp.Body, maxTTSResponseBytes)
+	if err != nil {
+		return nil, err
 	}
 
 	var payload struct {
@@ -161,4 +154,15 @@ func (t *MimoTTSProvider) Synthesize(ctx context.Context, text string) (io.ReadC
 	}
 
 	return io.NopCloser(bytes.NewReader(audioBytes)), nil
+}
+
+func readLimitedTTSBody(r io.Reader, limit int64) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response: %w", err)
+	}
+	if int64(len(body)) > limit {
+		return nil, fmt.Errorf("TTS response exceeds %d bytes limit", limit)
+	}
+	return body, nil
 }

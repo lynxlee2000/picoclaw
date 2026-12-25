@@ -302,10 +302,15 @@ func classifyByStatus(status int) FailoverReason {
 // classifyStatusWithBilling maps an HTTP status code to a FailoverReason. A
 // 400 that carries a billing or spend-limit message is classified as billing
 // instead of format, because it is retriable through the fallback chain.
+// A 400 carrying a context-overflow message is classified as context_overflow
+// so callers can trigger history compaction.
 func classifyStatusWithBilling(status int, msg string) FailoverReason {
 	reason := classifyByStatus(status)
 	if reason == FailoverFormat && matchesAny(msg, billingPatterns) {
 		return FailoverBilling
+	}
+	if reason == FailoverFormat && matchesAny(msg, contextOverflowPatterns) {
+		return FailoverContextOverflow
 	}
 	return reason
 }

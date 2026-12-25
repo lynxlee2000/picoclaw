@@ -288,14 +288,34 @@ func (s *SecureString) fromRaw(v string) error {
 }
 
 var (
-	secResolverMu sync.RWMutex
-	secResolver   *credential.Resolver
+	secResolverParseMu sync.Mutex
+	secResolverMu      sync.RWMutex
+	secResolver        *credential.Resolver
 )
 
 func updateResolver(path string) {
+	secResolverParseMu.Lock()
+	defer secResolverParseMu.Unlock()
 	secResolverMu.Lock()
-	defer secResolverMu.Unlock()
 	secResolver = credential.NewResolver(path)
+	secResolverMu.Unlock()
+}
+
+func withResolver(dir string, fn func() error) error {
+	secResolverParseMu.Lock()
+	defer secResolverParseMu.Unlock()
+
+	secResolverMu.Lock()
+	prev := secResolver
+	secResolver = credential.NewResolver(dir)
+	secResolverMu.Unlock()
+
+	defer func() {
+		secResolverMu.Lock()
+		secResolver = prev
+		secResolverMu.Unlock()
+	}()
+	return fn()
 }
 
 func resolveKey(v string) (string, error) {

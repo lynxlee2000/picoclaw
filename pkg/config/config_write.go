@@ -51,14 +51,68 @@ func configLocked(path string, fn func() error) error {
 	return fn()
 }
 
+func noLockOrPending(path string) bool {
+	sec := securityPath(path)
+	if _, err := os.Stat(sec + ".lock"); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if _, err := os.Stat(sec + ".pending"); !errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	return true
+}
+
+func openConfigLockForRead(lockPath string) (*os.File, error) {
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		f, err = os.OpenFile(lockPath, os.O_RDONLY, 0)
+	}
+	return f, err
+}
+
+func configReadLocked(path string, fn func() error) error {
+	sec := securityPath(path)
+	if _, err := os.Stat(sec + ".pending"); !errors.Is(err, os.ErrNotExist) {
+		return configLocked(path, fn)
+	}
+	f, err := openConfigLockForRead(sec + ".lock")
+	if errors.Is(err, os.ErrNotExist) {
+		return configLocked(path, fn)
+	}
+	if err != nil {
+		return err
+	}
+	if err = lockConfigFileShared(f); err != nil {
+		_ = f.Close()
+		return err
+	}
+	if _, err := os.Stat(sec + ".pending"); !errors.Is(err, os.ErrNotExist) {
+		_ = f.Close()
+		return configLocked(path, fn)
+	}
+	defer f.Close()
+	return fn()
+}
+
 func ReadConfigSnapshot(path string) (pair ConfigSnapshot, err error) {
-	if _, stat := os.Stat(securityPath(path) + ".lock"); errors.Is(stat, os.ErrNotExist) {
+	if noLockOrPending(path) {
 		pair, err = readPair(path)
-		if _, stat = os.Stat(securityPath(path) + ".lock"); errors.Is(stat, os.ErrNotExist) {
+		if noLockOrPending(path) {
 			return pair, err
 		}
 	}
-	err = configLocked(path, func() error { var e error; pair, e = readPair(path); return e })
+	err = configReadLocked(path, func() error { var e error; pair, e = readPair(path); return e })
+	return
+}
+
+func readConfigData(path string) (data []byte, err error) {
+	if noLockOrPending(path) {
+		data, err = readOptional(path)
+		if noLockOrPending(path) {
+			return data, err
+		}
+	}
+	err = configReadLocked(path, func() error { var e error; data, e = readOptional(path); return e })
 	return
 }
 
@@ -103,7 +157,14 @@ func resumeConfigWrite(path string) error {
 	if err = restorePart(filepath.Join(filepath.Dir(path), record.Name), record.Previous.Data); err != nil {
 		return err
 	}
-	return os.Remove(journal)
+	dir := filepath.Dir(path)
+	if err = syncDir(dir); err != nil {
+		return err
+	}
+	if err = os.Remove(journal); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
 
 func commitPair(path string, prev, next ConfigSnapshot) error {
@@ -118,8 +179,15 @@ func commitPair(path string, prev, next ConfigSnapshot) error {
 	if err = restorePart(securityPath(path), next.Security); err == nil {
 		err = restorePart(path, next.Data)
 	}
+	dir := filepath.Dir(path)
+	if err == nil {
+		err = syncDir(dir)
+	}
 	if err == nil {
 		err = os.Remove(journal)
+	}
+	if err == nil {
+		err = syncDir(dir)
 	}
 	if err != nil {
 		return errors.Join(err, resumeConfigWrite(path))
@@ -158,14 +226,6 @@ func CommitConfig(path string, cfg *Config, expected *ConfigSnapshot) (ConfigSna
 		for id, s := range cfg.ProviderSecrets {
 			if copy.ModelRegistry.Provider(id) == nil {
 				continue
-			}
-			for _, key := range s.Keys {
-				if !validReference(key) {
-					return errors.New("unsafe provider key binding")
-				}
-			}
-			if s.OAuth != "" && !validReference(s.OAuth) {
-				return errors.New("unsafe provider authorization binding")
 			}
 			copy.ProviderSecrets[id] = s
 		}

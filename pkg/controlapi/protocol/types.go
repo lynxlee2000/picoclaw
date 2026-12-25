@@ -14,28 +14,39 @@ type GatewayInfo struct {
 	GatewayID         string             `json:"gateway_id"`
 	Version           string             `json:"version"`
 	OwnerName         string             `json:"owner_name"`
+	HostName          string             `json:"host_name,omitempty"`
+	Platform          string             `json:"platform,omitempty"`
+	Routes            []EndpointRoute    `json:"routes,omitempty"`
 	UptimeSeconds     int64              `json:"uptime_seconds"`
 	Capabilities      []string           `json:"capabilities"`
 	AgentCapabilities *AgentCapabilities `json:"agent_capabilities,omitempty"`
 }
 
 type Device struct {
-	ID         string     `json:"id"`
-	Name       string     `json:"name"`
-	Platform   string     `json:"platform"`
-	Principal  string     `json:"principal"`
-	Scopes     []string   `json:"scopes"`
-	CreatedAt  time.Time  `json:"created_at"`
-	LastSeenAt time.Time  `json:"last_seen_at"`
-	RevokedAt  *time.Time `json:"revoked_at,omitempty"`
+	ID                string     `json:"id"`
+	Name              string     `json:"name"`
+	Platform          string     `json:"platform"`
+	Principal         string     `json:"principal"`
+	Scopes            []string   `json:"scopes"`
+	CreatedAt         time.Time  `json:"created_at"`
+	LastSeenAt        time.Time  `json:"last_seen_at"`
+	RevokedAt         *time.Time `json:"revoked_at,omitempty"`
+	Online            bool       `json:"online,omitempty"`
+	ActiveRoute       RouteKind  `json:"active_route,omitempty"`
+	LastIP            string     `json:"last_ip,omitempty"`
+	ActiveConnections int        `json:"active_connections,omitempty"`
 }
 
 type PairingTicket struct {
-	ID          string    `json:"ticket_id"`
-	Code        string    `json:"code"`
-	ExpiresAt   time.Time `json:"expires_at"`
-	Endpoints   []string  `json:"endpoints"`
-	Fingerprint string    `json:"fingerprint"`
+	ID          string          `json:"ticket_id"`
+	Code        string          `json:"code"`
+	ExpiresAt   time.Time       `json:"expires_at"`
+	Endpoints   []string        `json:"endpoints"`
+	Routes      []EndpointRoute `json:"routes,omitempty"`
+	Fingerprint string          `json:"fingerprint"`
+	HostName    string          `json:"host_name,omitempty"`
+	Platform    string          `json:"platform,omitempty"`
+	PairLink    string          `json:"pair_link,omitempty"`
 }
 
 type PairingRequest struct {
@@ -195,4 +206,35 @@ type ModelUsage struct {
 type SessionUsage struct {
 	UsageTotals
 	Models []ModelUsage `json:"models,omitempty"`
+}
+
+const (
+	ChatSettingsRoute   = "/v1/chat/settings"
+	SecurityPolicyRoute = "/v1/security/policy"
+)
+
+// SessionSettings reports the runtime model and thinking-level overrides for a
+// single session. Empty values mean the session follows the configured default.
+type SessionSettings struct {
+	ModelID       string `json:"model_id"`
+	ThinkingLevel string `json:"thinking_level"`
+}
+
+// SessionSettingsPatch updates a session's runtime model and/or thinking level.
+// A nil field leaves that setting unchanged; an empty string clears the override.
+type SessionSettingsPatch struct {
+	ModelID       *string `json:"model_id,omitempty"`
+	ThinkingLevel *string `json:"thinking_level,omitempty"`
+}
+
+// SecurityPolicyState reports the active global security policy preset.
+type SecurityPolicyState struct {
+	Policy              string `json:"policy"`
+	RestrictToWorkspace bool   `json:"restrict_to_workspace"`
+	CanManage           bool   `json:"can_manage"`
+}
+
+// SecurityPolicyInput updates the global security policy preset.
+type SecurityPolicyInput struct {
+	Policy string `json:"policy"`
 }

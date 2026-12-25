@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"gopkg.in/yaml.v3"
 )
@@ -62,17 +63,26 @@ func ParseControlConfigSnapshot(path string, data, security []byte) (*Config, er
 }
 
 func parseControlConfig(data []byte, path string, loadSecurity func(*Config) error) (*Config, error) {
-	cfg, err := loadConfig(data)
+	dir := ""
+	if path != "" {
+		dir = filepath.Dir(path)
+	}
+	var cfg *Config
+	err := withResolver(dir, func() error {
+		var err error
+		cfg, err = loadConfig(data)
+		if err != nil {
+			return err
+		}
+		if cfg.Version != CurrentVersion {
+			return fmt.Errorf("unsupported config version: %d", cfg.Version)
+		}
+		if err := loadSecurity(cfg); err != nil {
+			return err
+		}
+		return InitChannelList(cfg.Channels)
+	})
 	if err != nil {
-		return nil, err
-	}
-	if cfg.Version != CurrentVersion {
-		return nil, fmt.Errorf("unsupported config version: %d", cfg.Version)
-	}
-	if err := loadSecurity(cfg); err != nil {
-		return nil, err
-	}
-	if err := InitChannelList(cfg.Channels); err != nil {
 		return nil, err
 	}
 	if err := cfg.ValidateTurnProfile(); err != nil {
