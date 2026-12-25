@@ -21,11 +21,18 @@ func (s *server) mountOperations(mux *http.ServeMux) {
 	}
 	mux.HandleFunc("GET /v1/mcp/status", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.options.Agent.GetConfig().Tools.MCP
-		respond(
-			w,
-			http.StatusOK,
-			mcp.BuildDashboardResponse(cfg.Enabled, cfg.Discovery.Enabled, true, s.options.Agent.MCPServerStatuses()),
-		)
+		dashboard := mcp.BuildDashboardResponse(cfg.Enabled, cfg.Discovery.Enabled, true, s.options.Agent.MCPServerStatuses())
+		isAdmin := hasScope(principalFrom(r).Device, "admin")
+		for i := range dashboard.Servers {
+			item := &dashboard.Servers[i]
+			if serverCfg, ok := cfg.Servers[item.Name]; ok {
+				item.OAuthSaved = mcp.HasOAuthSessionInHome(s.options.Home, item.Name, serverCfg)
+				if isAdmin {
+					item.OAuth = serverCfg.OAuth
+				}
+			}
+		}
+		respond(w, http.StatusOK, dashboard)
 	})
 	mux.HandleFunc("GET /v1/subagents", func(w http.ResponseWriter, r *http.Request) {
 		if cfg := s.readConfig(w); cfg != nil {

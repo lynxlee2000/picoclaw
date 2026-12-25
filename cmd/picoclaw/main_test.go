@@ -72,6 +72,7 @@ func TestMachineOutputRequested(t *testing.T) {
 		args []string
 		want bool
 	}{
+		{name: "model info always returns JSON", args: []string{"model", "info", "m_example"}, want: true},
 		{name: "json flag", args: []string{"usage", "--json"}, want: true},
 		{name: "json true", args: []string{"usage", "--json=true"}, want: true},
 		{name: "json one", args: []string{"usage", "--json=1"}, want: true},

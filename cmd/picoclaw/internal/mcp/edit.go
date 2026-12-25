@@ -1,6 +1,8 @@
 package mcp
 
 import (
+	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -9,6 +11,8 @@ import (
 	"go.mau.fi/util/shlex"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/controlapi"
 )
 
 func newEditCommand() *cobra.Command {
@@ -22,12 +26,11 @@ func newEditCommand() *cobra.Command {
 				return fmt.Errorf("$EDITOR is not set")
 			}
 
-			cfg, err := loadConfig()
-			if err != nil {
-				return err
-			}
-			if err = saveValidatedConfig(cfg); err != nil {
-				return err
+			configPath := internal.GetConfigPath()
+			if _, statErr := os.Stat(configPath); errors.Is(statErr, os.ErrNotExist) {
+				if err := patchConfig(cmd.Context(), map[string]any{}); err != nil {
+					return err
+				}
 			}
 
 			editorArgs, err := shlex.Split(editor)
@@ -38,7 +41,7 @@ func newEditCommand() *cobra.Command {
 				return fmt.Errorf("$EDITOR is empty")
 			}
 
-			editorArgs = append(editorArgs, internal.GetConfigPath())
+			editorArgs = append(editorArgs, configPath)
 			process := editorCommand(editorArgs[0], editorArgs[1:]...)
 			process.Stdin = cmd.InOrStdin()
 			process.Stdout = cmd.OutOrStdout()
@@ -57,13 +60,17 @@ func newEditCommand() *cobra.Command {
 }
 
 // validateEditedConfig re-reads the config file written by the editor and
-// validates it against the same document schema used before saving.
+// validates MCP server entries using the shared controlapi rules.
 func validateEditedConfig() error {
 	data, err := os.ReadFile(internal.GetConfigPath())
 	if err != nil {
 		return fmt.Errorf("failed to read edited config: %w", err)
 	}
-	if err := validateConfigDocument(data); err != nil {
+	var cfg config.Config
+	if err := json.Unmarshal(data, &cfg); err != nil {
+		return fmt.Errorf("edited config is not valid: %w", err)
+	}
+	if err := controlapi.ValidateMCPReauthorize(&config.Config{}, &cfg); err != nil {
 		return fmt.Errorf("edited config is not valid: %w", err)
 	}
 	return nil

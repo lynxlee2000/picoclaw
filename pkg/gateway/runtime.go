@@ -48,6 +48,7 @@ type Runtime struct {
 	Home, ConfigPath              string
 	Debug, AllowEmpty, EnablePico bool
 	Embedded                      bool // Other processes can connect but must not stop the host application.
+	HostOverride                  string
 	RegisterControlPlane          ControlPlaneRegistrar
 	SuppressBootstrapToken        bool
 	mu                            sync.Mutex
@@ -173,6 +174,9 @@ func (r *Runtime) Wait() error {
 }
 
 func (r *Runtime) prepareConfig(cfg *config.Config) {
+	if r.HostOverride != "" {
+		cfg.Gateway.Host = r.HostOverride
+	}
 	if !r.EnablePico || r.RegisterControlPlane == nil || !cfg.Gateway.ControlPlane.Enabled {
 		return
 	}

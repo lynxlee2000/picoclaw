@@ -94,7 +94,7 @@ func TestPluginMCPLoginUsesConfiguredOverride(t *testing.T) {
 		},
 		MCPOAuth: map[string]config.MCPOAuthConfig{"remote": {}},
 	}}
-	require.NoError(t, saveValidatedConfig(cfg))
+	require.NoError(t, config.SaveConfig(path, cfg))
 	original := loginOAuth
 	t.Cleanup(func() { loginOAuth = original })
 	loginOAuth = func(_ context.Context, name string, server config.MCPServerConfig, _ picomcp.OAuthLoginOptions) error {
@@ -122,23 +122,26 @@ func TestMCPOAuthCommandsRejectUnknownServer(t *testing.T) {
 }
 
 func TestMCPOAuthSchemaValidation(t *testing.T) {
+	path := setupMCPConfigEnv(t)
 	for _, oauth := range []string{`{}`, `{"client_id":"public","scopes":["tools"],"callback_port":8123}`} {
 		require.NoError(
 			t,
-			validateConfigDocument(
-				[]byte(
-					`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":`+oauth+`}}}}}`,
-				),
+			os.WriteFile(
+				path,
+				[]byte(`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":`+oauth+`}}}}}`),
+				0o600,
 			),
 		)
+		require.NoError(t, validateEditedConfig())
 	}
 	// callback_port out of range must be rejected.
-	require.Error(
+	require.NoError(
 		t,
-		validateConfigDocument(
-			[]byte(
-				`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":{"callback_port":-1}}}}}}`,
-			),
+		os.WriteFile(
+			path,
+			[]byte(`{"tools":{"mcp":{"enabled":true,"servers":{"test":{"enabled":true,"url":"https://example.com","oauth":{"callback_port":-1}}}}}}`),
+			0o600,
 		),
 	)
+	require.Error(t, validateEditedConfig())
 }

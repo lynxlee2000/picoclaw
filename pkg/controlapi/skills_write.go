@@ -1,17 +1,22 @@
 package controlapi
 
 import (
+	"archive/zip"
 	"crypto/rand"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/events"
+	"github.com/sipeed/picoclaw/pkg/logger"
 	"github.com/sipeed/picoclaw/pkg/skills"
 	"github.com/sipeed/picoclaw/pkg/utils"
 )
@@ -32,6 +37,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			problem(w, 403, "workspace_skill_required")
 			return
 		}
+		installID := s.skillsLoader().InstallationID(info)
 		name := filepath.Base(filepath.Dir(info.Path))
 		if skills.ValidateSkillName(name) != nil {
 			problem(w, 400, "invalid_skill_name")
@@ -63,6 +69,7 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			)
 			return
 		}
+		s.removeDisabledSkill(installID)
 		s.publish(events.KindControlSkillsUpdated, map[string]string{"name": name})
 		w.WriteHeader(http.StatusNoContent)
 	})
@@ -101,11 +108,13 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_name", "Provide a valid skill name.")
 			return
 		}
-		s.stageSkill(w, r, mu, name, func(dir string) error {
+		var origin skills.OriginMeta
+		s.stageSkill(w, r, mu, name, &origin, func(dir string) error {
 			result, err := registry.DownloadAndInstall(r.Context(), input.Slug, input.Version, dir)
 			if err != nil {
-				return &configError{http.StatusBadGateway, "skill_download_failed"}
+				return &skillDownloadError{err}
 			}
+			origin = skills.NewOriginMeta(registry, input.Slug, result.Version)
 			if result.IsMalwareBlocked || result.IsSuspicious {
 				return &configError{http.StatusForbidden, "skill_registry_flagged_content"}
 			}
@@ -113,6 +122,9 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 		})
 	})
 	mux.HandleFunc("POST /v1/skills/import", func(w http.ResponseWriter, r *http.Request) {
+		if !s.skillWriteVersion(w, r) {
+			return
+		}
 		if err := r.ParseMultipartForm(1 << 20); err != nil {
 			if _, tooLarge := errors.AsType[*http.MaxBytesError](err); tooLarge {
 				s.problemDetail(
@@ -151,7 +163,8 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			s.problemDetail(w, http.StatusBadRequest, "invalid_skill_name", "Provide a valid skill name.")
 			return
 		}
-		s.stageSkill(w, r, mu, name, func(dir string) error {
+		origin := skills.NewOriginMeta(nil, "", "")
+		s.stageSkill(w, r, mu, name, &origin, func(dir string) error {
 			if strings.EqualFold(filepath.Ext(header.Filename), ".zip") {
 				archive, err := os.CreateTemp("", "picobot-skill-*.zip")
 				if err != nil {
@@ -170,16 +183,47 @@ func (s *server) mountSkillWrites(mux *http.ServeMux) {
 			if !strings.EqualFold(filepath.Ext(header.Filename), ".md") {
 				return &configError{http.StatusBadRequest, "skill_file_must_be_markdown_or_zip"}
 			}
-			content, err := io.ReadAll(file)
+			const maxSkillMarkdownBytes = 1 << 20
+			content, err := io.ReadAll(io.LimitReader(file, maxSkillMarkdownBytes+1))
 			if err != nil {
 				return err
+			}
+			if len(content) > maxSkillMarkdownBytes {
+				return &configError{http.StatusBadRequest, "invalid_skill_markdown"}
 			}
 			return os.WriteFile(filepath.Join(dir, "SKILL.md"), content, 0o600)
 		})
 	})
 }
 
-func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, name string, stage func(string) error) {
+func (s *server) removeDisabledSkill(id string) {
+	if id == "" {
+		return
+	}
+	c := &s.config
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	current, security, err := c.snapshot()
+	if err != nil {
+		return
+	}
+	cfg, err := config.ParseControlConfigSnapshot(c.path, current, security)
+	if err != nil {
+		return
+	}
+	if !slices.Contains(cfg.DisabledSkills, id) {
+		return
+	}
+	cfg.DisabledSkills = slices.DeleteFunc(cfg.DisabledSkills, func(k string) bool { return k == id })
+	if err := s.commitCandidate(cfg, config.ConfigSnapshot{Data: current, Security: security}); err != nil {
+		logger.WarnCF("controlapi", "Failed to remove deleted skill from disabled_skills", map[string]any{
+			"skill_id": id,
+			"error":    err.Error(),
+		})
+	}
+}
+
+func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mutex, name string, origin *skills.OriginMeta, stage func(string) error) {
 	root, openErr := os.OpenRoot(s.options.Agent.GetConfig().WorkspacePath())
 	if openErr != nil {
 		s.problemDetail(w, http.StatusServiceUnavailable, "workspace_unavailable", "The workspace could not be opened.")
@@ -202,6 +246,10 @@ func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mut
 	}
 	defer root.RemoveAll(staged)
 	if err := stage(filepath.Join(root.Name(), staged)); err != nil {
+		if download, ok := errors.AsType[*skillDownloadError](err); ok {
+			s.problemDetail(w, http.StatusBadGateway, "skill_download_failed", download.Error())
+			return
+		}
 		var apiErr *configError
 		if errors.As(err, &apiErr) {
 			s.problemDetail(w, apiErr.status, apiErr.code, strings.ReplaceAll(apiErr.code, "_", " "))
@@ -224,8 +272,17 @@ func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mut
 		}
 	}
 	info, err := root.Lstat(filepath.Join(skillStage, "SKILL.md"))
-	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > 1<<20 {
-		s.problemDetail(w, http.StatusBadRequest, "invalid_skill_markdown", "The skill must contain a valid SKILL.md.")
+	var invalid string
+	switch {
+	case err != nil || !info.Mode().IsRegular():
+		invalid = "The package must contain SKILL.md at its root or inside a single folder."
+	case info.Size() == 0:
+		invalid = "SKILL.md is empty."
+	case info.Size() > 1<<20:
+		invalid = "SKILL.md exceeds the 1 MiB size limit."
+	}
+	if invalid != "" {
+		s.problemDetail(w, http.StatusBadRequest, "invalid_skill_markdown", invalid)
 		return
 	}
 	mu.Lock()
@@ -235,11 +292,11 @@ func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mut
 	}
 	entries := s.skillsLoader().ManagedSkills()
 	if slices.ContainsFunc(entries, func(skill skills.SkillInfo) bool { return strings.EqualFold(skill.Name, name) }) {
-		problem(w, 409, "skill_name_conflict")
+		s.problemDetail(w, 409, "skill_name_conflict", "A skill named "+name+" is already installed.")
 		return
 	}
 	if err := skills.CheckInstall(filepath.Join(root.Name(), skillStage, "SKILL.md"), name); err != nil {
-		problem(w, 400, "invalid_skill_markdown")
+		s.problemDetail(w, 400, "invalid_skill_markdown", err.Error())
 		return
 	}
 	target := filepath.Join("skills", name)
@@ -250,6 +307,10 @@ func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mut
 			"skill_already_exists",
 			"A workspace skill with this name already exists.",
 		)
+		return
+	}
+	if err := origin.Write(filepath.Join(root.Name(), skillStage)); err != nil {
+		s.problemDetail(w, 500, "skill_origin_failed", "Could not save the installation source.")
 		return
 	}
 	if err := root.Rename(skillStage, target); err != nil {
@@ -263,4 +324,28 @@ func (s *server) stageSkill(w http.ResponseWriter, r *http.Request, mu *sync.Mut
 	}
 	s.publish(events.KindControlSkillsUpdated, map[string]string{"name": name})
 	respond(w, http.StatusCreated, map[string]string{"name": name})
+}
+
+// Only expose the status, never registry response bodies, URLs or local paths.
+type skillDownloadError struct{ cause error }
+
+var registryStatus = regexp.MustCompile(`\bHTTP [1-5][0-9]{2}\b`)
+
+func (e *skillDownloadError) Error() string {
+	if status := registryStatus.FindString(e.cause.Error()); status != "" {
+		return status
+	}
+	if err, ok := errors.AsType[net.Error](e.cause); ok {
+		if err.Timeout() {
+			return "Registry request timed out."
+		}
+		return "Could not connect to the registry."
+	}
+	if errors.Is(e.cause, zip.ErrFormat) {
+		return "The registry returned an invalid ZIP archive."
+	}
+	if strings.Contains(e.cause.Error(), "download too large") {
+		return "The archive exceeds the download size limit."
+	}
+	return "Could not download or unpack the skill archive."
 }

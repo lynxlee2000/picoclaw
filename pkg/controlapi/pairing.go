@@ -2,10 +2,8 @@ package controlapi
 
 import (
 	"crypto/rand"
-	"net"
 	"net/http"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -77,28 +75,7 @@ func (p *pairingManager) exchange(ip, code string, now time.Time, issue func() e
 }
 
 func (s *server) pairingEndpoints() []string {
-	var endpoints []string
-	port := strconv.Itoa(s.options.Agent.GetConfig().Gateway.Port)
-	add := func(host string) {
-		endpoint := "http://" + net.JoinHostPort(host, port)
-		if !slices.Contains(endpoints, endpoint) {
-			endpoints = append(endpoints, endpoint)
-		}
-	}
-	for _, host := range s.options.BindHosts {
-		if ip := net.ParseIP(host); ip.IsUnspecified() {
-			addrs, _ := net.InterfaceAddrs()
-			for _, addr := range addrs {
-				ip, _, _ := net.ParseCIDR(addr.String())
-				if ip != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() && ip.IsGlobalUnicast() {
-					add(ip.String())
-				}
-			}
-		} else {
-			add(host)
-		}
-	}
-	return endpoints
+	return routeURLs(s.advertisedRoutes())
 }
 
 func (s *server) createTicket(w http.ResponseWriter, r *http.Request) {
@@ -107,10 +84,14 @@ func (s *server) createTicket(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusTooManyRequests, "too_many_tickets")
 		return
 	}
-	respond(w, http.StatusCreated, protocol.PairingTicket{
+	routes := s.advertisedRoutes()
+	ticket := protocol.PairingTicket{
 		ID: rand.Text(), Code: code, ExpiresAt: expires,
-		Endpoints: s.pairingEndpoints(), Fingerprint: s.id,
-	})
+		Endpoints: routeURLs(routes), Routes: routes,
+		Fingerprint: s.id, HostName: hostDisplayName(), Platform: hostPlatform(),
+	}
+	ticket.PairLink = protocol.EncodePairLink(ticket)
+	respond(w, http.StatusCreated, ticket)
 }
 
 func (s *server) exchangeTicket(w http.ResponseWriter, r *http.Request) {
@@ -126,9 +107,10 @@ func (s *server) exchangeTicket(w http.ResponseWriter, r *http.Request) {
 	}
 	var device protocol.Device
 	var token string
-	status, err := s.pairing.exchange(remoteIP(r), req.Code, time.Now(), func() error {
+	ip := remoteIP(r)
+	status, err := s.pairing.exchange(ip, req.Code, time.Now(), func() error {
 		var err error
-		device, token, err = s.devices.issue(req.DeviceName, req.Platform)
+		device, token, err = s.devices.issueWithIP(req.DeviceName, req.Platform, ip)
 		return err
 	})
 	if err != nil {
@@ -158,6 +140,8 @@ func (s *server) revokeDevice(w http.ResponseWriter, r *http.Request) {
 		problem(w, http.StatusNotFound, "unknown_device")
 		return
 	}
+	s.cancelMCPFlowsForActor(id)
+	s.flows.removeForActor(id)
 	s.publish(events.KindControlDeviceRevoked, map[string]string{"device_id": id})
 	w.WriteHeader(http.StatusNoContent)
 }

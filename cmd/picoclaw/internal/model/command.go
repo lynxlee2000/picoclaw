@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"os"
@@ -37,11 +38,30 @@ func NewModelCommand() *cobra.Command {
 
 			// Set new default model
 			modelName := args[0]
-			return setDefaultModel(configPath, cfg, modelName)
+			return setDefaultModelWithContext(cmd.Context(), configPath, cfg, modelName)
 		},
 	}
 
 	cmd.AddCommand(newAddCommand(), newProviderCommand(), newKeysCommand())
+	cmd.AddCommand(&cobra.Command{
+		Use:         "info model-id",
+		Annotations: map[string]string{"output": "json"},
+		Short:       "Show discovered metadata, capability sources and effective parameters", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			cfg, err := config.LoadConfig(internal.GetConfigPath())
+			if err != nil {
+				return err
+			}
+			for _, view := range modelregistry.Models(cfg, "", "") {
+				if view.ID == args[0] {
+					enc := json.NewEncoder(cmd.OutOrStdout())
+					enc.SetIndent("", "  ")
+					return enc.Encode(view)
+				}
+			}
+			return modelregistry.Missing("model")
+		},
+	})
 	cmd.AddCommand(&cobra.Command{
 		Use: "refresh provider-id", Short: "Refresh one provider catalog, keeping new models disabled", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -53,16 +73,12 @@ func NewModelCommand() *cobra.Command {
 			return err
 		},
 	})
-	for _, action := range []string{"enable", "disable", "declare", "clear"} {
+	for _, action := range []string{"enable", "disable", "discover", "clear"} {
 		args := cobra.ExactArgs(1)
 		use := action + " model-id"
 		if action == "clear" {
 			args = cobra.NoArgs
 			use = "clear"
-		}
-		if action == "declare" {
-			args = cobra.ExactArgs(3)
-			use = "declare model-id purpose document"
 		}
 		cmd.AddCommand(&cobra.Command{Use: use, Args: args, RunE: func(cmd *cobra.Command, a []string) error {
 			m, err := internal.OpenManagement(cmd.Context(), internal.GetConfigPath())
@@ -72,21 +88,8 @@ func NewModelCommand() *cobra.Command {
 			switch action {
 			case "clear":
 				_, err = m.Do(cmd.Context(), "PUT", "models/default-chain", map[string]any{"default_model": "", "fallback_chain": []string{}}, nil)
-			case "declare":
-				cfg, e := internal.LoadConfig()
-				if e != nil {
-					return e
-				}
-				model := cfg.ModelRegistry.Model(a[0])
-				if model == nil {
-					return modelregistry.Missing("model")
-				}
-				docs := map[string]string{}
-				for k, d := range model.Declarations {
-					docs[k] = d.Document
-				}
-				docs[a[1]] = a[2]
-				_, err = m.Do(cmd.Context(), "PUT", "models/by-id/"+url.PathEscape(a[0])+"/declarations", map[string]any{"declarations": docs}, nil)
+			case "discover":
+				_, err = m.Do(cmd.Context(), "POST", "models/by-id/"+url.PathEscape(a[0])+"/discover", nil, nil)
 			default:
 				_, err = m.Do(cmd.Context(), "PATCH", "models/by-id/"+url.PathEscape(a[0]), map[string]bool{"enabled": action == "enable"}, nil)
 			}
@@ -137,11 +140,19 @@ func listAvailableModels(cfg *config.Config) {
 }
 
 func setDefaultModel(path string, cfg *config.Config, id string) error {
-	manager, err := internal.OpenManagement(context.Background(), path)
+	return setDefaultModelWithContext(context.Background(), path, cfg, id)
+}
+
+func setDefaultModelWithContext(ctx context.Context, path string, cfg *config.Config, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	manager, err := internal.OpenManagement(ctx, path)
 	if err != nil {
 		return err
 	}
-	if _, err = manager.Do(context.Background(), "POST", "models/default", map[string]string{"model_id": id}, nil); err != nil {
+	defer manager.Close()
+	if _, err = manager.Do(ctx, "POST", "models/default", map[string]string{"model_id": id}, nil); err != nil {
 		return err
 	}
 	fmt.Printf("Default model changed from '%s' to '%s'\n", formatModelName(cfg.Agents.Defaults.ModelName), id)

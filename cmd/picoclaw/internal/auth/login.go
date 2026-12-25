@@ -15,7 +15,7 @@ func newLoginCommand() *cobra.Command {
 		Short: "Login via OAuth or paste token",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return authLoginCmd(provider, useDeviceCode, useOauth, noBrowser)
+			return authLoginCmd(cmd.Context(), provider, useDeviceCode, useOauth, noBrowser)
 		},
 	}
 

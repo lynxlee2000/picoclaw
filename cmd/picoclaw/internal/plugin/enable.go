@@ -20,19 +20,21 @@ func newToggleCommand(use, short string, enabled bool) *cobra.Command {
 			}
 
 			id := args[0]
-			entry, exists := cfg.Plugins.Entries[id]
-			if !exists {
+			if _, exists := cfg.Plugins.Entries[id]; !exists {
 				return fmt.Errorf("plugin entry %q not found: add it with `picoclaw plugin add`", id)
 			}
 
-			entry.Enabled = enabled
-			cfg.Plugins.Entries[id] = entry
+			pluginsPatch := map[string]any{
+				"entries": map[string]any{
+					id: map[string]any{"enabled": enabled},
+				},
+			}
 			if enabled {
 				// An enabled entry is inert while the global switch is off.
-				cfg.Plugins.Enabled = true
+				pluginsPatch["enabled"] = true
 			}
 
-			if err := saveConfig(cfg); err != nil {
+			if err := patchPluginsConfig(cmd.Context(), pluginsPatch); err != nil {
 				return err
 			}
 

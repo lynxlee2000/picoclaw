@@ -41,16 +41,22 @@ func (s *deviceStore) updatePush(id, provider, token string) (bool, error) {
 	return false, nil
 }
 
+type deviceConnection struct {
+	close func()
+	ip    string
+	route protocol.RouteKind
+}
+
 type deviceStore struct {
 	mu          sync.Mutex
 	path        string
 	devices     []deviceRecord
-	connections map[string]map[uint64]func()
+	connections map[string]map[uint64]deviceConnection
 	next        uint64
 }
 
 func openDevices(path string) (*deviceStore, error) {
-	s := &deviceStore{path: path, connections: make(map[string]map[uint64]func())}
+	s := &deviceStore{path: path, connections: make(map[string]map[uint64]deviceConnection)}
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return s, nil
@@ -86,6 +92,10 @@ func (s *deviceStore) save(records []deviceRecord) error {
 }
 
 func (s *deviceStore) issue(name, platform string) (protocol.Device, string, error) {
+	return s.issueWithIP(name, platform, "")
+}
+
+func (s *deviceStore) issueWithIP(name, platform, ip string) (protocol.Device, string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	now := time.Now().UTC()
@@ -93,12 +103,16 @@ func (s *deviceStore) issue(name, platform string) (protocol.Device, string, err
 		ID: "dev_" + rand.Text(), Name: name, Platform: platform,
 		Principal: "owner", Scopes: []string{"*"}, CreatedAt: now, LastSeenAt: now,
 	}
+	if ip != "" {
+		d.LastIP = ip
+		d.ActiveRoute = protocol.ClassifyHostRoute(ip)
+	}
 	token := rand.Text() + rand.Text()
 	err := s.save(append(slices.Clone(s.devices), deviceRecord{Device: d, Hash: tokenHash(token)}))
 	return d, token, err
 }
 
-func (s *deviceStore) authenticate(token string, scopes ...string) (protocol.Device, bool) {
+func (s *deviceStore) authenticate(token, ip string, scopes ...string) (protocol.Device, bool) {
 	if token == "" {
 		return protocol.Device{}, false
 	}
@@ -108,10 +122,36 @@ func (s *deviceStore) authenticate(token string, scopes ...string) (protocol.Dev
 	for i, d := range s.devices {
 		if equalSecret(hash, d.Hash) && d.RevokedAt == nil && hasScope(d.Device, scopes...) {
 			s.devices[i].LastSeenAt = time.Now().UTC()
-			return s.devices[i].Device, true
+			if ip != "" {
+				s.devices[i].LastIP = ip
+				s.devices[i].ActiveRoute = protocol.ClassifyHostRoute(ip)
+			}
+			return s.projectLocked(s.devices[i].Device), true
 		}
 	}
 	return protocol.Device{}, false
+}
+
+func (s *deviceStore) projectLocked(d protocol.Device) protocol.Device {
+	conns := s.connections[d.ID]
+	d.ActiveConnections = len(conns)
+	d.Online = len(conns) > 0
+	if len(conns) > 0 {
+		bestPri := 1 << 30
+		var bestID uint64
+		for cid, conn := range conns {
+			pri := protocol.RoutePriority(conn.route)
+			if pri < bestPri || (pri == bestPri && (bestID == 0 || cid > bestID)) {
+				bestPri = pri
+				bestID = cid
+				d.ActiveRoute = conn.route
+				if conn.ip != "" {
+					d.LastIP = conn.ip
+				}
+			}
+		}
+	}
+	return d
 }
 
 func (s *deviceStore) list() []protocol.Device {
@@ -119,7 +159,7 @@ func (s *deviceStore) list() []protocol.Device {
 	defer s.mu.Unlock()
 	devices := make([]protocol.Device, 0, len(s.devices))
 	for _, d := range s.devices {
-		devices = append(devices, d.Device)
+		devices = append(devices, s.projectLocked(d.Device))
 	}
 	return devices
 }
@@ -136,8 +176,8 @@ func (s *deviceStore) revoke(id string) (bool, error) {
 			if err := s.save(records); err != nil {
 				return false, err
 			}
-			for _, closeConnection := range s.connections[id] {
-				closeConnection()
+			for _, conn := range s.connections[id] {
+				conn.close()
 			}
 			delete(s.connections, id)
 			return true, nil
@@ -146,22 +186,28 @@ func (s *deviceStore) revoke(id string) (bool, error) {
 	return false, nil
 }
 
-func (s *deviceStore) attach(id string, closeConnection func()) (func(), bool) {
+func (s *deviceStore) attach(id, ip string, closeConnection func()) (func(), bool) {
 	if !strings.HasPrefix(id, "dev_") {
 		return func() {}, true
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, d := range s.devices {
+	for i, d := range s.devices {
 		if d.ID != id || d.RevokedAt != nil {
 			continue
 		}
 		s.next++
 		n := s.next
 		if s.connections[id] == nil {
-			s.connections[id] = make(map[uint64]func())
+			s.connections[id] = make(map[uint64]deviceConnection)
 		}
-		s.connections[id][n] = closeConnection
+		route := protocol.ClassifyHostRoute(ip)
+		s.connections[id][n] = deviceConnection{close: closeConnection, ip: ip, route: route}
+		s.devices[i].LastSeenAt = time.Now().UTC()
+		if ip != "" {
+			s.devices[i].LastIP = ip
+			s.devices[i].ActiveRoute = route
+		}
 		return func() {
 			s.mu.Lock()
 			delete(s.connections[id], n)
@@ -206,13 +252,16 @@ func requestScopes(r *http.Request) []string {
 	case strings.HasPrefix(path, "/v1/oauth/") || strings.HasSuffix(path, "/impact") || strings.HasPrefix(path, "/v1/config/operations/"):
 		return []string{"admin"}
 	case r.Method == http.MethodGet || r.Method == http.MethodHead:
-		if path == protocol.AudioStatusRoute || path == "/v1/auth/me" || path == "/v1/info" {
+		if path == protocol.AudioStatusRoute || path == "/v1/auth/me" || path == "/v1/info" ||
+			path == "/v1/providers" || path == "/v1/models" || path == "/v1/models/eligible" ||
+			path == "/v1/models/default-chain" || path == protocol.SecurityPolicyRoute ||
+			path == protocol.ChatSettingsRoute || strings.HasSuffix(path, "/settings") {
 			return []string{"read", "chat", "admin"}
 		}
 		return []string{"read", "admin"}
 	case strings.HasPrefix(path, "/v1/approvals/"):
 		return []string{"approve"}
-	case path == protocol.TranscriptionRoute:
+	case path == protocol.TranscriptionRoute || path == protocol.ChatSettingsRoute:
 		return []string{"chat"}
 	case strings.HasPrefix(path, "/v1/sessions/"):
 		if r.Method == http.MethodDelete {
@@ -226,8 +275,20 @@ func requestScopes(r *http.Request) []string {
 	}
 }
 
-func ownerDevice(id string) protocol.Device {
-	return protocol.Device{ID: id, Principal: "owner", Scopes: []string{"*"}}
+func ownerDevice(id, ip string) protocol.Device {
+	name := hostDisplayName()
+	if name == "" {
+		name = "Local Gateway"
+	}
+	route := protocol.RouteLocal
+	if ip != "" {
+		route = protocol.ClassifyHostRoute(ip)
+	}
+	return protocol.Device{
+		ID: id, Name: name, Platform: hostPlatform(),
+		Principal: "owner", Scopes: []string{"*"},
+		Online: true, ActiveRoute: route, LastIP: ip,
+	}
 }
 
 func legacyPicoDevice() protocol.Device {
@@ -240,11 +301,9 @@ func (s *server) authorize(
 	allowQuery bool,
 	scopes ...string,
 ) (protocol.Device, string, bool) {
-	if !s.requireAuth {
-		return ownerDevice("anonymous"), "", true
-	}
+	ip := remoteIP(r)
 	check := func(token string) (protocol.Device, bool) {
-		if d, ok := s.devices.authenticate(token, scopes...); ok {
+		if d, ok := s.devices.authenticate(token, ip, scopes...); ok {
 			return d, true
 		}
 		if equalSecret(token, legacy) {
@@ -254,27 +313,38 @@ func (s *server) authorize(
 			}
 			return protocol.Device{}, false
 		}
-		if net.ParseIP(remoteIP(r)).IsLoopback() && equalSecret(token, s.options.PIDToken) {
-			return ownerDevice("local-pid"), true
+		if net.ParseIP(ip).IsLoopback() && equalSecret(token, s.options.PIDToken) {
+			return ownerDevice("local-pid", ip), true
 		}
 		return protocol.Device{}, false
 	}
-	if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok {
-		d, valid := check(token)
-		return d, "", valid
+	if authHeader := r.Header.Get("Authorization"); authHeader != "" {
+		if token, ok := strings.CutPrefix(authHeader, "Bearer "); ok {
+			d, valid := check(token)
+			return d, "", valid
+		}
+		return protocol.Device{}, "", false
 	}
+	sawTokenSubprotocol := false
 	for _, proto := range websocket.Subprotocols(r) {
 		if token, ok := strings.CutPrefix(proto, "token."); ok {
+			sawTokenSubprotocol = true
 			if d, valid := check(token); valid {
 				return d, proto, true
 			}
 		}
+	}
+	if sawTokenSubprotocol {
+		return protocol.Device{}, "", false
 	}
 	if allowQuery && equalSecret(r.URL.Query().Get("token"), legacy) {
 		d := legacyPicoDevice()
 		if hasScope(d, scopes...) {
 			return d, "", true
 		}
+	}
+	if !s.requireAuth {
+		return ownerDevice("anonymous", ip), "", true
 	}
 	return protocol.Device{}, "", false
 }

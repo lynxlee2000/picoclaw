@@ -10,12 +10,14 @@ import (
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
 	"github.com/sipeed/picoclaw/pkg/auth"
 	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/credential"
 	"github.com/sipeed/picoclaw/pkg/modelregistry"
 	oauthprovider "github.com/sipeed/picoclaw/pkg/providers/oauth"
 )
 
-func authLoginCmd(id string, useDeviceCode, useSetupToken, noBrowser bool) error {
+func authLoginCmd(ctx context.Context, id string, useDeviceCode, useSetupToken, noBrowser bool) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	cfg, err := internal.LoadConfig()
 	if err != nil {
 		return err
@@ -23,14 +25,6 @@ func authLoginCmd(id string, useDeviceCode, useSetupToken, noBrowser bool) error
 	p := cfg.ModelRegistry.Provider(id)
 	if p == nil || p.AuthType != "oauth" {
 		return errors.New("provide the ID of an OAuth account from picoclaw model")
-	}
-	if !credential.CanEncrypt() {
-		return errors.New("set up the Gateway credential store first")
-	}
-	ctx := context.Background()
-	manager, err := internal.OpenManagement(ctx, internal.GetConfigPath())
-	if err != nil {
-		return err
 	}
 	var grant *auth.AuthCredential
 	switch p.Protocol {
@@ -61,6 +55,13 @@ func authLoginCmd(id string, useDeviceCode, useSetupToken, noBrowser bool) error
 	if p.Protocol == "antigravity" {
 		grant.Provider = "google-antigravity"
 	}
+	// Open management after interactive login completes so the ETag reflects any
+	// unrelated configuration changes made while waiting for consent.
+	manager, err := internal.OpenManagement(ctx, internal.GetConfigPath())
+	if err != nil {
+		return err
+	}
+	defer manager.Close()
 	_, err = manager.Do(ctx, "POST", "oauth/grant", map[string]any{"provider_id": p.ID, "generation": p.Generation, "grant": grant}, nil)
 	if err == nil {
 		fmt.Println("Signed in:", p.Name, p.ID)
@@ -68,15 +69,19 @@ func authLoginCmd(id string, useDeviceCode, useSetupToken, noBrowser bool) error
 	return err
 }
 
-func authLogoutCmd(id string) error {
+func authLogoutCmd(ctx context.Context, id string) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	if strings.TrimSpace(id) == "" {
 		return errors.New("provider account ID required")
 	}
-	m, err := internal.OpenManagement(context.Background(), internal.GetConfigPath())
+	m, err := internal.OpenManagement(ctx, internal.GetConfigPath())
 	if err != nil {
 		return err
 	}
-	_, err = m.Do(context.Background(), "POST", "oauth/logout", map[string]string{"provider_id": id}, nil)
+	defer m.Close()
+	_, err = m.Do(ctx, "POST", "oauth/logout", map[string]string{"provider_id": id}, nil)
 	return err
 }
 

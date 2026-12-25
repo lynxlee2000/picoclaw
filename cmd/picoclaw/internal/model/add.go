@@ -13,7 +13,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sipeed/picoclaw/cmd/picoclaw/internal"
-	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 )
 
 const defaultAliasName = "Custom"
@@ -25,8 +25,9 @@ func newAddCommand() *cobra.Command {
 For a new account provide --api-base. Read keys from PICOCLAW_MODEL_API_KEY
 or explicitly select --no-auth for a keyless custom endpoint.
 Without --model, refresh the new account and pick a registered ID from the catalog.
-New models start disabled. Assign a purpose, enable the model and select its ID separately.`,
+New models start disabled. Review discovered capabilities, enable the model and select its ID separately.`,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			opt.ctx = cmd.Context()
 			opt.stdin = cmd.InOrStdin()
 			opt.stdout = cmd.OutOrStdout()
 			if opt.providerID == "" && !opt.noAuth {
@@ -43,6 +44,7 @@ New models start disabled. Assign a purpose, enable the model and select its ID 
 }
 
 type addOptions struct {
+	ctx        context.Context
 	providerID string
 	noAuth     bool
 	apiBase    string
@@ -58,11 +60,15 @@ func runAdd(opt addOptions) error {
 		opt.alias = defaultAliasName
 	}
 
-	ctx := context.Background()
+	ctx := opt.ctx
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	manager, err := internal.OpenManagement(ctx, internal.GetConfigPath())
 	if err != nil {
 		return err
 	}
+	defer manager.Close()
 	if opt.providerID != "" && (opt.noAuth || opt.apiBase != "" || opt.apiKey != "") {
 		return fmt.Errorf("edit credentials and endpoints on the provider account separately")
 	}
@@ -101,7 +107,7 @@ func runAdd(opt addOptions) error {
 		if _, err := manager.Do(ctx, "POST", "providers/"+url.PathEscape(pid)+"/refresh", nil, nil); err != nil {
 			return err
 		}
-		var models []protocol.ModelView
+		var models []modelregistry.ModelView
 		if _, err := manager.Do(ctx, "GET", "models/catalog?provider_id="+url.QueryEscape(pid), nil, &models); err != nil {
 			return err
 		}

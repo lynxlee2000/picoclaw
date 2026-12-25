@@ -12,9 +12,10 @@ import (
 
 func newAddCommand() *cobra.Command {
 	var (
-		path   string
-		enable bool
-		force  bool
+		path       string
+		enable     bool
+		allowHooks bool
+		force      bool
 	)
 
 	cmd := &cobra.Command{
@@ -59,6 +60,7 @@ agents, MCP overrides and the rest are kept.`,
 				}
 			}
 			entry.Enabled = entry.Enabled || enable
+			entry.AllowHooks = entry.AllowHooks || allowHooks
 
 			// Resolve through the same inventory the host uses, so what is saved
 			// is what will load.
@@ -72,10 +74,13 @@ agents, MCP overrides and the rest are kept.`,
 				return fmt.Errorf("%s is not a valid plugin: %w", item.Root, err)
 			}
 
-			if entry.Enabled {
-				cfg.Plugins.Enabled = true
+			pluginsPatch := map[string]any{
+				"entries": map[string]any{id: entry},
 			}
-			if err := saveConfig(cfg); err != nil {
+			if entry.Enabled {
+				pluginsPatch["enabled"] = true
+			}
+			if err := patchPluginsConfig(cmd.Context(), pluginsPatch); err != nil {
 				return err
 			}
 
@@ -86,6 +91,13 @@ agents, MCP overrides and the rest are kept.`,
 			} else {
 				fmt.Fprintf(w, "✓ Plugin %q saved, disabled. Run `picoclaw plugin enable %s` to activate it.\n", id, id)
 			}
+			if len(report.Hooks) > 0 && !entry.AllowHooks {
+				fmt.Fprintf(
+					w,
+					"  Note: this plugin declares hooks. Pass --allow-hooks or set plugins.entries.%s.allow_hooks to true to enable them.\n",
+					id,
+				)
+			}
 			return nil
 		},
 	}
@@ -93,6 +105,7 @@ agents, MCP overrides and the rest are kept.`,
 	flags := cmd.Flags()
 	flags.StringVar(&path, "path", "", "Package directory (default: find <id> under the plugin directories)")
 	flags.BoolVar(&enable, "enable", false, "Enable the entry")
+	flags.BoolVar(&allowHooks, "allow-hooks", false, "Allow portable and PicoClaw extension hooks for this plugin")
 	flags.BoolVarP(&force, "force", "f", false, "Overwrite an existing entry without prompting")
 
 	return cmd

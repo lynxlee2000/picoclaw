@@ -22,13 +22,19 @@ func newRemoveCommand() *cobra.Command {
 				return fmt.Errorf("MCP server %q not found", name)
 			}
 
-			delete(cfg.Tools.MCP.Servers, name)
-			if len(cfg.Tools.MCP.Servers) == 0 {
-				cfg.Tools.MCP.Servers = nil
-				cfg.Tools.MCP.Enabled = false
+			mcpPatch := map[string]any{
+				"servers": map[string]any{name: nil},
 			}
-
-			if err := saveValidatedConfig(cfg); err != nil {
+			if len(cfg.Tools.MCP.Servers) == 1 {
+				mcpPatch["servers"] = nil
+				mcpPatch["enabled"] = false
+			}
+			patch := map[string]any{
+				"tools": map[string]any{
+					"mcp": mcpPatch,
+				},
+			}
+			if err := patchConfig(cmd.Context(), patch); err != nil {
 				return err
 			}
 

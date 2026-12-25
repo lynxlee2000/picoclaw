@@ -1,6 +1,7 @@
 package controlapi
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -17,6 +18,7 @@ import (
 	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/gateway"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
@@ -36,6 +38,10 @@ func registryRequest(t *testing.T, cp *gateway.ControlPlane, method, path string
 }
 
 func TestRegistryLifecycle(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"data":[{"id":"Vision/Alpha","capabilities":{"chat":true}}]}`)
+	}))
+	defer api.Close()
 	opts := controlOptions(t, testProvider{}, nil)
 	cp := registerControlTest(t, opts)
 	req := func(method, path string, body any, status int) *httptest.ResponseRecorder {
@@ -49,7 +55,7 @@ func TestRegistryLifecycle(t *testing.T) {
 		}
 		return v
 	}
-	input := map[string]any{"name": "Local", "protocol": "ollama", "auth_type": "none"}
+	input := map[string]any{"name": "Local", "protocol": "openai", "api_base": api.URL + "/v1", "auth_type": "none"}
 	stale := editHeaders(t, cp)
 	pid := id(req("POST", "providers", input, 200))
 	controlRequest(t, cp, "POST", "/v1/providers", `{"name":"x"}`, stale, 412)
@@ -66,7 +72,7 @@ func TestRegistryLifecycle(t *testing.T) {
 	req("PUT", "models/default-chain", map[string]any{"default_model": a, "fallback_chain": []string{}}, 409)
 	req("PATCH", uri, map[string]any{"enabled": true}, 200)
 	req("POST", "models/default", map[string]string{"model_id": a}, 409)
-	req("PUT", uri+"/declarations", map[string]any{"declarations": map[string]string{"chat": "Vendor guide, section 2"}}, 200)
+	req("POST", "providers/"+pid+"/refresh", nil, 200)
 	req("PATCH", "models/params", map[string]any{"temperature": 0.7, "max_tokens": 512, "context_window": 1024}, 200)
 	req("PATCH", uri, map[string]any{"params": map[string]any{"temperature": 0}}, 200)
 	cfg, err := config.LoadConfig(opts.ConfigPath)
@@ -79,6 +85,11 @@ func TestRegistryLifecycle(t *testing.T) {
 	req("PATCH", uri, map[string]any{"params": map[string]any{"temperature": nil}}, 200)
 	req("PATCH", "models/params", map[string]int{"max_tokens": 2048}, 400)
 	req("POST", "models/default", map[string]string{"model_id": a}, 200)
+	req("PATCH", "providers/"+pid, map[string]string{"protocol": "openai-responses"}, 200)
+	cfg, err = config.LoadConfig(opts.ConfigPath)
+	if err != nil || len(cfg.ModelList) != 1 || cfg.ModelList[0].Provider != "openai-responses" || cfg.Agents.Defaults.ModelName != a {
+		t.Fatalf("format switch did not persist the default model: %v", err)
+	}
 	req("PATCH", uri, map[string]any{"enabled": false}, 409)
 	refs := req("GET", "providers/"+pid+"/impact", nil, 200)
 	if !strings.Contains(refs.Body.String(), "agents.defaults.model_name") {
@@ -109,7 +120,7 @@ func TestP1TextOnlyVisionRegistry(t *testing.T) {
 			http.Error(w, "unexpected model call", 400)
 			return
 		}
-		io.WriteString(w, `{"data":[{"id":"X","input_modalities":["text"],"output_modalities":["text","image"]},{"id":"X"},{"id":"Unknown"}]}`)
+		io.WriteString(w, `{"data":[{"id":"X","input_modalities":["text"],"output_modalities":["text","image"]},{"id":"X"},{"id":"Vision","input_modalities":["text","image"]}]}`)
 	}))
 	defer api.Close()
 	opts := controlOptions(t, testProvider{}, nil)
@@ -133,8 +144,6 @@ func TestP1TextOnlyVisionRegistry(t *testing.T) {
 		if i == 1 {
 			status = 200
 		}
-		docs := map[string]any{"declarations": map[string]string{"vision": "Vendor manual 3.2"}}
-		request("PUT", path+"/declarations", docs, status)
 		request("PATCH", "config", set(m.ID), 409)
 		request("PATCH", path, map[string]bool{"enabled": true}, 200)
 		request("PATCH", "config", set(m.ID), status)
@@ -170,10 +179,31 @@ func TestRegistryCredentialsAndRollback(t *testing.T) {
 	}
 	cp := registerControlTest(t, opts)
 	in := map[string]any{"name": "Private", "protocol": "openai", "api_keys": []string{"private-test-key"}}
-	registryRequest(t, cp, "POST", "providers", in, 400)
+	plain := registryRequest(t, cp, "POST", "providers", in, 200)
+	snapshot, err := config.ReadConfigSnapshot(opts.ConfigPath)
+	if err != nil || strings.Contains(plain.Body.String()+string(snapshot.Data), "private-test-key") || !strings.Contains(string(snapshot.Security), "private-test-key") {
+		t.Fatal("literal credential must be confined to the security file")
+	}
+	id := plain.Header().Get("X-PicoClaw-Resource-ID")
 	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "local-test-passphrase")
-	res := registryRequest(t, cp, "POST", "providers", in, 200)
-	id := res.Header().Get("X-PicoClaw-Resource-ID")
+	res := registryRequest(t, cp, "PATCH", "providers/"+id, map[string]any{
+		"key_action": "replace", "api_keys": in["api_keys"],
+	}, 200)
+	view := registryRequest(t, cp, "GET", "providers/"+id, nil, 200)
+	if strings.Contains(view.Body.String(), "private-test-key") || !strings.Contains(view.Body.String(), "••••••••-key") {
+		t.Fatal("expected only a masked key preview")
+	}
+	route := "/v1/providers/" + id + "/keys/0/reveal"
+	controlRequest(t, cp, "POST", route, "", nil, 401)
+	controlRequest(t, cp, "POST", route, "", localControlHeaders(), 428)
+	stale := localControlHeaders()
+	stale.Set("If-Match", "stale")
+	controlRequest(t, cp, "POST", route, "", stale, 412)
+	revealed := controlRequest(t, cp, "POST", route, "", editHeaders(t, cp), 200)
+	if revealed.Header().Get("Cache-Control") != "no-store" || !strings.Contains(revealed.Body.String(), "private-test-key") {
+		t.Fatal("single-key reveal failed")
+	}
+	controlRequest(t, cp, "POST", "/v1/providers/"+id+"/keys/1/reveal", "", editHeaders(t, cp), 404)
 	before, err := config.ReadConfigSnapshot(opts.ConfigPath)
 	if err != nil {
 		t.Fatal(err)
@@ -228,7 +258,7 @@ func TestRegistryForbidsRetiredFieldsWithoutWriting(t *testing.T) {
 	for _, test := range []struct{ method, path, body string }{
 		{"POST", "/v1/providers", `{"name":"test","protocol":"openai","provider_id":"choose-my-own"}`},
 		{"POST", "/v1/providers/" + pid + "/models", `{"upstream_id":"x","model_index":1}`},
-		{"POST", "/v1/providers/" + pid + "/models", `{"upstream_id":"x","declarations":{"vision":"doc"}}`},
+		{"POST", "/v1/providers/" + pid + "/models", `{"upstream_id":"x","discovered_evidence":{"fake":{"vision":true}}}`},
 		{"PATCH", "/v1/providers/" + pid, `{"api_key":"obsolete"}`},
 		{"POST", "/v1/models/default", `{"model_id":"x","fallback_chain":[]}`},
 		{"PATCH", "/v1/config", `{"agents":{"defaults":{"provider":"openai"}}}`},
@@ -309,4 +339,78 @@ func TestLateCatalogRefreshCannotUndoNewerResult(t *testing.T) {
 	if len(ids) != 1 || ids[0] != "new" {
 		t.Fatal("stale catalog was saved")
 	}
+}
+
+func TestRegistryTokenWithoutEncryption(t *testing.T) {
+	t.Setenv("PICOCLAW_KEY_PASSPHRASE", "")
+	opts := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, opts)
+	account := registryRequest(t, cp, "POST", "providers", map[string]string{
+		"name": "Local", "protocol": "anthropic", "auth_type": "oauth",
+	}, 200)
+	id := account.Header().Get("X-PicoClaw-Resource-ID")
+	res := registryRequest(t, cp, "POST", "oauth/login", map[string]string{
+		"provider_id": id, "method": "token", "token": "test-only-token",
+	}, 200)
+	cfg, err := config.LoadConfig(opts.ConfigPath)
+	if err != nil || !strings.Contains(cfg.ProviderSecrets[id].OAuth, "test-only-token") || strings.Contains(res.Body.String(), "test-only-token") {
+		t.Fatal("token should persist privately without encryption")
+	}
+}
+
+type testCapabilitySource struct{ offline bool }
+
+func (*testCapabilitySource) Name() string { return "test-source" }
+func (s *testCapabilitySource) Catalog(context.Context) (modelregistry.Catalog, error) {
+	if s.offline {
+		return nil, errors.New("offline")
+	}
+	return modelregistry.Catalog{"vendor/model": {Kind: "chat", Modalities: config.Modalities{Input: []string{"text", "image"}}}}, nil
+}
+func TestCapabilityDiscoveryLifecycle(t *testing.T) {
+	opts := controlOptions(t, testProvider{}, nil)
+	source := new(testCapabilitySource)
+	cp, err := registerWithDiscovery(t.Context(), opts, modelregistry.Discovery{source})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(cp.Close)
+	request := func(method, path string, body any, status int) string {
+		t.Helper()
+		return registryRequest(t, cp, method, path, body, status).Header().Get("X-PicoClaw-Resource-ID")
+	}
+	pid := request("POST", "providers", map[string]string{"name": "local", "protocol": "ollama", "auth_type": "none"}, 200)
+	mid := request("POST", "providers/"+pid+"/models", map[string]string{"upstream_id": "vendor/model"}, 200)
+	path := "models/by-id/" + mid
+	request("PATCH", path, map[string]bool{"enabled": true}, 200)
+	request("POST", "models/default", map[string]string{"model_id": mid}, 200)
+	request("POST", path+"/discover", nil, 200)
+	source.offline = true
+	request("POST", path+"/discover", nil, 502)
+	cfg, err := config.LoadConfig(opts.ConfigPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := cfg.ModelRegistry.Model(mid)
+	if m == nil || !m.Enabled || !m.Discovered["test-source"].Evidence()["vision"] || cfg.Agents.Defaults.ModelName != mid {
+		t.Fatal("lost discovery or selection")
+	}
+}
+
+func TestDeepSeekChatFormatRoundTrip(t *testing.T) {
+	opts := controlOptions(t, testProvider{}, nil)
+	cp := registerControlTest(t, opts)
+	result := registryRequest(t, cp, "POST", "providers", map[string]any{"name": "custom", "protocol": "deepseek", "api_keys": []string{"test-key"}}, 200)
+	id := result.Header().Get("X-PicoClaw-Resource-ID")
+	for _, format := range []string{"anthropic-messages", "openai-responses", "gemini", "openai"} {
+		registryRequest(t, cp, "PATCH", "providers/"+id, map[string]string{"chat_format": format}, 200)
+		var view protocol.AccountView
+		if err := json.Unmarshal(registryRequest(t, cp, "GET", "providers/"+id, nil, 200).Body.Bytes(), &view); err != nil {
+			t.Fatal(err)
+		}
+		if view.Protocol != "deepseek" || view.ChatFormat != format || view.APIBase != "https://api.deepseek.com/v1" || !view.Configured || !view.CanFetch {
+			t.Fatalf("failed to preserve account for %s", format)
+		}
+	}
+	registryRequest(t, cp, "PATCH", "providers/"+id, map[string]string{"chat_format": "codex-cli"}, 400)
 }

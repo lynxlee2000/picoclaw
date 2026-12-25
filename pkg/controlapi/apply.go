@@ -17,6 +17,7 @@ type configApplication struct {
 	previous, committed config.ConfigSnapshot
 	status              protocol.ApplyStatus
 	restoring           bool
+	onApplied           func()
 }
 
 func (s *server) operationStatus(w http.ResponseWriter, r *http.Request) {
@@ -40,6 +41,10 @@ func (s *server) operationStatus(w http.ResponseWriter, r *http.Request) {
 // The caller holds config.mu. Keep previous secrets only until the Gateway
 // acknowledges the exact revision or a conditional restore completes.
 func (s *server) commitCandidate(cfg *config.Config, before config.ConfigSnapshot) error {
+	return s.commitCandidateWithHook(cfg, before, nil)
+}
+
+func (s *server) commitCandidateWithHook(cfg *config.Config, before config.ConfigSnapshot, onApplied func()) error {
 	c := &s.config
 	if c.pending != nil {
 		return errApply
@@ -56,11 +61,19 @@ func (s *server) commitCandidate(cfg *config.Config, before config.ConfigSnapsho
 		return err
 	}
 	if c.offline {
+		if onApplied != nil {
+			onApplied()
+		}
 		return nil
 	}
-	pending := &configApplication{previous: before, committed: pair, status: protocol.ApplyStatus{
-		ID: rand.Text(), Status: "applying", Target: cfg.Revision, Persisted: cfg.Revision, Applied: c.applied,
-	}}
+	pending := &configApplication{
+		previous:  before,
+		committed: pair,
+		status: protocol.ApplyStatus{
+			ID: rand.Text(), Status: "applying", Target: cfg.Revision, Persisted: cfg.Revision, Applied: c.applied,
+		},
+		onApplied: onApplied,
+	}
 	c.pending = pending
 	if err = s.queueReload(); err != nil {
 		s.rollbackLocked(false)
@@ -69,6 +82,9 @@ func (s *server) commitCandidate(cfg *config.Config, before config.ConfigSnapsho
 	// Embedders without a reload loop supply a synchronous TriggerReload.
 	if !s.options.TrackReload {
 		s.finishedLocked("applied", cfg.Revision, "")
+		if onApplied != nil {
+			onApplied()
+		}
 	}
 	return nil
 }
@@ -87,7 +103,7 @@ func (s *server) finishedLocked(state string, applied uint64, code string) {
 		c.results = slices.Clone(c.results[len(c.results)-64:])
 	}
 	if s.options.Agent != nil {
-		s.publish(events.KindControlConfigUpdated, map[string]any{"etag": c.etag, "version": c.version, "operation": status, "needs_model": s.info().NeedsModel})
+		s.publish(events.KindControlConfigUpdated, map[string]any{"etag": c.etag, "version": c.version, "operation": status, "needs_model": s.needsModel()})
 	}
 }
 
@@ -114,20 +130,22 @@ func (s *server) rollbackLocked(reload bool) {
 }
 
 func (s *server) reloadFinished(rev uint64, err error) {
+	var onApplied func()
 	c := &s.config
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.pending == nil {
 		if err == nil && rev > c.applied {
 			c.applied = rev
 		}
+		c.mu.Unlock()
 		return
 	}
-	if rev != 0 && rev != c.pending.status.Persisted {
+	if rev != c.pending.status.Persisted {
 		if rev > c.pending.status.Persisted {
 			_, _, _ = c.snapshot()
 			s.finishedLocked("failed", c.applied, "superseded")
 		}
+		c.mu.Unlock()
 		return
 	}
 	if c.pending.restoring {
@@ -136,11 +154,18 @@ func (s *server) reloadFinished(rev uint64, err error) {
 		} else {
 			s.finishedLocked("rolled_back", rev, "reload_failed")
 		}
+		c.mu.Unlock()
 		return
 	}
 	if err != nil {
 		s.rollbackLocked(true)
+		c.mu.Unlock()
 		return
 	}
+	onApplied = c.pending.onApplied
 	s.finishedLocked("applied", rev, "")
+	c.mu.Unlock()
+	if onApplied != nil {
+		onApplied()
+	}
 }

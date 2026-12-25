@@ -143,3 +143,16 @@ func TestModelCommandExecution(t *testing.T) {
 	assert.False(t, c.ModelRegistry.Model("new-model").Enabled)
 	assert.Error(t, run("first", "second"))
 }
+
+func TestModelInfo(t *testing.T) {
+	c := cliFixture(t)
+	c.ModelRegistry.Models[0].Discovered = map[string]config.ModelMetadata{"example": {Limits: config.TokenLimits{Context: 64000, Output: 2048}}}
+	require.NoError(t, config.SaveConfig(configPath, c))
+	cmd := NewModelCommand()
+	var output bytes.Buffer
+	cmd.SetOut(&output)
+	cmd.SetArgs([]string{"info", "old-model"})
+	require.NoError(t, cmd.Execute())
+	assert.Contains(t, output.String(), `"context": 64000`)
+	assert.Contains(t, output.String(), `"output": 2048`)
+}

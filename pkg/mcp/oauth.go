@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/auth"
@@ -27,7 +28,23 @@ type OAuthLoginOptions struct {
 	Output    io.Writer
 	// OpenBrowser is optional; nil uses the system browser.
 	OpenBrowser func(string) error
+	Callback    <-chan string
+	// BrowserClient selects the return experience for an asynchronous UI login.
+	BrowserClient string
+	// Home overrides the PicoClaw home directory used for token storage.
+	// When empty, config.GetHome() is used.
+	Home string
+	// BeforeSave runs under the store lock immediately before persisting the
+	// received OAuth token. Returning a non-nil error aborts persistence.
+	BeforeSave       func(context.Context) error
+	restrictLoopback bool
+	completion       chan bool
+	browserServer    *http.Server
+	serverName       string
 }
+
+// ValidateOAuthConfig checks public MCP OAuth settings before saving.
+func ValidateOAuthConfig(cfg config.MCPServerConfig) error { return validateOAuthConfig(cfg) }
 
 func validateOAuthConfig(cfg config.MCPServerConfig) error {
 	transport := config.EffectiveMCPTransportType(cfg)
@@ -49,7 +66,9 @@ func validateOAuthConfig(cfg config.MCPServerConfig) error {
 		return errors.New("OAuth callback_port must be between 0 and 65535")
 	}
 	if cfg.OAuth.Issuer != "" {
-		return validateOAuthURL(cfg.OAuth.Issuer)
+		if err := validateOAuthEndpointURL(cfg.OAuth.Issuer, isLoopbackURL(cfg.URL)); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -60,7 +79,7 @@ func validateOAuthConfig(cfg config.MCPServerConfig) error {
 // The caller's context bounds the interactive flow; when it carries no
 // deadline, a five-minute default keeps a forgotten login from blocking
 // forever. Picoclaw mcp login passes its --timeout through the context.
-func LoginOAuth(ctx context.Context, name string, cfg config.MCPServerConfig, opts OAuthLoginOptions) error {
+func LoginOAuth(ctx context.Context, name string, cfg config.MCPServerConfig, opts OAuthLoginOptions) (loginErr error) {
 	if err := validateOAuthConfig(cfg); err != nil {
 		return err
 	}
@@ -74,37 +93,75 @@ func LoginOAuth(ctx context.Context, name string, cfg config.MCPServerConfig, op
 		return fmt.Errorf("listen for MCP OAuth callback: %w", err)
 	}
 	defer listener.Close()
+	opts.serverName = name
+	if opts.BrowserClient == "picobot" || opts.BrowserClient == "web" {
+		opts.completion = make(chan bool, 1)
+		opts.browserServer = &http.Server{ReadHeaderTimeout: 5 * time.Second}
+		defer func() {
+			opts.completion <- loginErr == nil
+			shutdown, stop := context.WithTimeout(context.Background(), 2*time.Second)
+			defer stop()
+			if opts.browserServer.Shutdown(shutdown) != nil {
+				_ = opts.browserServer.Close()
+			}
+		}()
+	}
 	redirect := "http://" + listener.Addr().String() + "/callback"
-	store := newOAuthStore(name, cfg)
+	store := newOAuthStoreInHome(opts.Home, name, cfg)
 	var resource string
-	authorized := false
+	// The SDK can issue a concurrent authorization challenge while cancelling
+	// an RPC. Only one exchange may own this listener and PKCE state.
+	var started, authorized atomic.Bool
+	loginCtx := ctx
+	allowLoopback := isLoopbackURL(cfg.URL)
+	opts.restrictLoopback = !allowLoopback
+	oauthTransport := newOAuthHTTPTransport(allowLoopback, "", "")
+	defer oauthTransport.closeIdleConnections()
 	handlerConfig := &auth.AuthorizationCodeHandlerConfig{
 		RedirectURL:         redirect,
 		RequestRefreshToken: true,
 		Client: &http.Client{
 			Timeout:       30 * time.Second,
-			Transport:     oauthHTTPTransport{},
+			Transport:     oauthTransport,
 			CheckRedirect: rejectOAuthRedirect,
 		},
 		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+			if loginCtx.Err() != nil || !started.CompareAndSwap(false, true) {
+				return nil, errors.New("MCP OAuth login already started or cancelled")
+			}
+			if err := validateOAuthEndpointURL(args.URL, allowLoopback); err != nil {
+				return nil, err
+			}
 			parsed, parseErr := url.Parse(args.URL)
 			if parseErr != nil {
 				return nil, errors.New("invalid authorization URL")
 			}
 			resource = parsed.Query().Get("resource")
-			return fetchBrowserCode(ctx, listener, args.URL, opts)
+			callbackCtx, stop := context.WithCancel(ctx)
+			defer stop()
+			release := context.AfterFunc(loginCtx, stop)
+			defer release()
+			return fetchBrowserCode(callbackCtx, listener, args.URL, opts)
 		},
 		NewTokenSource: func(_ context.Context, oauthCfg *oauth2.Config, token *oauth2.Token) (oauth2.TokenSource, error) {
 			if token.AccessToken == "" {
 				return nil, errors.New("authorization server returned an empty access token")
 			}
 			defer store.lock()()
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if opts.BeforeSave != nil {
+				if err := opts.BeforeSave(ctx); err != nil {
+					return nil, err
+				}
+			}
 			if saveErr := store.save(
 				&oauthSession{Config: oauthCfg, Token: token, Resource: resource},
 			); saveErr != nil {
 				return nil, saveErr
 			}
-			authorized = true
+			authorized.Store(true)
 			return oauth2.StaticTokenSource(token), nil
 		},
 	}
@@ -137,7 +194,7 @@ func LoginOAuth(ctx context.Context, name string, cfg config.MCPServerConfig, op
 		return errors.New("MCP OAuth login failed; check client registration, server metadata and consent")
 	}
 	defer conn.Session.Close()
-	if !authorized {
+	if !authorized.Load() {
 		return errors.New("MCP server did not request OAuth authorization")
 	}
 	return nil
@@ -149,7 +206,7 @@ func fetchBrowserCode(
 	authURL string,
 	opts OAuthLoginOptions,
 ) (*auth.AuthorizationResult, error) {
-	if err := validateOAuthURL(authURL); err != nil {
+	if err := validateOAuthEndpointURL(authURL, !opts.restrictLoopback); err != nil {
 		return nil, err
 	}
 	parsed, err := url.Parse(authURL)
@@ -165,6 +222,7 @@ func fetchBrowserCode(
 		err  error
 	}
 	results := make(chan result, 1)
+	var accepted atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/callback", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
@@ -183,14 +241,34 @@ func fetchBrowserCode(
 		} else {
 			res.auth = &auth.AuthorizationResult{Code: q.Get("code"), State: state, Iss: q.Get("iss")}
 		}
-		select {
-		case results <- res:
-		default:
+		if !accepted.CompareAndSwap(false, true) {
+			http.Error(w, "Callback already used", http.StatusConflict)
+			return
 		}
-		fmt.Fprintln(w, "Authorization response received. You can close this window.")
+		state := "received"
+		if res.err != nil {
+			state = "denied"
+		}
+		if opts.completion != nil {
+			results <- res
+			if ok := <-opts.completion; ok {
+				state = "success"
+			} else if res.err == nil {
+				state = "failed"
+			}
+		}
+		renderOAuthPage(w, r, opts.serverName, opts.BrowserClient, state)
+		if opts.completion == nil {
+			_ = http.NewResponseController(w).Flush()
+			results <- res
+		}
 	})
-	server := &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
-	defer server.Close()
+	server := opts.browserServer
+	if server == nil {
+		server = &http.Server{ReadHeaderTimeout: 5 * time.Second}
+		defer server.Close()
+	}
+	server.Handler = mux
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- server.Serve(listener) }()
 	output := opts.Output
@@ -207,12 +285,48 @@ func fetchBrowserCode(
 			fmt.Fprintln(output, "Could not open the browser automatically; open the URL above manually.")
 		}
 	}
-	select {
-	case <-ctx.Done():
-		return nil, ctx.Err()
-	case err := <-serveErr:
-		return nil, fmt.Errorf("OAuth callback server: %w", err)
-	case res := <-results:
-		return res.auth, res.err
+	_, wantPort, _ := net.SplitHostPort(listener.Addr().String())
+	manualCallback := opts.Callback
+	for {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case err := <-serveErr:
+			return nil, fmt.Errorf("OAuth callback server: %w", err)
+		case raw, ok := <-manualCallback:
+			if !ok {
+				manualCallback = nil
+				continue
+			}
+			res, valid := parseManualOAuthCallback(raw, wantPort, state)
+			if !valid {
+				continue
+			}
+			if !accepted.CompareAndSwap(false, true) {
+				continue
+			}
+			return res, nil
+		case res := <-results:
+			return res.auth, res.err
+		}
 	}
+}
+
+func parseManualOAuthCallback(raw, wantPort, state string) (*auth.AuthorizationResult, bool) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || u.Scheme != "http" || u.Path != "/callback" || u.Fragment != "" {
+		return nil, false
+	}
+	host := u.Hostname()
+	if host != "127.0.0.1" && !strings.EqualFold(host, "localhost") {
+		return nil, false
+	}
+	if u.Port() != wantPort {
+		return nil, false
+	}
+	q := u.Query()
+	if subtle.ConstantTimeCompare([]byte(q.Get("state")), []byte(state)) != 1 || q.Get("code") == "" || q.Get("error") != "" {
+		return nil, false
+	}
+	return &auth.AuthorizationResult{Code: q.Get("code"), State: state, Iss: q.Get("iss")}, true
 }

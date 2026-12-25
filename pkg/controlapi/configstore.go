@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"github.com/sipeed/picoclaw/pkg/mcp"
 	"github.com/sipeed/picoclaw/pkg/modelregistry"
+	"maps"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -199,7 +200,13 @@ func (s *server) writeConfig(w http.ResponseWriter, r *http.Request) {
 				return nil, errors.New("invalid config object")
 			}
 			mergeConfig(base, input)
+			ClearStaleSessionDimensions(base, input)
 			input = base
+		} else if r.Method == http.MethodPut {
+			ClearStaleSessionDimensions(input, nil)
+		}
+		if err := NormalizeChannelArrayFields(input); err != nil {
+			return nil, err
 		}
 		data, err := json.Marshal(input)
 		if err != nil {
@@ -209,6 +216,8 @@ func (s *server) writeConfig(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			return nil, err
 		}
+		cfg.Session.ApplyDmScope()
+		cfg.Session.DeriveDmScope()
 		// A mirror is trusted by the Gateway operator. A remote config
 		// update may round-trip it, but cannot introduce a download host.
 		var saved struct {
@@ -276,7 +285,12 @@ func (s *server) mutateConfig(
 	}
 	cfg, err := update(current, security)
 	if err == nil {
-		err = validateMCPChange(before, cfg)
+		actor := principalFrom(r).Device.ID
+		policy := mcpChangePolicy{
+			allowCredentialEdits: actor == "local-pid" || actor == "local-operator",
+			preserveOmitted:      r.Method == http.MethodPut,
+		}
+		err = validateMCPChangeWithPolicy(before, cfg, policy)
 		if err == nil {
 			err = modelregistry.ValidateChange(before, cfg, c.path)
 		}
@@ -295,8 +309,10 @@ func (s *server) mutateConfig(
 		return
 	}
 	previous := config.ConfigSnapshot{Data: current, Security: security}
+	home := s.options.Home
+	onApplied := func() { CleanupOrphanedMCPOAuth(home, before, cfg) }
 
-	if err = s.commitCandidate(cfg, previous); err != nil {
+	if err = s.commitCandidateWithHook(cfg, previous, onApplied); err != nil {
 		if errors.Is(err, config.ErrConfigChanged) {
 			_, _, _ = c.snapshot()
 			w.Header().Set("ETag", c.etag)
@@ -304,6 +320,7 @@ func (s *server) mutateConfig(
 			return
 		}
 		if errors.Is(err, errApply) {
+			w.Header().Set("ETag", c.etag)
 			s.reloadError(w, err)
 			return
 		}
@@ -311,6 +328,23 @@ func (s *server) mutateConfig(
 		return
 	}
 	s.configResponse(w, cfg, true)
+}
+
+// CleanupOrphanedMCPOAuth removes stored MCP OAuth sessions for servers that
+// were removed or whose OAuth target/configuration changed.
+func CleanupOrphanedMCPOAuth(home string, before, after *config.Config) {
+	if before == nil || after == nil {
+		return
+	}
+	for name, prev := range before.Tools.MCP.Servers {
+		if prev.OAuth == nil {
+			continue
+		}
+		next, ok := after.Tools.MCP.Servers[name]
+		if !ok || next.OAuth == nil || next.URL != prev.URL || !reflect.DeepEqual(next.OAuth, prev.OAuth) {
+			_ = mcp.LogoutOAuthInHome(home, name, prev)
+		}
+	}
 }
 
 func (s *server) configResponse(w http.ResponseWriter, cfg *config.Config, write bool) {
@@ -321,7 +355,6 @@ func (s *server) configResponse(w http.ResponseWriter, cfg *config.Config, write
 		redacted.Headers = nil
 		redacted.Env = nil
 		redacted.EnvFile = ""
-		redacted.OAuth = nil
 		public.Tools.MCP.Servers[name] = redacted
 	}
 	public.Voice.ElevenLabsAPIKey = ""
@@ -417,9 +450,24 @@ func ValidateSettingsPatch(input map[string]any) string {
 	return ""
 }
 
-// Keep protected fields out of display snapshots and never forward an old
-// authorization to a different command, server, or transport.
-func validateMCPChange(before, after *config.Config) error {
+type mcpChangePolicy struct {
+	allowCredentialEdits bool
+	preserveOmitted      bool
+}
+
+// ValidateMCPChange keeps protected fields out of display snapshots and never
+// forwards an old authorization to a different command, server, or transport.
+func ValidateMCPChange(before, after *config.Config) error {
+	return validateMCPChangeWithPolicy(before, after, mcpChangePolicy{})
+}
+
+// ValidateMCPReauthorize enforces the mcp_reauthorize invariant and OAuth/URL/command
+// checks for local operator edits where credentials may also be edited directly.
+func ValidateMCPReauthorize(before, after *config.Config) error {
+	return validateMCPChangeWithPolicy(before, after, mcpChangePolicy{allowCredentialEdits: true})
+}
+
+func validateMCPChangeWithPolicy(before, after *config.Config, policy mcpChangePolicy) error {
 	for name, target := range after.Tools.MCP.Servers {
 		existing, found := before.Tools.MCP.Servers[name]
 		if found && reflect.DeepEqual(existing, target) {
@@ -428,15 +476,46 @@ func validateMCPChange(before, after *config.Config) error {
 		if name == "" || strings.TrimSpace(name) != name || strings.ContainsAny(name, "/\\\r\n") {
 			return modelregistry.Invalid("tools.mcp.servers")
 		}
+		if target.Type != "" {
+			target.Type = config.NormalizeMCPTransportType(target.Type)
+		}
 		if found {
 			target = mcp.RestoreServerConfigRedactions(target, existing)
 			changed := existing.URL != target.URL || existing.Command != target.Command || config.EffectiveMCPTransportType(existing) != config.EffectiveMCPTransportType(target)
+			if policy.preserveOmitted && !changed {
+				// GET /v1/config clears headers/env/env_file from responses; preserve them on PUT
+				// when the server target did not change and the client omitted them.
+				if target.Headers == nil && len(existing.Headers) > 0 {
+					target.Headers = maps.Clone(existing.Headers)
+				}
+				if target.Env == nil && len(existing.Env) > 0 {
+					target.Env = maps.Clone(existing.Env)
+				}
+				if target.EnvFile == "" && existing.EnvFile != "" {
+					target.EnvFile = existing.EnvFile
+				}
+			}
 			if changed && (len(existing.Headers) > 0 || len(existing.Env) > 0 || existing.OAuth != nil || existing.EnvFile != "") {
-				return modelregistry.Conflict("mcp_reauthorize", nil)
+				if !policy.allowCredentialEdits {
+					return modelregistry.Conflict("mcp_reauthorize", nil)
+				}
+				// Reject changing the target while retaining previously stored credentials unchanged.
+				sameCreds := (maps.Equal(target.Headers, existing.Headers) && len(existing.Headers) > 0) ||
+					(maps.Equal(target.Env, existing.Env) && len(existing.Env) > 0) ||
+					(target.EnvFile == existing.EnvFile && existing.EnvFile != "") ||
+					(existing.OAuth != nil && target.OAuth != nil && reflect.DeepEqual(existing.OAuth, target.OAuth))
+				if sameCreds {
+					return modelregistry.Conflict("mcp_reauthorize", nil)
+				}
 			}
 		}
-		if !reflect.DeepEqual(target.Headers, existing.Headers) || !reflect.DeepEqual(target.Env, existing.Env) || target.EnvFile != existing.EnvFile || !reflect.DeepEqual(target.OAuth, existing.OAuth) || target.InheritEnv != existing.InheritEnv {
-			return modelregistry.Invalid("tools.mcp.servers.credentials")
+		if !policy.allowCredentialEdits {
+			if !maps.Equal(target.Headers, existing.Headers) || !maps.Equal(target.Env, existing.Env) || target.EnvFile != existing.EnvFile || target.InheritEnv != existing.InheritEnv {
+				return modelregistry.Invalid("tools.mcp.servers.credentials")
+			}
+		}
+		if target.OAuth != nil && mcp.ValidateOAuthConfig(target) != nil {
+			return modelregistry.Invalid("tools.mcp.servers.oauth")
 		}
 		switch config.EffectiveMCPTransportType(target) {
 		case "stdio":

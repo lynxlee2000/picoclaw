@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -29,6 +30,7 @@ func (s *server) mountRegistry(mux *http.ServeMux) {
 	mux.HandleFunc("PATCH /v1/providers/{pid}", s.writeAccount)
 	mux.HandleFunc("GET /v1/providers/{pid}/impact", s.impact)
 	mux.HandleFunc("DELETE /v1/providers/{pid}", s.deleteRegistryResource)
+	mux.HandleFunc("POST /v1/providers/{pid}/keys/{slot}/reveal", s.revealProviderKey)
 	mux.HandleFunc("POST /v1/providers/{pid}/test", s.fetchAccount)
 	mux.HandleFunc("POST /v1/providers/{pid}/refresh", s.fetchAccount)
 	mux.HandleFunc("POST /v1/providers/{pid}/models", s.writeRegistryModel)
@@ -36,7 +38,7 @@ func (s *server) mountRegistry(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/models/eligible", s.listModels)
 	mux.HandleFunc("PATCH /v1/models/params", s.globalParams)
 	mux.HandleFunc("PATCH /v1/models/by-id/{mid}", s.writeRegistryModel)
-	mux.HandleFunc("PUT /v1/models/by-id/{mid}/declarations", s.declarations)
+	mux.HandleFunc("POST /v1/models/by-id/{mid}/discover", s.discoverModel)
 	mux.HandleFunc("GET /v1/models/by-id/{mid}/impact", s.impact)
 	mux.HandleFunc("DELETE /v1/models/by-id/{mid}", s.deleteRegistryResource)
 	mux.HandleFunc("POST /v1/models/by-id/{mid}/test", s.testRegistryModel)
@@ -59,6 +61,14 @@ func (s *server) accounts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	items := modelregistry.Accounts(c)
+	if hasScope(principalFrom(r).Device, "admin") {
+		w.Header().Set("Cache-Control", "no-store")
+		for i := range items {
+			if items[i].AuthType == "api_key" && (r.PathValue("pid") == "" || r.PathValue("pid") == items[i].ID) {
+				items[i].KeyPreviews = c.RegistryKeyPreviews(items[i].ID)
+			}
+		}
+	}
 	if pid := r.PathValue("pid"); pid != "" {
 		for _, p := range items {
 			if p.ID == pid {
@@ -72,6 +82,60 @@ func (s *server) accounts(w http.ResponseWriter, r *http.Request) {
 	respond(w, 200, items)
 }
 
+// This response must never be part of a settings snapshot or a cache.
+func (s *server) revealProviderKey(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	device := principalFrom(r).Device
+	if device.ID == "" || device.ID == "anonymous" || !hasScope(device, "admin") {
+		problem(w, 403, "forbidden")
+		return
+	}
+	slot, err := strconv.Atoi(r.PathValue("slot"))
+	if err != nil || slot < 0 {
+		problem(w, 400, "invalid_key_slot")
+		return
+	}
+	cfg := s.readConfig(w)
+	if cfg == nil {
+		return
+	}
+	if tag := r.Header.Get("If-Match"); tag == "" {
+		problem(w, 428, "config_revision_required")
+		return
+	} else if tag != w.Header().Get("ETag") {
+		problem(w, 412, "config_changed")
+		return
+	}
+	p := cfg.ModelRegistry.Provider(r.PathValue("pid"))
+	if p == nil || p.AuthType != "api_key" {
+		problem(w, 404, "provider_not_found")
+		return
+	}
+	key, err := cfg.RegistryKeyAt(p.ID, slot)
+	if err != nil || key == "" {
+		problem(w, 404, "key_unavailable")
+		return
+	}
+	respond(w, 200, map[string]string{"key": key})
+}
+
+func normalizeAccountAPIBase(protocol, raw string) string {
+	base := strings.TrimRight(strings.TrimSpace(raw), "/")
+	if base == "" {
+		base = strings.TrimRight(strings.TrimSpace(providers.DefaultAPIBaseForProtocol(protocol)), "/")
+	}
+	if protocol == "antigravity" && base == "" {
+		base = "https://cloudcode-pa.googleapis.com"
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.Hostname() == "" {
+		return base
+	}
+	u.Scheme = strings.ToLower(u.Scheme)
+	u.Host = strings.ToLower(u.Host)
+	return strings.TrimRight(u.String(), "/")
+}
+
 func (s *server) writeAccount(w http.ResponseWriter, r *http.Request) {
 	var input protocol.AccountInput
 	if !readRegistryJSON(w, r, &input) {
@@ -80,7 +144,20 @@ func (s *server) writeAccount(w http.ResponseWriter, r *http.Request) {
 	s.applyConfig(w, r, func(c *config.Config) error {
 		pid := r.PathValue("pid")
 		if p := c.ModelRegistry.Provider(pid); p != nil {
-			if input.Protocol != nil && *input.Protocol != p.Protocol || input.APIBase != nil && strings.TrimRight(*input.APIBase, "/") != p.APIBase || input.AuthType != nil && *input.AuthType != p.AuthType {
+			nextProtocol := p.Protocol
+			if input.Protocol != nil {
+				nextProtocol = providers.NormalizeProvider(*input.Protocol)
+			}
+			prevBase := normalizeAccountAPIBase(p.Protocol, p.APIBase)
+			nextBase := prevBase
+			if input.APIBase != nil {
+				nextBase = normalizeAccountAPIBase(nextProtocol, *input.APIBase)
+			} else if nextProtocol != p.Protocol && strings.TrimSpace(p.APIBase) == "" {
+				nextBase = normalizeAccountAPIBase(nextProtocol, "")
+			}
+			if config.ProtocolFamily(nextProtocol) != config.ProtocolFamily(p.Protocol) ||
+				nextBase != prevBase ||
+				input.AuthType != nil && strings.TrimSpace(*input.AuthType) != p.AuthType {
 				if refs := s.usage(c, modelregistry.IDs(c.ModelRegistry, pid)); len(refs) > 0 {
 					return modelregistry.Conflict("model_in_use", refs)
 				}
@@ -168,6 +245,13 @@ func (s *server) fetchAccount(w http.ResponseWriter, r *http.Request) {
 		}
 		s.config.refreshes[pid] = nonce
 		s.config.mu.Unlock()
+		defer func() {
+			s.config.mu.Lock()
+			if s.config.refreshes[pid] == nonce {
+				delete(s.config.refreshes, pid)
+			}
+			s.config.mu.Unlock()
+		}()
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer cancel()
@@ -181,13 +265,14 @@ func (s *server) fetchAccount(w http.ResponseWriter, r *http.Request) {
 		respond(w, 200, protocol.ModelTestResult{Success: true, LatencyMS: time.Since(started).Milliseconds()})
 		return
 	}
+	catalogs, _ := s.discovery.Discover(ctx)
 	s.applyConfig(w, r, func(current *config.Config) error {
 		active := current.ModelRegistry.Provider(pid)
 		if active == nil || active.Generation != p.Generation || s.config.refreshes[pid] != nonce {
 			return modelregistry.Conflict("stale_refresh", nil)
 		}
 		delete(s.config.refreshes, pid)
-		return modelregistry.Merge(current, pid, entries, time.Now().UTC())
+		return catalogs.Merge(current, pid, entries, time.Now().UTC())
 	})
 }
 
@@ -206,6 +291,17 @@ func (s *server) writeRegistryModel(w http.ResponseWriter, r *http.Request) {
 	if !readRegistryJSON(w, r, &input) {
 		return
 	}
+	var catalogs modelregistry.Catalogs
+	if r.PathValue("mid") == "" {
+		cfg := s.readConfig(w)
+		if cfg == nil {
+			return
+		}
+		if !checkRequestVersion(w, r, cfg.Revision) {
+			return
+		}
+		catalogs, _ = s.discovery.Discover(r.Context())
+	}
 	s.applyConfig(w, r, func(c *config.Config) error {
 		if mid := r.PathValue("mid"); mid != "" {
 			if input.Enabled != nil && !*input.Enabled {
@@ -215,7 +311,7 @@ func (s *server) writeRegistryModel(w http.ResponseWriter, r *http.Request) {
 			}
 			return modelregistry.Update(c, mid, input)
 		}
-		id, err := modelregistry.Add(c, r.PathValue("pid"), input)
+		id, err := catalogs.Add(c, r.PathValue("pid"), input)
 		if err == nil {
 			w.Header().Set("X-PicoClaw-Resource-ID", id)
 		}
@@ -223,20 +319,59 @@ func (s *server) writeRegistryModel(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *server) declarations(w http.ResponseWriter, r *http.Request) {
-	var in struct {
-		Declarations map[string]string `json:"declarations"`
+func checkRequestVersion(w http.ResponseWriter, r *http.Request, revision uint64) bool {
+	match, want := r.Header.Get("If-Match"), r.URL.Query().Get("expected_version")
+	if match == "" && want == "" {
+		problem(w, 428, "config_revision_required")
+		return false
 	}
-	if !readRegistryJSON(w, r, &in) {
+	if (match != "" && match != w.Header().Get("ETag")) || (want != "" && want != strconv.FormatUint(revision, 10)) {
+		respond(w, 412, map[string]any{"error": "config_changed", "etag": w.Header().Get("ETag"), "version": revision})
+		return false
+	}
+	return true
+}
+
+func (s *server) discoverModel(w http.ResponseWriter, r *http.Request) {
+	cfg := s.readConfig(w)
+	if cfg == nil {
 		return
 	}
-	if in.Declarations == nil {
-		problem(w, 400, "declarations_required")
+	if !checkRequestVersion(w, r, cfg.Revision) {
 		return
 	}
+	mid := r.PathValue("mid")
+	m := cfg.ModelRegistry.Model(mid)
+	if m == nil {
+		problem(w, 404, "model_not_found")
+		return
+	}
+	catalogs, discoveryErr := s.discovery.Discover(r.Context())
 	s.applyConfig(w, r, func(c *config.Config) error {
-		return modelregistry.Declare(c, r.PathValue("mid"), in.Declarations, principalFrom(r).Device.ID)
+		current := c.ModelRegistry.Model(mid)
+		if current == nil {
+			return modelregistry.Missing("model")
+		}
+		if !catalogs.Apply(current) {
+			if discoveryErr != nil {
+				return &modelregistry.Problem{Status: http.StatusBadGateway, Code: "capability_source_unavailable"}
+			}
+			return modelregistry.Conflict("capabilities_unknown", nil)
+		}
+		return nil
 	})
+}
+
+func parseSessionModelReferencePath(path string) (string, bool) {
+	const (
+		prefix = "sessions["
+		suffix = "].model"
+	)
+	if !strings.HasPrefix(path, prefix) || !strings.HasSuffix(path, suffix) {
+		return "", false
+	}
+	key := path[len(prefix) : len(path)-len(suffix)]
+	return key, key != ""
 }
 
 func (s *server) releaseBinding(w http.ResponseWriter, r *http.Request) {
@@ -246,6 +381,41 @@ func (s *server) releaseBinding(w http.ResponseWriter, r *http.Request) {
 	}
 	if ref.ModelID != r.PathValue("mid") || ref.Path == "" || ref.Purpose == "" {
 		problem(w, 400, "invalid_reference")
+		return
+	}
+	if sessionKey, ok := parseSessionModelReferencePath(ref.Path); ok {
+		s.config.mu.Lock()
+		defer s.config.mu.Unlock()
+		current, security, err := s.config.snapshot()
+		if err != nil {
+			problem(w, http.StatusInternalServerError, "config_read_failed")
+			return
+		}
+		match, expected := r.Header.Get("If-Match"), r.URL.Query().Get("expected_version")
+		if match == "" && expected == "" {
+			problem(w, http.StatusPreconditionRequired, "config_revision_required")
+			return
+		}
+		if (match != "" && match != s.config.etag) || (expected != "" && expected != strconv.FormatUint(s.config.version, 10)) {
+			w.Header().Set("ETag", s.config.etag)
+			respond(w, http.StatusPreconditionFailed, map[string]any{"error": "config_changed", "etag": s.config.etag, "version": s.config.version})
+			return
+		}
+		if s.options.Agent == nil || !slices.Contains(s.options.Agent.SessionModelReferences(), ref) {
+			respond(w, http.StatusConflict, modelregistry.Conflict("reference_changed", nil))
+			return
+		}
+		empty := ""
+		if err := s.options.Agent.SetSessionSettings(sessionKey, &empty, nil); err != nil {
+			respond(w, http.StatusConflict, modelregistry.Conflict("reference_changed", nil))
+			return
+		}
+		cfg, err := config.ParseControlConfigSnapshot(s.config.path, current, security)
+		if err != nil {
+			problem(w, http.StatusInternalServerError, "config_read_failed")
+			return
+		}
+		s.configResponse(w, cfg, false)
 		return
 	}
 	s.applyConfig(w, r, func(c *config.Config) error {
@@ -308,17 +478,23 @@ func (s *server) impact(w http.ResponseWriter, r *http.Request) {
 	result := protocol.ModelImpact{ProviderID: pid, ModelID: mid, Count: len(ids), References: s.usage(cfg, ids)}
 	if len(result.References) == 0 {
 		s.config.mu.Lock()
-		defer s.config.mu.Unlock()
 		if s.config.previews == nil {
 			s.config.previews = map[string]deletePreview{}
 		}
+		now := time.Now()
 		for k, v := range s.config.previews {
-			if time.Now().After(v.expires) || len(s.config.previews) >= 256 {
+			if now.After(v.expires) {
 				delete(s.config.previews, k)
 			}
 		}
+		if len(s.config.previews) >= 256 {
+			s.config.mu.Unlock()
+			problem(w, http.StatusTooManyRequests, "too_many_delete_previews")
+			return
+		}
 		result.PreviewID = rand.Text()
-		s.config.previews[result.PreviewID] = deletePreview{registryTarget(r), w.Header().Get("ETag"), principalFrom(r).Device.ID, time.Now().Add(5 * time.Minute)}
+		s.config.previews[result.PreviewID] = deletePreview{registryTarget(r), w.Header().Get("ETag"), principalFrom(r).Device.ID, now.Add(5 * time.Minute)}
+		s.config.mu.Unlock()
 	}
 	respond(w, 200, result)
 }
@@ -339,6 +515,12 @@ func (s *server) deleteRegistryResource(w http.ResponseWriter, r *http.Request) 
 			return modelregistry.Conflict("delete_preview_required", nil)
 		}
 		delete(s.config.previews, token)
-		return modelregistry.Delete(c, pid, mid)
+		if err := modelregistry.Delete(c, pid, mid); err != nil {
+			return err
+		}
+		if pid != "" {
+			delete(s.config.refreshes, pid)
+		}
+		return nil
 	})
 }

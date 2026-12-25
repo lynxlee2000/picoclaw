@@ -43,6 +43,7 @@ func newShowCommand() *cobra.Command {
 			m := report.Manifest
 			printField(w, "ID", id)
 			printField(w, "Name", m.Name)
+			printField(w, "Display name", strings.TrimSpace(m.DisplayName))
 			printField(w, "Version", m.Version)
 			printField(w, "Description", m.Description)
 			if m.Author != nil {
@@ -51,7 +52,10 @@ func newShowCommand() *cobra.Command {
 			printField(w, "Homepage", m.Homepage)
 			printField(w, "Repository", m.Repository)
 			printField(w, "License", m.License)
+			printField(w, "Publisher privacy", m.PrivacyPolicyURL)
+			printField(w, "Publisher terms", m.TermsOfServiceURL)
 			printField(w, "Keywords", strings.Join(m.Keywords, ", "))
+			printField(w, "Icon", report.Icon)
 			printField(w, "Schema", m.Schema)
 			printField(w, "Root", report.Root)
 			printField(w, "State", item.State)

@@ -90,6 +90,10 @@ func (s *server) mountSessions(mux *http.ServeMux) {
 	mux.HandleFunc("GET /v1/sessions/search", s.listSessions)
 	mux.HandleFunc("GET /v1/sessions/{id}", s.sessionDetail)
 	mux.HandleFunc("GET /v1/sessions/{id}/usage", s.sessionUsage)
+	mux.HandleFunc("GET /v1/sessions/{id}/settings", s.getSessionSettings)
+	mux.HandleFunc("PATCH /v1/sessions/{id}/settings", s.patchSessionSettings)
+	mux.HandleFunc("GET "+protocol.ChatSettingsRoute, s.getSessionSettings)
+	mux.HandleFunc("PATCH "+protocol.ChatSettingsRoute, s.patchSessionSettings)
 	mux.HandleFunc("POST /v1/sessions/{id}/fork", s.forkSession)
 	mux.HandleFunc("POST /v1/sessions/{id}/stop", s.stopSession)
 	mux.HandleFunc("POST "+protocol.StopChatRoute, s.stopSession)
@@ -344,4 +348,74 @@ func (s *server) deleteSession(w http.ResponseWriter, r *http.Request) {
 	}
 	s.publish(events.KindControlSessionDeleted, map[string]string{"key": key})
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *server) resolveSettingsSessionKey(w http.ResponseWriter, r *http.Request, requireExisting bool) (string, bool) {
+	key := r.PathValue("id")
+	if key == "" {
+		var ok bool
+		key, ok = s.chatKey(w, r.URL.Query().Get(protocol.ChatIDQuery))
+		if !ok {
+			return "", false
+		}
+	} else if len(key) > 256 || strings.ContainsAny(key, "\x00\r\n") {
+		problem(w, http.StatusBadRequest, "invalid_session_id")
+		return "", false
+	}
+	if _, canonical, err := s.findSession(r.Context(), key); err == nil {
+		key = canonical
+	} else if !errors.Is(err, os.ErrNotExist) {
+		s.sessionError(w, err)
+		return "", false
+	} else if requireExisting {
+		problem(w, http.StatusNotFound, "session_not_found")
+		return "", false
+	}
+	return key, true
+}
+
+func (s *server) getSessionSettings(w http.ResponseWriter, r *http.Request) {
+	key, ok := s.resolveSettingsSessionKey(w, r, false)
+	if !ok {
+		return
+	}
+	modelID, thinking := s.options.Agent.SessionSettings(key)
+	respond(w, http.StatusOK, protocol.SessionSettings{
+		ModelID:       modelID,
+		ThinkingLevel: thinking,
+	})
+}
+
+func (s *server) patchSessionSettings(w http.ResponseWriter, r *http.Request) {
+	// /v1/sessions/{id}/settings requires an existing session; /v1/chat/settings
+	// allows setting initial preferences before the first message of a new chat.
+	requireExisting := r.PathValue("id") != ""
+	key, ok := s.resolveSettingsSessionKey(w, r, requireExisting)
+	if !ok {
+		return
+	}
+	var patch protocol.SessionSettingsPatch
+	if !readJSON(w, r, &patch) {
+		return
+	}
+	if !requireExisting && s.options.Agent != nil {
+		// Cap unmaterialized pre-creation overrides so a chat client cannot
+		// exhaust memory or pin models via unbounded random chat IDs.
+		const maxPreCreationOverrides = 64
+		if s.options.Agent.SessionOverrideCount() >= maxPreCreationOverrides {
+			if existingModel, existingThinking := s.options.Agent.SessionSettings(key); existingModel == "" && existingThinking == "" {
+				problem(w, http.StatusTooManyRequests, "session_overrides_limit_reached")
+				return
+			}
+		}
+	}
+	if err := s.options.Agent.SetSessionSettings(key, patch.ModelID, patch.ThinkingLevel); err != nil {
+		s.problemDetail(w, http.StatusBadRequest, "invalid_session_settings", err.Error())
+		return
+	}
+	modelID, thinking := s.options.Agent.SessionSettings(key)
+	respond(w, http.StatusOK, protocol.SessionSettings{
+		ModelID:       modelID,
+		ThinkingLevel: thinking,
+	})
 }

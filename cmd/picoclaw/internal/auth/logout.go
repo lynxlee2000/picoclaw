@@ -10,7 +10,7 @@ func newLogoutCommand() *cobra.Command {
 		Short: "Remove stored credentials",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
-			return authLogoutCmd(provider)
+			return authLogoutCmd(cmd.Context(), provider)
 		},
 	}
 

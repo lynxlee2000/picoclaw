@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
+	"strings"
 	"time"
 
+	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
@@ -17,7 +20,7 @@ import (
 // Management uses the same versioned requests as the native client. A
 // command keeps one revision from selection through commit.
 type Management struct {
-	handler http.Handler
+	handler *controlapi.Management
 	ETag    string
 }
 type managementReply struct {
@@ -30,33 +33,50 @@ func (r *managementReply) Header() http.Header    { return r.header }
 func (r *managementReply) WriteHeader(status int) { r.status = status }
 
 func OpenManagement(ctx context.Context, path string) (*Management, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	m := &Management{handler: controlapi.NewManagement(path, controlapi.LocalTarget(GetPicoclawHome()))}
 	var env protocol.ConfigEnvelope
 	if _, err := m.Do(ctx, "GET", "config", nil, &env); err != nil {
+		m.Close()
 		return nil, err
 	}
 	return m, nil
 }
 
+func (m *Management) Close() {
+	if m != nil && m.handler != nil {
+		m.handler.Close()
+	}
+}
+
 func (m *Management) Do(ctx context.Context, method, route string, body, out any) (string, error) {
-	data, err := json.Marshal(body)
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var reqBody io.Reader = http.NoBody
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return "", err
+		}
+		reqBody = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, "http://localhost/v1/"+route, reqBody)
 	if err != nil {
 		return "", err
 	}
-	req, err := http.NewRequestWithContext(ctx, method, "http://localhost/v1/"+route, bytes.NewReader(data))
-	if err != nil {
-		return "", err
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
 	}
-	req.Header.Set("Content-Type", "application/json")
 	if method != "GET" {
 		req.Header.Set("If-Match", m.ETag)
 	}
 	res := &managementReply{header: http.Header{}, status: 200}
 	m.handler.ServeHTTP(res, req)
 	if res.status >= 300 {
-		var issue struct{ Error, Field string }
-		_ = json.Unmarshal(res.Bytes(), &issue)
-		return "", fmt.Errorf("settings request failed (%d): %s %s", res.status, issue.Error, issue.Field)
+		return "", formatManagementError(res.status, res.Bytes())
 	}
 	if tag := res.header.Get("ETag"); tag != "" {
 		m.ETag = tag
@@ -91,4 +111,40 @@ func (m *Management) Do(ctx context.Context, method, route string, body, out any
 		}
 	}
 	return res.header.Get("X-PicoClaw-Resource-ID"), nil
+}
+
+func formatManagementError(status int, raw []byte) error {
+	var issue struct {
+		Error      string                  `json:"error"`
+		Field      string                  `json:"field"`
+		Message    string                  `json:"message"`
+		References []config.ModelReference `json:"references"`
+	}
+	_ = json.Unmarshal(raw, &issue)
+	parts := make([]string, 0, 4)
+	if issue.Error != "" {
+		parts = append(parts, issue.Error)
+	}
+	if issue.Field != "" {
+		parts = append(parts, issue.Field)
+	}
+	if issue.Message != "" {
+		parts = append(parts, issue.Message)
+	}
+	if len(issue.References) > 0 {
+		refs := make([]string, 0, len(issue.References))
+		for _, ref := range issue.References {
+			label := ref.Path
+			if ref.Purpose != "" {
+				label += " (" + ref.Purpose + ")"
+			}
+			refs = append(refs, label)
+		}
+		parts = append(parts, "references: "+strings.Join(refs, ", "))
+	}
+	detail := strings.TrimSpace(strings.Join(parts, ": "))
+	if detail == "" {
+		detail = strings.TrimSpace(string(raw))
+	}
+	return fmt.Errorf("settings request failed (%d): %s", status, detail)
 }

@@ -2,9 +2,7 @@ package controlapi
 
 import (
 	"crypto/rand"
-	"github.com/sipeed/picoclaw/pkg/config"
-	"github.com/sipeed/picoclaw/pkg/credential"
-	"github.com/sipeed/picoclaw/pkg/modelregistry"
+	"errors"
 	"net/http"
 	"net/url"
 	"slices"
@@ -14,6 +12,16 @@ import (
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/auth"
+	"github.com/sipeed/picoclaw/pkg/config"
+	"github.com/sipeed/picoclaw/pkg/credential"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
+	oauthprovider "github.com/sipeed/picoclaw/pkg/providers/oauth"
+)
+
+var (
+	pollDeviceCodeOnce        = auth.PollDeviceCodeOnce
+	exchangeCodeForTokens     = auth.ExchangeCodeForTokens
+	fetchAntigravityProjectID = oauthprovider.FetchAntigravityProjectID
 )
 
 type externalFlows struct {
@@ -39,6 +47,39 @@ type externalFlow struct {
 	QRDataURI                           string    `json:"qr_data_uri,omitempty"`
 	remoteID, state, verifier, redirect string
 	nextPoll                            time.Time
+	polling                             bool
+}
+
+type externalFlowView struct {
+	ProviderID string    `json:"provider_id,omitempty"`
+	FlowID     string    `json:"flow_id"`
+	Provider   string    `json:"provider"`
+	Method     string    `json:"method"`
+	Error      string    `json:"error,omitempty"`
+	Status     string    `json:"status"`
+	AuthURL    string    `json:"auth_url,omitempty"`
+	UserCode   string    `json:"user_code,omitempty"`
+	VerifyURL  string    `json:"verify_url,omitempty"`
+	Interval   int       `json:"interval,omitempty"`
+	ExpiresAt  time.Time `json:"expires_at"`
+	QRDataURI  string    `json:"qr_data_uri,omitempty"`
+}
+
+func (f *externalFlow) snapshotLocked() externalFlowView {
+	return externalFlowView{
+		ProviderID: f.ProviderID,
+		FlowID:     f.FlowID,
+		Provider:   f.Provider,
+		Method:     f.Method,
+		Error:      f.Error,
+		Status:     f.Status,
+		AuthURL:    f.AuthURL,
+		UserCode:   f.UserCode,
+		VerifyURL:  f.VerifyURL,
+		Interval:   f.Interval,
+		ExpiresAt:  f.ExpiresAt,
+		QRDataURI:  f.QRDataURI,
+	}
 }
 
 func (f *externalFlows) add(flow *externalFlow) bool {
@@ -65,6 +106,31 @@ func (f *externalFlows) find(id string) *externalFlow {
 	return f.items[id]
 }
 
+func (f *externalFlows) removeForActor(actor string) {
+	if actor == "" {
+		return
+	}
+	var removed []*externalFlow
+	f.mu.Lock()
+	for id, item := range f.items {
+		if item.actor == actor {
+			delete(f.items, id)
+			removed = append(removed, item)
+		}
+	}
+	f.mu.Unlock()
+	for _, item := range removed {
+		item.mu.Lock()
+		if item.Status == "pending" {
+			item.Status = "error"
+			item.Error = "device_revoked"
+			item.state = ""
+			item.verifier = ""
+		}
+		item.mu.Unlock()
+	}
+}
+
 var oauthMethods = map[string][]string{
 	"openai":             {"device_code", "browser", "token"},
 	"anthropic":          {"token"},
@@ -79,6 +145,7 @@ func oauthProvider(name string) auth.OAuthProviderConfig {
 }
 
 func (s *server) mountOAuth(mux *http.ServeMux) {
+	mux.HandleFunc("POST /v1/oauth/mcp/{action}", s.mcpOAuth)
 	mux.HandleFunc("GET /v1/oauth/providers", func(w http.ResponseWriter, r *http.Request) {
 		c := s.readConfig(w)
 		if c == nil {
@@ -173,8 +240,8 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 		problem(w, 412, "config_changed")
 		return
 	}
-	if !credential.CanEncrypt() {
-		problem(w, 409, "credential_store_locked")
+	if credential.PassphraseProvider() != "" && !credential.CanEncrypt() {
+		problem(w, http.StatusConflict, "credential_store_locked")
 		return
 	}
 	if !slices.Contains(oauthMethods[input.Provider], input.Method) {
@@ -231,8 +298,6 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 		flow.verifier = pkce.CodeVerifier
 		flow.AuthURL = auth.BuildAuthorizeURL(cp, pkce, flow.state, flow.redirect)
 	}
-	flow.mu.Lock()
-	defer flow.mu.Unlock()
 	if !s.flows.add(flow) {
 		s.problemDetail(
 			w,
@@ -242,7 +307,10 @@ func (s *server) oauthLogin(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	respond(w, http.StatusCreated, flow)
+	flow.mu.Lock()
+	view := flow.snapshotLocked()
+	flow.mu.Unlock()
+	respond(w, http.StatusCreated, view)
 }
 
 func (s *server) oauthPoll(w http.ResponseWriter, r *http.Request) {
@@ -252,14 +320,38 @@ func (s *server) oauthPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.mu.Lock()
-	defer flow.mu.Unlock()
 	if flow.Status == "pending" && time.Now().After(flow.ExpiresAt) {
 		flow.Status = "expired"
 	}
-	if r.Method == http.MethodPost && flow.Method == "device_code" && flow.Status == "pending" &&
-		!time.Now().Before(flow.nextPoll) {
+	shouldPoll := r.Method == http.MethodPost && flow.Method == "device_code" && flow.Status == "pending" &&
+		!flow.polling && !time.Now().Before(flow.nextPoll)
+	var providerName, remoteID, userCode string
+	if shouldPoll {
+		flow.polling = true
 		flow.nextPoll = time.Now().Add(time.Duration(flow.Interval) * time.Second)
-		cred, err := auth.PollDeviceCodeOnce(oauthProvider(flow.Provider), flow.remoteID, flow.UserCode)
+		providerName, remoteID, userCode = flow.Provider, flow.remoteID, flow.UserCode
+		flow.mu.Unlock()
+	} else {
+		view := flow.snapshotLocked()
+		flow.mu.Unlock()
+		respond(w, http.StatusOK, view)
+		return
+	}
+
+	cred, err := pollDeviceCodeOnce(oauthProvider(providerName), remoteID, userCode)
+	if err == nil && cred != nil && providerName == "google-antigravity" && cred.ProjectID == "" {
+		projectID, pErr := fetchAntigravityProjectID(cred.AccessToken)
+		if pErr != nil {
+			err = pErr
+			cred = nil
+		} else {
+			cred.ProjectID = projectID
+		}
+	}
+
+	flow.mu.Lock()
+	flow.polling = false
+	if flow.Status == "pending" {
 		if err != nil && !strings.Contains(strings.ToLower(err.Error()), "pending") {
 			flow.Status = "error"
 			flow.Error = s.oauthDetail(err)
@@ -268,7 +360,9 @@ func (s *server) oauthPoll(w http.ResponseWriter, r *http.Request) {
 			s.completeOAuth(flow, cred)
 		}
 	}
-	respond(w, http.StatusOK, flow)
+	view := flow.snapshotLocked()
+	flow.mu.Unlock()
+	respond(w, http.StatusOK, view)
 }
 
 func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
@@ -281,16 +375,19 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flow.mu.Lock()
-	defer flow.mu.Unlock()
 	if flow.Method != "browser" || flow.Status != "pending" || time.Now().After(flow.ExpiresAt) ||
 		!equalSecret(state, flow.state) {
+		flow.mu.Unlock()
 		s.problemDetail(w, http.StatusBadRequest, "invalid_oauth_state", "The OAuth state is invalid or expired.")
 		return
 	}
 	flow.state = ""
+	providerName, verifier, redirect := flow.Provider, flow.verifier, flow.redirect
+	flow.verifier = ""
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		flow.Status = "error"
+		flow.mu.Unlock()
 		s.problemDetail(
 			w,
 			http.StatusBadRequest,
@@ -299,16 +396,39 @@ func (s *server) oauthCallback(w http.ResponseWriter, r *http.Request) {
 		)
 		return
 	}
-	cred, err := auth.ExchangeCodeForTokens(oauthProvider(flow.Provider), code, flow.verifier, flow.redirect)
-	flow.verifier = ""
+	flow.mu.Unlock()
+
+	cred, err := exchangeCodeForTokens(oauthProvider(providerName), code, verifier, redirect)
+	if err == nil && cred != nil && providerName == "google-antigravity" && cred.ProjectID == "" {
+		projectID, pErr := fetchAntigravityProjectID(cred.AccessToken)
+		if pErr != nil {
+			err = pErr
+			cred = nil
+		} else {
+			cred.ProjectID = projectID
+		}
+	}
+
+	flow.mu.Lock()
 	if err != nil || cred == nil {
-		flow.Status = "error"
-		flow.Error = s.oauthDetail(err)
-		s.problemDetail(w, http.StatusBadGateway, "oauth_exchange_failed", flow.Error)
+		if flow.Status == "pending" {
+			flow.Status = "error"
+			flow.Error = s.oauthDetail(err)
+		}
+		errMsg := flow.Error
+		flow.mu.Unlock()
+		s.problemDetail(w, http.StatusBadGateway, "oauth_exchange_failed", errMsg)
+		return
+	}
+	if flow.Status != "pending" {
+		flow.mu.Unlock()
+		s.problemDetail(w, http.StatusBadRequest, "invalid_oauth_state", "The OAuth state is invalid or expired.")
 		return
 	}
 	s.completeOAuth(flow, cred)
-	if flow.Status == "error" {
+	failed := flow.Status == "error"
+	flow.mu.Unlock()
+	if failed {
 		s.problemDetail(w, http.StatusInternalServerError, "credential_write_failed", "Could not store the credential.")
 		return
 	}
@@ -359,6 +479,10 @@ func (s *server) completeOAuth(flow *externalFlow, cred *auth.AuthCredential) {
 		return
 	}
 	if err = storeAccountGrant(cfg, flow.ProviderID, flow.generation, cred); err != nil {
+		var issue *modelregistry.Problem
+		if errors.As(err, &issue) && issue.Code != "" {
+			flow.Error = issue.Code
+		}
 		return
 	}
 	if err = s.commitCandidate(cfg, config.ConfigSnapshot{Data: data, Security: sec}); err != nil {

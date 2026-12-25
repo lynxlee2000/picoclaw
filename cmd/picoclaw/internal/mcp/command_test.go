@@ -361,26 +361,29 @@ func TestMCPAddSupportsStreamableHTTPAlias(t *testing.T) {
 	assert.Equal(t, "https://mcp.context7.com/mcp", server.URL)
 }
 
-func TestSaveValidatedConfigNormalizesStreamableHTTPAlias(t *testing.T) {
+func TestPatchConfigNormalizesStreamableHTTPAlias(t *testing.T) {
 	configPath := setupMCPConfigEnv(t)
 
-	cfg := config.DefaultConfig()
-	cfg.Tools.MCP.Enabled = true
-	cfg.Tools.MCP.Servers = map[string]config.MCPServerConfig{
-		"context7": {
-			Enabled: true,
-			Type:    "streamable-http",
-			URL:     "https://mcp.context7.com/mcp",
+	err := patchConfig(context.Background(), map[string]any{
+		"tools": map[string]any{
+			"mcp": map[string]any{
+				"enabled": true,
+				"servers": map[string]any{
+					"context7": map[string]any{
+						"enabled": true,
+						"type":    "streamable-http",
+						"url":     "https://mcp.context7.com/mcp",
+					},
+				},
+			},
 		},
-	}
-
-	require.NoError(t, saveValidatedConfig(cfg))
+	})
+	require.NoError(t, err)
 
 	saved := readMCPConfig(t, configPath)
 	server := saved.Tools.MCP.Servers["context7"]
 	assert.Equal(t, "http", server.Type)
 	assert.Equal(t, "https://mcp.context7.com/mcp", server.URL)
-	assert.Equal(t, "streamable-http", cfg.Tools.MCP.Servers["context7"].Type)
 }
 
 func TestMCPRemoveRemovesLastServerAndDisablesMCP(t *testing.T) {

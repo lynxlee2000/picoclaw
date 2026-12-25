@@ -55,9 +55,12 @@ func newListCommand() *cobra.Command {
 func listRows(items []plugins.Installed) []cliui.PluginListRow {
 	rows := make([]cliui.PluginListRow, len(items))
 	for i, item := range items {
-		name := item.Name
+		name := strings.TrimSpace(item.DisplayName)
+		if name == "" {
+			name = item.Name
+		}
 		if name == "" && item.Root != "" {
-			name = manifestName(item.Root)
+			name = manifestDisplayName(item.Root)
 		}
 		rows[i] = cliui.PluginListRow{
 			ID:          item.ID,
@@ -70,9 +73,10 @@ func listRows(items []plugins.Installed) []cliui.PluginListRow {
 	return rows
 }
 
-// manifestName reads the name without validating the rest of the package; an
-// unreadable manifest simply leaves the column empty.
-func manifestName(root string) string {
+// manifestDisplayName reads the human-readable display name (preferring
+// displayName over name per Agent Plugins 1.1.0 §5.4) without validating the
+// rest of the package; an unreadable manifest leaves the column empty.
+func manifestDisplayName(root string) string {
 	data, err := plugins.ReadPackageFile(root, "plugin.json")
 	if err != nil {
 		return ""
@@ -81,5 +85,5 @@ func manifestName(root string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.TrimSpace(manifest.Name)
+	return strings.TrimSpace(manifest.EffectiveDisplayName())
 }

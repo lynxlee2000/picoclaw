@@ -22,8 +22,13 @@ func loadConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-func saveConfig(cfg *config.Config) error {
-	if err := config.SaveConfig(internal.GetConfigPath(), cfg); err != nil {
+func patchPluginsConfig(ctx context.Context, pluginsPatch map[string]any) error {
+	m, err := internal.OpenManagement(ctx, internal.GetConfigPath())
+	if err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
+	defer m.Close()
+	if _, err := m.Do(ctx, "PATCH", "config", map[string]any{"plugins": pluginsPatch}, nil); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
 	return nil
@@ -101,6 +106,9 @@ func probe(ctx context.Context, cfg *config.Config, id string, entry config.Plug
 			for _, hook := range c.Hooks {
 				result.Hooks = append(result.Hooks, hook.Name)
 			}
+			for _, hook := range c.PortableHooks {
+				result.Hooks = append(result.Hooks, hook.Name)
+			}
 			return nil
 		},
 	)
@@ -129,6 +137,10 @@ func printDiagnosticSection(w io.Writer, diagnostics []plugins.Diagnostic) {
 
 func printField(w io.Writer, label, value string) {
 	if value != "" {
+		if len(label)+1 >= 13 {
+			fmt.Fprintf(w, "%s: %s\n", label, value)
+			return
+		}
 		fmt.Fprintf(w, "%-13s%s\n", label+":", value)
 	}
 }

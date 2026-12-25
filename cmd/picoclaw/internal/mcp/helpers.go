@@ -42,86 +42,58 @@ func loadConfig() (*config.Config, error) {
 	return cfg, nil
 }
 
-func saveValidatedConfig(cfg *config.Config) error {
-	if cfg == nil {
-		return fmt.Errorf("config is nil")
-	}
-
-	normalizedCfg := normalizedConfigForSave(cfg)
-
-	data, err := json.Marshal(normalizedCfg)
+func patchConfig(ctx context.Context, patch map[string]any) error {
+	m, err := internal.OpenManagement(ctx, internal.GetConfigPath())
 	if err != nil {
-		return fmt.Errorf("failed to serialize config: %w", err)
-	}
-
-	if err := validateConfigDocument(data); err != nil {
-		return err
-	}
-
-	if err := config.SaveConfig(internal.GetConfigPath(), normalizedCfg); err != nil {
 		return fmt.Errorf("failed to save config: %w", err)
 	}
-
+	defer m.Close()
+	if _, err := m.Do(ctx, "PATCH", "config", patch, nil); err != nil {
+		return fmt.Errorf("failed to save config: %w", err)
+	}
 	return nil
 }
 
-func normalizedConfigForSave(cfg *config.Config) *config.Config {
-	clone := *cfg
-	if cfg.Tools.MCP.Servers == nil {
-		return &clone
+func structMergePatch(prev any, hadPrev bool, next any) (map[string]any, error) {
+	nextRaw, err := json.Marshal(next)
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize config: %w", err)
 	}
-
-	clone.Tools.MCP.Servers = make(map[string]config.MCPServerConfig, len(cfg.Tools.MCP.Servers))
-	for name, server := range cfg.Tools.MCP.Servers {
-		if server.Type != "" {
-			server.Type = config.NormalizeMCPTransportType(server.Type)
-		}
-		clone.Tools.MCP.Servers[name] = server
+	var nextMap map[string]any
+	if err := json.Unmarshal(nextRaw, &nextMap); err != nil {
+		return nil, fmt.Errorf("failed to decode config: %w", err)
 	}
-
-	return &clone
+	if !hadPrev {
+		return nextMap, nil
+	}
+	prevRaw, err := json.Marshal(prev)
+	if err != nil {
+		return nil, fmt.Errorf("failed to serialize existing config: %w", err)
+	}
+	var prevMap map[string]any
+	if err := json.Unmarshal(prevRaw, &prevMap); err != nil {
+		return nil, fmt.Errorf("failed to decode existing config: %w", err)
+	}
+	return replaceMergePatch(prevMap, nextMap), nil
 }
 
-func validateConfigDocument(data []byte) error {
-	var doc struct {
-		Tools struct {
-			MCP struct {
-				Servers map[string]struct {
-					Type    string `json:"type"`
-					Command string `json:"command"`
-					URL     string `json:"url"`
-					OAuth   *struct {
-						CallbackPort int `json:"callback_port"`
-					} `json:"oauth"`
-				} `json:"servers"`
-			} `json:"mcp"`
-		} `json:"tools"`
-	}
-	if err := json.Unmarshal(data, &doc); err != nil {
-		return fmt.Errorf("failed to decode serialized config: %w", err)
-	}
-	for name, srv := range doc.Tools.MCP.Servers {
-		switch srv.Type {
-		case "", "stdio", "http", "sse":
-		default:
-			return fmt.Errorf(
-				"config validation failed: server %q: invalid type %q: must be stdio, http, or sse",
-				name,
-				srv.Type,
-			)
-		}
-		if srv.Command == "" && srv.URL == "" {
-			return fmt.Errorf("config validation failed: server %q: requires command (stdio) or url (http/sse)", name)
-		}
-		if srv.OAuth != nil && (srv.OAuth.CallbackPort < 0 || srv.OAuth.CallbackPort > 65535) {
-			return fmt.Errorf(
-				"config validation failed: server %q: oauth.callback_port %d out of range 0..65535",
-				name,
-				srv.OAuth.CallbackPort,
-			)
+func replaceMergePatch(prev, next map[string]any) map[string]any {
+	out := make(map[string]any, len(next))
+	for k, nv := range next {
+		nm, nIsMap := nv.(map[string]any)
+		pm, pIsMap := prev[k].(map[string]any)
+		if nIsMap && pIsMap {
+			out[k] = replaceMergePatch(pm, nm)
+		} else {
+			out[k] = nv
 		}
 	}
-	return nil
+	for k := range prev {
+		if _, exists := next[k]; !exists {
+			out[k] = nil
+		}
+	}
+	return out
 }
 
 // displayTransportType returns the transport name for CLI output. A config

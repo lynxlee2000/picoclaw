@@ -271,7 +271,7 @@ func (s *server) serveEvents(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		return
 	}
-	untrack, ok := s.devices.attach(principal.Device.ID, func() { _ = raw.Close() })
+	untrack, ok := s.devices.attach(principal.Device.ID, remoteIP(r), func() { _ = raw.Close() })
 	if !ok {
 		_ = raw.Close()
 		return

@@ -53,16 +53,25 @@ func TestRegistryGatewayReloadAndRestart(t *testing.T) {
 	remote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.URL.Path == "/v1/models" {
-			io.WriteString(w, `{"data":[{"id":"Catalog/Case","capabilities":{"chat":true},"input_modalities":["text"]}]}`)
+			io.WriteString(w, `{"data":[{"id":"Catalog/Case","context_length":65536,"max_input_tokens":60000,"top_provider":{"max_completion_tokens":2048},"input_modalities":["text"],"output_modalities":["text"],"reasoning":false,"temperature":false,"tool_call":false,"structured_output":true}]}`)
 			return
 		}
 		if r.URL.Path != "/v1/chat/completions" {
 			http.Error(w, "incorrect path", 400)
 			return
 		}
-		var input struct{ Model string }
+		var input struct {
+			Model       string
+			MaxTokens   int               `json:"max_tokens"`
+			Temperature *float64          `json:"temperature"`
+			Tools       []json.RawMessage `json:"tools"`
+			Reasoning   string            `json:"reasoning_effort"`
+		}
 		if err := json.NewDecoder(r.Body).Decode(&input); err != nil || input.Model != "Catalog/Case" {
 			t.Error("wrong upstream identity")
+		}
+		if input.MaxTokens != 2048 || input.Temperature != nil || len(input.Tools) > 0 || input.Reasoning != "" {
+			t.Errorf("request ignored model metadata: %+v", input)
 		}
 		requests.Add(1)
 		io.WriteString(w, `{"choices":[{"index":0,"message":{"role":"assistant","content":"gateway-ok"},"finish_reason":"stop"}]}`)
@@ -150,6 +159,14 @@ func TestRegistryGatewayReloadAndRestart(t *testing.T) {
 		t.Fatal("unexpected model")
 	}
 	mid := models[0].ID
+	checkMetadata := func(v protocol.ModelView) {
+		t.Helper()
+		md := v.Metadata
+		if md.Limits != (config.TokenLimits{Context: 65536, Input: 60000, Output: 2048}) || md.Reasoning == nil || *md.Reasoning || md.StructuredOutput == nil || !*md.StructuredOutput || !v.Capabilities["chat"] || v.Capabilities["vision"] {
+			t.Fatalf("invalid discovered metadata: %+v", md)
+		}
+	}
+	checkMetadata(models[0])
 	edit("PATCH", "models/by-id/"+mid, map[string]any{"enabled": true})
 	if rt.ConfigSnapshot().Agents.Defaults.ModelName != "" {
 		t.Fatal("enabled without consent")
@@ -157,6 +174,10 @@ func TestRegistryGatewayReloadAndRestart(t *testing.T) {
 	edit("PUT", "models/default-chain", map[string]any{"default_model": mid, "fallback_chain": []string{}})
 	chat := func() {
 		t.Helper()
+		mc, err := rt.ConfigSnapshot().GetModelConfig(mid)
+		if err != nil || mc.MaxTokens != 2048 || mc.ContextWindow != 65536 || mc.Metadata.Limits.Input != 60000 {
+			t.Fatalf("invalid runtime metadata after apply: %v", err)
+		}
 		reply, err := rt.AgentLoop().ProcessDirect(ctx, "Reply with gateway-ok", "pb1-chat")
 		if err != nil || reply != "gateway-ok" {
 			t.Fatalf("chat failed %q: %v", reply, err)
@@ -174,7 +195,12 @@ func TestRegistryGatewayReloadAndRestart(t *testing.T) {
 	if requests.Load() != 2 {
 		t.Fatalf("expected two requests, got %d", requests.Load())
 	}
+	models = nil
 	request("GET", "models", nil, &models)
+	if len(models) != 1 || models[0].ID != mid {
+		t.Fatal("lost model on restart")
+	}
+	checkMetadata(models[0])
 	edit("PUT", "models/default-chain", map[string]any{"default_model": "", "fallback_chain": []string{}})
 	var impact protocol.ModelImpact
 	request("GET", "providers/"+accounts[0].ID+"/impact", nil, &impact)

@@ -98,7 +98,7 @@ func buildHTTPTransport(
 	var base http.RoundTripper = http.DefaultTransport
 	checkRedirect := sameOriginRedirectPolicy(origin)
 	if handler != nil {
-		base = oauthHTTPTransport{}
+		base = newOAuthHTTPTransport(isLoopbackURL(cfg.URL), "", "")
 		checkRedirect = rejectOAuthRedirect
 	}
 	client := &http.Client{

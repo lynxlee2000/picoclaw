@@ -24,13 +24,15 @@ plugin's data directory are left on disk.`,
 				return fmt.Errorf("plugin entry %q not found", id)
 			}
 
-			delete(cfg.Plugins.Entries, id)
-			if len(cfg.Plugins.Entries) == 0 {
-				cfg.Plugins.Entries = nil
-				cfg.Plugins.Enabled = false
+			pluginsPatch := map[string]any{
+				"entries": map[string]any{id: nil},
+			}
+			if len(cfg.Plugins.Entries) == 1 {
+				pluginsPatch["entries"] = nil
+				pluginsPatch["enabled"] = false
 			}
 
-			if err := saveConfig(cfg); err != nil {
+			if err := patchPluginsConfig(cmd.Context(), pluginsPatch); err != nil {
 				return err
 			}
 

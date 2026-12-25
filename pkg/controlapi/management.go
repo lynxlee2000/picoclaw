@@ -20,20 +20,34 @@ import (
 // the Gateway's process credential. A live but unreachable Gateway is an error.
 type Management struct {
 	offline http.Handler
+	close   func()
 	target  func() (string, string, bool)
 }
 
 func NewManagement(path string, target func() (string, string, bool)) *Management {
-	s := &server{options: gateway.ControlPlaneOptions{ConfigPath: path, Home: filepath.Dir(path)}, config: configStore{path: path, offline: true}}
+	s := &server{discovery: defaultDiscovery(), options: gateway.ControlPlaneOptions{ConfigPath: path, Home: filepath.Dir(path)}, config: configStore{path: path, offline: true}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/config", s.getConfig)
+	mux.HandleFunc("GET /v1/config/operations/{id}", s.operationStatus)
 	mux.HandleFunc("PATCH /v1/config", s.writeConfig)
 	mux.HandleFunc("PUT /v1/config", s.writeConfig)
 	mux.HandleFunc("POST /v1/config/reset", s.writeConfig)
 	s.mountModels(mux)
 	s.mountModelCatalog(mux)
 	s.mountOAuth(mux)
-	return &Management{offline: mux, target: target}
+	s.mountTools(mux)
+	return &Management{
+		offline: mux,
+		close:   func() { s.closeMCPFlows(2 * time.Second) },
+		target:  target,
+	}
+}
+
+// Close releases offline management resources such as active MCP OAuth flows.
+func (m *Management) Close() {
+	if m != nil && m.close != nil {
+		m.close()
+	}
 }
 
 // LocalTarget returns the process selected by the operator's own home.
@@ -62,7 +76,7 @@ func (m *Management) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			problem(w, 403, "offline_device_access_denied")
 			return
 		}
-		owner := authPrincipal{Device: ownerDevice("local-operator")}
+		owner := authPrincipal{Device: ownerDevice("local-operator", remoteIP(r))}
 		m.offline.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authPrincipalKey{}, owner)))
 		return
 	}
@@ -93,7 +107,7 @@ func (m *Management) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.URL.Path == "/v1/oauth/login" {
 		req.Host = r.Host
-		if r.TLS != nil {
+		if r.TLS != nil || strings.EqualFold(strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")), "https") {
 			req.Header.Set("X-Forwarded-Proto", "https")
 		}
 	}
@@ -104,7 +118,7 @@ func (m *Management) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer res.Body.Close()
-	for _, name := range []string{"ETag", "Content-Type", "X-PicoClaw-Resource-ID"} {
+	for _, name := range []string{"ETag", "Content-Type", "X-PicoClaw-Resource-ID", "Referrer-Policy"} {
 		if v := res.Header.Get(name); v != "" {
 			w.Header().Set(name, v)
 		}

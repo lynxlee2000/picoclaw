@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -43,24 +44,7 @@ func (s *server) mountCapabilities(mux *http.ServeMux) {
 		respond(w, http.StatusOK, channel)
 	})
 	mux.HandleFunc("PUT /v1/channels/{name}", s.configureChannel)
-	mux.HandleFunc("GET /v1/tools", func(w http.ResponseWriter, r *http.Request) {
-		if cfg := s.readConfig(w); cfg != nil {
-			respond(w, http.StatusOK, cfg.Tools)
-		}
-	})
-	mux.HandleFunc("PUT /v1/tools/{name}/state", s.toggleTool)
-	mux.HandleFunc("GET /v1/tools/web-search", func(w http.ResponseWriter, r *http.Request) {
-		if cfg := s.readConfig(w); cfg != nil {
-			respond(w, http.StatusOK, cfg.Tools.Web)
-		}
-	})
-	mux.HandleFunc("PUT /v1/tools/web-search", func(w http.ResponseWriter, r *http.Request) {
-		var input map[string]any
-		if !readJSON(w, r, &input) {
-			return
-		}
-		s.patchConfig(w, r, map[string]any{"tools": map[string]any{"web": input}})
-	})
+	s.mountTools(mux)
 	mux.HandleFunc("POST /v1/config/test-command-patterns", func(w http.ResponseWriter, r *http.Request) {
 		var input struct {
 			Command string `json:"command"`
@@ -72,12 +56,13 @@ func (s *server) mountCapabilities(mux *http.ServeMux) {
 			problem(w, http.StatusBadRequest, "command_required")
 			return
 		}
-		result, active := tools.AssessExecCommand(input.Command, s.options.Agent.GetConfig())
+		result, active := tools.TestExecCommand(input.Command, s.options.Agent.GetConfig())
 		respond(w, http.StatusOK, map[string]any{"active": active, "assessment": result})
 	})
 	s.mountModelCatalog(mux)
 	mux.HandleFunc("GET /v1/skills", s.listManagedSkills)
 	mux.HandleFunc("GET /v1/skills/{name}", s.skillContent)
+	mux.HandleFunc("GET /v1/skills/{name}/logo", s.skillLogo)
 	mux.HandleFunc("PATCH /v1/skills/{name}/enabled", s.enableSkill)
 	mux.HandleFunc("GET /v1/skills/search", func(w http.ResponseWriter, r *http.Request) {
 		cfg := s.options.Agent.GetConfig()
@@ -90,6 +75,15 @@ func (s *server) mountCapabilities(mux *http.ServeMux) {
 		if err != nil {
 			s.problemDetail(w, http.StatusBadGateway, "skill_search_failed", err.Error())
 			return
+		}
+		for i := range results {
+			item := &results[i]
+			if source := registry.GetRegistry(item.RegistryName); source != nil {
+				u, err := url.Parse(source.SkillURL(item.Slug, item.Version))
+				if err == nil && (u.Scheme == "https" || u.Scheme == "http") && u.Hostname() != "" && u.User == nil {
+					item.URL = u.String()
+				}
+			}
 		}
 		respond(w, http.StatusOK, results)
 	})
@@ -108,11 +102,21 @@ func (s *server) patchConfig(w http.ResponseWriter, r *http.Request, patch map[s
 			return nil, errors.New("invalid config object")
 		}
 		mergeConfig(base, patch)
+		ClearStaleSessionDimensions(base, patch)
+		if err := NormalizeChannelArrayFields(base); err != nil {
+			return nil, err
+		}
 		data, err := json.Marshal(base)
 		if err != nil {
 			return nil, err
 		}
-		return config.ParseControlConfigSnapshot(s.config.path, data, security)
+		cfg, err := config.ParseControlConfigSnapshot(s.config.path, data, security)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Session.ApplyDmScope()
+		cfg.Session.DeriveDmScope()
+		return cfg, nil
 	})
 }
 
@@ -127,35 +131,6 @@ func (s *server) configureChannel(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.patchConfig(w, r, map[string]any{"channel_list": map[string]any{name: input}})
-}
-
-func (s *server) toggleTool(w http.ResponseWriter, r *http.Request) {
-	var input struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if !readJSON(w, r, &input) {
-		return
-	}
-	if input.Enabled == nil {
-		problem(w, http.StatusBadRequest, "enabled_required")
-		return
-	}
-	name := r.PathValue("name")
-	if name == "web_search" {
-		name = "web"
-	}
-	// Inspect the tool config shape so the route only edits fields understood by config.
-	data, _ := json.Marshal(config.DefaultConfig().Tools)
-	var raw map[string]json.RawMessage
-	_ = json.Unmarshal(data, &raw)
-	var tool struct {
-		Enabled *bool `json:"enabled"`
-	}
-	if json.Unmarshal(raw[name], &tool) != nil || tool.Enabled == nil {
-		problem(w, http.StatusNotFound, "tool_not_found")
-		return
-	}
-	s.patchConfig(w, r, map[string]any{"tools": map[string]any{name: map[string]bool{"enabled": *input.Enabled}}})
 }
 
 func (s *server) skillsLoader() *skills.SkillsLoader {

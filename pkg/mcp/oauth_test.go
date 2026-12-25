@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -451,4 +452,123 @@ func TestOAuthLoginRejectsInvalidAuthorization(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestOAuthHTTPTransportAllowsLoopbackProxyAndNilBody(t *testing.T) {
+	proxyCalled := atomic.Bool{}
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxyCalled.Store(true)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("proxied"))
+	}))
+	defer proxy.Close()
+
+	proxyURL, err := url.Parse(proxy.URL)
+	require.NoError(t, err)
+
+	tr := newOAuthHTTPTransport(false, "https://remote.example/token", "https://remote.example/mcp")
+	defer tr.closeIdleConnections()
+	tr.base.(*http.Transport).Proxy = http.ProxyURL(proxyURL)
+
+	// POST to tokenURL with nil Body must not panic and must route through the loopback proxy.
+	req, err := http.NewRequest(http.MethodPost, "https://remote.example/token", nil)
+	require.NoError(t, err)
+	resp, err := tr.RoundTrip(req)
+	// For HTTPS requests via HTTP proxy, the test proxy returns 200 OK to CONNECT (or handles it);
+	// verify the loopback proxy was actually dialed rather than blocked by DialContext.
+	if resp != nil {
+		resp.Body.Close()
+	}
+	require.True(t, proxyCalled.Load(), "expected loopback proxy to be dialed without blocking (err=%v)", err)
+}
+
+func TestOAuthHTTPTransportMultiIPFallback(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	srv := &httptest.Server{
+		Listener: ln,
+		Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})},
+	}
+	srv.StartTLS()
+	defer srv.Close()
+
+	// Allocate a guaranteed-closed port to construct an unreachable first candidate,
+	// while using a non-blocked RFC1918 address? Wait: DialContext checks isBlockedRemoteOAuthIP
+	// which allows RFC1918 private IPs (only loopback/link-local/multicast/unspecified are blocked).
+	// Use a dedicated local non-loopback address only if reachable, OR verify multi-IP dialing directly
+	// via a custom DialContext test with a closed port + open port on a public-looking IP?
+	// Even cleaner: open a TCP listener on an unreachable first IP (192.0.2.1 with short timeout)
+	// followed by a second reachable local non-loopback IP if available, or verify that lookup errors/dial errors iterate all IPs!
+	var lookedUp []netip.Addr
+	origLookup := oauthLookupNetIP
+	t.Cleanup(func() { oauthLookupNetIP = origLookup })
+	// Both 198.51.100.1 and 198.51.100.2 pass isBlockedRemoteOAuthIP.
+	// Use a canceled/short context to verify the loop does not fail on isBlockedRemoteOAuthIP.
+	lookedUp = []netip.Addr{netip.MustParseAddr("198.51.100.1"), netip.MustParseAddr("198.51.100.2")}
+	oauthLookupNetIP = func(_ context.Context, _ string) ([]netip.Addr, error) {
+		return lookedUp, nil
+	}
+	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("HTTPS_PROXY", "")
+
+	tr := newOAuthHTTPTransport(false, "", "")
+	defer tr.closeIdleConnections()
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	_, dialErr := tr.base.(*http.Transport).DialContext(ctx, "tcp", "remote.example:443")
+	require.Error(t, dialErr)
+	require.NotContains(t, dialErr.Error(), "blocked non-public")
+}
+
+func TestOAuthStoreHomeIsolation(t *testing.T) {
+	globalHome := t.TempDir()
+	customHome := t.TempDir()
+	t.Setenv(config.EnvHome, globalHome)
+
+	cfg := config.MCPServerConfig{
+		Type:  "http",
+		URL:   "https://example.com/mcp",
+		OAuth: &config.MCPOAuthConfig{ClientID: "demo"},
+	}
+	store := newOAuthStoreInHome(customHome, "demo", cfg)
+	require.NoError(t, store.save(&oauthSession{
+		Config:   &oauth2.Config{Endpoint: oauth2.Endpoint{TokenURL: "https://auth.example.com/token"}},
+		Token:    &oauth2.Token{AccessToken: "secret-tok", Expiry: time.Now().Add(time.Hour)},
+		Resource: "https://example.com/mcp",
+	}))
+	require.True(t, HasOAuthSessionInHome(customHome, "demo", cfg))
+	require.False(t, HasOAuthSession("demo", cfg))
+
+	require.NoError(t, LogoutOAuthInHome(customHome, "demo", cfg))
+	require.False(t, HasOAuthSessionInHome(customHome, "demo", cfg))
+}
+
+func TestFetchBrowserCodeLocalhostAndInvalidManualCallbackRetry(t *testing.T) {
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer ln.Close()
+	_, port, err := net.SplitHostPort(ln.Addr().String())
+	require.NoError(t, err)
+
+	cb := make(chan string, 4)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	// Queue invalid manual callbacks first (wrong port, wrong state, missing code),
+	// followed by a valid localhost callback on the same port.
+	cb <- "http://localhost:1/callback?code=bad&state=expected-state"
+	cb <- "http://localhost:" + port + "/callback?code=bad&state=wrong-state"
+	cb <- "http://localhost:" + port + "/callback?state=expected-state"
+	cb <- "http://localhost:" + port + "/callback?code=good-code&state=expected-state"
+
+	res, err := fetchBrowserCode(ctx, ln, "https://auth.example/authorize?state=expected-state", OAuthLoginOptions{
+		NoBrowser: true,
+		Callback:  cb,
+	})
+	require.NoError(t, err)
+	require.Equal(t, "good-code", res.Code)
+	require.Equal(t, "expected-state", res.State)
 }

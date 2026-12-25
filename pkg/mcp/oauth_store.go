@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -47,14 +49,25 @@ func (s oauthStore) lock() func() {
 	return mu.Unlock
 }
 
+func resolveOAuthHome(home string) string {
+	if strings.TrimSpace(home) != "" {
+		return home
+	}
+	return config.GetHome()
+}
+
 func newOAuthStore(name string, cfg config.MCPServerConfig) oauthStore {
+	return newOAuthStoreInHome("", name, cfg)
+}
+
+func newOAuthStoreInHome(home, name string, cfg config.MCPServerConfig) oauthStore {
 	identity, _ := json.Marshal(struct {
 		Name  string                 `json:"name"`
 		URL   string                 `json:"url"`
 		OAuth *config.MCPOAuthConfig `json:"oauth"`
 	}{name, cfg.URL, cfg.OAuth})
 	key := sha256.Sum256(identity)
-	return oauthStore{filepath.Join(config.GetHome(), "auth", "mcp", fmt.Sprintf("%x.json", key))}
+	return oauthStore{filepath.Join(resolveOAuthHome(home), "auth", "mcp", fmt.Sprintf("%x.json", key))}
 }
 
 func (s oauthStore) load() (*oauthSession, error) {
@@ -124,7 +137,13 @@ func (s oauthStore) save(session *oauthSession) error {
 // LogoutOAuth removes local credentials. Already issued server-side tokens are
 // not revoked. Running clients read the store again before their next request.
 func LogoutOAuth(name string, cfg config.MCPServerConfig) error {
-	store := newOAuthStore(name, cfg)
+	return LogoutOAuthInHome("", name, cfg)
+}
+
+// LogoutOAuthInHome removes credentials from the given PicoClaw home directory
+// (falling back to config.GetHome() when home is empty).
+func LogoutOAuthInHome(home, name string, cfg config.MCPServerConfig) error {
+	store := newOAuthStoreInHome(home, name, cfg)
 	defer store.lock()()
 	err := os.Remove(store.path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -182,9 +201,11 @@ func (s *storedTokenSource) Token() (*oauth2.Token, error) {
 	if session.Token.Valid() {
 		return session.Token, nil
 	}
+	tr := newOAuthHTTPTransport(isLoopbackURL(session.Resource), session.Config.Endpoint.TokenURL, session.Resource)
+	defer tr.closeIdleConnections()
 	client := &http.Client{
 		Timeout:       30 * time.Second,
-		Transport:     oauthHTTPTransport{tokenURL: session.Config.Endpoint.TokenURL, resource: session.Resource},
+		Transport:     tr,
 		CheckRedirect: rejectOAuthRedirect,
 	}
 	ctx := context.WithValue(s.ctx, oauth2.HTTPClient, client)
@@ -206,30 +227,139 @@ func (s *storedTokenSource) Token() (*oauth2.Token, error) {
 // Do not follow redirects carrying tokens, custom headers or refresh bodies.
 func rejectOAuthRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }
 
+func isLoopbackHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	if ip, err := netip.ParseAddr(h); err == nil {
+		return ip.Unmap().IsLoopback()
+	}
+	return false
+}
+
+func isLoopbackURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	return err == nil && u.Host != "" && isLoopbackHost(u.Hostname())
+}
+
 func validateOAuthURL(raw string) error {
+	return validateOAuthEndpointURL(raw, true)
+}
+
+func validateOAuthEndpointURL(raw string, allowLoopback bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" || u.User != nil || u.Fragment != "" {
 		return errors.New("invalid OAuth URL")
 	}
+	loopback := isLoopbackHost(u.Hostname())
+	if loopback && !allowLoopback {
+		return errors.New("remote MCP OAuth cannot target loopback endpoints")
+	}
 	if u.Scheme == "https" {
+		if !allowLoopback {
+			if ip, err := netip.ParseAddr(strings.Trim(u.Hostname(), "[]")); err == nil && isBlockedRemoteOAuthIP(ip) {
+				return errors.New("remote MCP OAuth cannot target private or link-local addresses")
+			}
+		}
 		return nil
 	}
-	if u.Scheme == "http" &&
-		(u.Hostname() == "127.0.0.1" || u.Hostname() == "::1" || strings.EqualFold(u.Hostname(), "localhost")) {
+	if u.Scheme == "http" && loopback && allowLoopback {
 		return nil
 	}
 	return errors.New("OAuth requires HTTPS (HTTP is allowed only on loopback)")
 }
 
-type oauthHTTPTransport struct{ tokenURL, resource string }
+func isBlockedRemoteOAuthIP(ip netip.Addr) bool {
+	ip = ip.Unmap()
+	return !ip.IsValid() || ip.IsLoopback() || ip.IsLinkLocalUnicast() ||
+		ip.IsLinkLocalMulticast() || ip.IsMulticast() || ip.IsUnspecified()
+}
+
+type oauthProxyAddrKey struct{}
+
+func proxyHostPort(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	if u.Port() != "" {
+		return u.Host
+	}
+	port := "80"
+	switch strings.ToLower(u.Scheme) {
+	case "https":
+		port = "443"
+	case "socks5", "socks5h":
+		port = "1080"
+	}
+	return net.JoinHostPort(u.Hostname(), port)
+}
+
+var oauthLookupNetIP = func(ctx context.Context, host string) ([]netip.Addr, error) {
+	return net.DefaultResolver.LookupNetIP(ctx, "ip", host)
+}
+
+func newOAuthHTTPTransport(allowLoopback bool, tokenURL, resource string) oauthHTTPTransport {
+	base := http.DefaultTransport.(*http.Transport).Clone()
+	if !allowLoopback {
+		dialer := &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
+		base.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if proxyAddr, ok := ctx.Value(oauthProxyAddrKey{}).(string); ok && proxyAddr != "" && strings.EqualFold(addr, proxyAddr) {
+				return dialer.DialContext(ctx, network, addr)
+			}
+			host, port, err := net.SplitHostPort(addr)
+			if err != nil {
+				return nil, err
+			}
+			ips, err := oauthLookupNetIP(ctx, host)
+			if err != nil || len(ips) == 0 {
+				return nil, errors.New("failed to resolve OAuth host")
+			}
+			for _, ip := range ips {
+				if isBlockedRemoteOAuthIP(ip) {
+					return nil, errors.New("remote MCP OAuth blocked non-public target address")
+				}
+			}
+			var lastErr error
+			for _, ip := range ips {
+				conn, dialErr := dialer.DialContext(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+				if dialErr == nil {
+					return conn, nil
+				}
+				lastErr = dialErr
+				if ctx.Err() != nil {
+					break
+				}
+			}
+			if lastErr != nil {
+				return nil, lastErr
+			}
+			return nil, errors.New("failed to dial OAuth host")
+		}
+	}
+	return oauthHTTPTransport{base: base, denyLoopback: !allowLoopback, tokenURL: tokenURL, resource: resource}
+}
+
+type oauthHTTPTransport struct {
+	base         http.RoundTripper
+	denyLoopback bool
+	tokenURL     string
+	resource     string
+}
+
+func (t oauthHTTPTransport) closeIdleConnections() {
+	if tr, ok := t.base.(*http.Transport); ok {
+		tr.CloseIdleConnections()
+	}
+}
 
 func (t oauthHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error) {
-	if err := validateOAuthURL(req.URL.String()); err != nil {
+	if err := validateOAuthEndpointURL(req.URL.String(), !t.denyLoopback); err != nil {
 		return nil, err
 	}
-	if t.resource != "" && req.URL.String() == t.tokenURL && req.Method == http.MethodPost {
+	if t.resource != "" && req.URL.String() == t.tokenURL && req.Method == http.MethodPost && req.Body != nil {
 		body, err := io.ReadAll(io.LimitReader(req.Body, 1<<20))
-		req.Body.Close()
+		_ = req.Body.Close()
 		if err != nil {
 			return nil, err
 		}
@@ -243,5 +373,37 @@ func (t oauthHTTPTransport) RoundTrip(req *http.Request) (*http.Response, error)
 		req.Body = io.NopCloser(strings.NewReader(encoded))
 		req.ContentLength = int64(len(encoded))
 	}
-	return http.DefaultTransport.RoundTrip(req)
+	if t.denyLoopback {
+		proxyFunc := http.ProxyFromEnvironment
+		if tr, ok := t.base.(*http.Transport); ok && tr.Proxy != nil {
+			proxyFunc = tr.Proxy
+		}
+		if proxyURL, err := proxyFunc(req); err == nil && proxyURL != nil {
+			if addr := proxyHostPort(proxyURL); addr != "" {
+				req = req.WithContext(context.WithValue(req.Context(), oauthProxyAddrKey{}, addr))
+			}
+		}
+	}
+	rt := t.base
+	if rt == nil {
+		rt = http.DefaultTransport
+	}
+	return rt.RoundTrip(req)
+}
+
+// HasOAuthSession reports local credential availability without refreshing it.
+func HasOAuthSession(name string, cfg config.MCPServerConfig) bool {
+	return HasOAuthSessionInHome("", name, cfg)
+}
+
+// HasOAuthSessionInHome reports credential availability in the given PicoClaw
+// home directory (falling back to config.GetHome() when home is empty).
+func HasOAuthSessionInHome(home, name string, cfg config.MCPServerConfig) bool {
+	if cfg.OAuth == nil {
+		return false
+	}
+	store := newOAuthStoreInHome(home, name, cfg)
+	defer store.lock()()
+	_, err := store.load()
+	return err == nil
 }

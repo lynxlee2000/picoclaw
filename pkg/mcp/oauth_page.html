@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="{{if .Chinese}}zh-CN{{else}}en{{end}}">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{if .Native}}PicoBot{{else}}PicoClaw{{end}} · MCP</title>
+<style>
+:root{color-scheme:light dark;--bg:#f7f7fb;--panel:#fff;--ink:#22222d;--muted:#68687a;--line:#e7e6ef;--accent:#7056e8;--wash:#eeeaff}
+@media(prefers-color-scheme:dark){:root{--bg:#151519;--panel:#212127;--ink:#f6f5fc;--muted:#b5b4c4;--line:#34343d;--wash:#38304f}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100svh;display:grid;place-items:center;padding:20px;background:radial-gradient(ellipse at top,#7955ed13,transparent 62%),var(--bg);color:var(--ink);font:15px/1.6 system-ui,sans-serif;text-align:center}
+main{width:min(100%,420px);padding:32px;border-radius:24px;border:1px solid var(--line);background:var(--panel);box-shadow:0 20px 70px #2416500b}
+header{display:flex;align-items:center;justify-content:center;gap:8px;font-size:17px;font-weight:650}
+header svg{width:29px;height:29px}
+.status{margin:32px auto 16px;width:74px;height:74px;display:grid;place-items:center;border-radius:50%;background:var(--wash);color:var(--accent)}
+.status svg{width:50px;height:50px}
+.error{color:#de5555;background:#e5575718}
+h1{font-size:25px;line-height:1.3;letter-spacing:-.5px;margin:0}
+p{color:var(--muted);margin:12px auto 24px;text-wrap:pretty}
+footer{border-top:1px solid var(--line);padding-top:18px;display:flex;justify-content:space-between;gap:12px;color:var(--muted);font-size:13px}
+b{color:var(--ink);overflow-wrap:anywhere}
+a{display:block;background:var(--accent);color:white;font-weight:600;padding:10px;border-radius:12px;text-decoration:none;margin-bottom:24px}
+a:hover{filter:brightness(1.08)}
+@media(prefers-reduced-motion:no-preference){.status svg{animation:appear .35s ease-out}@keyframes appear{from{transform:scale(.6);opacity:0}}}
+</style>
+</head>
+<body>
+<main>
+<header><svg viewBox="0 0 32 32" aria-hidden="true"><rect width="32" height="32" rx="9" fill="#7056e8"/><path fill="white" d="M7 9h18v13H15l-5 4v-4H7z"/><path stroke="#7056e8" stroke-width="2.6" stroke-linecap="round" d="M13 14v3m6-3v3"/></svg>{{if .Native}}PicoBot{{else}}PicoClaw{{end}}</header>
+<div class="status{{if not (or .Success .Received)}} error{{end}}"><svg viewBox="0 0 48 48" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="4" aria-hidden="true">{{if .Success}}<path d="M10 25l9 9 19-20"/>{{else if .Received}}<path d="M24 10v15l9 5"/>{{else}}<path d="M14 14l20 20m0-20L14 34"/>{{end}}</svg></div>
+{{if .Success}}
+<h1>{{if .Chinese}}授权成功{{else}}Authorization complete{{end}}</h1>
+{{if .Native}}
+<p>{{if .Chinese}}正在返回 PicoBot。若没有自动切换，请点击下方按钮。{{else}}Returning to PicoBot. If it doesn’t open, use the button below.{{end}}</p>
+<a href="picobot://oauth/complete">{{if .Chinese}}返回 PicoBot{{else}}Return to PicoBot{{end}}</a>
+{{else}}
+<p>{{if .Chinese}}可以关闭此标签页，返回 PicoClaw。{{else}}You can close this tab and return to PicoClaw.{{end}}</p>
+{{end}}
+{{else if .Received}}
+<h1>{{if .Chinese}}已收到授权码{{else}}Authorization code received{{end}}</h1>
+<p>{{if .Chinese}}请返回终端查看登录结果。{{else}}Return to the terminal to check the login result.{{end}}</p>
+{{else}}
+<h1>{{if .Denied}}{{if .Chinese}}已取消授权{{else}}Authorization cancelled{{end}}{{else}}{{if .Chinese}}授权未完成{{else}}Authorization failed{{end}}{{end}}</h1>
+<p>{{if .Chinese}}请返回应用重新登录。{{else}}Return to the app to sign in again.{{end}}</p>
+{{end}}
+<footer><span>MCP</span><b>{{.Name}}</b></footer>
+</main>
+<script>history.replaceState(null,"",location.pathname);{{if and .Web .Success}}setTimeout(()=>window.close(),1100);{{else if and .Native .Success}}setTimeout(()=>{location.href="picobot://oauth/complete";},250);{{end}}</script>
+</body></html>

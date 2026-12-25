@@ -437,10 +437,11 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 	defer stopWatch()
 
 	reload := func(reloadCtx context.Context, newCfg *config.Config) (result error) {
+		var loadedRev uint64
 		defer func() {
 			if control != nil && control.ReloadFinished != nil {
-				var rev uint64
-				if newCfg != nil {
+				rev := loadedRev
+				if newCfg != nil && newCfg.Revision != 0 {
 					rev = newCfg.Revision
 				}
 				control.ReloadFinished(rev, result)
@@ -450,14 +451,17 @@ func (r *Runtime) run(ctx context.Context) (runErr error) {
 		manual := newCfg == nil
 		if manual {
 			logger.Info("Manual reload triggered via /reload endpoint")
+			if pair, snapErr := config.ReadConfigSnapshot(configPath); snapErr == nil && pair.Data != nil {
+				loadedRev = config.SnapshotVersion(pair.Data)
+			}
 			loaded, err := config.LoadConfig(configPath)
 			if err != nil {
 				return fmt.Errorf("error loading config for manual reload: %w", err)
 			}
+			newCfg = loaded
 			if err = loaded.ValidateModelList(); err != nil {
 				return fmt.Errorf("config validation failed: %w", err)
 			}
-			newCfg = loaded
 		}
 		if !manual && newCfg.Revision != 0 && newCfg.Revision < agentLoop.GetConfig().Revision {
 			return nil

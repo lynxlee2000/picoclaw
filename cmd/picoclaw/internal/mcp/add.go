@@ -57,7 +57,8 @@ func newAddCommand() *cobra.Command {
 				cfg.Tools.MCP.Servers = make(map[string]config.MCPServerConfig)
 			}
 
-			if _, exists := cfg.Tools.MCP.Servers[target.Name]; exists && !opts.Force {
+			existing, exists := cfg.Tools.MCP.Servers[target.Name]
+			if exists && !opts.Force {
 				var overwrite bool
 
 				overwrite, err = confirmOverwrite(cmd.InOrStdin(), cmd.OutOrStdout(), target.Name)
@@ -74,10 +75,21 @@ func newAddCommand() *cobra.Command {
 				return err
 			}
 
-			cfg.Tools.MCP.Enabled = true
-			cfg.Tools.MCP.Servers[target.Name] = server
-
-			if err := saveValidatedConfig(cfg); err != nil {
+			serverPatch, err := structMergePatch(existing, exists, server)
+			if err != nil {
+				return err
+			}
+			patch := map[string]any{
+				"tools": map[string]any{
+					"mcp": map[string]any{
+						"enabled": true,
+						"servers": map[string]any{
+							target.Name: serverPatch,
+						},
+					},
+				},
+			}
+			if err := patchConfig(cmd.Context(), patch); err != nil {
 				return err
 			}
 

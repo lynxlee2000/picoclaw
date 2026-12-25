@@ -38,21 +38,24 @@ type DashboardResponse struct {
 }
 
 type DashboardServer struct {
-	URL               string          `json:"url,omitempty"`
-	Lazy              bool            `json:"lazy,omitempty"`
-	DeferredOverride  *bool           `json:"deferred_override,omitempty"`
-	Name              string          `json:"name"`
-	Enabled           bool            `json:"enabled"`
-	ConfiguredEnabled bool            `json:"configured_enabled"`
-	Deferred          bool            `json:"deferred"`
-	Transport         string          `json:"transport"`
-	Status            ConnectionState `json:"status"`
-	Command           string          `json:"command,omitempty"`
-	LaunchCommand     string          `json:"launch_command,omitempty"`
-	Args              []string        `json:"args,omitempty"`
-	Error             string          `json:"error,omitempty"`
-	ToolCount         int             `json:"tool_count"`
-	Tools             []DashboardTool `json:"tools"`
+	OAuth             *config.MCPOAuthConfig `json:"oauth,omitempty"`
+	OAuthEnabled      bool                   `json:"oauth_enabled,omitempty"`
+	OAuthSaved        bool                   `json:"oauth_saved,omitempty"`
+	URL               string                 `json:"url,omitempty"`
+	Lazy              bool                   `json:"lazy,omitempty"`
+	DeferredOverride  *bool                  `json:"deferred_override,omitempty"`
+	Name              string                 `json:"name"`
+	Enabled           bool                   `json:"enabled"`
+	ConfiguredEnabled bool                   `json:"configured_enabled"`
+	Deferred          bool                   `json:"deferred"`
+	Transport         string                 `json:"transport"`
+	Status            ConnectionState        `json:"status"`
+	Command           string                 `json:"command,omitempty"`
+	LaunchCommand     string                 `json:"launch_command,omitempty"`
+	Args              []string               `json:"args,omitempty"`
+	Error             string                 `json:"error,omitempty"`
+	ToolCount         int                    `json:"tool_count"`
+	Tools             []DashboardTool        `json:"tools"`
 }
 
 type DashboardTool struct {
@@ -61,12 +64,7 @@ type DashboardTool struct {
 	Parameters  []DashboardParameter `json:"parameters"`
 }
 
-type DashboardParameter struct {
-	Name        string `json:"name"`
-	Type        string `json:"type,omitempty"`
-	Required    bool   `json:"required"`
-	Description string `json:"description,omitempty"`
-}
+type DashboardParameter = toolshared.ParameterSummary
 
 // BuildDashboardResponse converts raw runtime state into a browser-safe API model.
 func BuildDashboardResponse(
@@ -86,6 +84,7 @@ func BuildDashboardResponse(
 		}
 		redactor := newServerRedactor(cfg)
 		server := DashboardServer{
+			OAuthEnabled: cfg.OAuth != nil, OAuthSaved: HasOAuthSession(status.Name, cfg),
 			URL: sanitizeURL(cfg.URL), Lazy: cfg.Lazy, DeferredOverride: cfg.Deferred,
 			Name:              status.Name,
 			Enabled:           globalEnabled && cfg.Enabled,
@@ -419,72 +418,5 @@ func shellDisplayArg(value string) string {
 }
 
 func summarizeDashboardParameters(schema any, redactor serverRedactor) []DashboardParameter {
-	schemaMap := toolshared.SchemaMap(schema)
-	properties, ok := schemaMap["properties"].(map[string]any)
-	if !ok || len(properties) == 0 {
-		return []DashboardParameter{}
-	}
-	required := make(map[string]struct{})
-	switch values := schemaMap["required"].(type) {
-	case []string:
-		for _, name := range values {
-			required[name] = struct{}{}
-		}
-	case []any:
-		for _, value := range values {
-			if name, ok := value.(string); ok {
-				required[name] = struct{}{}
-			}
-		}
-	}
-	names := make([]string, 0, len(properties))
-	for name := range properties {
-		names = append(names, name)
-	}
-	sort.Strings(names)
-	result := make([]DashboardParameter, 0, len(names))
-	for _, name := range names {
-		parameter := DashboardParameter{Name: redactor.Redact(name)}
-		_, parameter.Required = required[name]
-		if property, ok := properties[name].(map[string]any); ok {
-			parameter.Type = redactor.Redact(schemaType(property))
-			if description, ok := property["description"].(string); ok {
-				parameter.Description = redactor.Redact(strings.TrimSpace(description))
-			}
-		}
-		result = append(result, parameter)
-	}
-	return result
-}
-
-func schemaType(property map[string]any) string {
-	switch value := property["type"].(type) {
-	case string:
-		if value == "array" {
-			if items, ok := property["items"].(map[string]any); ok {
-				if itemType, ok := items["type"].(string); ok && itemType != "" {
-					return "array<" + itemType + ">"
-				}
-			}
-		}
-		return value
-	case []any:
-		parts := make([]string, 0, len(value))
-		for _, entry := range value {
-			if text, ok := entry.(string); ok {
-				parts = append(parts, text)
-			}
-		}
-		return strings.Join(parts, " | ")
-	}
-	if _, ok := property["enum"]; ok {
-		return "enum"
-	}
-	if _, ok := property["oneOf"]; ok {
-		return "union"
-	}
-	if _, ok := property["anyOf"]; ok {
-		return "union"
-	}
-	return ""
+	return toolshared.SummarizeParameters(schema, redactor.Redact)
 }

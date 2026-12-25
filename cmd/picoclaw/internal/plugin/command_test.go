@@ -424,3 +424,53 @@ func TestEditUsesEditor(t *testing.T) {
 	_, err = execute([]string{"edit"}, "")
 	assert.ErrorContains(t, err, "$EDITOR is not set")
 }
+
+func TestPlugin110MetadataIconAndPortableHooksCLI(t *testing.T) {
+	e := setup(t)
+	root := writePackage(t, t.TempDir(), "modern", map[string]any{
+		"$schema":           plugins.ManifestSchema110,
+		"displayName":       "Modern Plugin",
+		"version":           "2.0.0",
+		"privacyPolicyUrl":  "https://example.org/privacy",
+		"termsOfServiceUrl": "https://example.org/terms",
+	})
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "assets"), 0o755))
+	require.NoError(t, os.WriteFile(
+		filepath.Join(root, "assets", "icon.svg"),
+		[]byte(`<svg viewBox="0 0 16 16"></svg>`),
+		0o644,
+	))
+	hooksJSON, err := json.Marshal(map[string]any{
+		"$schema": plugins.HooksSchema110,
+		"hooks": map[string]any{
+			"SessionStart": []any{map[string]any{"command": "echo"}},
+		},
+	})
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(root, "hooks.json"), hooksJSON, 0o644))
+
+	out, err := execute([]string{"add", "modern", "--path", root, "--enable", "--allow-hooks"}, "")
+	require.NoError(t, err)
+	assert.Contains(t, out, `Plugin "modern" saved and enabled`)
+	assert.True(t, e.load(t).Plugins.Entries["modern"].AllowHooks)
+
+	listOut, err := execute([]string{"list"}, "")
+	require.NoError(t, err)
+	assert.Contains(t, listOut, "Modern Plugin")
+
+	showOut, err := execute([]string{"show", "modern"}, "")
+	require.NoError(t, err)
+	for _, want := range []string{
+		"Display name: Modern Plugin",
+		"Publisher privacy: https://example.org/privacy",
+		"Publisher terms: https://example.org/terms",
+		"Icon:        assets/icon.svg",
+		"modern:SessionStart#1",
+	} {
+		assert.Contains(t, showOut, want)
+	}
+
+	valOut, err := execute([]string{"validate", root, "--strict"}, "")
+	require.NoError(t, err)
+	assert.Contains(t, valOut, "1 hooks, 0 warnings")
+}

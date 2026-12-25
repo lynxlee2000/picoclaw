@@ -45,8 +45,11 @@ func newLoginCommand() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			var prevOAuth config.MCPOAuthConfig
+			hadPrevOAuth := server.OAuth != nil
 			oauthCfg := config.MCPOAuthConfig{}
 			if server.OAuth != nil {
+				prevOAuth = *server.OAuth
 				oauthCfg = *server.OAuth
 			}
 			if cmd.Flags().Changed("client-id") {
@@ -77,14 +80,33 @@ func newLoginCommand() *cobra.Command {
 			); err != nil {
 				return err
 			}
-			if pluginID == "" {
-				cfg.Tools.MCP.Servers[name] = server
-			} else {
-				entry := cfg.Plugins.Entries[pluginID]
-				entry.MCPOAuth[serverName] = oauthCfg
-				cfg.Plugins.Entries[pluginID] = entry
+			oauthPatch, err := structMergePatch(prevOAuth, hadPrevOAuth, oauthCfg)
+			if err != nil {
+				return err
 			}
-			if err := saveValidatedConfig(cfg); err != nil {
+			var patch map[string]any
+			if pluginID == "" {
+				patch = map[string]any{
+					"tools": map[string]any{
+						"mcp": map[string]any{
+							"servers": map[string]any{
+								name: map[string]any{"oauth": oauthPatch},
+							},
+						},
+					},
+				}
+			} else {
+				patch = map[string]any{
+					"plugins": map[string]any{
+						"entries": map[string]any{
+							pluginID: map[string]any{
+								"mcp_oauth": map[string]any{serverName: oauthPatch},
+							},
+						},
+					},
+				}
+			}
+			if err := patchConfig(cmd.Context(), patch); err != nil {
 				return err
 			}
 			fmt.Fprintf(cmd.OutOrStdout(), "MCP server %q authorized.\n", name)

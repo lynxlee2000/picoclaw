@@ -23,26 +23,43 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 	"github.com/sipeed/picoclaw/pkg/gateway"
+	"github.com/sipeed/picoclaw/pkg/landiscovery"
 	"github.com/sipeed/picoclaw/pkg/logger"
+	"github.com/sipeed/picoclaw/pkg/modelregistry"
 	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 type server struct {
+	discovery   modelregistry.Discovery
 	skillMu     sync.Mutex
 	options     gateway.ControlPlaneOptions
 	devices     *deviceStore
 	pairing     pairingManager
 	flows       externalFlows
+	mcpFlows    sync.Map
 	events      *eventBroker
+	mdns        *landiscovery.Responder
 	speech      *local.Manager
 	config      configStore
 	requireAuth bool
 	limits      config.ControlPlaneConfig
 	id          string
+	boundPort   int
 }
 
 // Register assembles the optional control plane without making the kernel depend on it.
 func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gateway.ControlPlane, error) {
+	return registerWithDiscovery(ctx, options, defaultDiscovery())
+}
+
+// The public index contains no account data and is shared by local management and Gateway instances.
+var publicModels = &modelregistry.ModelsDev{}
+
+func defaultDiscovery() modelregistry.Discovery {
+	return modelregistry.Discovery{publicModels}
+}
+
+func registerWithDiscovery(ctx context.Context, options gateway.ControlPlaneOptions, discovery modelregistry.Discovery) (*gateway.ControlPlane, error) {
 	devices, err := openDevices(filepath.Join(options.Home, "control-tokens.json"))
 	if err != nil {
 		return nil, fmt.Errorf("load device credentials: %w", err)
@@ -58,11 +75,13 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 	}
 	cfg := options.Agent.GetConfig()
 	s := &server{
+		discovery:   discovery,
 		devices:     devices,
 		options:     options,
 		id:          strings.TrimSpace(string(id)),
 		requireAuth: cfg.Gateway.ControlPlane.AuthRequired,
 		limits:      cfg.Gateway.ControlPlane.Limits(),
+		boundPort:   cfg.Gateway.Port,
 	}
 	s.pairing.limit = s.limits.PairingRateLimitPerMin
 	s.config.path = options.ConfigPath
@@ -85,6 +104,20 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 	s.events, err = newEventBroker(ctx, s.id, options.Home, options.Agent.RuntimeEventBus(), s.limits)
 	if err != nil {
 		return nil, err
+	}
+	if s.shouldAdvertiseMDNS() {
+		resp, mdnsErr := landiscovery.StartResponder(ctx, landiscovery.Announcement{
+			GatewayID: s.id,
+			HostName:  hostDisplayName(),
+			Platform:  hostPlatform(),
+			Port:      s.listenPort(),
+			Addrs:     s.mdnsAdvertisedAddrs,
+		})
+		if mdnsErr != nil {
+			logger.Warnf("LAN mDNS advertisement unavailable: %v", mdnsErr)
+		} else {
+			s.mdns = resp
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /v1/info", func(w http.ResponseWriter, r *http.Request) {
@@ -112,6 +145,7 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 	s.mountSessions(mux)
 	s.mountApprovals(mux)
 	s.mountConfig(mux)
+	s.mountSecurityPolicy(mux)
 	s.mountWorkspace(mux)
 	s.mountOperations(mux)
 	s.mountCapabilities(mux)
@@ -168,11 +202,14 @@ func Register(ctx context.Context, options gateway.ControlPlaneOptions) (*gatewa
 				return "", nil, false
 			}
 			d, proto, ok := s.authorize(r, legacy, allowQuery, "chat")
-			return proto, func(closeConnection func()) (func(), bool) { return s.devices.attach(d.ID, closeConnection) }, ok
+			ip := remoteIP(r)
+			return proto, func(closeConnection func()) (func(), bool) { return s.devices.attach(d.ID, ip, closeConnection) }, ok
 		},
 		ReloadFinished: s.reloadFinished,
 		ConfigChanged:  func(cfg *config.Config) { s.speech.Reconfigure(speechOptions(cfg)) },
 		Close: func() {
+			s.closeMCPFlows(2 * time.Second)
+			s.mdns.Close()
 			s.speech.Close()
 			s.events.close()
 		},
@@ -237,6 +274,14 @@ func sameOrigin(r *http.Request) bool {
 	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && strings.EqualFold(u.Host, r.Host)
 }
 
+func (s *server) needsModel() bool {
+	if s.options.Agent == nil {
+		return false
+	}
+	cfg := s.options.Agent.GetConfig()
+	return cfg.HasRegistry() && !providers.Eligible(cfg, cfg.Agents.Defaults.ModelName, config.PurposeChat)
+}
+
 func (s *server) info() protocol.GatewayInfo {
 	cfg := s.options.Agent.GetConfig()
 	agentCaps := protocol.DefaultAgentCapabilities(config.GetVersion(), false)
@@ -254,8 +299,9 @@ func (s *server) info() protocol.GatewayInfo {
 		}
 	}
 	return protocol.GatewayInfo{
-		NeedsModel: cfg.HasRegistry() && !providers.Eligible(cfg, cfg.Agents.Defaults.ModelName, config.PurposeChat),
+		NeedsModel: s.needsModel(),
 		GatewayID:  s.id, Version: config.GetVersion(), OwnerName: "Owner",
+		HostName: hostDisplayName(), Platform: hostPlatform(), Routes: s.advertisedRoutes(),
 		ChatChannel:   cfg.Channels.InstanceName(config.ChannelPico),
 		UptimeSeconds: int64(time.Since(s.options.StartedAt).Seconds()), Capabilities: caps, AgentCapabilities: &agentCaps,
 	}
