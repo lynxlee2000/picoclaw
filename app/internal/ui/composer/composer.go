@@ -13,8 +13,11 @@ import (
 
 // Item.ID is stable within a provider. Caption optionally disambiguates
 // identical labels (for example, files in different directories) in the draft.
+// Icon optionally renders a custom mark (such as a skill package logo) in the
+// picker row and selected chip.
 type Item struct {
 	ID, Label, Detail, Caption string
+	Icon                       ui.ImageSource
 }
 
 // Provider holds an in-memory snapshot. Publish a new Items slice on the UI
@@ -190,7 +193,7 @@ func (c *Composer) pick(q query, it Item) {
 	if q.trigger == 0 || q != c.detect() {
 		return
 	}
-	obj := chip(c.reference(q.trigger, it))
+	obj := chip(c.reference(q.trigger, it), it.Icon)
 	c.doc.Edit(func(ed *richtext.Edit) {
 		ed.ReplaceString(q.start, q.end, string(richtext.ObjectReplacement), richtext.Attributes{Attachment: obj})
 		ed.Select(q.start+1, q.start+1)
@@ -233,22 +236,27 @@ func parts(t richtext.Text) Draft {
 	return out
 }
 
-// Resolve checks a binding against the current catalog, never against a
-// label that the user (or pasted text) could also have typed.
-func (c *Composer) Resolve(ref Reference) (Reference, bool) {
+func (c *Composer) resolveItem(ref Reference) (Reference, ui.ImageSource, bool) {
 	if ref.Scope == c.scope && ref.ID != "" {
 		for _, r := range c.order {
 			p := c.providers[r]
 			if p.Kind == ref.Kind {
 				for _, it := range p.Items {
 					if it.ID == ref.ID {
-						return c.reference(r, it), true
+						return c.reference(r, it), it.Icon, true
 					}
 				}
 			}
 		}
 	}
-	return Reference{}, false
+	return Reference{}, nil, false
+}
+
+// Resolve checks a binding against the current catalog, never against a
+// label that the user (or pasted text) could also have typed.
+func (c *Composer) Resolve(ref Reference) (Reference, bool) {
+	resolved, _, ok := c.resolveItem(ref)
+	return resolved, ok
 }
 
 // Restore uses the current providers to rebuild the editor. Unavailable
@@ -263,8 +271,8 @@ func (c *Composer) loadDraft(d Draft) {
 	for _, part := range d {
 		if part.Ref == nil {
 			t = t.Append(part.Text, richtext.Attributes{})
-		} else if ref, ok := c.Resolve(*part.Ref); ok {
-			t = t.Append(string(richtext.ObjectReplacement), richtext.Attributes{Attachment: chip(ref)})
+		} else if ref, icon, ok := c.resolveItem(*part.Ref); ok {
+			t = t.Append(string(richtext.ObjectReplacement), richtext.Attributes{Attachment: chip(ref, icon)})
 		} else {
 			t = t.Append(part.Ref.Trigger+part.Ref.Label, richtext.Attributes{})
 		}
@@ -277,6 +285,14 @@ func (c *Composer) loadDraft(d Draft) {
 
 // Focus returns typing to the current caret without changing the draft.
 func (c *Composer) Focus(ctx *ui.Context) { c.editor.Focus(ctx) }
+
+// Focused reports whether the composer editor currently owns focus.
+func (c *Composer) Focused(ctx *ui.Context) bool { return c.editor.Focused(ctx) }
+
+// PickerOpen reports whether a trigger completion popup is currently active.
+func (c *Composer) PickerOpen() bool {
+	return c != nil && c.active.trigger != 0 && c.active != c.dismissed
+}
 
 // InsertDictation inserts literal text at the caret without deleting a
 // selection or rebuilding reference chips. The edit is undoable.

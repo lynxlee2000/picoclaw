@@ -69,3 +69,40 @@ func TestPrimitivesDisclosurePopoverAndBanner(t *testing.T) {
 		t.Fatal("error banner did not dismiss")
 	}
 }
+
+func TestViewLongPress(t *testing.T) {
+	picked := 0
+	tester := ui.NewTester(func(c *ui.Context) {
+		View(c, Slots{
+			Body: func(c *ui.Context) {
+				ui.Text(c, "Hello mobile")
+			},
+		}, Options{
+			User: true,
+			ContextMenu: func(m *ui.Menu) {
+				if m.Item("Copy").Chosen() {
+					picked++
+				}
+			},
+		})
+	}, 375, 240)
+	tester.Frame()
+	r, ok := tester.Find("Hello mobile")
+	if !ok {
+		t.Fatalf("missing message text: %q", tester.Texts())
+	}
+	tester.FingerDown(r.X+r.W/2, r.Y+r.H/2)
+	tester.Advance(600 * time.Millisecond)
+	tester.Frame()
+	tester.FingerUp(r.X+r.W/2, r.Y+r.H/2)
+	tester.Frame()
+	if got := tester.Menu(); len(got) != 1 || got[0] != "Copy" {
+		t.Fatalf("menu = %q, want [Copy]", got)
+	}
+	if err := tester.ChooseMenuItem("Copy"); err != nil {
+		t.Fatal(err)
+	}
+	if picked != 1 {
+		t.Fatalf("picked = %d, want 1", picked)
+	}
+}

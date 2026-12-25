@@ -14,10 +14,8 @@ const (
 
 // Structural shell dimensions (in DIPs).
 const (
-	RailWidth    = 52
-	RailBtnSize  = 36
 	TopBarHeight = 40
-	LeftWidth    = 220
+	LeftWidth    = 248
 	RightWidth   = 280
 	NarrowWidth  = 1024
 	CircleSize   = 40

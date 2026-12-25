@@ -4,6 +4,7 @@ import (
 	"github.com/egoist/mygo/plugins/loading"
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
@@ -34,7 +35,8 @@ func MetricPopover(c *ui.Context, trigger ui.Element, open *bool, o MetricPopove
 	ui.PopoverBase(c, trigger, open, func(panel ui.Element) {
 		panel.AttachTo(trigger, o.Anchor, o.Attach).MarginBottom(t.Space(2)).
 			Width(width).Padding(t.Space(3)).Radius(t.Radius).
-			Background(t.Surface).Border(1, t.Border).Gap(t.Space(1.25))
+			Background(t.Surface).Border(1, t.Border).Gap(t.Space(1.25)).
+			Transition(motion.PopoverTransition)
 		if o.Title != "" {
 			ui.Text(c, o.Title).FontSize(t.Rem(.9)).Bold().TextColor(t.Text)
 		}
@@ -45,15 +47,21 @@ func MetricPopover(c *ui.Context, trigger ui.Element, open *bool, o MetricPopove
 			if o.Title != "" || o.Header != nil {
 				ui.Divider(c).MarginY(t.Space(.5))
 			}
-			for _, item := range o.Items {
-				color := item.Color
-				if color == (ui.Color{}) {
-					color = t.Text
-				}
-				metricRow(c, item.Label, item.Value, color)
-			}
+			MetricRows(c, o.Items)
 		}
 	})
+}
+
+// MetricRows renders key-value metric rows inside a popover or bottom sheet.
+func MetricRows(c *ui.Context, items []MetricItem) {
+	t := c.Theme()
+	for _, item := range items {
+		color := item.Color
+		if color == (ui.Color{}) {
+			color = t.Text
+		}
+		metricRow(c, item.Label, item.Value, color)
+	}
 }
 
 func metricRow(c *ui.Context, key, value string, valueColor ui.Color) {
@@ -117,7 +125,8 @@ func ErrorBanner(c *ui.Context, text, dismissLabel string) bool {
 	dismissed := false
 	ui.Row(c).FillWidth().Gap(t.Space(2)).AlignItems(ui.Center).
 		Padding(t.Space(2), t.Space(3)).Radius(t.Radius).
-		Background(theme.Tint(t.Danger, 0.08)).Border(1, theme.Tint(t.Danger, 0.22)).Children(func() {
+		Background(theme.Tint(t.Danger, 0.08)).Border(1, theme.Tint(t.Danger, 0.22)).
+		Transition(motion.CollapseSlotTransition).Children(func() {
 		icons.Draw(c, "warning", t.Space(4.25), t.Danger).Shrink(0)
 		ui.Text(c, text).TextColor(t.Danger).FontSize(t.Rem(.88)).Grow(1).MinWidth(0).Role(ui.RoleStatus)
 		size := t.Space(6.5)

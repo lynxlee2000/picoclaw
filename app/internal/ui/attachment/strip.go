@@ -7,6 +7,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 )
 
 // Preview describes one attachment tile. Label is used for accessibility and
@@ -78,7 +79,8 @@ func Strip(c *ui.Context, items []Preview, options Options) int {
 				key = i
 			}
 			ui.Box(c.Key(key)).Size(side, side).Shrink(0).Radius(t.Radius).
-				Background(t.SurfaceHover).Border(1, t.Border).Clip().Children(func() {
+				Background(t.SurfaceHover).Border(1, t.Border).Clip().
+				Transition(motion.TileTransition).Children(func() {
 				if item.Load != nil && options.OnOpen != nil {
 					button := ui.ButtonBase(c.Key("preview")).Fill().Radius(t.Radius).
 						Label(item.Label).Tooltip(item.Label).Cursor(ui.CursorPointer)

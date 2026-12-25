@@ -47,10 +47,13 @@ func (r renderer) display(c *ui.Context, n *node) {
 	case "Text":
 		text := n.s("text")
 		if n.s("variant") != "caption" && inlineFormatting(text) {
-			markdown.View(c, text, &markdown.Options{OnLink: func(string) {}})
+			markdown.View(c, text, &markdown.Options{ShareSelection: r.o.NoSelect, OnLink: func(string) {}})
 			return
 		}
-		e := ui.Text(c, text).MinWidth(0).Selectable().TextColor(t.Text)
+		e := ui.Text(c, text).MinWidth(0).TextColor(t.Text)
+		if !r.o.NoSelect {
+			e.Selectable()
+		}
 		if n.s("variant") == "caption" {
 			e.FontSize(t.Rem(.86)).TextColor(t.TextMuted)
 		}

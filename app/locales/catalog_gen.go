@@ -34,6 +34,86 @@ type Messages struct{ locale string }
 // source language.
 func In(locale string) Messages { return Messages{locale} }
 
+// PrefSkillDownloads says "{count} downloads"
+// in the language the app shows.
+func PrefSkillDownloads(count string) string { return In(i18n.Locale()).PrefSkillDownloads(count) }
+
+// PrefSkillDownloads says "{count} downloads"
+// in the language of msgs.
+func (msgs Messages) PrefSkillDownloads(count string) string {
+	return Catalog.Format(msgs.locale, "prefSkillDownloads", map[string]any{"count": count})
+}
+
+// PrefSkillUpdated says "Updated {date}"
+// in the language the app shows.
+func PrefSkillUpdated(date string) string { return In(i18n.Locale()).PrefSkillUpdated(date) }
+
+// PrefSkillUpdated says "Updated {date}"
+// in the language of msgs.
+func (msgs Messages) PrefSkillUpdated(date string) string {
+	return Catalog.Format(msgs.locale, "prefSkillUpdated", map[string]any{"date": date})
+}
+
+// PrefManualSkill says "Imported"
+// in the language the app shows.
+func PrefManualSkill() string { return In(i18n.Locale()).PrefManualSkill() }
+
+// PrefManualSkill says "Imported"
+// in the language of msgs.
+func (msgs Messages) PrefManualSkill() string {
+	return Catalog.Format(msgs.locale, "prefManualSkill", nil)
+}
+
+// PrefSkillBlocked says "The registry flagged this skill as suspicious or malicious and blocked installation."
+// in the language the app shows.
+func PrefSkillBlocked() string { return In(i18n.Locale()).PrefSkillBlocked() }
+
+// PrefSkillBlocked says "The registry flagged this skill as suspicious or malicious and blocked installation."
+// in the language of msgs.
+func (msgs Messages) PrefSkillBlocked() string {
+	return Catalog.Format(msgs.locale, "prefSkillBlocked", nil)
+}
+
+// PrefSkillExists says "A skill with this name is already installed"
+// in the language the app shows.
+func PrefSkillExists() string { return In(i18n.Locale()).PrefSkillExists() }
+
+// PrefSkillExists says "A skill with this name is already installed"
+// in the language of msgs.
+func (msgs Messages) PrefSkillExists() string {
+	return Catalog.Format(msgs.locale, "prefSkillExists", nil)
+}
+
+// PrefBadSkillFile says "Invalid SKILL.md"
+// in the language the app shows.
+func PrefBadSkillFile() string { return In(i18n.Locale()).PrefBadSkillFile() }
+
+// PrefBadSkillFile says "Invalid SKILL.md"
+// in the language of msgs.
+func (msgs Messages) PrefBadSkillFile() string {
+	return Catalog.Format(msgs.locale, "prefBadSkillFile", nil)
+}
+
+// PrefSkillDownload says "Skill download failed"
+// in the language the app shows.
+func PrefSkillDownload() string { return In(i18n.Locale()).PrefSkillDownload() }
+
+// PrefSkillDownload says "Skill download failed"
+// in the language of msgs.
+func (msgs Messages) PrefSkillDownload() string {
+	return Catalog.Format(msgs.locale, "prefSkillDownload", nil)
+}
+
+// PrefBadSkillArchive says "Select a valid ZIP archive or Markdown file."
+// in the language the app shows.
+func PrefBadSkillArchive() string { return In(i18n.Locale()).PrefBadSkillArchive() }
+
+// PrefBadSkillArchive says "Select a valid ZIP archive or Markdown file."
+// in the language of msgs.
+func (msgs Messages) PrefBadSkillArchive() string {
+	return Catalog.Format(msgs.locale, "prefBadSkillArchive", nil)
+}
+
 // PrefMore says "More actions"
 // in the language the app shows.
 func PrefMore() string { return In(i18n.Locale()).PrefMore() }
@@ -72,6 +152,26 @@ func PrefParamCount(count string) string { return In(i18n.Locale()).PrefParamCou
 // in the language of msgs.
 func (msgs Messages) PrefParamCount(count string) string {
 	return Catalog.Format(msgs.locale, "prefParamCount", map[string]any{"count": count})
+}
+
+// PrefShowKey says "Show API key"
+// in the language the app shows.
+func PrefShowKey() string { return In(i18n.Locale()).PrefShowKey() }
+
+// PrefShowKey says "Show API key"
+// in the language of msgs.
+func (msgs Messages) PrefShowKey() string {
+	return Catalog.Format(msgs.locale, "prefShowKey", nil)
+}
+
+// PrefHideKey says "Hide API key"
+// in the language the app shows.
+func PrefHideKey() string { return In(i18n.Locale()).PrefHideKey() }
+
+// PrefHideKey says "Hide API key"
+// in the language of msgs.
+func (msgs Messages) PrefHideKey() string {
+	return Catalog.Format(msgs.locale, "prefHideKey", nil)
 }
 
 // PrefAddKey says "Add API key"
@@ -162,26 +262,6 @@ func PrefInstalledSkills() string { return In(i18n.Locale()).PrefInstalledSkills
 // in the language of msgs.
 func (msgs Messages) PrefInstalledSkills() string {
 	return Catalog.Format(msgs.locale, "prefInstalledSkills", nil)
-}
-
-// PrefParamOverride says "Overridden"
-// in the language the app shows.
-func PrefParamOverride() string { return In(i18n.Locale()).PrefParamOverride() }
-
-// PrefParamOverride says "Overridden"
-// in the language of msgs.
-func (msgs Messages) PrefParamOverride() string {
-	return Catalog.Format(msgs.locale, "prefParamOverride", nil)
-}
-
-// PrefParamDefault says "Using default"
-// in the language the app shows.
-func PrefParamDefault() string { return In(i18n.Locale()).PrefParamDefault() }
-
-// PrefParamDefault says "Using default"
-// in the language of msgs.
-func (msgs Messages) PrefParamDefault() string {
-	return Catalog.Format(msgs.locale, "prefParamDefault", nil)
 }
 
 // PrefParamAuto says "Edits save automatically. Clear a value to inherit it."
@@ -292,6 +372,106 @@ func PrefServer() string { return In(i18n.Locale()).PrefServer() }
 // in the language of msgs.
 func (msgs Messages) PrefServer() string {
 	return Catalog.Format(msgs.locale, "prefServer", nil)
+}
+
+// PrefMCPAuthHint says "Optional settings. Save, then choose OAuth login from the server menu."
+// in the language the app shows.
+func PrefMCPAuthHint() string { return In(i18n.Locale()).PrefMCPAuthHint() }
+
+// PrefMCPAuthHint says "Optional settings. Save, then choose OAuth login from the server menu."
+// in the language of msgs.
+func (msgs Messages) PrefMCPAuthHint() string {
+	return Catalog.Format(msgs.locale, "prefMCPAuthHint", nil)
+}
+
+// PrefMCPClientID says "Client ID"
+// in the language the app shows.
+func PrefMCPClientID() string { return In(i18n.Locale()).PrefMCPClientID() }
+
+// PrefMCPClientID says "Client ID"
+// in the language of msgs.
+func (msgs Messages) PrefMCPClientID() string {
+	return Catalog.Format(msgs.locale, "prefMCPClientID", nil)
+}
+
+// PrefMCPIssuer says "Issuer URL"
+// in the language the app shows.
+func PrefMCPIssuer() string { return In(i18n.Locale()).PrefMCPIssuer() }
+
+// PrefMCPIssuer says "Issuer URL"
+// in the language of msgs.
+func (msgs Messages) PrefMCPIssuer() string {
+	return Catalog.Format(msgs.locale, "prefMCPIssuer", nil)
+}
+
+// PrefMCPScopes says "Scopes (space separated)"
+// in the language the app shows.
+func PrefMCPScopes() string { return In(i18n.Locale()).PrefMCPScopes() }
+
+// PrefMCPScopes says "Scopes (space separated)"
+// in the language of msgs.
+func (msgs Messages) PrefMCPScopes() string {
+	return Catalog.Format(msgs.locale, "prefMCPScopes", nil)
+}
+
+// PrefMCPPort says "Callback port"
+// in the language the app shows.
+func PrefMCPPort() string { return In(i18n.Locale()).PrefMCPPort() }
+
+// PrefMCPPort says "Callback port"
+// in the language of msgs.
+func (msgs Messages) PrefMCPPort() string {
+	return Catalog.Format(msgs.locale, "prefMCPPort", nil)
+}
+
+// PrefMCPWaiting says "Finish authorization in your browser. The server will connect automatically."
+// in the language the app shows.
+func PrefMCPWaiting() string { return In(i18n.Locale()).PrefMCPWaiting() }
+
+// PrefMCPWaiting says "Finish authorization in your browser. The server will connect automatically."
+// in the language of msgs.
+func (msgs Messages) PrefMCPWaiting() string {
+	return Catalog.Format(msgs.locale, "prefMCPWaiting", nil)
+}
+
+// PrefMCPManual says "Having trouble? Enter the redirect URL"
+// in the language the app shows.
+func PrefMCPManual() string { return In(i18n.Locale()).PrefMCPManual() }
+
+// PrefMCPManual says "Having trouble? Enter the redirect URL"
+// in the language of msgs.
+func (msgs Messages) PrefMCPManual() string {
+	return Catalog.Format(msgs.locale, "prefMCPManual", nil)
+}
+
+// PrefMCPRemote says "If the browser cannot reach the gateway, paste the full redirect URL here."
+// in the language the app shows.
+func PrefMCPRemote() string { return In(i18n.Locale()).PrefMCPRemote() }
+
+// PrefMCPRemote says "If the browser cannot reach the gateway, paste the full redirect URL here."
+// in the language of msgs.
+func (msgs Messages) PrefMCPRemote() string {
+	return Catalog.Format(msgs.locale, "prefMCPRemote", nil)
+}
+
+// PrefMCPCallback says "Redirect URL"
+// in the language the app shows.
+func PrefMCPCallback() string { return In(i18n.Locale()).PrefMCPCallback() }
+
+// PrefMCPCallback says "Redirect URL"
+// in the language of msgs.
+func (msgs Messages) PrefMCPCallback() string {
+	return Catalog.Format(msgs.locale, "prefMCPCallback", nil)
+}
+
+// PrefMCPAuthFailed says "OAuth authorization failed or expired. Start again."
+// in the language the app shows.
+func PrefMCPAuthFailed() string { return In(i18n.Locale()).PrefMCPAuthFailed() }
+
+// PrefMCPAuthFailed says "OAuth authorization failed or expired. Start again."
+// in the language of msgs.
+func (msgs Messages) PrefMCPAuthFailed() string {
+	return Catalog.Format(msgs.locale, "prefMCPAuthFailed", nil)
 }
 
 // PrefServerAdd says "Add server"
@@ -654,6 +834,16 @@ func (msgs Messages) PrefInstallHint() string {
 	return Catalog.Format(msgs.locale, "prefInstallHint", nil)
 }
 
+// PrefSkillsRemoteFilter says "Search skills · Enter for remote search"
+// in the language the app shows.
+func PrefSkillsRemoteFilter() string { return In(i18n.Locale()).PrefSkillsRemoteFilter() }
+
+// PrefSkillsRemoteFilter says "Search skills · Enter for remote search"
+// in the language of msgs.
+func (msgs Messages) PrefSkillsRemoteFilter() string {
+	return Catalog.Format(msgs.locale, "prefSkillsRemoteFilter", nil)
+}
+
 // PrefSkillsFilter says "Search installed skills"
 // in the language the app shows.
 func PrefSkillsFilter() string { return In(i18n.Locale()).PrefSkillsFilter() }
@@ -864,16 +1054,6 @@ func (msgs Messages) PrefKey() string {
 	return Catalog.Format(msgs.locale, "prefKey", nil)
 }
 
-// PrefKeyHelp says "One key per line. Leave blank to keep existing keys. Keys are cleared after submission."
-// in the language the app shows.
-func PrefKeyHelp() string { return In(i18n.Locale()).PrefKeyHelp() }
-
-// PrefKeyHelp says "One key per line. Leave blank to keep existing keys. Keys are cleared after submission."
-// in the language of msgs.
-func (msgs Messages) PrefKeyHelp() string {
-	return Catalog.Format(msgs.locale, "prefKeyHelp", nil)
-}
-
 // PrefNoAuth says "No authentication"
 // in the language the app shows.
 func PrefNoAuth() string { return In(i18n.Locale()).PrefNoAuth() }
@@ -882,16 +1062,6 @@ func PrefNoAuth() string { return In(i18n.Locale()).PrefNoAuth() }
 // in the language of msgs.
 func (msgs Messages) PrefNoAuth() string {
 	return Catalog.Format(msgs.locale, "prefNoAuth", nil)
-}
-
-// PrefClearKeys says "Clear keys"
-// in the language the app shows.
-func PrefClearKeys() string { return In(i18n.Locale()).PrefClearKeys() }
-
-// PrefClearKeys says "Clear keys"
-// in the language of msgs.
-func (msgs Messages) PrefClearKeys() string {
-	return Catalog.Format(msgs.locale, "prefClearKeys", nil)
 }
 
 // PrefClearKeysConfirm says "Models on this account will be unavailable until authorized again."
@@ -1054,11 +1224,11 @@ func (msgs Messages) PrefMissingKey() string {
 	return Catalog.Format(msgs.locale, "prefMissingKey", nil)
 }
 
-// PrefLocked says "Configure the passphrase and key file on the Gateway before saving credentials."
+// PrefLocked says "The Gateway could not store the credential. Check its encryption settings."
 // in the language the app shows.
 func PrefLocked() string { return In(i18n.Locale()).PrefLocked() }
 
-// PrefLocked says "Configure the passphrase and key file on the Gateway before saving credentials."
+// PrefLocked says "The Gateway could not store the credential. Check its encryption settings."
 // in the language of msgs.
 func (msgs Messages) PrefLocked() string {
 	return Catalog.Format(msgs.locale, "prefLocked", nil)
@@ -1182,16 +1352,6 @@ func PrefMissing() string { return In(i18n.Locale()).PrefMissing() }
 // in the language of msgs.
 func (msgs Messages) PrefMissing() string {
 	return Catalog.Format(msgs.locale, "prefMissing", nil)
-}
-
-// PrefReauthorize says "Changing the endpoint or protocol clears authorization and disables its models."
-// in the language the app shows.
-func PrefReauthorize() string { return In(i18n.Locale()).PrefReauthorize() }
-
-// PrefReauthorize says "Changing the endpoint or protocol clears authorization and disables its models."
-// in the language of msgs.
-func (msgs Messages) PrefReauthorize() string {
-	return Catalog.Format(msgs.locale, "prefReauthorize", nil)
 }
 
 // PrefRemoveAccount says "Delete this provider and its models?"
@@ -1604,44 +1764,354 @@ func (msgs Messages) PrefBadNumber() string {
 	return Catalog.Format(msgs.locale, "prefBadNumber", nil)
 }
 
-// PrefPurposes says "Model capabilities"
+// PrefEffortOff says "Off"
 // in the language the app shows.
-func PrefPurposes() string { return In(i18n.Locale()).PrefPurposes() }
+func PrefEffortOff() string { return In(i18n.Locale()).PrefEffortOff() }
 
-// PrefPurposes says "Model capabilities"
+// PrefEffortOff says "Off"
 // in the language of msgs.
-func (msgs Messages) PrefPurposes() string {
-	return Catalog.Format(msgs.locale, "prefPurposes", nil)
+func (msgs Messages) PrefEffortOff() string {
+	return Catalog.Format(msgs.locale, "prefEffortOff", nil)
 }
 
-// PrefDeclare says "Declare capability"
+// PrefEffortMinimal says "Minimal"
 // in the language the app shows.
-func PrefDeclare() string { return In(i18n.Locale()).PrefDeclare() }
+func PrefEffortMinimal() string { return In(i18n.Locale()).PrefEffortMinimal() }
 
-// PrefDeclare says "Declare capability"
+// PrefEffortMinimal says "Minimal"
 // in the language of msgs.
-func (msgs Messages) PrefDeclare() string {
-	return Catalog.Format(msgs.locale, "prefDeclare", nil)
+func (msgs Messages) PrefEffortMinimal() string {
+	return Catalog.Format(msgs.locale, "prefEffortMinimal", nil)
 }
 
-// PrefDeclarationHelp says "Declare unknown capabilities only with provider documentation."
+// PrefEffortLow says "Low"
 // in the language the app shows.
-func PrefDeclarationHelp() string { return In(i18n.Locale()).PrefDeclarationHelp() }
+func PrefEffortLow() string { return In(i18n.Locale()).PrefEffortLow() }
 
-// PrefDeclarationHelp says "Declare unknown capabilities only with provider documentation."
+// PrefEffortLow says "Low"
 // in the language of msgs.
-func (msgs Messages) PrefDeclarationHelp() string {
-	return Catalog.Format(msgs.locale, "prefDeclarationHelp", nil)
+func (msgs Messages) PrefEffortLow() string {
+	return Catalog.Format(msgs.locale, "prefEffortLow", nil)
 }
 
-// PrefEvidence says "Provider documentation or reference"
+// PrefEffortMedium says "Medium"
 // in the language the app shows.
-func PrefEvidence() string { return In(i18n.Locale()).PrefEvidence() }
+func PrefEffortMedium() string { return In(i18n.Locale()).PrefEffortMedium() }
 
-// PrefEvidence says "Provider documentation or reference"
+// PrefEffortMedium says "Medium"
 // in the language of msgs.
-func (msgs Messages) PrefEvidence() string {
-	return Catalog.Format(msgs.locale, "prefEvidence", nil)
+func (msgs Messages) PrefEffortMedium() string {
+	return Catalog.Format(msgs.locale, "prefEffortMedium", nil)
+}
+
+// PrefEffortHigh says "High"
+// in the language the app shows.
+func PrefEffortHigh() string { return In(i18n.Locale()).PrefEffortHigh() }
+
+// PrefEffortHigh says "High"
+// in the language of msgs.
+func (msgs Messages) PrefEffortHigh() string {
+	return Catalog.Format(msgs.locale, "prefEffortHigh", nil)
+}
+
+// PrefEffortXHigh says "Extra-high"
+// in the language the app shows.
+func PrefEffortXHigh() string { return In(i18n.Locale()).PrefEffortXHigh() }
+
+// PrefEffortXHigh says "Extra-high"
+// in the language of msgs.
+func (msgs Messages) PrefEffortXHigh() string {
+	return Catalog.Format(msgs.locale, "prefEffortXHigh", nil)
+}
+
+// PrefEffortMax says "Maximum"
+// in the language the app shows.
+func PrefEffortMax() string { return In(i18n.Locale()).PrefEffortMax() }
+
+// PrefEffortMax says "Maximum"
+// in the language of msgs.
+func (msgs Messages) PrefEffortMax() string {
+	return Catalog.Format(msgs.locale, "prefEffortMax", nil)
+}
+
+// PrefCapabilities says "Capabilities"
+// in the language the app shows.
+func PrefCapabilities() string { return In(i18n.Locale()).PrefCapabilities() }
+
+// PrefCapabilities says "Capabilities"
+// in the language of msgs.
+func (msgs Messages) PrefCapabilities() string {
+	return Catalog.Format(msgs.locale, "prefCapabilities", nil)
+}
+
+// PrefUnmatchedHint says "No capabilities found. For chat, select Text for both input and output."
+// in the language the app shows.
+func PrefUnmatchedHint() string { return In(i18n.Locale()).PrefUnmatchedHint() }
+
+// PrefUnmatchedHint says "No capabilities found. For chat, select Text for both input and output."
+// in the language of msgs.
+func (msgs Messages) PrefUnmatchedHint() string {
+	return Catalog.Format(msgs.locale, "prefUnmatchedHint", nil)
+}
+
+// PrefUnmatched says "Unrecognized"
+// in the language the app shows.
+func PrefUnmatched() string { return In(i18n.Locale()).PrefUnmatched() }
+
+// PrefUnmatched says "Unrecognized"
+// in the language of msgs.
+func (msgs Messages) PrefUnmatched() string {
+	return Catalog.Format(msgs.locale, "prefUnmatched", nil)
+}
+
+// PrefEffortAdaptive says "Adaptive"
+// in the language the app shows.
+func PrefEffortAdaptive() string { return In(i18n.Locale()).PrefEffortAdaptive() }
+
+// PrefEffortAdaptive says "Adaptive"
+// in the language of msgs.
+func (msgs Messages) PrefEffortAdaptive() string {
+	return Catalog.Format(msgs.locale, "prefEffortAdaptive", nil)
+}
+
+// PrefCustomCaps says "Custom"
+// in the language the app shows.
+func PrefCustomCaps() string { return In(i18n.Locale()).PrefCustomCaps() }
+
+// PrefCustomCaps says "Custom"
+// in the language of msgs.
+func (msgs Messages) PrefCustomCaps() string {
+	return Catalog.Format(msgs.locale, "prefCustomCaps", nil)
+}
+
+// PrefInputPrice says "Input list price per 1M tokens"
+// in the language the app shows.
+func PrefInputPrice() string { return In(i18n.Locale()).PrefInputPrice() }
+
+// PrefInputPrice says "Input list price per 1M tokens"
+// in the language of msgs.
+func (msgs Messages) PrefInputPrice() string {
+	return Catalog.Format(msgs.locale, "prefInputPrice", nil)
+}
+
+// PrefOutputPrice says "Output list price per 1M tokens"
+// in the language the app shows.
+func PrefOutputPrice() string { return In(i18n.Locale()).PrefOutputPrice() }
+
+// PrefOutputPrice says "Output list price per 1M tokens"
+// in the language of msgs.
+func (msgs Messages) PrefOutputPrice() string {
+	return Catalog.Format(msgs.locale, "prefOutputPrice", nil)
+}
+
+// PrefModelBrand says "Model vendor"
+// in the language the app shows.
+func PrefModelBrand() string { return In(i18n.Locale()).PrefModelBrand() }
+
+// PrefModelBrand says "Model vendor"
+// in the language of msgs.
+func (msgs Messages) PrefModelBrand() string {
+	return Catalog.Format(msgs.locale, "prefModelBrand", nil)
+}
+
+// PrefModelIO says "Input and output"
+// in the language the app shows.
+func PrefModelIO() string { return In(i18n.Locale()).PrefModelIO() }
+
+// PrefModelIO says "Input and output"
+// in the language of msgs.
+func (msgs Messages) PrefModelIO() string {
+	return Catalog.Format(msgs.locale, "prefModelIO", nil)
+}
+
+// PrefModelFeatures says "Reasoning and tools"
+// in the language the app shows.
+func PrefModelFeatures() string { return In(i18n.Locale()).PrefModelFeatures() }
+
+// PrefModelFeatures says "Reasoning and tools"
+// in the language of msgs.
+func (msgs Messages) PrefModelFeatures() string {
+	return Catalog.Format(msgs.locale, "prefModelFeatures", nil)
+}
+
+// PrefModelLimits says "Context and output"
+// in the language the app shows.
+func PrefModelLimits() string { return In(i18n.Locale()).PrefModelLimits() }
+
+// PrefModelLimits says "Context and output"
+// in the language of msgs.
+func (msgs Messages) PrefModelLimits() string {
+	return Catalog.Format(msgs.locale, "prefModelLimits", nil)
+}
+
+// PrefLimit says "Limit"
+// in the language the app shows.
+func PrefLimit() string { return In(i18n.Locale()).PrefLimit() }
+
+// PrefLimit says "Limit"
+// in the language of msgs.
+func (msgs Messages) PrefLimit() string {
+	return Catalog.Format(msgs.locale, "prefLimit", nil)
+}
+
+// PrefModeText says "Text"
+// in the language the app shows.
+func PrefModeText() string { return In(i18n.Locale()).PrefModeText() }
+
+// PrefModeText says "Text"
+// in the language of msgs.
+func (msgs Messages) PrefModeText() string {
+	return Catalog.Format(msgs.locale, "prefModeText", nil)
+}
+
+// PrefModeImage says "Image"
+// in the language the app shows.
+func PrefModeImage() string { return In(i18n.Locale()).PrefModeImage() }
+
+// PrefModeImage says "Image"
+// in the language of msgs.
+func (msgs Messages) PrefModeImage() string {
+	return Catalog.Format(msgs.locale, "prefModeImage", nil)
+}
+
+// PrefModeAudio says "Audio"
+// in the language the app shows.
+func PrefModeAudio() string { return In(i18n.Locale()).PrefModeAudio() }
+
+// PrefModeAudio says "Audio"
+// in the language of msgs.
+func (msgs Messages) PrefModeAudio() string {
+	return Catalog.Format(msgs.locale, "prefModeAudio", nil)
+}
+
+// PrefModeVideo says "Video"
+// in the language the app shows.
+func PrefModeVideo() string { return In(i18n.Locale()).PrefModeVideo() }
+
+// PrefModeVideo says "Video"
+// in the language of msgs.
+func (msgs Messages) PrefModeVideo() string {
+	return Catalog.Format(msgs.locale, "prefModeVideo", nil)
+}
+
+// PrefModePDF says "PDF"
+// in the language the app shows.
+func PrefModePDF() string { return In(i18n.Locale()).PrefModePDF() }
+
+// PrefModePDF says "PDF"
+// in the language of msgs.
+func (msgs Messages) PrefModePDF() string {
+	return Catalog.Format(msgs.locale, "prefModePDF", nil)
+}
+
+// PrefMetaInputLimit says "Max input tokens"
+// in the language the app shows.
+func PrefMetaInputLimit() string { return In(i18n.Locale()).PrefMetaInputLimit() }
+
+// PrefMetaInputLimit says "Max input tokens"
+// in the language of msgs.
+func (msgs Messages) PrefMetaInputLimit() string {
+	return Catalog.Format(msgs.locale, "prefMetaInputLimit", nil)
+}
+
+// PrefMetaInputModes says "Input"
+// in the language the app shows.
+func PrefMetaInputModes() string { return In(i18n.Locale()).PrefMetaInputModes() }
+
+// PrefMetaInputModes says "Input"
+// in the language of msgs.
+func (msgs Messages) PrefMetaInputModes() string {
+	return Catalog.Format(msgs.locale, "prefMetaInputModes", nil)
+}
+
+// PrefMetaOutputModes says "Output"
+// in the language the app shows.
+func PrefMetaOutputModes() string { return In(i18n.Locale()).PrefMetaOutputModes() }
+
+// PrefMetaOutputModes says "Output"
+// in the language of msgs.
+func (msgs Messages) PrefMetaOutputModes() string {
+	return Catalog.Format(msgs.locale, "prefMetaOutputModes", nil)
+}
+
+// PrefMetaReasoning says "Reasoning"
+// in the language the app shows.
+func PrefMetaReasoning() string { return In(i18n.Locale()).PrefMetaReasoning() }
+
+// PrefMetaReasoning says "Reasoning"
+// in the language of msgs.
+func (msgs Messages) PrefMetaReasoning() string {
+	return Catalog.Format(msgs.locale, "prefMetaReasoning", nil)
+}
+
+// PrefMetaToolCall says "Tool calling"
+// in the language the app shows.
+func PrefMetaToolCall() string { return In(i18n.Locale()).PrefMetaToolCall() }
+
+// PrefMetaToolCall says "Tool calling"
+// in the language of msgs.
+func (msgs Messages) PrefMetaToolCall() string {
+	return Catalog.Format(msgs.locale, "prefMetaToolCall", nil)
+}
+
+// PrefMetaStructuredOutput says "Structured output"
+// in the language the app shows.
+func PrefMetaStructuredOutput() string { return In(i18n.Locale()).PrefMetaStructuredOutput() }
+
+// PrefMetaStructuredOutput says "Structured output"
+// in the language of msgs.
+func (msgs Messages) PrefMetaStructuredOutput() string {
+	return Catalog.Format(msgs.locale, "prefMetaStructuredOutput", nil)
+}
+
+// PrefMetaAttachment says "Attachments"
+// in the language the app shows.
+func PrefMetaAttachment() string { return In(i18n.Locale()).PrefMetaAttachment() }
+
+// PrefMetaAttachment says "Attachments"
+// in the language of msgs.
+func (msgs Messages) PrefMetaAttachment() string {
+	return Catalog.Format(msgs.locale, "prefMetaAttachment", nil)
+}
+
+// PrefMetaReasoningBudget says "Reasoning budget"
+// in the language the app shows.
+func PrefMetaReasoningBudget() string { return In(i18n.Locale()).PrefMetaReasoningBudget() }
+
+// PrefMetaReasoningBudget says "Reasoning budget"
+// in the language of msgs.
+func (msgs Messages) PrefMetaReasoningBudget() string {
+	return Catalog.Format(msgs.locale, "prefMetaReasoningBudget", nil)
+}
+
+// PrefUpstreamSource says "Provider"
+// in the language the app shows.
+func PrefUpstreamSource() string { return In(i18n.Locale()).PrefUpstreamSource() }
+
+// PrefUpstreamSource says "Provider"
+// in the language of msgs.
+func (msgs Messages) PrefUpstreamSource() string {
+	return Catalog.Format(msgs.locale, "prefUpstreamSource", nil)
+}
+
+// PrefDiscoveryUnavailable says "Capability catalog unavailable. Try again later."
+// in the language the app shows.
+func PrefDiscoveryUnavailable() string { return In(i18n.Locale()).PrefDiscoveryUnavailable() }
+
+// PrefDiscoveryUnavailable says "Capability catalog unavailable. Try again later."
+// in the language of msgs.
+func (msgs Messages) PrefDiscoveryUnavailable() string {
+	return Catalog.Format(msgs.locale, "prefDiscoveryUnavailable", nil)
+}
+
+// PrefRefreshModel says "Refresh model capabilities"
+// in the language the app shows.
+func PrefRefreshModel() string { return In(i18n.Locale()).PrefRefreshModel() }
+
+// PrefRefreshModel says "Refresh model capabilities"
+// in the language of msgs.
+func (msgs Messages) PrefRefreshModel() string {
+	return Catalog.Format(msgs.locale, "prefRefreshModel", nil)
 }
 
 // PrefDenied says "The provider or Gateway explicitly excludes this use."
@@ -1692,16 +2162,6 @@ func PrefRejected() string { return In(i18n.Locale()).PrefRejected() }
 // in the language of msgs.
 func (msgs Messages) PrefRejected() string {
 	return Catalog.Format(msgs.locale, "prefRejected", nil)
-}
-
-// PrefRevoke says "Revoke declaration"
-// in the language the app shows.
-func PrefRevoke() string { return In(i18n.Locale()).PrefRevoke() }
-
-// PrefRevoke says "Revoke declaration"
-// in the language of msgs.
-func (msgs Messages) PrefRevoke() string {
-	return Catalog.Format(msgs.locale, "prefRevoke", nil)
 }
 
 // PrefTranscription says "Transcription"
@@ -1902,6 +2362,46 @@ func PrefBack() string { return In(i18n.Locale()).PrefBack() }
 // in the language of msgs.
 func (msgs Messages) PrefBack() string {
 	return Catalog.Format(msgs.locale, "prefBack", nil)
+}
+
+// PrefReturnHome says "Back to Home"
+// in the language the app shows.
+func PrefReturnHome() string { return In(i18n.Locale()).PrefReturnHome() }
+
+// PrefReturnHome says "Back to Home"
+// in the language of msgs.
+func (msgs Messages) PrefReturnHome() string {
+	return Catalog.Format(msgs.locale, "prefReturnHome", nil)
+}
+
+// PrefForward says "Forward"
+// in the language the app shows.
+func PrefForward() string { return In(i18n.Locale()).PrefForward() }
+
+// PrefForward says "Forward"
+// in the language of msgs.
+func (msgs Messages) PrefForward() string {
+	return Catalog.Format(msgs.locale, "prefForward", nil)
+}
+
+// PrefHideSidebar says "Hide sidebar"
+// in the language the app shows.
+func PrefHideSidebar() string { return In(i18n.Locale()).PrefHideSidebar() }
+
+// PrefHideSidebar says "Hide sidebar"
+// in the language of msgs.
+func (msgs Messages) PrefHideSidebar() string {
+	return Catalog.Format(msgs.locale, "prefHideSidebar", nil)
+}
+
+// PrefShowSidebar says "Show sidebar"
+// in the language the app shows.
+func PrefShowSidebar() string { return In(i18n.Locale()).PrefShowSidebar() }
+
+// PrefShowSidebar says "Show sidebar"
+// in the language of msgs.
+func (msgs Messages) PrefShowSidebar() string {
+	return Catalog.Format(msgs.locale, "prefShowSidebar", nil)
 }
 
 // PrefDone says "Done"
@@ -4382,6 +4882,26 @@ func (msgs Messages) MessageQuoteSelection() string {
 	return Catalog.Format(msgs.locale, "messageQuoteSelection", nil)
 }
 
+// MessageSelectText says "Select"
+// in the language the app shows.
+func MessageSelectText() string { return In(i18n.Locale()).MessageSelectText() }
+
+// MessageSelectText says "Select"
+// in the language of msgs.
+func (msgs Messages) MessageSelectText() string {
+	return Catalog.Format(msgs.locale, "messageSelectText", nil)
+}
+
+// MessageShare says "Share"
+// in the language the app shows.
+func MessageShare() string { return In(i18n.Locale()).MessageShare() }
+
+// MessageShare says "Share"
+// in the language of msgs.
+func (msgs Messages) MessageShare() string {
+	return Catalog.Format(msgs.locale, "messageShare", nil)
+}
+
 // MessageCopied says "Copied"
 // in the language the app shows.
 func MessageCopied() string { return In(i18n.Locale()).MessageCopied() }
@@ -5130,6 +5650,16 @@ func (msgs Messages) ChatFileAttachment() string {
 	return Catalog.Format(msgs.locale, "chatFileAttachment", nil)
 }
 
+// ChatImageAttachment says "Image"
+// in the language the app shows.
+func ChatImageAttachment() string { return In(i18n.Locale()).ChatImageAttachment() }
+
+// ChatImageAttachment says "Image"
+// in the language of msgs.
+func (msgs Messages) ChatImageAttachment() string {
+	return Catalog.Format(msgs.locale, "chatImageAttachment", nil)
+}
+
 // MessageFailoverSwitched says "Switched to {model}"
 // in the language the app shows.
 func MessageFailoverSwitched(model string) string {
@@ -5182,4 +5712,2502 @@ func Settings() string { return In(i18n.Locale()).Settings() }
 // in the language of msgs.
 func (msgs Messages) Settings() string {
 	return Catalog.Format(msgs.locale, "settings", nil)
+}
+
+// MenuFile says "File"
+// in the language the app shows.
+func MenuFile() string { return In(i18n.Locale()).MenuFile() }
+
+// MenuFile says "File"
+// in the language of msgs.
+func (msgs Messages) MenuFile() string {
+	return Catalog.Format(msgs.locale, "menuFile", nil)
+}
+
+// MenuView says "View"
+// in the language the app shows.
+func MenuView() string { return In(i18n.Locale()).MenuView() }
+
+// MenuView says "View"
+// in the language of msgs.
+func (msgs Messages) MenuView() string {
+	return Catalog.Format(msgs.locale, "menuView", nil)
+}
+
+// MenuSettings says "Settings…"
+// in the language the app shows.
+func MenuSettings() string { return In(i18n.Locale()).MenuSettings() }
+
+// MenuSettings says "Settings…"
+// in the language of msgs.
+func (msgs Messages) MenuSettings() string {
+	return Catalog.Format(msgs.locale, "menuSettings", nil)
+}
+
+// MenuToggleSidebar says "Toggle Sidebar"
+// in the language the app shows.
+func MenuToggleSidebar() string { return In(i18n.Locale()).MenuToggleSidebar() }
+
+// MenuToggleSidebar says "Toggle Sidebar"
+// in the language of msgs.
+func (msgs Messages) MenuToggleSidebar() string {
+	return Catalog.Format(msgs.locale, "menuToggleSidebar", nil)
+}
+
+// PrefToolsPage says "Tools"
+// in the language the app shows.
+func PrefToolsPage() string { return In(i18n.Locale()).PrefToolsPage() }
+
+// PrefToolsPage says "Tools"
+// in the language of msgs.
+func (msgs Messages) PrefToolsPage() string {
+	return Catalog.Format(msgs.locale, "prefToolsPage", nil)
+}
+
+// PrefBuiltinTools says "Built-in"
+// in the language the app shows.
+func PrefBuiltinTools() string { return In(i18n.Locale()).PrefBuiltinTools() }
+
+// PrefBuiltinTools says "Built-in"
+// in the language of msgs.
+func (msgs Messages) PrefBuiltinTools() string {
+	return Catalog.Format(msgs.locale, "prefBuiltinTools", nil)
+}
+
+// PrefSearchTools says "Search built-in tools, categories or usage"
+// in the language the app shows.
+func PrefSearchTools() string { return In(i18n.Locale()).PrefSearchTools() }
+
+// PrefSearchTools says "Search built-in tools, categories or usage"
+// in the language of msgs.
+func (msgs Messages) PrefSearchTools() string {
+	return Catalog.Format(msgs.locale, "prefSearchTools", nil)
+}
+
+// PrefNoBuiltinTools says "No built-in tools"
+// in the language the app shows.
+func PrefNoBuiltinTools() string { return In(i18n.Locale()).PrefNoBuiltinTools() }
+
+// PrefNoBuiltinTools says "No built-in tools"
+// in the language of msgs.
+func (msgs Messages) PrefNoBuiltinTools() string {
+	return Catalog.Format(msgs.locale, "prefNoBuiltinTools", nil)
+}
+
+// PrefToolStatusFilter says "Tool status"
+// in the language the app shows.
+func PrefToolStatusFilter() string { return In(i18n.Locale()).PrefToolStatusFilter() }
+
+// PrefToolStatusFilter says "Tool status"
+// in the language of msgs.
+func (msgs Messages) PrefToolStatusFilter() string {
+	return Catalog.Format(msgs.locale, "prefToolStatusFilter", nil)
+}
+
+// PrefAll says "All"
+// in the language the app shows.
+func PrefAll() string { return In(i18n.Locale()).PrefAll() }
+
+// PrefAll says "All"
+// in the language of msgs.
+func (msgs Messages) PrefAll() string {
+	return Catalog.Format(msgs.locale, "prefAll", nil)
+}
+
+// PrefBlocked says "Blocked"
+// in the language the app shows.
+func PrefBlocked() string { return In(i18n.Locale()).PrefBlocked() }
+
+// PrefBlocked says "Blocked"
+// in the language of msgs.
+func (msgs Messages) PrefBlocked() string {
+	return Catalog.Format(msgs.locale, "prefBlocked", nil)
+}
+
+// PrefToolAutomatic says "Automatic"
+// in the language the app shows.
+func PrefToolAutomatic() string { return In(i18n.Locale()).PrefToolAutomatic() }
+
+// PrefToolAutomatic says "Automatic"
+// in the language of msgs.
+func (msgs Messages) PrefToolAutomatic() string {
+	return Catalog.Format(msgs.locale, "prefToolAutomatic", nil)
+}
+
+// PrefConfigure says "Configure"
+// in the language the app shows.
+func PrefConfigure() string { return In(i18n.Locale()).PrefConfigure() }
+
+// PrefConfigure says "Configure"
+// in the language of msgs.
+func (msgs Messages) PrefConfigure() string {
+	return Catalog.Format(msgs.locale, "prefConfigure", nil)
+}
+
+// PrefToolSecurity says "Security"
+// in the language the app shows.
+func PrefToolSecurity() string { return In(i18n.Locale()).PrefToolSecurity() }
+
+// PrefToolSecurity says "Security"
+// in the language of msgs.
+func (msgs Messages) PrefToolSecurity() string {
+	return Catalog.Format(msgs.locale, "prefToolSecurity", nil)
+}
+
+// PrefWebSearch says "Web Search"
+// in the language the app shows.
+func PrefWebSearch() string { return In(i18n.Locale()).PrefWebSearch() }
+
+// PrefWebSearch says "Web Search"
+// in the language of msgs.
+func (msgs Messages) PrefWebSearch() string {
+	return Catalog.Format(msgs.locale, "prefWebSearch", nil)
+}
+
+// PrefSearchGeneral says "General"
+// in the language the app shows.
+func PrefSearchGeneral() string { return In(i18n.Locale()).PrefSearchGeneral() }
+
+// PrefSearchGeneral says "General"
+// in the language of msgs.
+func (msgs Messages) PrefSearchGeneral() string {
+	return Catalog.Format(msgs.locale, "prefSearchGeneral", nil)
+}
+
+// PrefSearchProviders says "Providers"
+// in the language the app shows.
+func PrefSearchProviders() string { return In(i18n.Locale()).PrefSearchProviders() }
+
+// PrefSearchProviders says "Providers"
+// in the language of msgs.
+func (msgs Messages) PrefSearchProviders() string {
+	return Catalog.Format(msgs.locale, "prefSearchProviders", nil)
+}
+
+// PrefCurrentSearchService says "Active provider"
+// in the language the app shows.
+func PrefCurrentSearchService() string { return In(i18n.Locale()).PrefCurrentSearchService() }
+
+// PrefCurrentSearchService says "Active provider"
+// in the language of msgs.
+func (msgs Messages) PrefCurrentSearchService() string {
+	return Catalog.Format(msgs.locale, "prefCurrentSearchService", nil)
+}
+
+// PrefDefaultSearchEngine says "Default engine"
+// in the language the app shows.
+func PrefDefaultSearchEngine() string { return In(i18n.Locale()).PrefDefaultSearchEngine() }
+
+// PrefDefaultSearchEngine says "Default engine"
+// in the language of msgs.
+func (msgs Messages) PrefDefaultSearchEngine() string {
+	return Catalog.Format(msgs.locale, "prefDefaultSearchEngine", nil)
+}
+
+// PrefPreferNativeSearch says "Prefer model-native search"
+// in the language the app shows.
+func PrefPreferNativeSearch() string { return In(i18n.Locale()).PrefPreferNativeSearch() }
+
+// PrefPreferNativeSearch says "Prefer model-native search"
+// in the language of msgs.
+func (msgs Messages) PrefPreferNativeSearch() string {
+	return Catalog.Format(msgs.locale, "prefPreferNativeSearch", nil)
+}
+
+// PrefPreferNativeSearchHint says "Use the active LLM provider’s built-in web search when supported."
+// in the language the app shows.
+func PrefPreferNativeSearchHint() string { return In(i18n.Locale()).PrefPreferNativeSearchHint() }
+
+// PrefPreferNativeSearchHint says "Use the active LLM provider’s built-in web search when supported."
+// in the language of msgs.
+func (msgs Messages) PrefPreferNativeSearchHint() string {
+	return Catalog.Format(msgs.locale, "prefPreferNativeSearchHint", nil)
+}
+
+// PrefMultiConcurrency says "Parallel provider limit"
+// in the language the app shows.
+func PrefMultiConcurrency() string { return In(i18n.Locale()).PrefMultiConcurrency() }
+
+// PrefMultiConcurrency says "Parallel provider limit"
+// in the language of msgs.
+func (msgs Messages) PrefMultiConcurrency() string {
+	return Catalog.Format(msgs.locale, "prefMultiConcurrency", nil)
+}
+
+// PrefProxyURL says "Proxy URL"
+// in the language the app shows.
+func PrefProxyURL() string { return In(i18n.Locale()).PrefProxyURL() }
+
+// PrefProxyURL says "Proxy URL"
+// in the language of msgs.
+func (msgs Messages) PrefProxyURL() string {
+	return Catalog.Format(msgs.locale, "prefProxyURL", nil)
+}
+
+// PrefMaxResults says "Max results"
+// in the language the app shows.
+func PrefMaxResults() string { return In(i18n.Locale()).PrefMaxResults() }
+
+// PrefMaxResults says "Max results"
+// in the language of msgs.
+func (msgs Messages) PrefMaxResults() string {
+	return Catalog.Format(msgs.locale, "prefMaxResults", nil)
+}
+
+// PrefBaseURL says "Base URL"
+// in the language the app shows.
+func PrefBaseURL() string { return In(i18n.Locale()).PrefBaseURL() }
+
+// PrefBaseURL says "Base URL"
+// in the language of msgs.
+func (msgs Messages) PrefBaseURL() string {
+	return Catalog.Format(msgs.locale, "prefBaseURL", nil)
+}
+
+// PrefSearchModel says "Search model"
+// in the language the app shows.
+func PrefSearchModel() string { return In(i18n.Locale()).PrefSearchModel() }
+
+// PrefSearchModel says "Search model"
+// in the language of msgs.
+func (msgs Messages) PrefSearchModel() string {
+	return Catalog.Format(msgs.locale, "prefSearchModel", nil)
+}
+
+// PrefNeedsKey says "Key required"
+// in the language the app shows.
+func PrefNeedsKey() string { return In(i18n.Locale()).PrefNeedsKey() }
+
+// PrefNeedsKey says "Key required"
+// in the language of msgs.
+func (msgs Messages) PrefNeedsKey() string {
+	return Catalog.Format(msgs.locale, "prefNeedsKey", nil)
+}
+
+// PrefKeySavedKeep says "Saved · leave blank to keep"
+// in the language the app shows.
+func PrefKeySavedKeep() string { return In(i18n.Locale()).PrefKeySavedKeep() }
+
+// PrefKeySavedKeep says "Saved · leave blank to keep"
+// in the language of msgs.
+func (msgs Messages) PrefKeySavedKeep() string {
+	return Catalog.Format(msgs.locale, "prefKeySavedKeep", nil)
+}
+
+// PrefExecGuard says "Shell Execution"
+// in the language the app shows.
+func PrefExecGuard() string { return In(i18n.Locale()).PrefExecGuard() }
+
+// PrefExecGuard says "Shell Execution"
+// in the language of msgs.
+func (msgs Messages) PrefExecGuard() string {
+	return Catalog.Format(msgs.locale, "prefExecGuard", nil)
+}
+
+// PrefExecGuardTab says "Guardrails"
+// in the language the app shows.
+func PrefExecGuardTab() string { return In(i18n.Locale()).PrefExecGuardTab() }
+
+// PrefExecGuardTab says "Guardrails"
+// in the language of msgs.
+func (msgs Messages) PrefExecGuardTab() string {
+	return Catalog.Format(msgs.locale, "prefExecGuardTab", nil)
+}
+
+// PrefExecTestTab says "Command Tester"
+// in the language the app shows.
+func PrefExecTestTab() string { return In(i18n.Locale()).PrefExecTestTab() }
+
+// PrefExecTestTab says "Command Tester"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestTab() string {
+	return Catalog.Format(msgs.locale, "prefExecTestTab", nil)
+}
+
+// PrefExecDefaultDeny says "Built-in deny patterns"
+// in the language the app shows.
+func PrefExecDefaultDeny() string { return In(i18n.Locale()).PrefExecDefaultDeny() }
+
+// PrefExecDefaultDeny says "Built-in deny patterns"
+// in the language of msgs.
+func (msgs Messages) PrefExecDefaultDeny() string {
+	return Catalog.Format(msgs.locale, "prefExecDefaultDeny", nil)
+}
+
+// PrefExecDefaultDenyHint says "Block dangerous shell constructs before execution."
+// in the language the app shows.
+func PrefExecDefaultDenyHint() string { return In(i18n.Locale()).PrefExecDefaultDenyHint() }
+
+// PrefExecDefaultDenyHint says "Block dangerous shell constructs before execution."
+// in the language of msgs.
+func (msgs Messages) PrefExecDefaultDenyHint() string {
+	return Catalog.Format(msgs.locale, "prefExecDefaultDenyHint", nil)
+}
+
+// PrefExecRiskClassifier says "AST risk classifier"
+// in the language the app shows.
+func PrefExecRiskClassifier() string { return In(i18n.Locale()).PrefExecRiskClassifier() }
+
+// PrefExecRiskClassifier says "AST risk classifier"
+// in the language of msgs.
+func (msgs Messages) PrefExecRiskClassifier() string {
+	return Catalog.Format(msgs.locale, "prefExecRiskClassifier", nil)
+}
+
+// PrefExecRiskClassifierHint says "Classify commands by risk level and prompt for unknown commands."
+// in the language the app shows.
+func PrefExecRiskClassifierHint() string { return In(i18n.Locale()).PrefExecRiskClassifierHint() }
+
+// PrefExecRiskClassifierHint says "Classify commands by risk level and prompt for unknown commands."
+// in the language of msgs.
+func (msgs Messages) PrefExecRiskClassifierHint() string {
+	return Catalog.Format(msgs.locale, "prefExecRiskClassifierHint", nil)
+}
+
+// PrefExecRiskThreshold says "Allowed risk threshold"
+// in the language the app shows.
+func PrefExecRiskThreshold() string { return In(i18n.Locale()).PrefExecRiskThreshold() }
+
+// PrefExecRiskThreshold says "Allowed risk threshold"
+// in the language of msgs.
+func (msgs Messages) PrefExecRiskThreshold() string {
+	return Catalog.Format(msgs.locale, "prefExecRiskThreshold", nil)
+}
+
+// PrefRiskCritical says "Critical"
+// in the language the app shows.
+func PrefRiskCritical() string { return In(i18n.Locale()).PrefRiskCritical() }
+
+// PrefRiskCritical says "Critical"
+// in the language of msgs.
+func (msgs Messages) PrefRiskCritical() string {
+	return Catalog.Format(msgs.locale, "prefRiskCritical", nil)
+}
+
+// PrefExecUnknownPolicy says "Unknown command policy"
+// in the language the app shows.
+func PrefExecUnknownPolicy() string { return In(i18n.Locale()).PrefExecUnknownPolicy() }
+
+// PrefExecUnknownPolicy says "Unknown command policy"
+// in the language of msgs.
+func (msgs Messages) PrefExecUnknownPolicy() string {
+	return Catalog.Format(msgs.locale, "prefExecUnknownPolicy", nil)
+}
+
+// PrefPolicyAsk says "Ask"
+// in the language the app shows.
+func PrefPolicyAsk() string { return In(i18n.Locale()).PrefPolicyAsk() }
+
+// PrefPolicyAsk says "Ask"
+// in the language of msgs.
+func (msgs Messages) PrefPolicyAsk() string {
+	return Catalog.Format(msgs.locale, "prefPolicyAsk", nil)
+}
+
+// PrefPolicyAllow says "Allow"
+// in the language the app shows.
+func PrefPolicyAllow() string { return In(i18n.Locale()).PrefPolicyAllow() }
+
+// PrefPolicyAllow says "Allow"
+// in the language of msgs.
+func (msgs Messages) PrefPolicyAllow() string {
+	return Catalog.Format(msgs.locale, "prefPolicyAllow", nil)
+}
+
+// PrefPolicyBlock says "Block"
+// in the language the app shows.
+func PrefPolicyBlock() string { return In(i18n.Locale()).PrefPolicyBlock() }
+
+// PrefPolicyBlock says "Block"
+// in the language of msgs.
+func (msgs Messages) PrefPolicyBlock() string {
+	return Catalog.Format(msgs.locale, "prefPolicyBlock", nil)
+}
+
+// PrefExecTimeout says "Command timeout (seconds)"
+// in the language the app shows.
+func PrefExecTimeout() string { return In(i18n.Locale()).PrefExecTimeout() }
+
+// PrefExecTimeout says "Command timeout (seconds)"
+// in the language of msgs.
+func (msgs Messages) PrefExecTimeout() string {
+	return Catalog.Format(msgs.locale, "prefExecTimeout", nil)
+}
+
+// PrefExecApprovalTimeout says "Approval timeout (seconds)"
+// in the language the app shows.
+func PrefExecApprovalTimeout() string { return In(i18n.Locale()).PrefExecApprovalTimeout() }
+
+// PrefExecApprovalTimeout says "Approval timeout (seconds)"
+// in the language of msgs.
+func (msgs Messages) PrefExecApprovalTimeout() string {
+	return Catalog.Format(msgs.locale, "prefExecApprovalTimeout", nil)
+}
+
+// PrefExecMaxOutput says "Max output characters"
+// in the language the app shows.
+func PrefExecMaxOutput() string { return In(i18n.Locale()).PrefExecMaxOutput() }
+
+// PrefExecMaxOutput says "Max output characters"
+// in the language of msgs.
+func (msgs Messages) PrefExecMaxOutput() string {
+	return Catalog.Format(msgs.locale, "prefExecMaxOutput", nil)
+}
+
+// PrefExecTestHint says "Test how the active gateway classifies a shell command before running it."
+// in the language the app shows.
+func PrefExecTestHint() string { return In(i18n.Locale()).PrefExecTestHint() }
+
+// PrefExecTestHint says "Test how the active gateway classifies a shell command before running it."
+// in the language of msgs.
+func (msgs Messages) PrefExecTestHint() string {
+	return Catalog.Format(msgs.locale, "prefExecTestHint", nil)
+}
+
+// PrefExecTestCommand says "Shell command"
+// in the language the app shows.
+func PrefExecTestCommand() string { return In(i18n.Locale()).PrefExecTestCommand() }
+
+// PrefExecTestCommand says "Shell command"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestCommand() string {
+	return Catalog.Format(msgs.locale, "prefExecTestCommand", nil)
+}
+
+// PrefExecTestRun says "Test"
+// in the language the app shows.
+func PrefExecTestRun() string { return In(i18n.Locale()).PrefExecTestRun() }
+
+// PrefExecTestRun says "Test"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestRun() string {
+	return Catalog.Format(msgs.locale, "prefExecTestRun", nil)
+}
+
+// PrefExecTestInactive says "Classifier inactive"
+// in the language the app shows.
+func PrefExecTestInactive() string { return In(i18n.Locale()).PrefExecTestInactive() }
+
+// PrefExecTestInactive says "Classifier inactive"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestInactive() string {
+	return Catalog.Format(msgs.locale, "prefExecTestInactive", nil)
+}
+
+// PrefExecTestInactiveHint says "AST risk classification is disabled or not applicable on this host."
+// in the language the app shows.
+func PrefExecTestInactiveHint() string { return In(i18n.Locale()).PrefExecTestInactiveHint() }
+
+// PrefExecTestInactiveHint says "AST risk classification is disabled or not applicable on this host."
+// in the language of msgs.
+func (msgs Messages) PrefExecTestInactiveHint() string {
+	return Catalog.Format(msgs.locale, "prefExecTestInactiveHint", nil)
+}
+
+// PrefExecTestBlocked says "Blocked by guardrails"
+// in the language the app shows.
+func PrefExecTestBlocked() string { return In(i18n.Locale()).PrefExecTestBlocked() }
+
+// PrefExecTestBlocked says "Blocked by guardrails"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestBlocked() string {
+	return Catalog.Format(msgs.locale, "prefExecTestBlocked", nil)
+}
+
+// PrefExecTestUnknown says "Unknown command · follows policy"
+// in the language the app shows.
+func PrefExecTestUnknown() string { return In(i18n.Locale()).PrefExecTestUnknown() }
+
+// PrefExecTestUnknown says "Unknown command · follows policy"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestUnknown() string {
+	return Catalog.Format(msgs.locale, "prefExecTestUnknown", nil)
+}
+
+// PrefExecTestAllowed says "Allowed by classifier"
+// in the language the app shows.
+func PrefExecTestAllowed() string { return In(i18n.Locale()).PrefExecTestAllowed() }
+
+// PrefExecTestAllowed says "Allowed by classifier"
+// in the language of msgs.
+func (msgs Messages) PrefExecTestAllowed() string {
+	return Catalog.Format(msgs.locale, "prefExecTestAllowed", nil)
+}
+
+// PrefFilterSensitive says "Filter sensitive tool output"
+// in the language the app shows.
+func PrefFilterSensitive() string { return In(i18n.Locale()).PrefFilterSensitive() }
+
+// PrefFilterSensitive says "Filter sensitive tool output"
+// in the language of msgs.
+func (msgs Messages) PrefFilterSensitive() string {
+	return Catalog.Format(msgs.locale, "prefFilterSensitive", nil)
+}
+
+// PrefFilterSensitiveHint says "Mask API keys and tokens in tool results before sending to the model."
+// in the language the app shows.
+func PrefFilterSensitiveHint() string { return In(i18n.Locale()).PrefFilterSensitiveHint() }
+
+// PrefFilterSensitiveHint says "Mask API keys and tokens in tool results before sending to the model."
+// in the language of msgs.
+func (msgs Messages) PrefFilterSensitiveHint() string {
+	return Catalog.Format(msgs.locale, "prefFilterSensitiveHint", nil)
+}
+
+// PrefFilterMinLength says "Minimum secret length"
+// in the language the app shows.
+func PrefFilterMinLength() string { return In(i18n.Locale()).PrefFilterMinLength() }
+
+// PrefFilterMinLength says "Minimum secret length"
+// in the language of msgs.
+func (msgs Messages) PrefFilterMinLength() string {
+	return Catalog.Format(msgs.locale, "prefFilterMinLength", nil)
+}
+
+// PrefAllowReadPaths says "Allowed read paths outside workspace"
+// in the language the app shows.
+func PrefAllowReadPaths() string { return In(i18n.Locale()).PrefAllowReadPaths() }
+
+// PrefAllowReadPaths says "Allowed read paths outside workspace"
+// in the language of msgs.
+func (msgs Messages) PrefAllowReadPaths() string {
+	return Catalog.Format(msgs.locale, "prefAllowReadPaths", nil)
+}
+
+// PrefAllowWritePaths says "Allowed write paths outside workspace"
+// in the language the app shows.
+func PrefAllowWritePaths() string { return In(i18n.Locale()).PrefAllowWritePaths() }
+
+// PrefAllowWritePaths says "Allowed write paths outside workspace"
+// in the language of msgs.
+func (msgs Messages) PrefAllowWritePaths() string {
+	return Catalog.Format(msgs.locale, "prefAllowWritePaths", nil)
+}
+
+// PrefPathsPerLineHint says "One absolute path per line."
+// in the language the app shows.
+func PrefPathsPerLineHint() string { return In(i18n.Locale()).PrefPathsPerLineHint() }
+
+// PrefPathsPerLineHint says "One absolute path per line."
+// in the language of msgs.
+func (msgs Messages) PrefPathsPerLineHint() string {
+	return Catalog.Format(msgs.locale, "prefPathsPerLineHint", nil)
+}
+
+// PrefSelfWriteLabel says "Allow model switching"
+// in the language the app shows.
+func PrefSelfWriteLabel() string { return In(i18n.Locale()).PrefSelfWriteLabel() }
+
+// PrefSelfWriteLabel says "Allow model switching"
+// in the language of msgs.
+func (msgs Messages) PrefSelfWriteLabel() string {
+	return Catalog.Format(msgs.locale, "prefSelfWriteLabel", nil)
+}
+
+// PrefSelfWriteHint says "Let the model switch this session to another configured model."
+// in the language the app shows.
+func PrefSelfWriteHint() string { return In(i18n.Locale()).PrefSelfWriteHint() }
+
+// PrefSelfWriteHint says "Let the model switch this session to another configured model."
+// in the language of msgs.
+func (msgs Messages) PrefSelfWriteHint() string {
+	return Catalog.Format(msgs.locale, "prefSelfWriteHint", nil)
+}
+
+// PrefSelfWriteOn says "Can switch models"
+// in the language the app shows.
+func PrefSelfWriteOn() string { return In(i18n.Locale()).PrefSelfWriteOn() }
+
+// PrefSelfWriteOn says "Can switch models"
+// in the language of msgs.
+func (msgs Messages) PrefSelfWriteOn() string {
+	return Catalog.Format(msgs.locale, "prefSelfWriteOn", nil)
+}
+
+// PrefAutoEnabledSubagent says "Saved · subagent runtime was enabled automatically."
+// in the language the app shows.
+func PrefAutoEnabledSubagent() string { return In(i18n.Locale()).PrefAutoEnabledSubagent() }
+
+// PrefAutoEnabledSubagent says "Saved · subagent runtime was enabled automatically."
+// in the language of msgs.
+func (msgs Messages) PrefAutoEnabledSubagent() string {
+	return Catalog.Format(msgs.locale, "prefAutoEnabledSubagent", nil)
+}
+
+// PrefAutoEnabledSkills says "Saved · skills support was enabled automatically."
+// in the language the app shows.
+func PrefAutoEnabledSkills() string { return In(i18n.Locale()).PrefAutoEnabledSkills() }
+
+// PrefAutoEnabledSkills says "Saved · skills support was enabled automatically."
+// in the language of msgs.
+func (msgs Messages) PrefAutoEnabledSkills() string {
+	return Catalog.Format(msgs.locale, "prefAutoEnabledSkills", nil)
+}
+
+// PrefAutoEnabledMCP says "Saved · MCP servers were enabled automatically."
+// in the language the app shows.
+func PrefAutoEnabledMCP() string { return In(i18n.Locale()).PrefAutoEnabledMCP() }
+
+// PrefAutoEnabledMCP says "Saved · MCP servers were enabled automatically."
+// in the language of msgs.
+func (msgs Messages) PrefAutoEnabledMCP() string {
+	return Catalog.Format(msgs.locale, "prefAutoEnabledMCP", nil)
+}
+
+// PrefGoModels says "Manage image models"
+// in the language the app shows.
+func PrefGoModels() string { return In(i18n.Locale()).PrefGoModels() }
+
+// PrefGoModels says "Manage image models"
+// in the language of msgs.
+func (msgs Messages) PrefGoModels() string {
+	return Catalog.Format(msgs.locale, "prefGoModels", nil)
+}
+
+// PrefGoSkills says "Manage skills"
+// in the language the app shows.
+func PrefGoSkills() string { return In(i18n.Locale()).PrefGoSkills() }
+
+// PrefGoSkills says "Manage skills"
+// in the language of msgs.
+func (msgs Messages) PrefGoSkills() string {
+	return Catalog.Format(msgs.locale, "prefGoSkills", nil)
+}
+
+// PrefGoMCP says "Open MCP servers"
+// in the language the app shows.
+func PrefGoMCP() string { return In(i18n.Locale()).PrefGoMCP() }
+
+// PrefGoMCP says "Open MCP servers"
+// in the language of msgs.
+func (msgs Messages) PrefGoMCP() string {
+	return Catalog.Format(msgs.locale, "prefGoMCP", nil)
+}
+
+// PrefToolCatFilesystem says "Files & Shell"
+// in the language the app shows.
+func PrefToolCatFilesystem() string { return In(i18n.Locale()).PrefToolCatFilesystem() }
+
+// PrefToolCatFilesystem says "Files & Shell"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatFilesystem() string {
+	return Catalog.Format(msgs.locale, "prefToolCatFilesystem", nil)
+}
+
+// PrefToolCatWeb says "Web"
+// in the language the app shows.
+func PrefToolCatWeb() string { return In(i18n.Locale()).PrefToolCatWeb() }
+
+// PrefToolCatWeb says "Web"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatWeb() string {
+	return Catalog.Format(msgs.locale, "prefToolCatWeb", nil)
+}
+
+// PrefToolCatCommunication says "Communication"
+// in the language the app shows.
+func PrefToolCatCommunication() string { return In(i18n.Locale()).PrefToolCatCommunication() }
+
+// PrefToolCatCommunication says "Communication"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatCommunication() string {
+	return Catalog.Format(msgs.locale, "prefToolCatCommunication", nil)
+}
+
+// PrefToolCatMedia says "Media"
+// in the language the app shows.
+func PrefToolCatMedia() string { return In(i18n.Locale()).PrefToolCatMedia() }
+
+// PrefToolCatMedia says "Media"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatMedia() string {
+	return Catalog.Format(msgs.locale, "prefToolCatMedia", nil)
+}
+
+// PrefToolCatSkills says "Skills"
+// in the language the app shows.
+func PrefToolCatSkills() string { return In(i18n.Locale()).PrefToolCatSkills() }
+
+// PrefToolCatSkills says "Skills"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatSkills() string {
+	return Catalog.Format(msgs.locale, "prefToolCatSkills", nil)
+}
+
+// PrefToolCatAgents says "Subagents & Planning"
+// in the language the app shows.
+func PrefToolCatAgents() string { return In(i18n.Locale()).PrefToolCatAgents() }
+
+// PrefToolCatAgents says "Subagents & Planning"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatAgents() string {
+	return Catalog.Format(msgs.locale, "prefToolCatAgents", nil)
+}
+
+// PrefToolCatIntrospection says "Self & Session"
+// in the language the app shows.
+func PrefToolCatIntrospection() string { return In(i18n.Locale()).PrefToolCatIntrospection() }
+
+// PrefToolCatIntrospection says "Self & Session"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatIntrospection() string {
+	return Catalog.Format(msgs.locale, "prefToolCatIntrospection", nil)
+}
+
+// PrefToolCatMemory says "Memory"
+// in the language the app shows.
+func PrefToolCatMemory() string { return In(i18n.Locale()).PrefToolCatMemory() }
+
+// PrefToolCatMemory says "Memory"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatMemory() string {
+	return Catalog.Format(msgs.locale, "prefToolCatMemory", nil)
+}
+
+// PrefToolCatAutomation says "Automation"
+// in the language the app shows.
+func PrefToolCatAutomation() string { return In(i18n.Locale()).PrefToolCatAutomation() }
+
+// PrefToolCatAutomation says "Automation"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatAutomation() string {
+	return Catalog.Format(msgs.locale, "prefToolCatAutomation", nil)
+}
+
+// PrefToolCatHardware says "Hardware"
+// in the language the app shows.
+func PrefToolCatHardware() string { return In(i18n.Locale()).PrefToolCatHardware() }
+
+// PrefToolCatHardware says "Hardware"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatHardware() string {
+	return Catalog.Format(msgs.locale, "prefToolCatHardware", nil)
+}
+
+// PrefToolCatDiscovery says "Tool Discovery"
+// in the language the app shows.
+func PrefToolCatDiscovery() string { return In(i18n.Locale()).PrefToolCatDiscovery() }
+
+// PrefToolCatDiscovery says "Tool Discovery"
+// in the language of msgs.
+func (msgs Messages) PrefToolCatDiscovery() string {
+	return Catalog.Format(msgs.locale, "prefToolCatDiscovery", nil)
+}
+
+// PrefToolReasonSkills says "Requires skills support to be enabled."
+// in the language the app shows.
+func PrefToolReasonSkills() string { return In(i18n.Locale()).PrefToolReasonSkills() }
+
+// PrefToolReasonSkills says "Requires skills support to be enabled."
+// in the language of msgs.
+func (msgs Messages) PrefToolReasonSkills() string {
+	return Catalog.Format(msgs.locale, "prefToolReasonSkills", nil)
+}
+
+// PrefToolReasonSubagent says "Requires the subagent runtime to be enabled."
+// in the language the app shows.
+func PrefToolReasonSubagent() string { return In(i18n.Locale()).PrefToolReasonSubagent() }
+
+// PrefToolReasonSubagent says "Requires the subagent runtime to be enabled."
+// in the language of msgs.
+func (msgs Messages) PrefToolReasonSubagent() string {
+	return Catalog.Format(msgs.locale, "prefToolReasonSubagent", nil)
+}
+
+// PrefToolReasonSpawn says "Requires spawn or spawn_status to be enabled."
+// in the language the app shows.
+func PrefToolReasonSpawn() string { return In(i18n.Locale()).PrefToolReasonSpawn() }
+
+// PrefToolReasonSpawn says "Requires spawn or spawn_status to be enabled."
+// in the language of msgs.
+func (msgs Messages) PrefToolReasonSpawn() string {
+	return Catalog.Format(msgs.locale, "prefToolReasonSpawn", nil)
+}
+
+// PrefToolReasonLinux says "Only available on Linux hosts."
+// in the language the app shows.
+func PrefToolReasonLinux() string { return In(i18n.Locale()).PrefToolReasonLinux() }
+
+// PrefToolReasonLinux says "Only available on Linux hosts."
+// in the language of msgs.
+func (msgs Messages) PrefToolReasonLinux() string {
+	return Catalog.Format(msgs.locale, "prefToolReasonLinux", nil)
+}
+
+// PrefToolReasonSerial says "Not supported on this host platform."
+// in the language the app shows.
+func PrefToolReasonSerial() string { return In(i18n.Locale()).PrefToolReasonSerial() }
+
+// PrefToolReasonSerial says "Not supported on this host platform."
+// in the language of msgs.
+func (msgs Messages) PrefToolReasonSerial() string {
+	return Catalog.Format(msgs.locale, "prefToolReasonSerial", nil)
+}
+
+// ModelPickerTrigger says "Choose model"
+// in the language the app shows.
+func ModelPickerTrigger() string { return In(i18n.Locale()).ModelPickerTrigger() }
+
+// ModelPickerTrigger says "Choose model"
+// in the language of msgs.
+func (msgs Messages) ModelPickerTrigger() string {
+	return Catalog.Format(msgs.locale, "modelPickerTrigger", nil)
+}
+
+// ModelPickerSearch says "Search models..."
+// in the language the app shows.
+func ModelPickerSearch() string { return In(i18n.Locale()).ModelPickerSearch() }
+
+// ModelPickerSearch says "Search models..."
+// in the language of msgs.
+func (msgs Messages) ModelPickerSearch() string {
+	return Catalog.Format(msgs.locale, "modelPickerSearch", nil)
+}
+
+// ModelPickerAll says "All providers"
+// in the language the app shows.
+func ModelPickerAll() string { return In(i18n.Locale()).ModelPickerAll() }
+
+// ModelPickerAll says "All providers"
+// in the language of msgs.
+func (msgs Messages) ModelPickerAll() string {
+	return Catalog.Format(msgs.locale, "modelPickerAll", nil)
+}
+
+// ModelPickerFavorites says "Favorites"
+// in the language the app shows.
+func ModelPickerFavorites() string { return In(i18n.Locale()).ModelPickerFavorites() }
+
+// ModelPickerFavorites says "Favorites"
+// in the language of msgs.
+func (msgs Messages) ModelPickerFavorites() string {
+	return Catalog.Format(msgs.locale, "modelPickerFavorites", nil)
+}
+
+// ModelPickerAddProvider says "Add provider"
+// in the language the app shows.
+func ModelPickerAddProvider() string { return In(i18n.Locale()).ModelPickerAddProvider() }
+
+// ModelPickerAddProvider says "Add provider"
+// in the language of msgs.
+func (msgs Messages) ModelPickerAddProvider() string {
+	return Catalog.Format(msgs.locale, "modelPickerAddProvider", nil)
+}
+
+// ModelPickerShowMore says "Show more"
+// in the language the app shows.
+func ModelPickerShowMore() string { return In(i18n.Locale()).ModelPickerShowMore() }
+
+// ModelPickerShowMore says "Show more"
+// in the language of msgs.
+func (msgs Messages) ModelPickerShowMore() string {
+	return Catalog.Format(msgs.locale, "modelPickerShowMore", nil)
+}
+
+// ModelPickerShowLess says "Show less"
+// in the language the app shows.
+func ModelPickerShowLess() string { return In(i18n.Locale()).ModelPickerShowLess() }
+
+// ModelPickerShowLess says "Show less"
+// in the language of msgs.
+func (msgs Messages) ModelPickerShowLess() string {
+	return Catalog.Format(msgs.locale, "modelPickerShowLess", nil)
+}
+
+// ModelPickerNoModels says "No matching models"
+// in the language the app shows.
+func ModelPickerNoModels() string { return In(i18n.Locale()).ModelPickerNoModels() }
+
+// ModelPickerNoModels says "No matching models"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoModels() string {
+	return Catalog.Format(msgs.locale, "modelPickerNoModels", nil)
+}
+
+// ModelPickerNoFavorites says "No favorite models yet"
+// in the language the app shows.
+func ModelPickerNoFavorites() string { return In(i18n.Locale()).ModelPickerNoFavorites() }
+
+// ModelPickerNoFavorites says "No favorite models yet"
+// in the language of msgs.
+func (msgs Messages) ModelPickerNoFavorites() string {
+	return Catalog.Format(msgs.locale, "modelPickerNoFavorites", nil)
+}
+
+// ModelPickerThinking says "Thinking Level"
+// in the language the app shows.
+func ModelPickerThinking() string { return In(i18n.Locale()).ModelPickerThinking() }
+
+// ModelPickerThinking says "Thinking Level"
+// in the language of msgs.
+func (msgs Messages) ModelPickerThinking() string {
+	return Catalog.Format(msgs.locale, "modelPickerThinking", nil)
+}
+
+// ModelPickerOptions says "Options"
+// in the language the app shows.
+func ModelPickerOptions() string { return In(i18n.Locale()).ModelPickerOptions() }
+
+// ModelPickerOptions says "Options"
+// in the language of msgs.
+func (msgs Messages) ModelPickerOptions() string {
+	return Catalog.Format(msgs.locale, "modelPickerOptions", nil)
+}
+
+// ModelPickerThinkingUnsupported says "Thinking level is not supported for this model."
+// in the language the app shows.
+func ModelPickerThinkingUnsupported() string {
+	return In(i18n.Locale()).ModelPickerThinkingUnsupported()
+}
+
+// ModelPickerThinkingUnsupported says "Thinking level is not supported for this model."
+// in the language of msgs.
+func (msgs Messages) ModelPickerThinkingUnsupported() string {
+	return Catalog.Format(msgs.locale, "modelPickerThinkingUnsupported", nil)
+}
+
+// ModelPickerSecurity says "Permissions"
+// in the language the app shows.
+func ModelPickerSecurity() string { return In(i18n.Locale()).ModelPickerSecurity() }
+
+// ModelPickerSecurity says "Permissions"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurity() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurity", nil)
+}
+
+// ModelPickerSecurityReadOnly says "Read-only"
+// in the language the app shows.
+func ModelPickerSecurityReadOnly() string { return In(i18n.Locale()).ModelPickerSecurityReadOnly() }
+
+// ModelPickerSecurityReadOnly says "Read-only"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityReadOnly() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityReadOnly", nil)
+}
+
+// ModelPickerSecurityReadOnlySub says "Inspect files and plan without editing or running commands."
+// in the language the app shows.
+func ModelPickerSecurityReadOnlySub() string {
+	return In(i18n.Locale()).ModelPickerSecurityReadOnlySub()
+}
+
+// ModelPickerSecurityReadOnlySub says "Inspect files and plan without editing or running commands."
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityReadOnlySub() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityReadOnlySub", nil)
+}
+
+// ModelPickerSecurityDefault says "Default guard"
+// in the language the app shows.
+func ModelPickerSecurityDefault() string { return In(i18n.Locale()).ModelPickerSecurityDefault() }
+
+// ModelPickerSecurityDefault says "Default guard"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityDefault() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityDefault", nil)
+}
+
+// ModelPickerSecurityDefaultSub says "Restrict to workspace and ask approval for unknown commands."
+// in the language the app shows.
+func ModelPickerSecurityDefaultSub() string { return In(i18n.Locale()).ModelPickerSecurityDefaultSub() }
+
+// ModelPickerSecurityDefaultSub says "Restrict to workspace and ask approval for unknown commands."
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityDefaultSub() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityDefaultSub", nil)
+}
+
+// ModelPickerSecurityFull says "Full access"
+// in the language the app shows.
+func ModelPickerSecurityFull() string { return In(i18n.Locale()).ModelPickerSecurityFull() }
+
+// ModelPickerSecurityFull says "Full access"
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityFull() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityFull", nil)
+}
+
+// ModelPickerSecurityFullSub says "Allow running commands and editing without confirmation."
+// in the language the app shows.
+func ModelPickerSecurityFullSub() string { return In(i18n.Locale()).ModelPickerSecurityFullSub() }
+
+// ModelPickerSecurityFullSub says "Allow running commands and editing without confirmation."
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecurityFullSub() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecurityFullSub", nil)
+}
+
+// ModelPickerFavoriteToggle says "Toggle favorite"
+// in the language the app shows.
+func ModelPickerFavoriteToggle() string { return In(i18n.Locale()).ModelPickerFavoriteToggle() }
+
+// ModelPickerFavoriteToggle says "Toggle favorite"
+// in the language of msgs.
+func (msgs Messages) ModelPickerFavoriteToggle() string {
+	return Catalog.Format(msgs.locale, "modelPickerFavoriteToggle", nil)
+}
+
+// ModelPickerClear says "Clear selection"
+// in the language the app shows.
+func ModelPickerClear() string { return In(i18n.Locale()).ModelPickerClear() }
+
+// ModelPickerClear says "Clear selection"
+// in the language of msgs.
+func (msgs Messages) ModelPickerClear() string {
+	return Catalog.Format(msgs.locale, "modelPickerClear", nil)
+}
+
+// ModelPickerResetAuto says "Use auto-match"
+// in the language the app shows.
+func ModelPickerResetAuto() string { return In(i18n.Locale()).ModelPickerResetAuto() }
+
+// ModelPickerResetAuto says "Use auto-match"
+// in the language of msgs.
+func (msgs Messages) ModelPickerResetAuto() string {
+	return Catalog.Format(msgs.locale, "modelPickerResetAuto", nil)
+}
+
+// ModelPickerSecuritySaved says "Global security policy updated."
+// in the language the app shows.
+func ModelPickerSecuritySaved() string { return In(i18n.Locale()).ModelPickerSecuritySaved() }
+
+// ModelPickerSecuritySaved says "Global security policy updated."
+// in the language of msgs.
+func (msgs Messages) ModelPickerSecuritySaved() string {
+	return Catalog.Format(msgs.locale, "modelPickerSecuritySaved", nil)
+}
+
+// OnboardWelcomeTitle says "Your Personal AI Assistant"
+// in the language the app shows.
+func OnboardWelcomeTitle() string { return In(i18n.Locale()).OnboardWelcomeTitle() }
+
+// OnboardWelcomeTitle says "Your Personal AI Assistant"
+// in the language of msgs.
+func (msgs Messages) OnboardWelcomeTitle() string {
+	return Catalog.Format(msgs.locale, "onboardWelcomeTitle", nil)
+}
+
+// OnboardGetStarted says "Get Started"
+// in the language the app shows.
+func OnboardGetStarted() string { return In(i18n.Locale()).OnboardGetStarted() }
+
+// OnboardGetStarted says "Get Started"
+// in the language of msgs.
+func (msgs Messages) OnboardGetStarted() string {
+	return Catalog.Format(msgs.locale, "onboardGetStarted", nil)
+}
+
+// OnboardContinue says "Continue"
+// in the language the app shows.
+func OnboardContinue() string { return In(i18n.Locale()).OnboardContinue() }
+
+// OnboardContinue says "Continue"
+// in the language of msgs.
+func (msgs Messages) OnboardContinue() string {
+	return Catalog.Format(msgs.locale, "onboardContinue", nil)
+}
+
+// OnboardBack says "Back"
+// in the language the app shows.
+func OnboardBack() string { return In(i18n.Locale()).OnboardBack() }
+
+// OnboardBack says "Back"
+// in the language of msgs.
+func (msgs Messages) OnboardBack() string {
+	return Catalog.Format(msgs.locale, "onboardBack", nil)
+}
+
+// OnboardStep says "Step {current} of {total}"
+// in the language the app shows.
+func OnboardStep(current string, total string) string {
+	return In(i18n.Locale()).OnboardStep(current, total)
+}
+
+// OnboardStep says "Step {current} of {total}"
+// in the language of msgs.
+func (msgs Messages) OnboardStep(current string, total string) string {
+	return Catalog.Format(msgs.locale, "onboardStep", map[string]any{"current": current, "total": total})
+}
+
+// OnboardGatewayTitle says "Where should Gateway run?"
+// in the language the app shows.
+func OnboardGatewayTitle() string { return In(i18n.Locale()).OnboardGatewayTitle() }
+
+// OnboardGatewayTitle says "Where should Gateway run?"
+// in the language of msgs.
+func (msgs Messages) OnboardGatewayTitle() string {
+	return Catalog.Format(msgs.locale, "onboardGatewayTitle", nil)
+}
+
+// OnboardGatewaySubtitle says "You can switch or add another Gateway anytime in Settings."
+// in the language the app shows.
+func OnboardGatewaySubtitle() string { return In(i18n.Locale()).OnboardGatewaySubtitle() }
+
+// OnboardGatewaySubtitle says "You can switch or add another Gateway anytime in Settings."
+// in the language of msgs.
+func (msgs Messages) OnboardGatewaySubtitle() string {
+	return Catalog.Format(msgs.locale, "onboardGatewaySubtitle", nil)
+}
+
+// OnboardLocalTitle says "This Computer"
+// in the language the app shows.
+func OnboardLocalTitle() string { return In(i18n.Locale()).OnboardLocalTitle() }
+
+// OnboardLocalTitle says "This Computer"
+// in the language of msgs.
+func (msgs Messages) OnboardLocalTitle() string {
+	return Catalog.Format(msgs.locale, "onboardLocalTitle", nil)
+}
+
+// OnboardLocalDesc says "Run the built-in Gateway in the background, ready out of the box."
+// in the language the app shows.
+func OnboardLocalDesc() string { return In(i18n.Locale()).OnboardLocalDesc() }
+
+// OnboardLocalDesc says "Run the built-in Gateway in the background, ready out of the box."
+// in the language of msgs.
+func (msgs Messages) OnboardLocalDesc() string {
+	return Catalog.Format(msgs.locale, "onboardLocalDesc", nil)
+}
+
+// OnboardRecommended says "Recommended"
+// in the language the app shows.
+func OnboardRecommended() string { return In(i18n.Locale()).OnboardRecommended() }
+
+// OnboardRecommended says "Recommended"
+// in the language of msgs.
+func (msgs Messages) OnboardRecommended() string {
+	return Catalog.Format(msgs.locale, "onboardRecommended", nil)
+}
+
+// OnboardRemoteTitle says "Remote Host"
+// in the language the app shows.
+func OnboardRemoteTitle() string { return In(i18n.Locale()).OnboardRemoteTitle() }
+
+// OnboardRemoteTitle says "Remote Host"
+// in the language of msgs.
+func (msgs Messages) OnboardRemoteTitle() string {
+	return Catalog.Format(msgs.locale, "onboardRemoteTitle", nil)
+}
+
+// OnboardRemoteDesc says "Pair with an existing Gateway on your network or server."
+// in the language the app shows.
+func OnboardRemoteDesc() string { return In(i18n.Locale()).OnboardRemoteDesc() }
+
+// OnboardRemoteDesc says "Pair with an existing Gateway on your network or server."
+// in the language of msgs.
+func (msgs Messages) OnboardRemoteDesc() string {
+	return Catalog.Format(msgs.locale, "onboardRemoteDesc", nil)
+}
+
+// OnboardRemoteAddress says "Gateway Address"
+// in the language the app shows.
+func OnboardRemoteAddress() string { return In(i18n.Locale()).OnboardRemoteAddress() }
+
+// OnboardRemoteAddress says "Gateway Address"
+// in the language of msgs.
+func (msgs Messages) OnboardRemoteAddress() string {
+	return Catalog.Format(msgs.locale, "onboardRemoteAddress", nil)
+}
+
+// OnboardRemoteCode says "Pairing Code"
+// in the language the app shows.
+func OnboardRemoteCode() string { return In(i18n.Locale()).OnboardRemoteCode() }
+
+// OnboardRemoteCode says "Pairing Code"
+// in the language of msgs.
+func (msgs Messages) OnboardRemoteCode() string {
+	return Catalog.Format(msgs.locale, "onboardRemoteCode", nil)
+}
+
+// OnboardConnect says "Connect"
+// in the language the app shows.
+func OnboardConnect() string { return In(i18n.Locale()).OnboardConnect() }
+
+// OnboardConnect says "Connect"
+// in the language of msgs.
+func (msgs Messages) OnboardConnect() string {
+	return Catalog.Format(msgs.locale, "onboardConnect", nil)
+}
+
+// OnboardConnecting says "Connecting…"
+// in the language the app shows.
+func OnboardConnecting() string { return In(i18n.Locale()).OnboardConnecting() }
+
+// OnboardConnecting says "Connecting…"
+// in the language of msgs.
+func (msgs Messages) OnboardConnecting() string {
+	return Catalog.Format(msgs.locale, "onboardConnecting", nil)
+}
+
+// OnboardConnectFailed says "Could not connect to Gateway. Check the address and pairing code."
+// in the language the app shows.
+func OnboardConnectFailed() string { return In(i18n.Locale()).OnboardConnectFailed() }
+
+// OnboardConnectFailed says "Could not connect to Gateway. Check the address and pairing code."
+// in the language of msgs.
+func (msgs Messages) OnboardConnectFailed() string {
+	return Catalog.Format(msgs.locale, "onboardConnectFailed", nil)
+}
+
+// OnboardLocalFailed says "Could not start the local Gateway. Retry or connect to a remote host."
+// in the language the app shows.
+func OnboardLocalFailed() string { return In(i18n.Locale()).OnboardLocalFailed() }
+
+// OnboardLocalFailed says "Could not start the local Gateway. Retry or connect to a remote host."
+// in the language of msgs.
+func (msgs Messages) OnboardLocalFailed() string {
+	return Catalog.Format(msgs.locale, "onboardLocalFailed", nil)
+}
+
+// OnboardMobileScanTitle says "Scan to Pair"
+// in the language the app shows.
+func OnboardMobileScanTitle() string { return In(i18n.Locale()).OnboardMobileScanTitle() }
+
+// OnboardMobileScanTitle says "Scan to Pair"
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanTitle() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanTitle", nil)
+}
+
+// OnboardMobileScanSubtitle says "Point your camera at the pairing QR code from your desktop or server."
+// in the language the app shows.
+func OnboardMobileScanSubtitle() string { return In(i18n.Locale()).OnboardMobileScanSubtitle() }
+
+// OnboardMobileScanSubtitle says "Point your camera at the pairing QR code from your desktop or server."
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanSubtitle() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanSubtitle", nil)
+}
+
+// OnboardMobileScanAction says "Open Camera to Scan"
+// in the language the app shows.
+func OnboardMobileScanAction() string { return In(i18n.Locale()).OnboardMobileScanAction() }
+
+// OnboardMobileScanAction says "Open Camera to Scan"
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanAction() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanAction", nil)
+}
+
+// OnboardMobileScanStarting says "Starting camera…"
+// in the language the app shows.
+func OnboardMobileScanStarting() string { return In(i18n.Locale()).OnboardMobileScanStarting() }
+
+// OnboardMobileScanStarting says "Starting camera…"
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanStarting() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanStarting", nil)
+}
+
+// OnboardMobileScanFailed says "Camera is unavailable. Check camera permissions and try again."
+// in the language the app shows.
+func OnboardMobileScanFailed() string { return In(i18n.Locale()).OnboardMobileScanFailed() }
+
+// OnboardMobileScanFailed says "Camera is unavailable. Check camera permissions and try again."
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanFailed() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanFailed", nil)
+}
+
+// OnboardMobileScanInvalid says "Invalid pairing QR code."
+// in the language the app shows.
+func OnboardMobileScanInvalid() string { return In(i18n.Locale()).OnboardMobileScanInvalid() }
+
+// OnboardMobileScanInvalid says "Invalid pairing QR code."
+// in the language of msgs.
+func (msgs Messages) OnboardMobileScanInvalid() string {
+	return Catalog.Format(msgs.locale, "onboardMobileScanInvalid", nil)
+}
+
+// OnboardAppearanceTitle says "Choose Appearance"
+// in the language the app shows.
+func OnboardAppearanceTitle() string { return In(i18n.Locale()).OnboardAppearanceTitle() }
+
+// OnboardAppearanceTitle says "Choose Appearance"
+// in the language of msgs.
+func (msgs Messages) OnboardAppearanceTitle() string {
+	return Catalog.Format(msgs.locale, "onboardAppearanceTitle", nil)
+}
+
+// OnboardAppearanceSubtitle says "Changes apply immediately. You can update anytime in Settings."
+// in the language the app shows.
+func OnboardAppearanceSubtitle() string { return In(i18n.Locale()).OnboardAppearanceSubtitle() }
+
+// OnboardAppearanceSubtitle says "Changes apply immediately. You can update anytime in Settings."
+// in the language of msgs.
+func (msgs Messages) OnboardAppearanceSubtitle() string {
+	return Catalog.Format(msgs.locale, "onboardAppearanceSubtitle", nil)
+}
+
+// OnboardModelTitle says "Connect a Model"
+// in the language the app shows.
+func OnboardModelTitle() string { return In(i18n.Locale()).OnboardModelTitle() }
+
+// OnboardModelTitle says "Connect a Model"
+// in the language of msgs.
+func (msgs Messages) OnboardModelTitle() string {
+	return Catalog.Format(msgs.locale, "onboardModelTitle", nil)
+}
+
+// OnboardModelSubtitle says "Add a key or sign in to start chatting. You can add more models later."
+// in the language the app shows.
+func OnboardModelSubtitle() string { return In(i18n.Locale()).OnboardModelSubtitle() }
+
+// OnboardModelSubtitle says "Add a key or sign in to start chatting. You can add more models later."
+// in the language of msgs.
+func (msgs Messages) OnboardModelSubtitle() string {
+	return Catalog.Format(msgs.locale, "onboardModelSubtitle", nil)
+}
+
+// OnboardProviderCustom says "Custom"
+// in the language the app shows.
+func OnboardProviderCustom() string { return In(i18n.Locale()).OnboardProviderCustom() }
+
+// OnboardProviderCustom says "Custom"
+// in the language of msgs.
+func (msgs Messages) OnboardProviderCustom() string {
+	return Catalog.Format(msgs.locale, "onboardProviderCustom", nil)
+}
+
+// OnboardAPIKey says "API Key"
+// in the language the app shows.
+func OnboardAPIKey() string { return In(i18n.Locale()).OnboardAPIKey() }
+
+// OnboardAPIKey says "API Key"
+// in the language of msgs.
+func (msgs Messages) OnboardAPIKey() string {
+	return Catalog.Format(msgs.locale, "onboardAPIKey", nil)
+}
+
+// OnboardAPIKeyPlaceholder says "sk-..."
+// in the language the app shows.
+func OnboardAPIKeyPlaceholder() string { return In(i18n.Locale()).OnboardAPIKeyPlaceholder() }
+
+// OnboardAPIKeyPlaceholder says "sk-..."
+// in the language of msgs.
+func (msgs Messages) OnboardAPIKeyPlaceholder() string {
+	return Catalog.Format(msgs.locale, "onboardAPIKeyPlaceholder", nil)
+}
+
+// OnboardBaseURL says "API Base URL"
+// in the language the app shows.
+func OnboardBaseURL() string { return In(i18n.Locale()).OnboardBaseURL() }
+
+// OnboardBaseURL says "API Base URL"
+// in the language of msgs.
+func (msgs Messages) OnboardBaseURL() string {
+	return Catalog.Format(msgs.locale, "onboardBaseURL", nil)
+}
+
+// OnboardOAuthSwitch says "Or sign in with OAuth"
+// in the language the app shows.
+func OnboardOAuthSwitch() string { return In(i18n.Locale()).OnboardOAuthSwitch() }
+
+// OnboardOAuthSwitch says "Or sign in with OAuth"
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthSwitch() string {
+	return Catalog.Format(msgs.locale, "onboardOAuthSwitch", nil)
+}
+
+// OnboardKeySwitch says "Use API key instead"
+// in the language the app shows.
+func OnboardKeySwitch() string { return In(i18n.Locale()).OnboardKeySwitch() }
+
+// OnboardKeySwitch says "Use API key instead"
+// in the language of msgs.
+func (msgs Messages) OnboardKeySwitch() string {
+	return Catalog.Format(msgs.locale, "onboardKeySwitch", nil)
+}
+
+// OnboardOAuthStart says "Open Sign-in Page"
+// in the language the app shows.
+func OnboardOAuthStart() string { return In(i18n.Locale()).OnboardOAuthStart() }
+
+// OnboardOAuthStart says "Open Sign-in Page"
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthStart() string {
+	return Catalog.Format(msgs.locale, "onboardOAuthStart", nil)
+}
+
+// OnboardOAuthPoll says "Check Authorization"
+// in the language the app shows.
+func OnboardOAuthPoll() string { return In(i18n.Locale()).OnboardOAuthPoll() }
+
+// OnboardOAuthPoll says "Check Authorization"
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthPoll() string {
+	return Catalog.Format(msgs.locale, "onboardOAuthPoll", nil)
+}
+
+// OnboardOAuthWaiting says "Complete sign-in in your browser, then check authorization."
+// in the language the app shows.
+func OnboardOAuthWaiting() string { return In(i18n.Locale()).OnboardOAuthWaiting() }
+
+// OnboardOAuthWaiting says "Complete sign-in in your browser, then check authorization."
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthWaiting() string {
+	return Catalog.Format(msgs.locale, "onboardOAuthWaiting", nil)
+}
+
+// OnboardOAuthCode says "Verification Code: {code}"
+// in the language the app shows.
+func OnboardOAuthCode(code string) string { return In(i18n.Locale()).OnboardOAuthCode(code) }
+
+// OnboardOAuthCode says "Verification Code: {code}"
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthCode(code string) string {
+	return Catalog.Format(msgs.locale, "onboardOAuthCode", map[string]any{"code": code})
+}
+
+// OnboardOAuthToken says "Access Token"
+// in the language the app shows.
+func OnboardOAuthToken() string { return In(i18n.Locale()).OnboardOAuthToken() }
+
+// OnboardOAuthToken says "Access Token"
+// in the language of msgs.
+func (msgs Messages) OnboardOAuthToken() string {
+	return Catalog.Format(msgs.locale, "onboardOAuthToken", nil)
+}
+
+// OnboardFetchModels says "Fetch Models"
+// in the language the app shows.
+func OnboardFetchModels() string { return In(i18n.Locale()).OnboardFetchModels() }
+
+// OnboardFetchModels says "Fetch Models"
+// in the language of msgs.
+func (msgs Messages) OnboardFetchModels() string {
+	return Catalog.Format(msgs.locale, "onboardFetchModels", nil)
+}
+
+// OnboardFetching says "Fetching…"
+// in the language the app shows.
+func OnboardFetching() string { return In(i18n.Locale()).OnboardFetching() }
+
+// OnboardFetching says "Fetching…"
+// in the language of msgs.
+func (msgs Messages) OnboardFetching() string {
+	return Catalog.Format(msgs.locale, "onboardFetching", nil)
+}
+
+// OnboardDefaultModel says "Default Chat Model"
+// in the language the app shows.
+func OnboardDefaultModel() string { return In(i18n.Locale()).OnboardDefaultModel() }
+
+// OnboardDefaultModel says "Default Chat Model"
+// in the language of msgs.
+func (msgs Messages) OnboardDefaultModel() string {
+	return Catalog.Format(msgs.locale, "onboardDefaultModel", nil)
+}
+
+// OnboardModelPlaceholder says "Enter upstream model ID"
+// in the language the app shows.
+func OnboardModelPlaceholder() string { return In(i18n.Locale()).OnboardModelPlaceholder() }
+
+// OnboardModelPlaceholder says "Enter upstream model ID"
+// in the language of msgs.
+func (msgs Messages) OnboardModelPlaceholder() string {
+	return Catalog.Format(msgs.locale, "onboardModelPlaceholder", nil)
+}
+
+// OnboardModelFetchPrompt says "Fetch available models from /models first."
+// in the language the app shows.
+func OnboardModelFetchPrompt() string { return In(i18n.Locale()).OnboardModelFetchPrompt() }
+
+// OnboardModelFetchPrompt says "Fetch available models from /models first."
+// in the language of msgs.
+func (msgs Messages) OnboardModelFetchPrompt() string {
+	return Catalog.Format(msgs.locale, "onboardModelFetchPrompt", nil)
+}
+
+// OnboardFinish says "Finish & Start Chat"
+// in the language the app shows.
+func OnboardFinish() string { return In(i18n.Locale()).OnboardFinish() }
+
+// OnboardFinish says "Finish & Start Chat"
+// in the language of msgs.
+func (msgs Messages) OnboardFinish() string {
+	return Catalog.Format(msgs.locale, "onboardFinish", nil)
+}
+
+// OnboardSaving says "Saving…"
+// in the language the app shows.
+func OnboardSaving() string { return In(i18n.Locale()).OnboardSaving() }
+
+// OnboardSaving says "Saving…"
+// in the language of msgs.
+func (msgs Messages) OnboardSaving() string {
+	return Catalog.Format(msgs.locale, "onboardSaving", nil)
+}
+
+// OnboardSkipLater says "Set up later in Settings"
+// in the language the app shows.
+func OnboardSkipLater() string { return In(i18n.Locale()).OnboardSkipLater() }
+
+// OnboardSkipLater says "Set up later in Settings"
+// in the language of msgs.
+func (msgs Messages) OnboardSkipLater() string {
+	return Catalog.Format(msgs.locale, "onboardSkipLater", nil)
+}
+
+// OnboardModelNeedKey says "Enter an API key or complete sign-in first."
+// in the language the app shows.
+func OnboardModelNeedKey() string { return In(i18n.Locale()).OnboardModelNeedKey() }
+
+// OnboardModelNeedKey says "Enter an API key or complete sign-in first."
+// in the language of msgs.
+func (msgs Messages) OnboardModelNeedKey() string {
+	return Catalog.Format(msgs.locale, "onboardModelNeedKey", nil)
+}
+
+// OnboardModelNeedBase says "Enter a valid HTTP or HTTPS API Base URL."
+// in the language the app shows.
+func OnboardModelNeedBase() string { return In(i18n.Locale()).OnboardModelNeedBase() }
+
+// OnboardModelNeedBase says "Enter a valid HTTP or HTTPS API Base URL."
+// in the language of msgs.
+func (msgs Messages) OnboardModelNeedBase() string {
+	return Catalog.Format(msgs.locale, "onboardModelNeedBase", nil)
+}
+
+// OnboardModelNeedID says "Select or enter a chat model ID."
+// in the language the app shows.
+func OnboardModelNeedID() string { return In(i18n.Locale()).OnboardModelNeedID() }
+
+// OnboardModelNeedID says "Select or enter a chat model ID."
+// in the language of msgs.
+func (msgs Messages) OnboardModelNeedID() string {
+	return Catalog.Format(msgs.locale, "onboardModelNeedID", nil)
+}
+
+// OnboardModelSaveFailed says "Could not save model configuration. Check your credentials and try again."
+// in the language the app shows.
+func OnboardModelSaveFailed() string { return In(i18n.Locale()).OnboardModelSaveFailed() }
+
+// OnboardModelSaveFailed says "Could not save model configuration. Check your credentials and try again."
+// in the language of msgs.
+func (msgs Messages) OnboardModelSaveFailed() string {
+	return Catalog.Format(msgs.locale, "onboardModelSaveFailed", nil)
+}
+
+// OnboardRetry says "Retry"
+// in the language the app shows.
+func OnboardRetry() string { return In(i18n.Locale()).OnboardRetry() }
+
+// OnboardRetry says "Retry"
+// in the language of msgs.
+func (msgs Messages) OnboardRetry() string {
+	return Catalog.Format(msgs.locale, "onboardRetry", nil)
+}
+
+// PrefDevices says "Devices"
+// in the language the app shows.
+func PrefDevices() string { return In(i18n.Locale()).PrefDevices() }
+
+// PrefDevices says "Devices"
+// in the language of msgs.
+func (msgs Messages) PrefDevices() string {
+	return Catalog.Format(msgs.locale, "prefDevices", nil)
+}
+
+// PrefThisDevice says "This device"
+// in the language the app shows.
+func PrefThisDevice() string { return In(i18n.Locale()).PrefThisDevice() }
+
+// PrefThisDevice says "This device"
+// in the language of msgs.
+func (msgs Messages) PrefThisDevice() string {
+	return Catalog.Format(msgs.locale, "prefThisDevice", nil)
+}
+
+// PrefPhonesAndComputers says "Phones and computers"
+// in the language the app shows.
+func PrefPhonesAndComputers() string { return In(i18n.Locale()).PrefPhonesAndComputers() }
+
+// PrefPhonesAndComputers says "Phones and computers"
+// in the language of msgs.
+func (msgs Messages) PrefPhonesAndComputers() string {
+	return Catalog.Format(msgs.locale, "prefPhonesAndComputers", nil)
+}
+
+// PrefAddDevice says "Add device"
+// in the language the app shows.
+func PrefAddDevice() string { return In(i18n.Locale()).PrefAddDevice() }
+
+// PrefAddDevice says "Add device"
+// in the language of msgs.
+func (msgs Messages) PrefAddDevice() string {
+	return Catalog.Format(msgs.locale, "prefAddDevice", nil)
+}
+
+// PrefPairDevice says "Connect device"
+// in the language the app shows.
+func PrefPairDevice() string { return In(i18n.Locale()).PrefPairDevice() }
+
+// PrefPairDevice says "Connect device"
+// in the language of msgs.
+func (msgs Messages) PrefPairDevice() string {
+	return Catalog.Format(msgs.locale, "prefPairDevice", nil)
+}
+
+// PrefOnline says "Online"
+// in the language the app shows.
+func PrefOnline() string { return In(i18n.Locale()).PrefOnline() }
+
+// PrefOnline says "Online"
+// in the language of msgs.
+func (msgs Messages) PrefOnline() string {
+	return Catalog.Format(msgs.locale, "prefOnline", nil)
+}
+
+// PrefOfflineStatus says "Offline"
+// in the language the app shows.
+func PrefOfflineStatus() string { return In(i18n.Locale()).PrefOfflineStatus() }
+
+// PrefOfflineStatus says "Offline"
+// in the language of msgs.
+func (msgs Messages) PrefOfflineStatus() string {
+	return Catalog.Format(msgs.locale, "prefOfflineStatus", nil)
+}
+
+// PrefJustNow says "Just now"
+// in the language the app shows.
+func PrefJustNow() string { return In(i18n.Locale()).PrefJustNow() }
+
+// PrefJustNow says "Just now"
+// in the language of msgs.
+func (msgs Messages) PrefJustNow() string {
+	return Catalog.Format(msgs.locale, "prefJustNow", nil)
+}
+
+// PrefMinutesAgo says "{count}m ago"
+// in the language the app shows.
+func PrefMinutesAgo(count string) string { return In(i18n.Locale()).PrefMinutesAgo(count) }
+
+// PrefMinutesAgo says "{count}m ago"
+// in the language of msgs.
+func (msgs Messages) PrefMinutesAgo(count string) string {
+	return Catalog.Format(msgs.locale, "prefMinutesAgo", map[string]any{"count": count})
+}
+
+// PrefHoursAgo says "{count}h ago"
+// in the language the app shows.
+func PrefHoursAgo(count string) string { return In(i18n.Locale()).PrefHoursAgo(count) }
+
+// PrefHoursAgo says "{count}h ago"
+// in the language of msgs.
+func (msgs Messages) PrefHoursAgo(count string) string {
+	return Catalog.Format(msgs.locale, "prefHoursAgo", map[string]any{"count": count})
+}
+
+// PrefDaysAgo says "{count}d ago"
+// in the language the app shows.
+func PrefDaysAgo(count string) string { return In(i18n.Locale()).PrefDaysAgo(count) }
+
+// PrefDaysAgo says "{count}d ago"
+// in the language of msgs.
+func (msgs Messages) PrefDaysAgo(count string) string {
+	return Catalog.Format(msgs.locale, "prefDaysAgo", map[string]any{"count": count})
+}
+
+// PrefNoOtherDevices says "No other paired devices yet"
+// in the language the app shows.
+func PrefNoOtherDevices() string { return In(i18n.Locale()).PrefNoOtherDevices() }
+
+// PrefNoOtherDevices says "No other paired devices yet"
+// in the language of msgs.
+func (msgs Messages) PrefNoOtherDevices() string {
+	return Catalog.Format(msgs.locale, "prefNoOtherDevices", nil)
+}
+
+// PrefNoOtherDevicesHint says "Add a phone or computer to connect over LAN or Tailscale."
+// in the language the app shows.
+func PrefNoOtherDevicesHint() string { return In(i18n.Locale()).PrefNoOtherDevicesHint() }
+
+// PrefNoOtherDevicesHint says "Add a phone or computer to connect over LAN or Tailscale."
+// in the language of msgs.
+func (msgs Messages) PrefNoOtherDevicesHint() string {
+	return Catalog.Format(msgs.locale, "prefNoOtherDevicesHint", nil)
+}
+
+// PrefDeviceInfo says "Device details"
+// in the language the app shows.
+func PrefDeviceInfo() string { return In(i18n.Locale()).PrefDeviceInfo() }
+
+// PrefDeviceInfo says "Device details"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceInfo() string {
+	return Catalog.Format(msgs.locale, "prefDeviceInfo", nil)
+}
+
+// PrefDeviceName says "Device name"
+// in the language the app shows.
+func PrefDeviceName() string { return In(i18n.Locale()).PrefDeviceName() }
+
+// PrefDeviceName says "Device name"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceName() string {
+	return Catalog.Format(msgs.locale, "prefDeviceName", nil)
+}
+
+// PrefDevicePlatform says "Platform"
+// in the language the app shows.
+func PrefDevicePlatform() string { return In(i18n.Locale()).PrefDevicePlatform() }
+
+// PrefDevicePlatform says "Platform"
+// in the language of msgs.
+func (msgs Messages) PrefDevicePlatform() string {
+	return Catalog.Format(msgs.locale, "prefDevicePlatform", nil)
+}
+
+// PrefDeviceID says "Device ID"
+// in the language the app shows.
+func PrefDeviceID() string { return In(i18n.Locale()).PrefDeviceID() }
+
+// PrefDeviceID says "Device ID"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceID() string {
+	return Catalog.Format(msgs.locale, "prefDeviceID", nil)
+}
+
+// PrefGatewayID says "Gateway ID"
+// in the language the app shows.
+func PrefGatewayID() string { return In(i18n.Locale()).PrefGatewayID() }
+
+// PrefGatewayID says "Gateway ID"
+// in the language of msgs.
+func (msgs Messages) PrefGatewayID() string {
+	return Catalog.Format(msgs.locale, "prefGatewayID", nil)
+}
+
+// PrefDeviceStatus says "Status"
+// in the language the app shows.
+func PrefDeviceStatus() string { return In(i18n.Locale()).PrefDeviceStatus() }
+
+// PrefDeviceStatus says "Status"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceStatus() string {
+	return Catalog.Format(msgs.locale, "prefDeviceStatus", nil)
+}
+
+// PrefDeviceRoute says "Active route"
+// in the language the app shows.
+func PrefDeviceRoute() string { return In(i18n.Locale()).PrefDeviceRoute() }
+
+// PrefDeviceRoute says "Active route"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceRoute() string {
+	return Catalog.Format(msgs.locale, "prefDeviceRoute", nil)
+}
+
+// PrefDeviceLastIP says "Last IP"
+// in the language the app shows.
+func PrefDeviceLastIP() string { return In(i18n.Locale()).PrefDeviceLastIP() }
+
+// PrefDeviceLastIP says "Last IP"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceLastIP() string {
+	return Catalog.Format(msgs.locale, "prefDeviceLastIP", nil)
+}
+
+// PrefDevicePairedAt says "Paired"
+// in the language the app shows.
+func PrefDevicePairedAt() string { return In(i18n.Locale()).PrefDevicePairedAt() }
+
+// PrefDevicePairedAt says "Paired"
+// in the language of msgs.
+func (msgs Messages) PrefDevicePairedAt() string {
+	return Catalog.Format(msgs.locale, "prefDevicePairedAt", nil)
+}
+
+// PrefDeviceLastSeen says "Last active"
+// in the language the app shows.
+func PrefDeviceLastSeen() string { return In(i18n.Locale()).PrefDeviceLastSeen() }
+
+// PrefDeviceLastSeen says "Last active"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceLastSeen() string {
+	return Catalog.Format(msgs.locale, "prefDeviceLastSeen", nil)
+}
+
+// PrefDeviceScopes says "Permissions"
+// in the language the app shows.
+func PrefDeviceScopes() string { return In(i18n.Locale()).PrefDeviceScopes() }
+
+// PrefDeviceScopes says "Permissions"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceScopes() string {
+	return Catalog.Format(msgs.locale, "prefDeviceScopes", nil)
+}
+
+// PrefDeviceHostBadge says "Host Gateway"
+// in the language the app shows.
+func PrefDeviceHostBadge() string { return In(i18n.Locale()).PrefDeviceHostBadge() }
+
+// PrefDeviceHostBadge says "Host Gateway"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceHostBadge() string {
+	return Catalog.Format(msgs.locale, "prefDeviceHostBadge", nil)
+}
+
+// PrefRemoveDevice says "Remove device"
+// in the language the app shows.
+func PrefRemoveDevice() string { return In(i18n.Locale()).PrefRemoveDevice() }
+
+// PrefRemoveDevice says "Remove device"
+// in the language of msgs.
+func (msgs Messages) PrefRemoveDevice() string {
+	return Catalog.Format(msgs.locale, "prefRemoveDevice", nil)
+}
+
+// PrefRemoveDeviceConfirm says "This device will be disconnected immediately and must pair again to reconnect."
+// in the language the app shows.
+func PrefRemoveDeviceConfirm() string { return In(i18n.Locale()).PrefRemoveDeviceConfirm() }
+
+// PrefRemoveDeviceConfirm says "This device will be disconnected immediately and must pair again to reconnect."
+// in the language of msgs.
+func (msgs Messages) PrefRemoveDeviceConfirm() string {
+	return Catalog.Format(msgs.locale, "prefRemoveDeviceConfirm", nil)
+}
+
+// PrefDeviceRemoved says "Device removed"
+// in the language the app shows.
+func PrefDeviceRemoved() string { return In(i18n.Locale()).PrefDeviceRemoved() }
+
+// PrefDeviceRemoved says "Device removed"
+// in the language of msgs.
+func (msgs Messages) PrefDeviceRemoved() string {
+	return Catalog.Format(msgs.locale, "prefDeviceRemoved", nil)
+}
+
+// PrefDevicePaired says "New device paired"
+// in the language the app shows.
+func PrefDevicePaired() string { return In(i18n.Locale()).PrefDevicePaired() }
+
+// PrefDevicePaired says "New device paired"
+// in the language of msgs.
+func (msgs Messages) PrefDevicePaired() string {
+	return Catalog.Format(msgs.locale, "prefDevicePaired", nil)
+}
+
+// PrefRoutesTitle says "Connection routes"
+// in the language the app shows.
+func PrefRoutesTitle() string { return In(i18n.Locale()).PrefRoutesTitle() }
+
+// PrefRoutesTitle says "Connection routes"
+// in the language of msgs.
+func (msgs Messages) PrefRoutesTitle() string {
+	return Catalog.Format(msgs.locale, "prefRoutesTitle", nil)
+}
+
+// PrefRoutesHint says "LAN, Tailscale, and custom endpoints act as interchangeable routes to the same Gateway."
+// in the language the app shows.
+func PrefRoutesHint() string { return In(i18n.Locale()).PrefRoutesHint() }
+
+// PrefRoutesHint says "LAN, Tailscale, and custom endpoints act as interchangeable routes to the same Gateway."
+// in the language of msgs.
+func (msgs Messages) PrefRoutesHint() string {
+	return Catalog.Format(msgs.locale, "prefRoutesHint", nil)
+}
+
+// PrefRouteLocal says "Local"
+// in the language the app shows.
+func PrefRouteLocal() string { return In(i18n.Locale()).PrefRouteLocal() }
+
+// PrefRouteLocal says "Local"
+// in the language of msgs.
+func (msgs Messages) PrefRouteLocal() string {
+	return Catalog.Format(msgs.locale, "prefRouteLocal", nil)
+}
+
+// PrefRouteLAN says "LAN"
+// in the language the app shows.
+func PrefRouteLAN() string { return In(i18n.Locale()).PrefRouteLAN() }
+
+// PrefRouteLAN says "LAN"
+// in the language of msgs.
+func (msgs Messages) PrefRouteLAN() string {
+	return Catalog.Format(msgs.locale, "prefRouteLAN", nil)
+}
+
+// PrefRouteTailscale says "Tailscale"
+// in the language the app shows.
+func PrefRouteTailscale() string { return In(i18n.Locale()).PrefRouteTailscale() }
+
+// PrefRouteTailscale says "Tailscale"
+// in the language of msgs.
+func (msgs Messages) PrefRouteTailscale() string {
+	return Catalog.Format(msgs.locale, "prefRouteTailscale", nil)
+}
+
+// PrefRouteDirect says "Direct"
+// in the language the app shows.
+func PrefRouteDirect() string { return In(i18n.Locale()).PrefRouteDirect() }
+
+// PrefRouteDirect says "Direct"
+// in the language of msgs.
+func (msgs Messages) PrefRouteDirect() string {
+	return Catalog.Format(msgs.locale, "prefRouteDirect", nil)
+}
+
+// PrefRouteRelay says "Cloud relay"
+// in the language the app shows.
+func PrefRouteRelay() string { return In(i18n.Locale()).PrefRouteRelay() }
+
+// PrefRouteRelay says "Cloud relay"
+// in the language of msgs.
+func (msgs Messages) PrefRouteRelay() string {
+	return Catalog.Format(msgs.locale, "prefRouteRelay", nil)
+}
+
+// PrefRouteRelayComing says "Not configured yet · reserved for managed cloud relay"
+// in the language the app shows.
+func PrefRouteRelayComing() string { return In(i18n.Locale()).PrefRouteRelayComing() }
+
+// PrefRouteRelayComing says "Not configured yet · reserved for managed cloud relay"
+// in the language of msgs.
+func (msgs Messages) PrefRouteRelayComing() string {
+	return Catalog.Format(msgs.locale, "prefRouteRelayComing", nil)
+}
+
+// PrefRouteActive says "Active"
+// in the language the app shows.
+func PrefRouteActive() string { return In(i18n.Locale()).PrefRouteActive() }
+
+// PrefRouteActive says "Active"
+// in the language of msgs.
+func (msgs Messages) PrefRouteActive() string {
+	return Catalog.Format(msgs.locale, "prefRouteActive", nil)
+}
+
+// PrefRouteManual says "Manual"
+// in the language the app shows.
+func PrefRouteManual() string { return In(i18n.Locale()).PrefRouteManual() }
+
+// PrefRouteManual says "Manual"
+// in the language of msgs.
+func (msgs Messages) PrefRouteManual() string {
+	return Catalog.Format(msgs.locale, "prefRouteManual", nil)
+}
+
+// PrefRouteReachable says "Reachable"
+// in the language the app shows.
+func PrefRouteReachable() string { return In(i18n.Locale()).PrefRouteReachable() }
+
+// PrefRouteReachable says "Reachable"
+// in the language of msgs.
+func (msgs Messages) PrefRouteReachable() string {
+	return Catalog.Format(msgs.locale, "prefRouteReachable", nil)
+}
+
+// PrefRouteUnreachable says "Unreachable"
+// in the language the app shows.
+func PrefRouteUnreachable() string { return In(i18n.Locale()).PrefRouteUnreachable() }
+
+// PrefRouteUnreachable says "Unreachable"
+// in the language of msgs.
+func (msgs Messages) PrefRouteUnreachable() string {
+	return Catalog.Format(msgs.locale, "prefRouteUnreachable", nil)
+}
+
+// PrefRouteProbing says "Probing…"
+// in the language the app shows.
+func PrefRouteProbing() string { return In(i18n.Locale()).PrefRouteProbing() }
+
+// PrefRouteProbing says "Probing…"
+// in the language of msgs.
+func (msgs Messages) PrefRouteProbing() string {
+	return Catalog.Format(msgs.locale, "prefRouteProbing", nil)
+}
+
+// PrefProbeRoutes says "Test routes"
+// in the language the app shows.
+func PrefProbeRoutes() string { return In(i18n.Locale()).PrefProbeRoutes() }
+
+// PrefProbeRoutes says "Test routes"
+// in the language of msgs.
+func (msgs Messages) PrefProbeRoutes() string {
+	return Catalog.Format(msgs.locale, "prefProbeRoutes", nil)
+}
+
+// PrefAutoRoute says "Best route"
+// in the language the app shows.
+func PrefAutoRoute() string { return In(i18n.Locale()).PrefAutoRoute() }
+
+// PrefAutoRoute says "Best route"
+// in the language of msgs.
+func (msgs Messages) PrefAutoRoute() string {
+	return Catalog.Format(msgs.locale, "prefAutoRoute", nil)
+}
+
+// PrefUseRoute says "Use"
+// in the language the app shows.
+func PrefUseRoute() string { return In(i18n.Locale()).PrefUseRoute() }
+
+// PrefUseRoute says "Use"
+// in the language of msgs.
+func (msgs Messages) PrefUseRoute() string {
+	return Catalog.Format(msgs.locale, "prefUseRoute", nil)
+}
+
+// PrefAddRoute says "Add custom route"
+// in the language the app shows.
+func PrefAddRoute() string { return In(i18n.Locale()).PrefAddRoute() }
+
+// PrefAddRoute says "Add custom route"
+// in the language of msgs.
+func (msgs Messages) PrefAddRoute() string {
+	return Catalog.Format(msgs.locale, "prefAddRoute", nil)
+}
+
+// PrefRouteURL says "Endpoint URL"
+// in the language the app shows.
+func PrefRouteURL() string { return In(i18n.Locale()).PrefRouteURL() }
+
+// PrefRouteURL says "Endpoint URL"
+// in the language of msgs.
+func (msgs Messages) PrefRouteURL() string {
+	return Catalog.Format(msgs.locale, "prefRouteURL", nil)
+}
+
+// PrefRouteURLHint says "Supports LAN IP, Tailscale IP / *.ts.net, or HTTPS domain."
+// in the language the app shows.
+func PrefRouteURLHint() string { return In(i18n.Locale()).PrefRouteURLHint() }
+
+// PrefRouteURLHint says "Supports LAN IP, Tailscale IP / *.ts.net, or HTTPS domain."
+// in the language of msgs.
+func (msgs Messages) PrefRouteURLHint() string {
+	return Catalog.Format(msgs.locale, "prefRouteURLHint", nil)
+}
+
+// PrefRouteSwitched says "Route switched"
+// in the language the app shows.
+func PrefRouteSwitched() string { return In(i18n.Locale()).PrefRouteSwitched() }
+
+// PrefRouteSwitched says "Route switched"
+// in the language of msgs.
+func (msgs Messages) PrefRouteSwitched() string {
+	return Catalog.Format(msgs.locale, "prefRouteSwitched", nil)
+}
+
+// PrefRouteAdded says "Route added"
+// in the language the app shows.
+func PrefRouteAdded() string { return In(i18n.Locale()).PrefRouteAdded() }
+
+// PrefRouteAdded says "Route added"
+// in the language of msgs.
+func (msgs Messages) PrefRouteAdded() string {
+	return Catalog.Format(msgs.locale, "prefRouteAdded", nil)
+}
+
+// PrefRouteRemoved says "Route removed"
+// in the language the app shows.
+func PrefRouteRemoved() string { return In(i18n.Locale()).PrefRouteRemoved() }
+
+// PrefRouteRemoved says "Route removed"
+// in the language of msgs.
+func (msgs Messages) PrefRouteRemoved() string {
+	return Catalog.Format(msgs.locale, "prefRouteRemoved", nil)
+}
+
+// PrefPairQRTitle says "Add a device"
+// in the language the app shows.
+func PrefPairQRTitle() string { return In(i18n.Locale()).PrefPairQRTitle() }
+
+// PrefPairQRTitle says "Add a device"
+// in the language of msgs.
+func (msgs Messages) PrefPairQRTitle() string {
+	return Catalog.Format(msgs.locale, "prefPairQRTitle", nil)
+}
+
+// PrefPairQRHint says "Scan this QR code with PicoBot on your phone or another computer to pair automatically."
+// in the language the app shows.
+func PrefPairQRHint() string { return In(i18n.Locale()).PrefPairQRHint() }
+
+// PrefPairQRHint says "Scan this QR code with PicoBot on your phone or another computer to pair automatically."
+// in the language of msgs.
+func (msgs Messages) PrefPairQRHint() string {
+	return Catalog.Format(msgs.locale, "prefPairQRHint", nil)
+}
+
+// PrefPairQRRoutes says "Included routes"
+// in the language the app shows.
+func PrefPairQRRoutes() string { return In(i18n.Locale()).PrefPairQRRoutes() }
+
+// PrefPairQRRoutes says "Included routes"
+// in the language of msgs.
+func (msgs Messages) PrefPairQRRoutes() string {
+	return Catalog.Format(msgs.locale, "prefPairQRRoutes", nil)
+}
+
+// PrefPairQRLoopbackWarn says "Only loopback is bound right now. Restart desktop Gateway on 0.0.0.0 so LAN and Tailscale devices can connect."
+// in the language the app shows.
+func PrefPairQRLoopbackWarn() string { return In(i18n.Locale()).PrefPairQRLoopbackWarn() }
+
+// PrefPairQRLoopbackWarn says "Only loopback is bound right now. Restart desktop Gateway on 0.0.0.0 so LAN and Tailscale devices can connect."
+// in the language of msgs.
+func (msgs Messages) PrefPairQRLoopbackWarn() string {
+	return Catalog.Format(msgs.locale, "prefPairQRLoopbackWarn", nil)
+}
+
+// PrefPairCode says "Pairing code"
+// in the language the app shows.
+func PrefPairCode() string { return In(i18n.Locale()).PrefPairCode() }
+
+// PrefPairCode says "Pairing code"
+// in the language of msgs.
+func (msgs Messages) PrefPairCode() string {
+	return Catalog.Format(msgs.locale, "prefPairCode", nil)
+}
+
+// PrefPairExpires says "Expires in {time}"
+// in the language the app shows.
+func PrefPairExpires(time_ string) string { return In(i18n.Locale()).PrefPairExpires(time_) }
+
+// PrefPairExpires says "Expires in {time}"
+// in the language of msgs.
+func (msgs Messages) PrefPairExpires(time_ string) string {
+	return Catalog.Format(msgs.locale, "prefPairExpires", map[string]any{"time": time_})
+}
+
+// PrefPairExpired says "Code expired"
+// in the language the app shows.
+func PrefPairExpired() string { return In(i18n.Locale()).PrefPairExpired() }
+
+// PrefPairExpired says "Code expired"
+// in the language of msgs.
+func (msgs Messages) PrefPairExpired() string {
+	return Catalog.Format(msgs.locale, "prefPairExpired", nil)
+}
+
+// PrefRefreshQR says "Refresh"
+// in the language the app shows.
+func PrefRefreshQR() string { return In(i18n.Locale()).PrefRefreshQR() }
+
+// PrefRefreshQR says "Refresh"
+// in the language of msgs.
+func (msgs Messages) PrefRefreshQR() string {
+	return Catalog.Format(msgs.locale, "prefRefreshQR", nil)
+}
+
+// PrefCopyPairLink says "Copy pairing link"
+// in the language the app shows.
+func PrefCopyPairLink() string { return In(i18n.Locale()).PrefCopyPairLink() }
+
+// PrefCopyPairLink says "Copy pairing link"
+// in the language of msgs.
+func (msgs Messages) PrefCopyPairLink() string {
+	return Catalog.Format(msgs.locale, "prefCopyPairLink", nil)
+}
+
+// PrefCopyPairCode says "Copy code"
+// in the language the app shows.
+func PrefCopyPairCode() string { return In(i18n.Locale()).PrefCopyPairCode() }
+
+// PrefCopyPairCode says "Copy code"
+// in the language of msgs.
+func (msgs Messages) PrefCopyPairCode() string {
+	return Catalog.Format(msgs.locale, "prefCopyPairCode", nil)
+}
+
+// PrefCopied says "Copied"
+// in the language the app shows.
+func PrefCopied() string { return In(i18n.Locale()).PrefCopied() }
+
+// PrefCopied says "Copied"
+// in the language of msgs.
+func (msgs Messages) PrefCopied() string {
+	return Catalog.Format(msgs.locale, "prefCopied", nil)
+}
+
+// PrefPairByLink says "QR / Link"
+// in the language the app shows.
+func PrefPairByLink() string { return In(i18n.Locale()).PrefPairByLink() }
+
+// PrefPairByLink says "QR / Link"
+// in the language of msgs.
+func (msgs Messages) PrefPairByLink() string {
+	return Catalog.Format(msgs.locale, "prefPairByLink", nil)
+}
+
+// PrefPairManual says "Manual"
+// in the language the app shows.
+func PrefPairManual() string { return In(i18n.Locale()).PrefPairManual() }
+
+// PrefPairManual says "Manual"
+// in the language of msgs.
+func (msgs Messages) PrefPairManual() string {
+	return Catalog.Format(msgs.locale, "prefPairManual", nil)
+}
+
+// PrefScanQR says "Scan QR code"
+// in the language the app shows.
+func PrefScanQR() string { return In(i18n.Locale()).PrefScanQR() }
+
+// PrefScanQR says "Scan QR code"
+// in the language of msgs.
+func (msgs Messages) PrefScanQR() string {
+	return Catalog.Format(msgs.locale, "prefScanQR", nil)
+}
+
+// PrefStopScan says "Stop camera"
+// in the language the app shows.
+func PrefStopScan() string { return In(i18n.Locale()).PrefStopScan() }
+
+// PrefStopScan says "Stop camera"
+// in the language of msgs.
+func (msgs Messages) PrefStopScan() string {
+	return Catalog.Format(msgs.locale, "prefStopScan", nil)
+}
+
+// PrefPairLinkLabel says "Pairing link"
+// in the language the app shows.
+func PrefPairLinkLabel() string { return In(i18n.Locale()).PrefPairLinkLabel() }
+
+// PrefPairLinkLabel says "Pairing link"
+// in the language of msgs.
+func (msgs Messages) PrefPairLinkLabel() string {
+	return Catalog.Format(msgs.locale, "prefPairLinkLabel", nil)
+}
+
+// PrefPairLinkPlaceholder says "Paste picobot://pair?…"
+// in the language the app shows.
+func PrefPairLinkPlaceholder() string { return In(i18n.Locale()).PrefPairLinkPlaceholder() }
+
+// PrefPairLinkPlaceholder says "Paste picobot://pair?…"
+// in the language of msgs.
+func (msgs Messages) PrefPairLinkPlaceholder() string {
+	return Catalog.Format(msgs.locale, "prefPairLinkPlaceholder", nil)
+}
+
+// PrefPairAddress says "Gateway address"
+// in the language the app shows.
+func PrefPairAddress() string { return In(i18n.Locale()).PrefPairAddress() }
+
+// PrefPairAddress says "Gateway address"
+// in the language of msgs.
+func (msgs Messages) PrefPairAddress() string {
+	return Catalog.Format(msgs.locale, "prefPairAddress", nil)
+}
+
+// PrefPairDeviceName says "This device name"
+// in the language the app shows.
+func PrefPairDeviceName() string { return In(i18n.Locale()).PrefPairDeviceName() }
+
+// PrefPairDeviceName says "This device name"
+// in the language of msgs.
+func (msgs Messages) PrefPairDeviceName() string {
+	return Catalog.Format(msgs.locale, "prefPairDeviceName", nil)
+}
+
+// PrefConnectNow says "Connect"
+// in the language the app shows.
+func PrefConnectNow() string { return In(i18n.Locale()).PrefConnectNow() }
+
+// PrefConnectNow says "Connect"
+// in the language of msgs.
+func (msgs Messages) PrefConnectNow() string {
+	return Catalog.Format(msgs.locale, "prefConnectNow", nil)
+}
+
+// PrefGatewaysTitle says "Saved Gateways"
+// in the language the app shows.
+func PrefGatewaysTitle() string { return In(i18n.Locale()).PrefGatewaysTitle() }
+
+// PrefGatewaysTitle says "Saved Gateways"
+// in the language of msgs.
+func (msgs Messages) PrefGatewaysTitle() string {
+	return Catalog.Format(msgs.locale, "prefGatewaysTitle", nil)
+}
+
+// PrefSwitchGateway says "Switch"
+// in the language the app shows.
+func PrefSwitchGateway() string { return In(i18n.Locale()).PrefSwitchGateway() }
+
+// PrefSwitchGateway says "Switch"
+// in the language of msgs.
+func (msgs Messages) PrefSwitchGateway() string {
+	return Catalog.Format(msgs.locale, "prefSwitchGateway", nil)
+}
+
+// PrefCurrentGateway says "Current"
+// in the language the app shows.
+func PrefCurrentGateway() string { return In(i18n.Locale()).PrefCurrentGateway() }
+
+// PrefCurrentGateway says "Current"
+// in the language of msgs.
+func (msgs Messages) PrefCurrentGateway() string {
+	return Catalog.Format(msgs.locale, "prefCurrentGateway", nil)
+}
+
+// PrefSignOutGateway says "Disconnect Gateway"
+// in the language the app shows.
+func PrefSignOutGateway() string { return In(i18n.Locale()).PrefSignOutGateway() }
+
+// PrefSignOutGateway says "Disconnect Gateway"
+// in the language of msgs.
+func (msgs Messages) PrefSignOutGateway() string {
+	return Catalog.Format(msgs.locale, "prefSignOutGateway", nil)
+}
+
+// PrefSignOutGatewayConfirm says "Disconnect from {name}? You can switch to another Gateway or pair again anytime."
+// in the language the app shows.
+func PrefSignOutGatewayConfirm(name string) string {
+	return In(i18n.Locale()).PrefSignOutGatewayConfirm(name)
+}
+
+// PrefSignOutGatewayConfirm says "Disconnect from {name}? You can switch to another Gateway or pair again anytime."
+// in the language of msgs.
+func (msgs Messages) PrefSignOutGatewayConfirm(name string) string {
+	return Catalog.Format(msgs.locale, "prefSignOutGatewayConfirm", map[string]any{"name": name})
+}
+
+// PrefSignedOut says "Disconnected from Gateway"
+// in the language the app shows.
+func PrefSignedOut() string { return In(i18n.Locale()).PrefSignedOut() }
+
+// PrefSignedOut says "Disconnected from Gateway"
+// in the language of msgs.
+func (msgs Messages) PrefSignedOut() string {
+	return Catalog.Format(msgs.locale, "prefSignedOut", nil)
+}
+
+// PrefUnknownPlatform says "Unknown"
+// in the language the app shows.
+func PrefUnknownPlatform() string { return In(i18n.Locale()).PrefUnknownPlatform() }
+
+// PrefUnknownPlatform says "Unknown"
+// in the language of msgs.
+func (msgs Messages) PrefUnknownPlatform() string {
+	return Catalog.Format(msgs.locale, "prefUnknownPlatform", nil)
+}
+
+// PrefBackToDevices says "Devices"
+// in the language the app shows.
+func PrefBackToDevices() string { return In(i18n.Locale()).PrefBackToDevices() }
+
+// PrefBackToDevices says "Devices"
+// in the language of msgs.
+func (msgs Messages) PrefBackToDevices() string {
+	return Catalog.Format(msgs.locale, "prefBackToDevices", nil)
+}
+
+// PrefScanLAN says "Discover on LAN"
+// in the language the app shows.
+func PrefScanLAN() string { return In(i18n.Locale()).PrefScanLAN() }
+
+// PrefScanLAN says "Discover on LAN"
+// in the language of msgs.
+func (msgs Messages) PrefScanLAN() string {
+	return Catalog.Format(msgs.locale, "prefScanLAN", nil)
+}
+
+// PrefScanningLAN says "Scanning LAN…"
+// in the language the app shows.
+func PrefScanningLAN() string { return In(i18n.Locale()).PrefScanningLAN() }
+
+// PrefScanningLAN says "Scanning LAN…"
+// in the language of msgs.
+func (msgs Messages) PrefScanningLAN() string {
+	return Catalog.Format(msgs.locale, "prefScanningLAN", nil)
+}
+
+// PrefNoLANFound says "No PicoClaw Gateway found on this local network."
+// in the language the app shows.
+func PrefNoLANFound() string { return In(i18n.Locale()).PrefNoLANFound() }
+
+// PrefNoLANFound says "No PicoClaw Gateway found on this local network."
+// in the language of msgs.
+func (msgs Messages) PrefNoLANFound() string {
+	return Catalog.Format(msgs.locale, "prefNoLANFound", nil)
+}
+
+// PrefDiscoveredLAN says "Found on local network"
+// in the language the app shows.
+func PrefDiscoveredLAN() string { return In(i18n.Locale()).PrefDiscoveredLAN() }
+
+// PrefDiscoveredLAN says "Found on local network"
+// in the language of msgs.
+func (msgs Messages) PrefDiscoveredLAN() string {
+	return Catalog.Format(msgs.locale, "prefDiscoveredLAN", nil)
+}
+
+// PrefGroupConnection says "Connection"
+// in the language the app shows.
+func PrefGroupConnection() string { return In(i18n.Locale()).PrefGroupConnection() }
+
+// PrefGroupConnection says "Connection"
+// in the language of msgs.
+func (msgs Messages) PrefGroupConnection() string {
+	return Catalog.Format(msgs.locale, "prefGroupConnection", nil)
+}
+
+// PrefGroupModels says "Models"
+// in the language the app shows.
+func PrefGroupModels() string { return In(i18n.Locale()).PrefGroupModels() }
+
+// PrefGroupModels says "Models"
+// in the language of msgs.
+func (msgs Messages) PrefGroupModels() string {
+	return Catalog.Format(msgs.locale, "prefGroupModels", nil)
+}
+
+// PrefGroupCapabilities says "Capabilities"
+// in the language the app shows.
+func PrefGroupCapabilities() string { return In(i18n.Locale()).PrefGroupCapabilities() }
+
+// PrefGroupCapabilities says "Capabilities"
+// in the language of msgs.
+func (msgs Messages) PrefGroupCapabilities() string {
+	return Catalog.Format(msgs.locale, "prefGroupCapabilities", nil)
+}
+
+// PrefGroupPreferences says "Preferences"
+// in the language the app shows.
+func PrefGroupPreferences() string { return In(i18n.Locale()).PrefGroupPreferences() }
+
+// PrefGroupPreferences says "Preferences"
+// in the language of msgs.
+func (msgs Messages) PrefGroupPreferences() string {
+	return Catalog.Format(msgs.locale, "prefGroupPreferences", nil)
+}
+
+// PrefAccountsSubtitle says "API keys, protocols, endpoints"
+// in the language the app shows.
+func PrefAccountsSubtitle() string { return In(i18n.Locale()).PrefAccountsSubtitle() }
+
+// PrefAccountsSubtitle says "API keys, protocols, endpoints"
+// in the language of msgs.
+func (msgs Messages) PrefAccountsSubtitle() string {
+	return Catalog.Format(msgs.locale, "prefAccountsSubtitle", nil)
+}
+
+// PrefModelsSubtitle says "Default model, fallbacks, parameters"
+// in the language the app shows.
+func PrefModelsSubtitle() string { return In(i18n.Locale()).PrefModelsSubtitle() }
+
+// PrefModelsSubtitle says "Default model, fallbacks, parameters"
+// in the language of msgs.
+func (msgs Messages) PrefModelsSubtitle() string {
+	return Catalog.Format(msgs.locale, "prefModelsSubtitle", nil)
+}
+
+// PrefToolsSubtitle says "Built-in tools, MCP servers, guardrails"
+// in the language the app shows.
+func PrefToolsSubtitle() string { return In(i18n.Locale()).PrefToolsSubtitle() }
+
+// PrefToolsSubtitle says "Built-in tools, MCP servers, guardrails"
+// in the language of msgs.
+func (msgs Messages) PrefToolsSubtitle() string {
+	return Catalog.Format(msgs.locale, "prefToolsSubtitle", nil)
+}
+
+// PrefDevicesOfflineCaption says "Connect or pair a Gateway to sync models, tools, and voice settings."
+// in the language the app shows.
+func PrefDevicesOfflineCaption() string { return In(i18n.Locale()).PrefDevicesOfflineCaption() }
+
+// PrefDevicesOfflineCaption says "Connect or pair a Gateway to sync models, tools, and voice settings."
+// in the language of msgs.
+func (msgs Messages) PrefDevicesOfflineCaption() string {
+	return Catalog.Format(msgs.locale, "prefDevicesOfflineCaption", nil)
 }

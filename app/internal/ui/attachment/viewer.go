@@ -7,6 +7,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 )
 
 type Content struct {
@@ -57,6 +58,11 @@ func (v *Viewer) Show(parent context.Context, item Preview, dispatch func(func()
 	}()
 }
 
+// Open reports whether the attachment preview dialog is currently shown.
+func (v *Viewer) Open() bool {
+	return v != nil && v.open
+}
+
 func (v *Viewer) Close() {
 	if v.cancel != nil {
 		v.cancel()
@@ -95,7 +101,8 @@ func (v *Viewer) View(c *ui.Context, labels ViewerLabels) {
 	ui.DialogBase(c, &v.open, func(backdrop, panel ui.Element) {
 		backdrop.Background(ui.RGBA(0, 0, 0, .6)).Padding(top, right, bottom, left)
 		panel.Label(labels.Title).Width(width).Height(height).Radius(t.Radius).
-			Background(t.Background).Border(1, t.Border).Padding(t.Space(3)).Gap(t.Space(2))
+			Background(t.Background).Border(1, t.Border).Padding(t.Space(3)).Gap(t.Space(2)).
+			Transition(motion.DialogPanelTransition)
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Children(func() {
 			ui.Text(c, v.label).Bold().Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(v.label)
 			if v.content.Text != "" {

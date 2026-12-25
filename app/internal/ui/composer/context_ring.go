@@ -5,6 +5,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 )
 
 // ContextRingProps describes the circular context-window meter shown in the
@@ -35,13 +36,19 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 	}
 
 	btn := message.ActionFocus(ui.ButtonBase(c.Key("context-ring")).Label(props.Label).Tooltip(props.Label)).
-		Size(props.Size, props.Size).Radius(props.Size / 2).Center().Cursor(ui.CursorPointer)
+		Size(props.Size, props.Size).Radius(props.Size / 2).Center().Cursor(ui.CursorPointer).
+		Background(ui.Transparent).
+		Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 	if btn.Hovered() || btn.Focused() || *open {
 		btn.Background(t.SurfaceHover)
 	}
+	animatedFraction := float64(btn.AnimateTo("fraction", float32(clamped)/100, ui.Smooth))
+	animatedColor := btn.AnimateColor("color", ringColor, motion.OklabColorEase)
 	btn.Children(func() {
 		ringSize := t.Space(5)
-		ProgressRing(c, ui.Box(c).Size(ringSize, ringSize), float64(clamped)/100, ringColor)
+		ring := ui.Box(c).Size(ringSize, ringSize)
+		motion.PressScale(btn, ring, 0.9)
+		ProgressRing(c, ring, animatedFraction, animatedColor)
 	})
 	if btn.Clicked() {
 		*open = !*open
@@ -53,7 +60,8 @@ func ContextRing(c *ui.Context, open *bool, props ContextRingProps) {
 		Attach: ui.AnchorBottomEnd,
 		Width:  t.Rem(17),
 		Header: func(c *ui.Context) {
-			ui.Text(c, fmt.Sprintf("%d%%", clamped)).FontSize(t.Rem(1.15)).Bold().TextColor(ringColor)
+			ui.Text(c, fmt.Sprintf("%d%%", clamped)).FontSize(t.Rem(1.15)).Bold().TextColor(animatedColor).
+				FontFeatures("tnum").ContentTransition(motion.NumericTransition)
 			if props.Summary != "" {
 				ui.Text(c, props.Summary).Font("monospace").FontSize(t.Rem(.82)).TextColor(t.TextMuted)
 			}

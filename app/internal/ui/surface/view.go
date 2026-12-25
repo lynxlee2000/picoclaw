@@ -38,9 +38,9 @@ type WebHost interface {
 	RenderWeb(*ui.Context, *a2ui.Surface, a2ui.Component, bool, func(string, any))
 }
 type Options struct {
-	Media                      MediaReader
-	InStage, Pending, ReadOnly bool
-	OnOpenURL                  func(string)
+	Media                                MediaReader
+	InStage, Pending, ReadOnly, NoSelect bool
+	OnOpenURL                            func(string)
 	ImageSource                func(string) ui.ImageSource
 	Item                       *a2ui.Surface
 	OnAction                   func(client.Action)

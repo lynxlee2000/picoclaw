@@ -2,7 +2,13 @@
 // and actions; the layout has no dependency on the Gateway or the chat store.
 package message
 
-import "github.com/egoist/mygo/ui"
+import (
+	"time"
+
+	"github.com/egoist/mygo/ui"
+)
+
+type doubleTapKey struct{}
 
 type Slot func(*ui.Context)
 
@@ -17,6 +23,9 @@ type Slots struct {
 type Options struct {
 	User              bool
 	AlwaysShowActions bool
+	ContextMenu       func(*ui.Menu)
+	OnLongPress       func(ui.Rect)
+	OnDoubleTap       func(ui.Rect)
 }
 
 func View(c *ui.Context, slots Slots, o Options) {
@@ -39,6 +48,23 @@ func View(c *ui.Context, slots Slots, o Options) {
 				body.MaxWidthPercent(80).Padding(t.Space(2), t.Space(3)).Background(t.SurfaceHover).Radius(t.Radius).LineHeight(1.5)
 			} else {
 				body.FillWidth()
+			}
+			if o.OnLongPress != nil {
+				if body.LongPressed() {
+					o.OnLongPress(body.Bounds())
+				}
+			} else if o.ContextMenu != nil {
+				body.ContextMenu(o.ContextMenu)
+			}
+			if o.OnDoubleTap != nil && body.Clicked() {
+				last := ui.Local(body, doubleTapKey{}, func() time.Time { return time.Time{} })
+				now := c.Now()
+				if !last.IsZero() && now.Sub(*last) <= 350*time.Millisecond {
+					*last = time.Time{}
+					o.OnDoubleTap(body.Bounds())
+				} else {
+					*last = now
+				}
 			}
 			body.Children(func() {
 				if slots.Quote != nil {

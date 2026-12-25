@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/locales"
 )
 
@@ -56,7 +57,9 @@ func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element
 		height = width
 	}
 	b := ActionFocus(ui.ButtonBase(c).Label(label).Tooltip(label)).Disabled(o.Disabled).
-		Size(width, height).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer)
+		Size(width, height).Center().Radius(t.Space(2)).Cursor(ui.CursorPointer).
+		Background(ui.Transparent).
+		Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 	color := t.TextMuted
 	if b.Hovered() || b.Pressed() || o.Active {
 		b.Background(t.SurfaceHover)
@@ -65,7 +68,12 @@ func ActionButton(c *ui.Context, name, label string, o ActionOptions) ui.Element
 	if name == "check" {
 		color = t.Success
 	}
-	b.Children(func() { icons.Draw(c, name, t.Rem(1.08), color) })
+	b.Children(func() {
+		icon := icons.Draw(c, name, t.Rem(1.08), color).ContentTransition(motion.IconSwapTransition)
+		if !o.Disabled {
+			motion.PressScale(b, icon, 0.86)
+		}
+	})
 	return b
 }
 

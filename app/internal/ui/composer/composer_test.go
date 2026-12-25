@@ -1,8 +1,14 @@
 package composer_test
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
+	"image"
+	"image/color"
+	"image/png"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -10,6 +16,8 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/composer"
+	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/pkg/skills"
 )
 
 func editor(scope string) *composer.Composer {
@@ -406,5 +414,92 @@ func TestDrawerKeepsGlassAndDraft(t *testing.T) {
 	tt.Type("继续")
 	if got := c.Draft().String(); got != "草稿继续" {
 		t.Fatalf("draft after drawer: %q", got)
+	}
+}
+
+func TestSkillPickerAndChipRenderLogos(t *testing.T) {
+	// Build a bright-red PNG logo to assert pixel output in both the $ picker and selected chip.
+	img := image.NewRGBA(image.Rect(0, 0, 24, 24))
+	red := color.RGBA{R: 230, G: 30, B: 40, A: 255}
+	for y := 0; y < 24; y++ {
+		for x := 0; x < 24; x++ {
+			img.Set(x, y, red)
+		}
+	}
+	var pngBuf bytes.Buffer
+	if err := png.Encode(&pngBuf, img); err != nil {
+		t.Fatal(err)
+	}
+	redLogo := icons.DecodeLogo(pngBuf.Bytes())
+	if redLogo == nil {
+		t.Fatal("failed to decode red PNG logo")
+	}
+
+	ws := filepath.Join("..", "..", "..", "..", "workspace")
+	loader := skills.NewSkillsLoader(ws, "", "")
+	items := []composer.Item{{ID: "red-skill", Label: "red-skill", Detail: "Custom red logo", Icon: redLogo}}
+	for _, info := range loader.ManagedSkills() {
+		logo, ok := loader.SkillLogo(info)
+		if !ok {
+			t.Fatalf("built-in skill %q missing logo", info.Name)
+		}
+		items = append(items, composer.Item{
+			ID:     info.Name,
+			Label:  info.Name,
+			Detail: info.Description,
+			Icon:   icons.DecodeLogo(logo.Data),
+		})
+	}
+	items = append(items, composer.Item{ID: "plain-skill", Label: "plain-skill", Detail: "Fallback without logo"})
+
+	c := composer.New("skills-logo")
+	c.Register('$', &composer.Provider{Kind: "skill", Title: "Skills", Items: items})
+	tt := ui.NewTester(func(ctx *ui.Context) {
+		ui.Column(ctx).Fill().Justify(ui.End).Padding(16).Children(func() {
+			c.View(ctx, composer.Options{Label: "Message", SubmitLabel: "Send", AutoFocus: true, CanSubmit: true})
+		})
+	}, 520, 420)
+	tt.Frame()
+
+	hasRed := func(m image.Image) bool {
+		b := m.Bounds()
+		for y := b.Min.Y; y < b.Max.Y; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				r, g, bl, a := m.At(x, y).RGBA()
+				if a > 0x8000 && r > 0xb000 && g < 0x5000 && bl < 0x5000 {
+					return true
+				}
+			}
+		}
+		return false
+	}
+
+	tt.Type("$")
+	tt.Frame()
+	if !hasRed(tt.Image()) {
+		t.Fatal("$ picker did not paint skill logo")
+	}
+	if dir := os.Getenv("PICOBOT_SNAPSHOT_DIR"); dir != "" {
+		_ = os.MkdirAll(dir, 0o755)
+		if f, err := os.Create(filepath.Join(dir, "composer-skill-picker.png")); err == nil {
+			_ = png.Encode(f, tt.Image())
+			_ = f.Close()
+		}
+	}
+
+	// Pick the first skill (red-skill) and verify the chip renders its logo inside the input.
+	tt.Key(0, ui.KeyEnter)
+	tt.Frame()
+	if got := c.Draft().String(); got != "$red-skill" {
+		t.Fatalf("picked draft = %q, want $red-skill", got)
+	}
+	if !hasRed(tt.Image()) {
+		t.Fatal("selected $skill chip did not paint skill logo")
+	}
+	if dir := os.Getenv("PICOBOT_SNAPSHOT_DIR"); dir != "" {
+		if f, err := os.Create(filepath.Join(dir, "composer-skill-chip.png")); err == nil {
+			_ = png.Encode(f, tt.Image())
+			_ = f.Close()
+		}
 	}
 }

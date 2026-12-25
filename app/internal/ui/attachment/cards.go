@@ -8,6 +8,7 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
@@ -46,18 +47,21 @@ func ImageCard(c *ui.Context, props ImageCardProps) {
 			frame.Children(func() {
 				btn := ui.ButtonBase(c.Key("open")).Fill().Label(props.Label).Tooltip(props.Label).Cursor(ui.CursorPointer)
 				btn.Children(func() {
-					props.Picture.Element(c).Label(props.Label).Fill().Fit(ui.Contain)
+					pic := props.Picture.Element(c).Label(props.Label).Fill().Fit(ui.Contain)
+					motion.PressScale(btn, pic, 0.985)
 				})
 				if btn.Clicked() && props.OnOpen != nil {
 					props.OnOpen()
 				}
 				if props.OnSave != nil && props.SaveLabel != "" {
-					overlay := ui.Row(c).Absolute().Top(t.Space(2)).End(t.Space(2)).
+					overlay := ui.Row(c.Key("save-overlay")).Absolute().Top(t.Space(2)).End(t.Space(2)).
 						AlignItems(ui.Center).Padding(t.Space(.5)).
 						Radius(t.Space(2)).Background(overlayScrim)
+					targetOpacity := float32(1)
 					if !props.AlwaysShow && !frame.Hovered() && !frame.FocusWithin() {
-						overlay.Opacity(0)
+						targetOpacity = 0
 					}
+					overlay.Opacity(overlay.AnimateTo("vis", targetOpacity, motion.ControlEase))
 					overlay.Children(func() {
 						if overlayIconButton(c.Key("save"), "download", props.SaveLabel) {
 							props.OnSave()
@@ -174,11 +178,15 @@ func AudioCard(c *ui.Context, props AudioCardProps) {
 			}
 			btn := ui.ButtonBase(c.Key("toggle")).Label(btnLabel).Tooltip(btnLabel).
 				Size(size, size).Shrink(0).Radius(theme.PillRadius).Center().
-				Background(t.Accent).Cursor(ui.CursorPointer)
+				Background(t.Accent).Cursor(ui.CursorPointer).
+				Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 			if btn.Hovered() || btn.Pressed() {
 				btn.Background(t.AccentHover)
 			}
-			btn.Children(func() { icons.Draw(c, iconName, t.Space(4), t.AccentText) })
+			btn.Children(func() {
+				icon := icons.Draw(c, iconName, t.Space(4), t.AccentText).ContentTransition(motion.IconSwapTransition)
+				motion.PressScale(btn, icon, 0.86)
+			})
 			if btn.Clicked() && props.OnToggle != nil {
 				props.OnToggle()
 			}
@@ -188,7 +196,8 @@ func AudioCard(c *ui.Context, props AudioCardProps) {
 				ui.Text(c, props.Title).Bold().FontSize(t.Rem(.88)).Grow(1).MinWidth(0).SingleLine().Ellipsis("…").Tooltip(props.Title)
 				if props.Duration > 0 {
 					ui.Text(c, fmt.Sprintf("%s / %s", formatClock(props.Position), formatClock(props.Duration))).
-						Font("monospace").FontSize(t.Rem(.76)).TextColor(t.TextMuted).Shrink(0)
+						Font("monospace").FontFeatures("tnum").FontSize(t.Rem(.76)).TextColor(t.TextMuted).Shrink(0).
+						ContentTransition(motion.NumericTransition)
 				}
 			})
 			switch {
@@ -212,11 +221,14 @@ func overlayIconButton(c *ui.Context, iconName, label string) bool {
 	t := c.Theme()
 	size := t.Space(7)
 	b := message.ActionFocus(ui.ButtonBase(c).Label(label).Tooltip(label)).Size(size, size).
-		Center().Radius(t.Space(1.5)).Cursor(ui.CursorPointer)
+		Center().Radius(t.Space(1.5)).Cursor(ui.CursorPointer).Background(ui.Transparent).
+		Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 	if b.Hovered() || b.Pressed() {
 		b.Background(overlayHover)
 	}
-	b.Children(func() { icons.Draw(c, iconName, t.Space(3.75), overlayInk) })
+	b.Children(func() {
+		motion.PressScale(b, icons.Draw(c, iconName, t.Space(3.75), overlayInk), 0.86)
+	})
 	return b.Clicked()
 }
 

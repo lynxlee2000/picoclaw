@@ -1,0 +1,29 @@
+Provider and model artwork used for identification in PicoBot
+
+All bundled provider and model marks under app/internal/ui/icons/providers/ are
+used solely for nominative identification of third-party AI providers and models
+within PicoBot. No affiliation with or endorsement by any owner is implied.
+
+1. LobeHub Icons (MIT License — see lobe-icons.txt)
+   Source: https://github.com/lobehub/lobe-icons
+   Package: @lobehub/icons-static-svg 1.107.0 (plus original monochrome marks)
+   Files: all app/internal/ui/icons/providers/*.svg files not listed in section 2 below.
+
+2. models.dev Logos (MIT License)
+   Source: https://github.com/anomalyco/models.dev
+   Files:
+   - app/internal/ui/icons/providers/byteplus.svg  <- https://models.dev/logos/byteplus.svg
+   - app/internal/ui/icons/providers/nearai.svg    <- https://models.dev/logos/nearai.svg
+   - app/internal/ui/icons/providers/vivgrid.svg   <- https://models.dev/logos/vivgrid.svg
+
+3. Third-Party Project Avatars and Favicons (All Rights Reserved by Respective Owners)
+   These raster marks are retrieved from official project pages for nominative
+   identification only and are NOT covered by PicoClaw's open-source license:
+   - app/internal/ui/icons/providers/openmoss.png      <- https://cdn-uploads.huggingface.co/production/uploads/61457b8deff2c9fdb4de4988/xzbroPSiNkaaK-BizOivL.png (https://huggingface.co/OpenMOSS-Team)
+   - app/internal/ui/icons/providers/teleai.png        <- https://cdn02.teleai.com.cn/ssr_static/img/teleAI.B3ER1rVT.ico
+   - app/internal/ui/icons/providers/shengsuanyun.png  <- https://www.shengsuanyun.com/favicon.ico
+   - app/internal/ui/icons/providers/avian.png         <- https://avian.io/favicon.ico
+   - app/internal/ui/icons/providers/litellm.png       <- https://docs.litellm.ai/img/favicon.ico
+   - app/internal/ui/icons/providers/gpt4free.png      <- https://g4f.dev/dist/img/g4f-180x180.png
+
+All product names, logos, and brand marks are the property of their respective owners.

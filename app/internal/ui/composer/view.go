@@ -9,6 +9,7 @@ import (
 	"github.com/egoist/mygo/ui/richtext"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 )
 
 var rowTransition = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.EaseInOut}
@@ -18,9 +19,10 @@ var rowTransition = ui.Animation{Duration: 220 * time.Millisecond, Ease: ui.Ease
 type Options struct {
 	DrawerDepth                                         float32
 	Glass                                               ui.PlatformView
+	FloatingGlass                                       bool
 	Label, Placeholder, EmptyText, SubmitLabel          string
 	Compact, AutoFocus, EnterSends, CanSubmit, ReadOnly bool
-	HasAttachments, Inline                              bool
+	HasAttachments, Inline, KeepExpanded                bool
 	Quote, Preview                                      func()
 	Content                                             func(height float32)
 	LeadingAction, TrailingMeta, TrailingAction         func(size float32)
@@ -28,18 +30,36 @@ type Options struct {
 	History                                             func() []Draft // Newest first, fetched when browsing starts.
 }
 
-func chip(ref Reference) *richtext.Attachment {
+func chip(ref Reference, icon ui.ImageSource) *richtext.Attachment {
 	name := ref.Trigger + ref.Label
 	layout := ui.ShapeText(name, ui.Font{Size: 13}, 0)
 	w, h := layout.Size()
+	const (
+		iconSize = float32(13)
+		iconGap  = float32(5)
+	)
+	padLeft := float32(7)
+	extra := float32(0)
+	if icon != nil {
+		padLeft = 5
+		extra = iconSize + iconGap - 2
+	}
 	return &richtext.Attachment{
-		Name: name, Data: ref, Width: w + 14, Height: h + 4,
+		Name: name, Data: ref, Width: w + 14 + extra, Height: h + 4,
 		Draw: func(p *ui.Painter, r ui.Rect) {
 			t := p.Theme()
 			// Attachments stand on the baseline. Match the text's descent.
 			r.Y += 3
 			p.Fill(r, t.Accent.Alpha(0.12), 5)
-			p.Clip(r, 5, func() { p.TextLayout(layout, r.X+7, r.Y+(r.H-h)/2, t.Accent) })
+			p.Clip(r, 5, func() {
+				textX := r.X + padLeft
+				if icon != nil {
+					ir := ui.Rect{X: textX, Y: r.Y + (r.H-iconSize)/2, W: iconSize, H: iconSize}
+					p.Clip(ir, 3, func() { p.Image(icon, ir, ui.Contain) })
+					textX += iconSize + iconGap
+				}
+				p.TextLayout(layout, textX, r.Y+(r.H-h)/2, t.Accent)
+			})
 		},
 	}
 }
@@ -47,6 +67,13 @@ func chip(ref Reference) *richtext.Attachment {
 // Message shows the submitted draft without re-interpreting typed text as
 // references. It remains selectable as a single paragraph.
 func Message(ctx *ui.Context, d Draft) ui.Element {
+	return MessageSelectable(ctx, d, true)
+}
+
+// MessageSelectable shows the submitted draft, optionally enabling text
+// selection. On touch screens, omitting Selectable lets a long press reach the
+// enclosing message bubble.
+func MessageSelectable(ctx *ui.Context, d Draft, selectable bool) ui.Element {
 	t := ctx.Theme()
 	spans := make([]ui.Span, 0, len(d))
 	for _, part := range d {
@@ -57,7 +84,11 @@ func Message(ctx *ui.Context, d Draft) ui.Element {
 			spans = append(spans, ui.Span{Text: part.Text})
 		}
 	}
-	return ui.RichText(ctx, spans...).Selectable()
+	el := ui.RichText(ctx, spans...)
+	if selectable {
+		el.Selectable()
+	}
+	return el
 }
 
 func (c *Composer) key(k ui.Key, mods ui.Modifiers, o Options, svc ui.Services) bool {
@@ -145,16 +176,21 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 			}
 		}
 		var box ui.Element
-		if o.Glass != nil {
-			// UIKit sits below the Metal surface. Sample the scrolling timeline
-			// here and blend the native lens below it, keeping text at full opacity.
+		if o.Glass != nil || o.FloatingGlass {
+			// Sample the scrolling timeline directly in Metal. When a platform
+			// lens view is provided, blend it below the clear glass shader.
+			style := glass.Regular
+			if o.Glass != nil {
+				style = glass.Clear
+			}
 			box = ui.Column(ctx.Key("editor")).FillWidth().Radius(26).
-				Material(glass.Glass{Style: glass.Clear}).Opacity(1-.96*o.DrawerDepth).
+				Material(glass.Glass{Style: style}).Opacity(1-.96*o.DrawerDepth).
 				Border(.75, ui.Transparent).BorderLinearGradient(ui.LinearGradient{
 				Angle: 155, From: ui.RGBA(255, 255, 255, .45), To: ui.RGBA(255, 255, 255, .08),
 			})
 		} else {
-			box = ui.Column(ctx.Key("editor")).FillWidth().Background(t.Surface).Border(1, t.Border).Radius(t.Radius + t.Space(1))
+			box = ui.Column(ctx.Key("editor")).FillWidth().Background(t.Surface).Border(1, t.Border).Radius(t.Radius + t.Space(1)).
+				Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 			if o.Inline {
 				box.Radius(t.Space(6.5))
 			}
@@ -173,7 +209,7 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 			}
 			body.Children(func() {
 				if o.Quote != nil {
-					o.Quote()
+					ui.Box(ctx.Key("composer-quote")).FillWidth().Transition(motion.CollapseSlotTransition).Children(o.Quote)
 				}
 				if o.Preview != nil {
 					o.Preview()
@@ -188,7 +224,7 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 				if o.Inline {
 					editorHeight = t.Rem(1.6)
 					target := float32(0)
-					if c.editor.Focused(ctx) || c.doc.Text().Len() > 0 {
+					if c.editor.Focused(ctx) || c.doc.Text().Len() > 0 || o.KeepExpanded {
 						target = 1
 					}
 					expansion = body.AnimateTo("action-row", target, rowTransition)
@@ -275,23 +311,30 @@ func (c *Composer) View(ctx *ui.Context, o Options) bool {
 func sendButton(c *ui.Context, label string, size float32, enabled bool) bool {
 	t := c.Theme()
 	button := message.ActionFocus(ui.PrimaryButton(c.Key("send"), "").Label(label).Tooltip(label)).
-		Size(size, size).Padding(0).Radius(size / 2).Center().Disabled(!enabled)
-	color := t.AccentText
+		Size(size, size).Padding(0).Radius(size / 2).Center().Disabled(!enabled).
+		Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
+	targetColor := t.AccentText
 	if t.Dark {
-		color = t.Background
+		targetColor = t.Background
 	}
 	if !enabled {
 		button.Background(t.SurfaceHover)
-		color = t.TextMuted
+		targetColor = t.TextMuted
 	}
-	button.Children(func() { icons.Draw(c, "arrow-up", t.Space(5), color) })
+	color := button.AnimateColor("send-ink", targetColor, motion.ControlEase)
+	button.Children(func() {
+		icon := icons.Draw(c, "arrow-up", t.Space(5), color)
+		if enabled {
+			motion.PressScale(button, icon, 0.86)
+		}
+	})
 	return button.Clicked()
 }
 
 func (c *Composer) picker(ctx *ui.Context, o Options, q query, items []Item, selected int) {
 	t := ctx.Theme()
 	ui.Column(ctx.Key("picker")).FillWidth().Background(t.Surface).Radius(t.Radius).
-		Border(1, t.Border).Padding(t.Space(1)).Children(func() {
+		Border(1, t.Border).Padding(t.Space(1)).Transition(motion.PickerTransition).Children(func() {
 		if len(items) == 0 {
 			msg := c.providers[q.trigger].Status
 			if msg == "" {
@@ -304,19 +347,36 @@ func (c *Composer) picker(ctx *ui.Context, o Options, q query, items []Item, sel
 		top, _, bottom, _ := ctx.SafeArea()
 		rowHeight := t.Space(11)
 		maxHeight := max(rowHeight, min(rowHeight*5, (h-top-bottom)*.32))
+		hasIcons := false
+		for _, it := range items {
+			if it.Icon != nil {
+				hasIcons = true
+				break
+			}
+		}
+		iconSize := t.Space(6)
 		c.list.Key = func(i int) any { return items[i].ID }
 		ui.List(ctx, &c.list, len(items), func(i int) {
 			it := items[i]
 			row := ui.ButtonBase(ctx).FillWidth().Height(rowHeight).KeepFocus().AccessSelected(i == selected).
 				Label(strings.TrimSpace(it.Label+" "+it.Detail)).AlignItems(ui.Center).Justify(ui.Start).Gap(t.Space(2)).
-				Padding(0, t.Space(2.5)).Radius(t.Radius - t.Space(1))
+				Padding(0, t.Space(2.5)).Radius(t.Radius - t.Space(1)).Background(ui.Transparent).
+				Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 			if i == selected {
 				row.Background(t.Accent.Alpha(.12))
 			} else if row.Hovered() {
 				row.Background(t.SurfaceHover)
 			}
 			row.Children(func() {
-				ui.Text(ctx, string(q.trigger)).TextColor(t.Accent).Bold()
+				if it.Icon != nil {
+					icons.DrawLogoTile(ctx, it.Icon, iconSize, t.SurfaceHover, t.Text)
+				} else if hasIcons {
+					ui.Box(ctx).Size(iconSize, iconSize).Shrink(0).Radius(iconSize * .3).Center().Background(t.Accent.Alpha(.11)).Children(func() {
+						ui.Text(ctx, string(q.trigger)).TextColor(t.Accent).Bold().FontSize(t.Rem(.85))
+					})
+				} else {
+					ui.Text(ctx, string(q.trigger)).TextColor(t.Accent).Bold()
+				}
 				ui.Text(ctx, it.Label).MaxWidthPercent(68).SingleLine().Bold()
 				if it.Detail != "" {
 					ui.Text(ctx, it.Detail).Grow(1).MinWidth(0).SingleLine().TextColor(t.TextMuted).FontSize(t.Rem(.85))

@@ -3,6 +3,7 @@ package composer
 import (
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/mobile"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 )
 
 // Slots supplies the three presentation sites for content associated with the
@@ -22,6 +23,11 @@ type SlotState struct {
 	entering bool
 }
 
+// Open reports whether the slot's expanded presentation is currently open.
+func (s *SlotState) Open() bool {
+	return s != nil && s.open != nil && *s.open
+}
+
 // View belongs immediately before the editor. An empty slot takes no space.
 func (s *SlotState) View(c *ui.Context, phone bool, slots Slots) {
 	if slots.Key == "" {
@@ -36,11 +42,15 @@ func (s *SlotState) View(c *ui.Context, phone bool, slots Slots) {
 	collapse := func() { *s.open = false }
 	expand := func() { *s.open = true; opening = true }
 	if !*s.open && slots.Collapsed != nil {
-		ui.Row(c).FillWidth().Justify(ui.Center).Children(func() { slots.Collapsed(c, expand) })
+		ui.Row(c.Key("slot-collapsed:"+slots.Key)).FillWidth().Justify(ui.Center).
+			Transition(motion.CollapseSlotTransition).
+			Children(func() { slots.Collapsed(c, expand) })
 	}
 	if !phone {
 		if *s.open && slots.AboveInput != nil {
-			slots.AboveInput(c.Key(slots.Key), collapse)
+			ui.Column(c.Key("slot-expanded:"+slots.Key)).FillWidth().
+				Transition(motion.CollapseSlotTransition).
+				Children(func() { slots.AboveInput(c.Key(slots.Key), collapse) })
 		}
 		return
 	}
