@@ -188,25 +188,27 @@ func TestSettingsLargeDirectory(t *testing.T) {
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
 	last := v.t("Manage") + " item-0499"
-	if row, ok := tt.AccessByRole(ui.RoleDisclosure, last); !ok || row.Bounds.H == 0 {
+	if row, ok := tt.AccessByRole(ui.RoleButton, last); !ok || row.Bounds.H == 0 {
 		t.Fatalf("last result unavailable: %+v", row.Bounds)
 	}
-	before, _ := tt.AccessByRole(ui.RoleDisclosure, last)
+	before, _ := tt.AccessByRole(ui.RoleButton, last)
 	v.show(Chat)
 	tt.Frame()
 	v.show(Accounts)
 	tt.Frame()
 	tt.Advance(300 * time.Millisecond)
-	if after, ok := tt.AccessByRole(ui.RoleDisclosure, last); !ok || after.Bounds != before.Bounds {
+	if after, ok := tt.AccessByRole(ui.RoleButton, last); !ok || after.Bounds != before.Bounds {
 		t.Fatalf("reopening moved the last visible model: %+v -> %+v", before.Bounds, after.Bounds)
 	}
 	if err := tt.Click(last); err != nil {
 		t.Fatal(err)
 	}
 	tt.Advance(300 * time.Millisecond)
-	if v.openModel != "item-0499" {
-		t.Fatalf("wrong model opened: %q", v.openModel)
+	if v.form.id != "item-0499" {
+		t.Fatalf("wrong model opened: %q", v.form.id)
 	}
+	v.closeEditor()
+	tt.Frame()
 	list.ScrollTo(0, ui.Start)
 	tt.Frame()
 	if err := tt.Click(v.t("FilterModels")); err != nil {
@@ -221,7 +223,7 @@ func TestSettingsLargeDirectory(t *testing.T) {
 	if err := tt.Click(v.t("Manage") + " item-0184"); err != nil {
 		t.Fatal(err)
 	}
-	if v.openModel != "item-0184" {
+	if v.form.id != "item-0184" {
 		t.Fatal("filtered result used the wrong ID")
 	}
 }

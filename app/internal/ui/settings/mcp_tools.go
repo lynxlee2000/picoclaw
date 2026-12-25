@@ -85,8 +85,8 @@ func (v *View) toolParameters(c *ui.Context, params []client.MCPParameter) {
 			return
 		}
 		ui.Text(c, v.t("ToolParams")).TextColor(t.TextMuted).FontSize(t.Rem(.86))
-		for i, param := range params {
-			ui.Column(c.Key(i)).FillWidth().Gap(t.Space(1)).Children(func() {
+		for _, param := range params {
+			ui.Column(c.Key("param:" + param.Name)).FillWidth().Gap(t.Space(1)).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2)).Wrap().Children(func() {
 					ui.Text(c, param.Name).MaxWidthPercent(100).FontWeight(550).Selectable()
 					if param.Type != "" {

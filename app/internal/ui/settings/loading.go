@@ -105,7 +105,7 @@ func (v *View) loading(c *ui.Context) {
 			for range 3 {
 				list(1)
 			}
-		case MCP, Skills:
+		case Tools, Skills:
 			page := pages[v.page]
 			v.card(c, page.icon, v.t(page.label), func() {
 				switchRow(true)

@@ -6,6 +6,7 @@ import (
 
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 )
 
@@ -99,19 +100,67 @@ func (v *View) selectValue(c *ui.Context, label string, value string, items []st
 	}
 }
 
-// Reading a login item can synchronously contact the OS. The window
-// refreshes it outside the render pass and after an explicit change.
+// Reading a login item can synchronously contact the OS. Run off the UI thread
+// when a UI dispatcher is installed and publish updates via Dispatcher().
 func (v *View) RefreshLogin() {
 	if v.Desktop == nil || !v.LoginAvailable {
 		return
 	}
-	enabled := v.Desktop.OpenAtLogin()
-	if v.openAtLogin != enabled {
-		v.openAtLogin = enabled
-		if v.active && v.page == General {
-			v.refreshUI()
+	desktop := v.Desktop
+	v.loginGen++
+	gen := v.loginGen
+	apply := func(enabled bool) {
+		if gen != v.loginGen {
+			return
+		}
+		if v.openAtLogin != enabled {
+			v.openAtLogin = enabled
+			if v.active && v.page == General {
+				v.refreshUI()
+			}
 		}
 	}
+	if dispatch := v.uiDispatcher(); dispatch != nil {
+		go func() {
+			enabled := desktop.OpenAtLogin()
+			dispatch(func() { apply(enabled) })
+		}()
+		return
+	}
+	apply(desktop.OpenAtLogin())
+}
+
+func (v *View) setOpenAtLogin(b bool) {
+	if v.Desktop == nil || !v.LoginAvailable || v.loginBusy {
+		return
+	}
+	desktop := v.Desktop
+	v.loginGen++
+	gen := v.loginGen
+	apply := func(err error, enabled bool) {
+		if gen != v.loginGen {
+			return
+		}
+		v.loginBusy = false
+		v.openAtLogin = enabled
+		if err != nil || enabled != b {
+			v.problem = v.t("FailedLocal")
+		} else {
+			v.problem = ""
+		}
+		v.refreshUI()
+	}
+	if dispatch := v.uiDispatcher(); dispatch != nil {
+		v.loginBusy = true
+		go func() {
+			err := desktop.SetOpenAtLogin(b)
+			enabled := desktop.OpenAtLogin()
+			dispatch(func() { apply(err, enabled) })
+		}()
+		return
+	}
+	err := desktop.SetOpenAtLogin(b)
+	apply(err, desktop.OpenAtLogin())
 }
 
 func (v *View) general(c *ui.Context) {
@@ -129,17 +178,22 @@ func (v *View) general(c *ui.Context) {
 				active := prefs.Appearance == mode
 				b := ui.ButtonBase(c.Key(mode)).Column().Grow(1).MinWidth(0).Label(label).AccessSelected(active).Radius(t.Radius).AlignItems(ui.Center).Gap(t.Space(2))
 				b.Children(func() {
-					box := ui.Box(c).FillWidth().Padding(t.Space(.75)).Radius(t.Radius+4).Border(2, ui.Transparent)
+					box := ui.Box(c).FillWidth().Padding(t.Space(.75)).Radius(t.Radius+4).Border(2, ui.Transparent).
+						Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 					if active {
 						box.BorderColor(p.Brand)
 					} else if b.Hovered() {
 						box.BorderColor(p.Brand.Alpha(.45))
 					}
+					motion.PressScale(b, box, 0.98)
 					box.Children(func() {
 						ui.Image(c, previews[i]).FillWidth().AspectRatio(240.0 / 124).Radius(t.Radius * .8).Fit(ui.Cover)
 						if active {
 							d := t.Space(5.5)
-							ui.Box(c).Absolute().Right(t.Space(3)).Bottom(t.Space(3)).Size(d, d).Center().Background(p.Brand).Border(2, t.AccentText).Radius(d / 2).Children(func() { icons.Draw(c, "check", d*.67, t.AccentText) })
+							ui.Box(c.Key("active-check")).Absolute().Right(t.Space(3)).Bottom(t.Space(3)).Size(d, d).Center().
+								Background(p.Brand).Border(2, t.AccentText).Radius(d / 2).
+								Transition(motion.BadgePopTransition).
+								Children(func() { icons.Draw(c, "check", d*.67, t.AccentText) })
 						}
 					})
 					text := ui.Text(c, label).FontSize(t.Rem(.94)).TextColor(p.Text)
@@ -148,6 +202,9 @@ func (v *View) general(c *ui.Context) {
 					}
 				})
 				if b.Clicked() {
+					if pt, ok := motion.BoundsCenter(b.LayoutBounds()); ok && v.OnThemeChange != nil {
+						v.OnThemeChange(pt)
+					}
 					prefs.Appearance = mode
 					v.Prefs.Set(prefs)
 				}
@@ -158,18 +215,26 @@ func (v *View) general(c *ui.Context) {
 				for i, name := range []string{"Purple", "Blue", "Teal", "Orange", "Pink", "Graphite"} {
 					col := ui.Hex(theme.Accents[i])
 					active := prefs.Accent == i
-					b := ui.ButtonBase(c.Key(name)).Size(t.Space(8.75), t.Space(8.75)).Center().Label(v.t(name)).Tooltip(v.t(name)).AccessSelected(active).Radius(theme.PillRadius)
+					b := ui.ButtonBase(c.Key(name)).Size(t.Space(8.75), t.Space(8.75)).Center().Label(v.t(name)).Tooltip(v.t(name)).AccessSelected(active).Radius(theme.PillRadius).
+						Border(2, ui.Transparent).
+						Transition(ui.ElementTransition{Colors: true, Animation: &motion.ControlEase})
 					if active || b.Hovered() {
-						b.Border(2, col)
+						b.BorderColor(col)
 					}
 					b.Children(func() {
-						ui.Box(c).Size(t.Space(6.25), t.Space(6.25)).Radius(theme.PillRadius).Center().Background(col).Children(func() {
+						dot := ui.Box(c).Size(t.Space(6.25), t.Space(6.25)).Radius(theme.PillRadius).Center().Background(col)
+						motion.PressScale(b, dot, 0.88)
+						dot.Children(func() {
 							if active {
-								icons.Draw(c, "check", t.Space(4), t.AccentText)
+								icons.Draw(c.Key("check"), "check", t.Space(4), t.AccentText).
+									Transition(motion.BadgePopTransition)
 							}
 						})
 					})
 					if b.Clicked() {
+						if pt, ok := motion.BoundsCenter(b.LayoutBounds()); ok && v.OnThemeChange != nil {
+							v.OnThemeChange(pt)
+						}
 						prefs.Accent = i
 						v.Prefs.Set(prefs)
 					}
@@ -188,14 +253,8 @@ func (v *View) general(c *ui.Context) {
 		})
 		if v.Desktop != nil {
 			if v.LoginAvailable {
-				v.toggle(c, false, v.t("Startup"), v.t("StartupHint"), v.openAtLogin, false, func(b bool) {
-					err := v.Desktop.SetOpenAtLogin(b)
-					v.RefreshLogin()
-					if err != nil || v.openAtLogin != b {
-						v.problem = v.t("FailedLocal")
-					} else {
-						v.problem = ""
-					}
+				v.toggle(c, false, v.t("Startup"), v.t("StartupHint"), v.openAtLogin, v.loginBusy, func(b bool) {
+					v.setOpenAtLogin(b)
 				})
 			}
 			if v.Desktop.TrayAvailable() {

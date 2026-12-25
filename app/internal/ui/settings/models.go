@@ -11,8 +11,8 @@ import (
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
 	"github.com/sipeed/picoclaw/app/internal/ui/message"
+	"github.com/sipeed/picoclaw/app/internal/ui/modelpicker"
 	"github.com/sipeed/picoclaw/app/locales"
-	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -48,30 +48,87 @@ func (v *View) modelLabel(m protocol.ModelView) string {
 	return v.modelLabels[m.ID]
 }
 
-func (v *View) modelSelect(c *ui.Context, label, purpose, current, empty string, fn func(string)) {
-	opts := []string{empty}
-	ids := []string{""}
-	fallback := label == v.t("AddFallback")
+func (v *View) modelPickerState(key string) *modelpicker.State {
+	if v.modelPickers == nil {
+		v.modelPickers = make(map[string]*modelpicker.State)
+	}
+	st := v.modelPickers[key]
+	if st == nil {
+		st = &modelpicker.State{}
+		v.modelPickers[key] = st
+	}
+	return st
+}
+
+func (v *View) modelSelect(c *ui.Context, slotKey, label, purpose, current, empty string, fn func(string)) {
+	fallback := slotKey == "fallback"
+	var exclude []string
+	if fallback {
+		exclude = make([]string, 0, 1+len(v.data.Chain))
+		if v.data.Default != "" {
+			exclude = append(exclude, v.data.Default)
+		}
+		exclude = append(exclude, v.data.Chain...)
+	}
+	eligibleCount := 0
 	for i := range v.data.Models {
 		m := &v.data.Models[i]
-		if !slices.Contains(m.Eligible, purpose) {
+		if !slices.Contains(m.Eligible, purpose) || slices.Contains(exclude, m.ID) {
 			continue
 		}
-		if fallback && (m.ID == v.data.Default || slices.Contains(v.data.Chain, m.ID)) {
-			continue
-		}
-		opts = append(opts, v.modelLabel(*m))
-		ids = append(ids, m.ID)
+		eligibleCount++
 	}
-	i := slices.Index(ids, current)
-	value := v.t("InvalidModel")
-	if i >= 0 {
-		value = opts[i]
-	}
-	v.selectValue(c, label, value, opts, c.Theme().Space(66), v.locked() || len(opts) == 1 && current == "", func(n int) {
-		if n < len(ids) && ids[n] != current {
-			fn(ids[n])
+	disabled := v.locked() || (eligibleCount == 0 && current == "")
+	l := locales.In(v.locale)
+	st := v.modelPickerState(purpose + ":" + slotKey)
+	var addProvider func()
+	if v.data.Admin {
+		if v.inCollectionList {
+			addProvider = func() { v.deferListAction(c, func() { v.show(Accounts) }) }
+		} else {
+			addProvider = func() { v.show(Accounts) }
 		}
+	}
+	prefix := empty
+	if current != "" && v.model(current) == nil {
+		prefix = v.t("InvalidModel")
+	}
+	width := c.Theme().Space(66)
+	if v.compact {
+		width = 0
+	}
+	clearAction := l.ModelPickerClear()
+	if purpose == protocol.PurposeASR {
+		clearAction = l.ModelPickerResetAuto()
+	}
+	st.View(c.Key("mp-"+purpose+"-"+slotKey), modelpicker.Options{
+		Features: modelpicker.SettingsFeatures(!fallback),
+		Labels: modelpicker.Labels{
+			TriggerLabel: label,
+			Placeholder:  l.ModelPickerSearch(),
+			AllProviders: l.ModelPickerAll(),
+			AddProvider:  l.ModelPickerAddProvider(),
+			NoModels:     l.ModelPickerNoModels(),
+			ClearOption:  empty,
+			ClearAction:  clearAction,
+		},
+		Palette:            v.palette,
+		Accounts:           v.data.Accounts,
+		Models:             v.data.Models,
+		Purpose:            purpose,
+		ExcludeIDs:         exclude,
+		SelectedModelID:    current,
+		Disabled:           disabled,
+		Compact:            v.compact,
+		CloseOnModelSelect: true,
+		TriggerWidth:       width,
+		TriggerPrefix:      prefix,
+		OnSelectModel: func(id string) {
+			if id != current {
+				fn(id)
+			}
+		},
+		OnAddProvider: addProvider,
 	})
 }
 
@@ -103,14 +160,18 @@ func (v *View) models(c *ui.Context) {
 	if len(d.Models) == 0 {
 		v.empty(c, "cube", v.t("EmptyModels"), func() {
 			if withIcon(c, ui.PrimaryButton(c, ""), "server", v.t("GoAccounts")).Clicked() {
-				v.show(Accounts)
+				if v.inCollectionList {
+					v.deferListAction(c, func() { v.show(Accounts) })
+				} else {
+					v.show(Accounts)
+				}
 			}
 		})
 		return
 	}
 	v.card(c, "image", v.t("Images"), func() {
 		v.row(c, true, v.t("Vision"), v.t("VisionHint"), true, func() {
-			v.modelSelect(c, v.t("Vision"), config.PurposeVision, d.Vision, v.t("NotSet"), func(id string) {
+			v.modelSelect(c, "vision", v.t("Vision"), protocol.PurposeVision, d.Vision, v.t("NotSet"), func(id string) {
 				v.patch(map[string]any{"agents": map[string]any{"defaults": map[string]any{"auxiliary": map[string]string{"vision": id}}}})
 			})
 		})
@@ -118,7 +179,7 @@ func (v *View) models(c *ui.Context) {
 			v.patch(map[string]any{"tools": map[string]any{"image_generate": map[string]any{"model_name": id, "enabled": enabled}}})
 		}
 		v.row(c, false, v.t("Generation"), v.t("GenerationHint"), true, func() {
-			v.modelSelect(c, v.t("Generation"), config.PurposeImage, d.Image, v.t("NotSet"), func(id string) {
+			v.modelSelect(c, "generation", v.t("Generation"), protocol.PurposeImage, d.Image, v.t("NotSet"), func(id string) {
 				if id == "" && d.Generate {
 					v.confirm(v.t("Clear"), v.t("ClearImage"), v.t("Clear"), func() { setImage("", false) })
 					return
@@ -130,7 +191,7 @@ func (v *View) models(c *ui.Context) {
 	})
 	v.card(c, "messages", v.t("Conversations"), func() {
 		v.row(c, true, v.t("Default"), v.t("DefaultHint"), true, func() {
-			v.modelSelect(c, v.t("Default"), config.PurposeChat, d.Default, v.t("NotSet"), func(id string) {
+			v.modelSelect(c, "default", v.t("Default"), protocol.PurposeChat, d.Default, v.t("NotSet"), func(id string) {
 				if id == "" {
 					v.confirm(v.t("ClearDefault"), v.t("ClearChain"), v.t("Clear"), func() { v.setChain("", nil) })
 					return
@@ -144,7 +205,7 @@ func (v *View) models(c *ui.Context) {
 				if m := v.model(id); m != nil {
 					label = v.modelLabel(*m)
 				}
-				v.row(c, false, fmt.Sprintf("%d. %s", i+1, label), v.t("Fallbacks"), true, func() {
+				v.row(c.Key("fb:"+id), false, fmt.Sprintf("%d. %s", i+1, label), v.t("Fallbacks"), true, func() {
 					ui.Row(c).Gap(t.Space(1.5)).Children(func() {
 						for j, op := range []string{"Up", "Down", "Remove"} {
 							if message.Action(c.Key(op), []string{"arrow-up", "arrow-down", "x"}[j], v.t(op), v.locked() || j == 0 && i == 0 || j == 1 && i == len(d.Chain)-1) {
@@ -164,7 +225,7 @@ func (v *View) models(c *ui.Context) {
 				})
 			}
 			v.row(c, false, v.t("Fallbacks"), "", true, func() {
-				v.modelSelect(c, v.t("AddFallback"), config.PurposeChat, "", v.t("AddFallback"), func(id string) {
+				v.modelSelect(c, "fallback", v.t("AddFallback"), protocol.PurposeChat, "", v.t("AddFallback"), func(id string) {
 					if id != "" {
 						v.setChain(d.Default, append(slices.Clone(d.Chain), id))
 					}
@@ -185,7 +246,7 @@ func (v *View) models(c *ui.Context) {
 	})
 }
 
-func (v *View) accounts(c *ui.Context) {
+func (v *View) accountSearch(c *ui.Context) {
 	v.filterBar(c, v.t("FilterModels"), func() {
 		if !v.data.Admin {
 			return
@@ -202,6 +263,11 @@ func (v *View) accounts(c *ui.Context) {
 			v.accountForm(nil)
 		}
 	})
+}
+func (v *View) accounts(c *ui.Context) {
+	if v.narrow {
+		v.accountSearch(c)
+	}
 	if v.flow.ID != "" {
 		v.oauthPanel(c)
 	}
@@ -230,7 +296,7 @@ func (v *View) providerHeader(c *ui.Context, a protocol.AccountView, open, empty
 			lead.FillWidth().Grow(0)
 		}
 		lead.Children(func() {
-			v.providerTile(c, a.APIBase, size)
+			v.providerTile(c, a.APIBase, a.Protocol, size)
 			ui.Column(c).Grow(1).MinWidth(0).Gap(t.Space(1)).Children(func() {
 				ui.Row(c).FillWidth().AlignItems(ui.Center).Wrap().Gap(t.Space(2)).Children(func() {
 					ui.Text(c, a.Name).MaxWidthPercent(100).FontSize(t.Rem(1.06)).FontWeight(620)
@@ -354,124 +420,141 @@ func (v *View) paramSummary(m *protocol.ModelView) string {
 	return locales.In(v.locale).PrefParamCount(fmt.Sprint(count))
 }
 
+func modelTitle(m protocol.ModelView) string {
+	if m.Name != "" && m.Name != m.UpstreamID {
+		return m.Name
+	}
+	if m.Metadata.Name != "" {
+		return m.Metadata.Name
+	}
+	return m.UpstreamID
+}
+
+func (v *View) modelMark(c *ui.Context, m protocol.ModelView, size float32) {
+	if mark := icons.ModelMark(m.Metadata.CanonicalID, m.UpstreamID, m.Metadata.Family); mark != nil {
+		ui.Image(c, mark).Size(size, size).Shrink(0).TextColor(v.palette.Text)
+	} else {
+		v.brandInitial(c, m.UpstreamID, size)
+	}
+}
+
+func (v *View) tokens(n int) string {
+	if n <= 0 {
+		return "—"
+	}
+	scale, unit := 1, ""
+	if strings.HasPrefix(v.locale, "zh") {
+		if n >= 10000 {
+			scale, unit = 10000, "万"
+		}
+	} else if n >= 1000000 {
+		scale, unit = 1000000, "M"
+	} else if n >= 1000 {
+		scale, unit = 1000, "K"
+	}
+	return strings.TrimRight(strings.TrimRight(fmt.Sprintf("%.2f", float64(n)/float64(scale)), "0"), ".") + unit
+}
+
+func (v *View) modelSummary(c *ui.Context, m protocol.ModelView) {
+	t, md := c.Theme(), m.Metadata
+	ui.Row(c).MaxWidthPercent(100).Wrap().AlignItems(ui.Center).Gap(t.Space(1.5)).Children(func() {
+		icon := func(key, label string) { icons.Draw(c, key, t.Space(4), v.palette.Text).Tooltip(v.t(label)) }
+		if md.Reasoning != nil && *md.Reasoning {
+			icon("brain", "MetaReasoning")
+		}
+		if slices.Contains(md.Input, "image") || slices.Contains(md.Output, "image") {
+			icon("image", "ModeImage")
+		}
+		if slices.Contains(md.Input, "pdf") {
+			icon("file", "ModePDF")
+		}
+		if slices.Contains(md.Input, "audio") || slices.Contains(md.Output, "audio") {
+			icon("mic", "ModeAudio")
+		}
+		if slices.Contains(md.Input, "video") {
+			icon("video", "ModeVideo")
+		}
+		if md.ToolCall != nil && *md.ToolCall {
+			icon("wrench", "MetaToolCall")
+		}
+		if md.Limits.Context > 0 || md.Limits.Output > 0 {
+			ui.Text(c, v.tokens(md.Limits.Context)+" / "+v.tokens(md.Limits.Output)).SingleLine().FontSize(t.Rem(.89)).Tooltip(v.t("Context") + " / " + v.t("Output"))
+		}
+	})
+}
+
 func (v *View) modelRow(c *ui.Context, m protocol.ModelView) {
 	t := c.Theme()
-	title := m.Name
-	if title == "" {
-		title = m.UpstreamID
-	}
-	meta := []string{}
-	if title != m.UpstreamID {
-		meta = append(meta, m.UpstreamID)
-	}
-	if m.Missing {
-		meta = append(meta, v.t("Missing"))
-	}
-	if m.Enabled && len(m.Eligible) == 0 {
-		meta = append(meta, v.t("Unknown"))
-	}
-	for _, use := range m.Eligible {
-		if name := v.purpose(use); name != "" {
-			meta = append(meta, name)
+	title := modelTitle(m)
+	width, _ := c.Size()
+	stack := v.compact || width < 970
+	v.line(c, false, false).Gap(t.Space(2)).PaddingY(t.Space(2.25)).Children(func() {
+		lead := ui.ButtonBase(c.Key("info")).Label(v.t("Manage") + " " + title).Grow(1).Shrink(1).MinWidth(0).Justify(ui.Start).AlignItems(ui.Center).Gap(t.Space(2.5)).MinHeight(t.Space(9)).Radius(t.Radius)
+		if lead.Hovered() {
+			lead.Background(v.palette.Surface2)
 		}
-	}
-	meta = append(meta, v.paramSummary(&m))
-	open := v.openModel == m.ID
-	var disclosure ui.CollapsibleParts
-	v.line(c, false, false).Gap(t.Space(2.5)).PaddingY(t.Space(3.5)).Children(func() {
-		disclosure = ui.CollapsibleBase(c.Key("info"), &open)
-		lead := disclosure.Trigger.Grow(1).Shrink(1).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(2)).
-			Radius(t.Radius).Label(v.t("Manage") + " " + title)
 		lead.Children(func() {
-			ui.Column(c).Grow(1).MinWidth(0).Gap(t.Space(1)).Children(func() {
-				ui.Row(c).FillWidth().Wrap().Gap(t.Space(2)).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, title).MaxWidthPercent(100).FontWeight(550).FontSize(t.Rem(.95))
-					if v.data.Default == m.ID {
+			if !v.compact {
+				v.modelMark(c, m, t.Space(5.5))
+			}
+			body := ui.Row(c).Grow(1).MinWidth(0).AlignItems(ui.Center).Gap(t.Space(3))
+			if stack {
+				body.Column().AlignItems(ui.Start).Gap(t.Space(1))
+			}
+			body.Children(func() {
+				name := ui.Row(c).Gap(t.Space(1.5)).AlignItems(ui.Center).MinWidth(0)
+				if stack {
+					name.FillWidth()
+				} else {
+					name.Grow(1.65).Basis(0)
+				}
+				name.Children(func() {
+					if v.compact {
+						v.modelMark(c, m, t.Space(4.5))
+					}
+					ui.Text(c, title).MinWidth(0).Shrink(1).SingleLine().FontWeight(550).Tooltip(title)
+					if !m.Metadata.HasCapabilities() {
+						v.badge(c, v.t("Unmatched"))
+					} else if m.Overrides.Custom() {
+						v.badge(c, v.t("CustomCaps"))
+					}
+					if m.ID == v.data.Default {
 						v.badge(c, v.t("Default")).TextColor(v.palette.Brand).Background(v.palette.Brand.Alpha(.1))
 					}
+					if m.Missing {
+						v.badge(c, v.t("Missing"))
+					} else if m.Enabled && len(m.Eligible) == 0 {
+						v.badge(c, v.t("Unknown"))
+					}
 				})
-				v.hint(c, strings.Join(meta, " · "))
+				if title != m.UpstreamID {
+					id := ui.Text(c, m.UpstreamID).SingleLine().MinWidth(0).TextColor(t.TextMuted).FontSize(t.Rem(.89)).Tooltip(m.UpstreamID)
+					if stack {
+						id.MaxWidthPercent(100)
+					} else {
+						id.Grow(1).Basis(0)
+					}
+				}
+				if stack {
+					v.modelSummary(c, m)
+				} else {
+					ui.Row(c).Width(t.Rem(14.2)).Justify(ui.End).Children(func() { v.modelSummary(c, m) })
+				}
 			})
-			icons.Draw(c, "chev-r", t.Space(4), t.TextMuted).Rotate(90 * disclosure.Progress())
 		})
-		if lead.Changed() {
-			if open {
-				v.openModel = m.ID
-			} else {
-				v.openModel = ""
-			}
-		}
-		if v.data.Admin {
-			if !v.compact && slices.Contains(m.Eligible, config.PurposeChat) && m.ID != v.data.Default {
-				if ui.Button(c, v.t("SetDefault")).FontSize(t.Rem(.9)).Disabled(v.busy).Clicked() {
-					v.setChain(m.ID, v.data.Chain)
-				}
-			}
-			if v.compact {
-				if message.Action(c, "sliders", v.t("Params"), v.busy) {
-					v.paramsForm(&m)
-				}
-			} else if withIcon(c, ui.Button(c, ""), "sliders", v.t("Params")).Disabled(v.busy).Clicked() {
-				v.paramsForm(&m)
-			}
+		if lead.Clicked() {
+			v.openModelEditor(&m)
 		}
 		enabled := m.Enabled
-		if ui.Switch(c, &enabled).Label(v.t("Enable") + " " + title).Disabled(v.locked()).Changed() {
+		if settingSwitch(c.Key("enable-"+m.ID), v.t("Enable")+" "+title, &enabled, v.locked()).Changed() {
 			v.save("PATCH", "models/by-id/"+m.ID, map[string]bool{"enabled": enabled}, func() {
-				if enabled && v.data.Default == "" && m.Evidence()[config.PurposeChat] {
+				if enabled && v.data.Default == "" && m.Evidence()[protocol.PurposeChat] {
 					v.offer = m.ID
 				}
 			})
 		}
 	})
-	disclosure.Panel(func() { v.modelDetails(c, m) })
 }
-
-func (v *View) modelDetails(c *ui.Context, m protocol.ModelView) {
-	t := c.Theme()
-	v.hint(c, v.t("Purposes"))
-	for _, use := range config.ModelPurposes() {
-		state := v.t("Unknown")
-		if supported, ok := m.Evidence()[use]; ok {
-			if supported {
-				state = v.t("Supported")
-			} else {
-				state = v.t("Rejected")
-			}
-		}
-		if m.Problems[use] == "no_adapter" {
-			state = v.t("NoAdapter")
-		}
-		if m.Problems[use] == "authentication_unavailable" {
-			state = v.t("MissingKey")
-		}
-		if d, ok := m.Declarations[use]; ok {
-			state += " · " + d.Document
-		}
-		v.hint(c, v.purpose(use)+" · "+state)
-	}
-	if !v.data.Admin {
-		return
-	}
-	ui.Row(c).FillWidth().Wrap().Gap(t.Space(2)).MarginY(t.Space(3)).Children(func() {
-		path := "models/by-id/" + m.ID
-		if withIcon(c, ui.Button(c, ""), "book", v.t("Declare")).Disabled(v.locked()).Clicked() {
-			v.declarationForm(m)
-		}
-		if slices.Contains(m.Eligible, config.PurposeChat) {
-			if v.compact && m.ID != v.data.Default && ui.Button(c, v.t("SetDefault")).Disabled(v.locked()).Clicked() {
-				v.setChain(m.ID, v.data.Chain)
-			}
-			if withIcon(c, ui.Button(c, ""), "activity", v.t("ProbeModel")).Disabled(v.locked()).Clicked() {
-				v.confirm(v.t("ProbeModel"), v.t("Billable"), v.t("Confirm"), func() { v.probe(path + "/test") })
-			}
-		}
-		if withIcon(c, ui.Button(c, ""), "trash", v.t("Delete")).Disabled(v.locked()).TextColor(t.Danger).Clicked() {
-			v.preview(path, m.Name, false)
-		}
-	})
-}
-
 func (v *View) purpose(use string) string {
 	return v.t(map[string]string{"chat": "Conversations", "vision": "Vision", "image_generation": "Generation", "transcription": "Transcription", "tts": "TTS", "video": "Video"}[use])
 }
@@ -514,12 +597,12 @@ func (v *View) preview(route, name string, provider bool) {
 	})
 }
 
-func (v *View) showBindings(refs []config.ModelReference) {
+func (v *View) showBindings(refs []protocol.ModelReference) {
 	v.problem = ""
 	v.form = formState{open: true, kind: "impact", title: v.t("InUse"), refs: slices.Clone(refs)}
 }
 
-func (v *View) bindingList(c *ui.Context, refs []config.ModelReference) {
+func (v *View) bindingList(c *ui.Context, refs []protocol.ModelReference) {
 	for i, ref := range refs {
 		name := v.purpose(ref.Purpose)
 		if m := v.model(ref.ModelID); m != nil {

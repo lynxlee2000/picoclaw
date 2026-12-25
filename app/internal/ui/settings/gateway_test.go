@@ -29,6 +29,11 @@ import (
 // writes, runtime reload and readback. Only the external provider is scripted.
 func startSettingsGateway(t *testing.T) (testgateway.Local, string) {
 	t.Helper()
+	return startConfiguredSettingsGateway(t, nil)
+}
+
+func startConfiguredSettingsGateway(t *testing.T, configure func(*config.Config)) (testgateway.Local, string) {
+	t.Helper()
 	level := logger.GetLevel()
 	t.Cleanup(func() { logger.SetLevel(level) })
 	home := t.TempDir()
@@ -48,6 +53,9 @@ func startSettingsGateway(t *testing.T) (testgateway.Local, string) {
 	cfg.Gateway.Host = "127.0.0.1"
 	cfg.Gateway.Port = port
 	cfg.Heartbeat.Enabled = false
+	if configure != nil {
+		configure(cfg)
+	}
 	if err := config.SaveConfig(path, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -177,7 +185,7 @@ func TestSettingsNativeRegistryFlow(t *testing.T) {
 	}
 	// No queued completion has run yet. Only the last page should win.
 	click("语音输入")
-	click("MCP 服务")
+	click("工具")
 	click("模型供应商")
 	wait(func() bool { return v.loaded && !v.busy })
 	if v.page != Accounts || len(v.data.Protocols) == 0 || tt.HasText(v.t("Mode")) || tt.HasText(v.t("MCPOn")) {
@@ -193,12 +201,114 @@ func TestSettingsNativeRegistryFlow(t *testing.T) {
 	if v.form.secret != "" || len(v.data.Models) != 0 {
 		t.Fatal("secret retained or implicit catalog fetch")
 	}
+	openKeys := func() {
+		t.Helper()
+		click("连接配置")
+		wait(func() bool { return !v.busy })
+		if v.form.secret != "test-fixture" || v.form.keyView.visible != 0 {
+			t.Fatal("password not loaded or not masked")
+		}
+	}
+	erase := func() {
+		t.Helper()
+		b, ok := tt.AccessByRole(ui.RoleTextField, v.t("Key"))
+		if !ok {
+			t.Fatal("key field missing")
+		}
+		tt.ClickAt(b.Bounds.X+10, b.Bounds.Y+b.Bounds.H/2)
+		tt.Key(ui.Cmd, ui.KeyA)
+		tt.Key(0, ui.KeyBackspace)
+		tt.Frame()
+		if v.form.secret != "" || v.ask || v.busy {
+			t.Fatal("erase should only update draft")
+		}
+	}
+	openKeys()
+	saveView(t, tt, "saved-key")
+	click("查看密钥")
+	if v.form.keyView.visible != 1 {
+		t.Fatal("key not visible")
+	}
+	b, _ := tt.AccessByRole(ui.RoleTextField, v.t("Key"))
+	tt.ClickAt(b.Bounds.X+10, b.Bounds.Y+b.Bounds.H/2)
+	tt.Key(ui.Cmd, ui.KeyA)
+	tt.Key(ui.Cmd, ui.KeyC)
+	tt.Frame()
+	if tt.Clipboard() != "test-fixture" {
+		t.Fatal("native copy from plaintext failed")
+	}
+	click("隐藏密钥")
+	if v.form.keyView.visible != 0 || v.form.secret != "test-fixture" {
+		t.Fatal("hide lost content")
+	}
+	erase()
+	click("关闭")
+	openKeys()
+	erase()
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
+	if v.data.Accounts[0].Configured || len(v.data.Accounts[0].KeyPreviews) > 0 {
+		t.Fatal("saved empty field kept the key")
+	}
+	click("连接配置")
+	fill("API 密钥", "test-fixture")
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
+	openKeys()
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
 	click("获取模型")
 	wait(func() bool { return !v.busy && len(v.data.Models) == 2 })
 	if v.data.Models[0].Enabled {
 		t.Fatal("implicit enable")
 	}
 	saveView(t, tt, "gateway-providers")
+	click("管理 Other/Model")
+	saveView(t, tt, "unmatched-model")
+	click("输入模态 文本")
+	click("输入模态 图片")
+	click("输出模态 文本")
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
+	if !v.data.Models[1].Capabilities["vision"] || !v.data.Models[1].Capabilities["chat"] {
+		t.Fatal("missing saved model capabilities")
+	}
+	click("管理 Other/Model")
+	if err := tt.Click(v.t("Capabilities")); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	click("输入模态 图片")
+	click("输入模态 文本")
+	click("输出模态 文本")
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
+	if v.data.Models[1].Overrides.Custom() || v.data.Models[1].Capabilities["chat"] {
+		t.Fatal("override reset failed")
+	}
+	if err := tt.Click("管理 Only/Text"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	fill("上下文窗口", "65536")
+	fill("最大输出", "2048")
+	click("保存")
+	wait(func() bool { return !v.busy && !v.form.open })
+	saved := v.data.Models[0].Params
+	if saved.ContextWindow == nil || *saved.ContextWindow != 65536 || saved.MaxTokens == nil || *saved.MaxTokens != 2048 {
+		t.Fatalf("model limits did not persist: %+v", saved)
+	}
+	if err := tt.Click("管理 Only/Text"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	tt.Advance(300 * time.Millisecond)
+	if *v.form.values["context_window"] != "65536" || *v.form.values["max_tokens"] != "2048" {
+		t.Fatal("saved limits missing on reopen")
+	}
+	click("取消")
+	tt.Advance(300 * time.Millisecond)
 	toggle, ok := tt.AccessByRole(ui.RoleSwitch, "启用 Only/Text")
 	if !ok {
 		t.Fatal(tt.Texts())
@@ -252,8 +362,13 @@ func TestSettingsNativeRegistryFlow(t *testing.T) {
 	if v.idle != "300" {
 		t.Fatalf("idle seconds = %q", v.idle)
 	}
-	click("MCP 服务")
+	click("工具")
 	wait(func() bool { return v.loaded && !v.busy })
+	if err := tt.Click("MCP 服务"); err != nil {
+		t.Fatalf("missing MCP segment: %v", err)
+	}
+	tt.Frame()
+	tt.Advance(200 * time.Millisecond)
 	click("添加服务")
 	fill("服务名称", "laboratory")
 	fill("服务地址", "http://127.0.0.1:4040/mcp")
@@ -270,7 +385,7 @@ func TestSettingsNativeRegistryFlow(t *testing.T) {
 		t.Fatal("invented tools on a disabled server")
 	}
 	click("关闭")
-	click("Skills 技能")
+	click("技能")
 	wait(func() bool { return v.loaded && !v.busy })
 	click("导入技能")
 	fill("技能名称", "pb1-sample")

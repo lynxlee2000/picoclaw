@@ -12,7 +12,6 @@ import (
 	"github.com/egoist/mygo/ui"
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/ui/icons"
-	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -44,7 +43,7 @@ func (v *View) voice(c *ui.Context) {
 		})
 		if mode != 1 {
 			v.row(c, false, v.t("Cloud"), v.t("CloudHelp"), true, func() {
-				v.modelSelect(c, v.t("Cloud"), config.PurposeASR, values.CloudModel, v.t("AutoMatch"), func(id string) { patch(map[string]any{"model_name": id}) })
+				v.modelSelect(c, "asr", v.t("Cloud"), protocol.PurposeASR, values.CloudModel, v.t("AutoMatch"), func(id string) { patch(map[string]any{"model_name": id}) })
 			})
 			if mode == 2 && !status.Available {
 				ui.Text(c, v.t("Unavailable")).FontSize(t.Rem(.87)).TextColor(t.Danger).MarginBottom(t.Space(4))
@@ -107,7 +106,7 @@ func (v *View) flushIdle(leaving bool) {
 
 func (v *View) audioState(c *ui.Context, m protocol.AudioModel, disabled bool) {
 	t := c.Theme()
-	name := cmp.Or(m.Name, v.data.Audio.Settings.Model, m.ID, config.DefaultSpeechModel)
+	name := cmp.Or(m.Name, v.data.Audio.Settings.Model, m.ID, protocol.DefaultSpeechModel)
 	manage := v.data.Audio.CanManage && v.data.Admin
 	stable := m.Installed && !slices.Contains([]string{"downloading", "verifying", "loading", "unloading", "failed", "unsupported"}, m.Status)
 	v.row(c, true, v.t("LocalModel"), v.t("LocalHelp"), true, func() {
@@ -208,9 +207,13 @@ func localSize(m protocol.AudioModel) string {
 }
 func (v *View) audioAction(id, op string) {
 	v.problem = ""
+	v.notice = ""
 	v.run(true, func(ctx context.Context, g *client.GatewayClient) (func(), error) {
 		_, err := g.AudioAction(ctx, id, op)
-		return v.reload, err
+		return func() {
+			v.notice = v.t("Saved")
+			v.reload()
+		}, err
 	})
 }
 func (v *View) AudioChanged(m *protocol.AudioModel) {

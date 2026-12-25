@@ -210,6 +210,7 @@ func TestNarrowEditorKeepsFocusedKeyAboveKeyboard(t *testing.T) {
 	v, tt := fixtureView(375, 812, false)
 	v.page, v.detail, v.loaded = Accounts, true, true
 	v.data = fixtureData()
+	v.data.SecureStorage = false
 	v.data.Protocols = []client.ProtocolChoice{{ID: "openai", Name: "OpenAI"}}
 	tt.SetInsets(44, 0, 34, 0)
 	v.accountForm(nil)
@@ -363,7 +364,7 @@ func TestSettingsNavigationGlyphs(t *testing.T) {
 		}
 		seen[page.icon] = true
 	}
-	for page, glyph := range map[Page]string{General: "sliders", Accounts: "server", MCP: "plug"} {
+	for page, glyph := range map[Page]string{General: "sliders", Accounts: "server", Tools: "wrench"} {
 		if pages[page].icon != glyph {
 			t.Errorf("wrong glyph for %s: %q, want %q", pages[page].label, pages[page].icon, glyph)
 		}

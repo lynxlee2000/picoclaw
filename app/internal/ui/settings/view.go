@@ -6,17 +6,20 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/url"
 	"runtime/debug"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/egoist/mygo/plugins/glass"
 	"github.com/egoist/mygo/ui"
 	"github.com/egoist/mygo/ui/markdown"
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/app/internal/preferences"
 	"github.com/sipeed/picoclaw/app/internal/store"
-	"github.com/sipeed/picoclaw/app/internal/ui/icons"
+	"github.com/sipeed/picoclaw/app/internal/ui/modelpicker"
+	"github.com/sipeed/picoclaw/app/internal/ui/motion"
 	"github.com/sipeed/picoclaw/app/internal/ui/navigation"
 	"github.com/sipeed/picoclaw/app/internal/ui/theme"
 	"github.com/sipeed/picoclaw/app/locales"
@@ -30,12 +33,14 @@ type Page int
 const (
 	General Page = iota
 	Chat
+	Devices
 	Accounts
 	Models
-	MCP
+	Tools
 	Skills
 	Voice
 	About
+	pageCount
 )
 
 var pages = []struct {
@@ -44,9 +49,10 @@ var pages = []struct {
 }{
 	{"General", "sliders", "", []string{"Appearance", "Color", "Light", "Dark", "System", "Basic", "Language"}},
 	{"Chat", "messages", "", []string{"Shortcut", "Stream", "Tools", "Replies"}},
+	{"Devices", "devices", "", []string{"ThisDevice", "PhonesAndComputers", "AddDevice", "RoutesTitle", "RouteLAN", "RouteTailscale", "SignOutGateway"}},
 	{"Accounts", "server", "models", []string{"Address", "AccountName", "Auth", "Protocol", "Key", "AddAccount", "GetModels", "Manual", "Probe", "EditAccount"}},
 	{"Models", "cube", "models", []string{"Default", "Fallbacks", "Images", "Conversations", "Vision", "Generation", "CurrentParams", "Params", "Temperature", "Output", "Context", "Global", "Thinking", "Timeout", "RPM"}},
-	{"MCP", "plug", "mcp", []string{"Discover", "Server", "Command", "Transport", "ServerAdd", "ServerTools", "FilterTools", "ToolParams"}},
+	{"ToolsPage", "wrench", "tools", []string{"BuiltinTools", "MCP", "WebSearch", "ExecGuard", "ToolSecurity", "Discover", "Server", "Command", "Transport", "ServerAdd", "ServerTools", "FilterTools", "ToolParams"}},
 	{"Skills", "sparkle", "skills", []string{"Import", "Install", "Source", "Markdown", "FindTools", "InstallTools", "SkillsFilter"}},
 	{"Voice", "mic", "voice", []string{"Mode", "Local", "Cloud", "LocalModel", "Device", "Vad", "Idle", "Auto", "AutoMatch"}},
 	{"About", "info", "", []string{"Version"}},
@@ -70,9 +76,24 @@ type pageSnapshot struct {
 // same connection can display it while checking for newer data.
 const reuseFor = 5 * time.Second
 
+// ExternalNav delegates desktop back/forward history to the host shell so
+// navigation flows seamlessly between workspace tabs and settings pages.
+type ExternalNav struct {
+	OnVisit    func(Page)
+	CanBack    func() bool
+	CanForward func() bool
+	Back       func()
+	Forward    func()
+}
+
 type View struct {
 	// UIKit owns the navigation stack. Desktop and Android render in place.
 	PresentDetail, DismissDetail         func()
+	Nav                                  *ExternalNav
+	OnThemeChange                        func(ui.Point)
+	OnExitOrigin                         func(ui.Point)
+	DeferClose                           bool
+	returnOrigin                         ui.Point
 	permissionsKnown, canRead, canManage bool
 	voiceMode                            string
 	markdown                             markdown.Options
@@ -80,19 +101,36 @@ type View struct {
 	Desktop                              Desktop
 	LoginAvailable                       bool
 	openAtLogin                          bool
+	loginBusy                            bool
+	loginGen                             uint64
 	OpenURL                              func(string) error
+	ReturnFromOAuth                      func()
 	PickSkill                            func(string) ([]string, error)
+	StartQRScanner                       func(func(string)) (QRScanner, error)
 	Invalidate                           func()
 	store                                *store.AppStore
 	active                               bool
 	page                                 Page
 	detail, narrow, compact, native      bool
+	sidebarCollapsed                     bool
+	pendingFocusSearch                   bool
+	history                              []Page
+	historyIdx                           int
+	navDir                               int
+	navSeq                               uint64
 	query, filter, locale                string
 	search, filterInput                  ui.Handle
+	mcpCallbackHandle                    ui.Handle
 	navScroll                            ui.ScrollState
-	scroll                               [8]ui.ScrollState
-	lists                                [8]ui.ListState
+	scroll                               [pageCount]ui.ScrollState
+	lists                                [pageCount]ui.ListState
+	inCollectionList                     bool
+	pendingListActions                   []func()
+	modalVisibleHeight                   float32
+	modalRevealFocused                   bool
+	dev                                  devicePageState
 	modelLabels                          map[string]string
+	modelPickers                         map[string]*modelpicker.State
 	palette                              theme.Palette
 	gateway                              store.SettingsState
 	refreshAfterEdit                     bool
@@ -114,9 +152,20 @@ type View struct {
 	askTitle, askMessage, askButton      string
 	form                                 formState
 	openProvider                         *string // nil selects the first group, an empty ID closes all groups
-	openModel, offer                     string
+	toolsTab                             int     // 0 = Built-in tools, 1 = MCP servers
+	toolStatus                           int     // 0 = All, 1 = Enabled, 2 = Disabled, 3 = Blocked
+	closedToolCats                       map[string]bool
+	offer                                string
 	matches                              []client.SkillMatch
+	skillLogos                           map[string]skillLogoEntry
+	skillLogosCancel                     context.CancelFunc
+	skillLogosGen                        uint64
 	flow                                 client.OAuthFlow
+	mcpLogin, mcpCallback                string
+	mcpStop                              context.CancelFunc
+	mcpManual                            bool
+	mcpAutoOpen                          bool
+	mcpFlow                              client.OAuthFlow
 	version                              string
 }
 
@@ -149,6 +198,13 @@ func (v *View) Open() {
 	v.active = true
 	v.detail = false
 	v.page = General
+	v.sidebarCollapsed = false
+	v.pendingFocusSearch = false
+	v.pendingListActions = nil
+	v.history = nil
+	v.historyIdx = -1
+	v.navDir = 0
+	v.navSeq = 0
 	v.query = ""
 	v.filter = ""
 	v.problem = ""
@@ -157,8 +213,42 @@ func (v *View) Open() {
 		v.Sync(v.store.SettingsState())
 	}
 }
+
+// Shell interface adapters keep shell decoupled from concrete settings types.
+func (v *View) AppearancePrefs() (string, int) {
+	if v.Prefs == nil {
+		return "", 0
+	}
+	return v.Prefs.Value.Appearance, v.Prefs.Value.Accent
+}
+func (v *View) GeneralPageID() int                { return int(General) }
+func (v *View) ModelsPageID() int                 { return int(Models) }
+func (v *View) OpenPageByID(page int, d bool, dir int) { v.OpenPage(Page(page), d, dir) }
+func (v *View) SelectPageByID(page int, dir int)  { v.SelectPage(Page(page), dir) }
+func (v *View) DeferCloseEnabled() bool           { return v.DeferClose }
+func (v *View) SetDeferClose(on bool)             { v.DeferClose = on }
+func (v *View) SetOnThemeChange(fn func(ui.Point)) { v.OnThemeChange = fn }
+func (v *View) SetOnExitOrigin(fn func(ui.Point))  { v.OnExitOrigin = fn }
+func (v *View) SetExternalNav(onVisit func(int), canBack, canForward func() bool, back, forward func()) {
+	if onVisit == nil && canBack == nil && canForward == nil && back == nil && forward == nil {
+		v.Nav = nil
+		return
+	}
+	var visit func(Page)
+	if onVisit != nil {
+		visit = func(p Page) { onVisit(int(p)) }
+	}
+	v.Nav = &ExternalNav{
+		OnVisit:    visit,
+		CanBack:    canBack,
+		CanForward: canForward,
+		Back:       back,
+		Forward:    forward,
+	}
+}
 func (v *View) Close() {
 	v.active = false
+	v.pendingFocusSearch = false
 	v.clearSession()
 }
 func (v *View) cancelTask() {
@@ -166,17 +256,32 @@ func (v *View) cancelTask() {
 		v.cancel()
 		v.cancel = nil
 	}
+	v.cancelSkillLogos()
 	v.generation++
 	v.busy, v.readingPage = false, false
 	v.writing = false
+	if v.form.exec != nil {
+		v.form.exec.testing = false
+	}
+}
+
+func (v *View) clearNonDeviceSession() {
+	v.recent = nil
+	v.lists = [pageCount]ui.ListState{}
+	v.pendingListActions = nil
+	v.openProvider = nil
+	v.toolsTab = 0
+	v.toolStatus = 0
+	v.closedToolCats = nil
+	v.voiceMode = ""
+	v.skillLogos = nil
+	v.modelPickers = nil
+	v.resetRemote()
 }
 
 func (v *View) clearSession() {
-	v.recent = nil
-	v.lists = [8]ui.ListState{}
-	v.openProvider = nil
-	v.voiceMode = ""
-	v.resetRemote()
+	v.clearNonDeviceSession()
+	v.resetDevicesView()
 }
 
 func (v *View) resetRemote() {
@@ -192,8 +297,9 @@ func (v *View) clearPage() {
 	v.data = client.SettingsSnapshot{}
 	v.modelLabels = nil
 	v.flow = client.OAuthFlow{}
+	v.clearMCPLogin()
 	v.matches = nil
-	v.openModel = ""
+
 	v.offer = ""
 	v.refreshAfterEdit = false
 	v.ask = false
@@ -202,9 +308,147 @@ func (v *View) clearPage() {
 	v.idleDirty = false
 }
 
+func (v *View) uiDispatcher() func(func()) {
+	if v != nil && v.store != nil {
+		return v.store.Dispatcher()
+	}
+	return nil
+}
+
+func (v *View) dispatchUI(fn func()) {
+	if fn == nil || v == nil {
+		return
+	}
+	if dispatch := v.uiDispatcher(); dispatch != nil {
+		dispatch(fn)
+		return
+	}
+	fn()
+}
+
+func (v *View) deferListAction(c *ui.Context, fn func()) {
+	v.pendingListActions = append(v.pendingListActions, fn)
+	c.Invalidate()
+}
+
+func (v *View) flushListActions() {
+	if len(v.pendingListActions) == 0 {
+		return
+	}
+	actions := v.pendingListActions
+	v.pendingListActions = nil
+	for _, fn := range actions {
+		fn()
+	}
+}
+
+func (v *View) openExternalURL(target string, allowLocalHTTP bool) {
+	if v.OpenURL == nil {
+		return
+	}
+	u, err := url.Parse(target)
+	if err != nil || u.User != nil || u.Hostname() == "" {
+		return
+	}
+	allowed := u.Scheme == "https" || (allowLocalHTTP && u.Scheme == "http" && (u.Hostname() == "127.0.0.1" || u.Hostname() == "localhost" || u.Hostname() == "::1"))
+	if !allowed {
+		return
+	}
+	openURL := v.OpenURL
+	page := v.page
+	go func() {
+		if err := openURL(target); err != nil {
+			v.dispatchUI(func() {
+				if !v.active || v.page != page {
+					return
+				}
+				v.problem = v.t("Failed")
+				v.refreshUI()
+			})
+		}
+	}()
+}
+
+func (v *View) Writing() bool { return v.writing }
+
+// ModalOpen reports whether an active confirmation, editor form, or write
+// should block window-level navigation shortcuts.
+func (v *View) ModalOpen() bool {
+	return v.ask || v.form.open || v.writing || v.dev.qrOpen || v.dev.pairOpen || v.dev.routeOpen
+}
+
+// SidebarCollapsed reports whether the desktop settings sidebar is currently collapsed.
+func (v *View) SidebarCollapsed() bool { return v.sidebarCollapsed }
+
+// ToggleSidebar collapses or expands the desktop settings navigation pane.
+func (v *View) ToggleSidebar() {
+	if !v.narrow {
+		v.sidebarCollapsed = !v.sidebarCollapsed
+	}
+}
+
+func (v *View) OpenPage(page Page, detail bool, dir int) {
+	v.Open()
+	v.page = page
+	v.detail = detail
+	v.navDir = dir
+	if dir != 0 {
+		v.navSeq++
+	}
+	if detail || pages[page].section != "" || page == Devices {
+		v.loadPage()
+	}
+}
+
+func (v *View) SelectPage(page Page, dir int) {
+	v.navigateTo(page, false, dir)
+}
+
+func (v *View) CloseDetail() {
+	if v.detail {
+		v.DetailClosed()
+	}
+}
+
 func (v *View) show(page Page) {
+	v.navigateTo(page, true, 0)
+}
+
+func (v *View) navigateTo(page Page, record bool, dir int) {
+	if record {
+		if v.Nav != nil && v.Nav.OnVisit != nil {
+			v.Nav.OnVisit(page)
+		} else if v.narrow && !v.detail {
+			if v.historyIdx >= 0 && v.historyIdx < len(v.history) {
+				v.history = v.history[:v.historyIdx+1]
+			} else {
+				v.history = nil
+			}
+			v.history = append(v.history, page)
+			v.historyIdx = len(v.history) - 1
+		} else {
+			if len(v.history) == 0 || v.historyIdx < 0 || v.historyIdx >= len(v.history) {
+				v.history = []Page{v.page}
+				v.historyIdx = 0
+			}
+			if v.history[v.historyIdx] != page {
+				v.history = append(v.history[:v.historyIdx+1], page)
+				v.historyIdx = len(v.history) - 1
+			}
+		}
+	}
+	if v.page != page {
+		v.navDir = dir
+		v.navSeq++
+	}
 	if v.page != page && v.page == Voice && v.idleDirty && !v.busy {
 		v.flushIdle(true)
+	}
+	if v.page != page && v.page == Devices {
+		v.cancelDeviceWork()
+		v.closeDeviceModals()
+		v.dev.selectedKind = ""
+		v.dev.selectedID = ""
 	}
 	section := pages[page].section
 	if v.page != page {
@@ -227,8 +471,117 @@ func (v *View) show(page Page) {
 	v.loadPage()
 }
 
+func (v *View) canGoBack() bool {
+	if v.ask || v.form.open || v.dev.qrOpen || v.dev.pairOpen || v.dev.routeOpen || (v.page == Devices && v.dev.selectedKind != "") {
+		return true
+	}
+	if v.Nav != nil && v.Nav.CanBack != nil {
+		return v.Nav.CanBack()
+	}
+	return true
+}
+
+func (v *View) canGoForward() bool {
+	if v.ask || v.form.open || v.dev.qrOpen || v.dev.pairOpen || v.dev.routeOpen {
+		return false
+	}
+	if v.Nav != nil && v.Nav.CanForward != nil {
+		return v.Nav.CanForward()
+	}
+	if v.narrow && !v.detail {
+		return v.historyIdx == -1 && len(v.history) > 0
+	}
+	return v.historyIdx >= 0 && v.historyIdx+1 < len(v.history)
+}
+
+func (v *View) goBack(exit func()) {
+	if v.ask {
+		v.ask = false
+		v.action = nil
+		return
+	}
+	if v.dev.qrOpen || v.dev.pairOpen || v.dev.routeOpen {
+		if v.dev.pairBusy || v.dev.routeBusy {
+			return
+		}
+		v.closeDeviceModals()
+		return
+	}
+	if v.page == Devices && v.dev.selectedKind != "" {
+		v.dev.selectedKind = ""
+		v.dev.selectedID = ""
+		return
+	}
+	if v.form.open {
+		v.closeEditor()
+		return
+	}
+	if v.page == Voice && v.idleDirty && !v.busy {
+		v.flushIdle(true)
+	}
+	if v.Nav != nil && v.Nav.Back != nil {
+		v.Nav.Back()
+		return
+	}
+	if v.narrow {
+		if v.detail {
+			if v.historyIdx > 0 && v.historyIdx < len(v.history) {
+				v.historyIdx--
+				v.navigateTo(v.history[v.historyIdx], false, -1)
+				return
+			}
+			if v.writing {
+				return
+			}
+			v.historyIdx = -1
+			if v.DismissDetail != nil {
+				v.DismissDetail()
+			} else {
+				v.DetailClosed()
+			}
+			return
+		}
+		if v.writing {
+			return
+		}
+		if !v.DeferClose {
+			v.Close()
+		}
+		exit()
+		return
+	}
+	if v.historyIdx > 0 && v.historyIdx < len(v.history) {
+		v.historyIdx--
+		v.navigateTo(v.history[v.historyIdx], false, -1)
+		return
+	}
+	if v.writing {
+		return
+	}
+	if !v.DeferClose {
+		v.Close()
+	}
+	exit()
+}
+
+func (v *View) goForward() {
+	if v.ask || v.form.open || !v.canGoForward() {
+		return
+	}
+	if v.Nav != nil && v.Nav.Forward != nil {
+		v.Nav.Forward()
+		return
+	}
+	v.historyIdx++
+	v.navigateTo(v.history[v.historyIdx], false, 1)
+}
+
 func (v *View) loadPage() {
 	v.notice, v.problem = "", ""
+	if v.page == Devices {
+		v.loadDevices(false)
+		return
+	}
 	section := pages[v.page].section
 	if !v.loaded && !v.busy && section != "" {
 		if snapshot, ok := v.recent[section]; ok {
@@ -252,6 +605,9 @@ func (v *View) display(data client.SettingsSnapshot) {
 		if !v.idleDirty {
 			v.idle = fmt.Sprint(data.Audio.Settings.IdleTimeoutSeconds)
 		}
+	}
+	if v.page == Skills {
+		v.loadSkillLogos(data.Skills)
 	}
 }
 
@@ -278,6 +634,9 @@ func (v *View) refreshUI() {
 
 func (v *View) statusError(err error) string {
 	if e, ok := errors.AsType[*client.APIError](err); ok {
+		if e.Code == "skill_registry_flagged_content" {
+			return v.t("SkillBlocked")
+		}
 		if e.Status == 401 || e.Status == 403 {
 			return v.t("Forbidden")
 		}
@@ -292,12 +651,24 @@ func (v *View) statusError(err error) string {
 			return v.t("InUse") + " · " + strings.Join(names, " · ")
 		}
 		switch e.Code {
+		case "skill_name_conflict", "skill_already_exists":
+			return v.t("SkillExists") + " · " + e.Message
+		case "invalid_skill_markdown":
+			return v.t("BadSkillFile") + " · " + e.Message
+		case "skill_download_failed":
+			return v.t("SkillDownload") + " · " + e.Message
+		case "invalid_skill_archive", "skill_file_must_be_markdown_or_zip":
+			return v.t("BadSkillArchive")
 		case "registry_required":
 			return v.t("Unsupported")
 		case "rolled_back":
 			return v.t("RolledBack")
 		case "credential_store_locked", "credential_store_unavailable":
 			return v.t("Locked")
+		case "capabilities_unknown":
+			return v.t("Unknown")
+		case "capability_source_unavailable":
+			return v.t("DiscoveryUnavailable")
 		case "capability_denied":
 			return v.t("Denied")
 		case "model_not_eligible":
@@ -308,6 +679,17 @@ func (v *View) statusError(err error) string {
 			return v.t("NoProbe")
 		case "authentication_unavailable":
 			return v.t("MissingKey")
+		case "invalid_web_search_proxy":
+			return v.t("Failed") + " · " + v.t("ProxyURL")
+		case "invalid_callback_url":
+			return v.t("Failed") + " · " + v.t("MCPCallback")
+		case "flow_expired":
+			return v.t("MCPAuthFailed")
+		case "login_in_progress":
+			return v.t("Login") + " · " + v.t("Wait")
+		}
+		if v.page == Skills && e.Message != "" && (strings.HasPrefix(e.Code, "skill_") || strings.HasPrefix(e.Code, "invalid_skill_") || e.Code == "body_too_large" || e.Code == "workspace_unavailable") {
+			return v.t("Failed") + " · " + e.Message
 		}
 		if e.Field != "" {
 			return v.t("Failed") + " · " + e.Field
@@ -321,9 +703,9 @@ func (v *View) statusError(err error) string {
 
 type task func(context.Context, *client.GatewayClient) (func(), error)
 
-func (v *View) run(writing bool, work task) {
+func (v *View) run(writing bool, work task) bool {
 	if v.busy || v.store == nil || !v.gateway.Connection.Available() || (writing && v.refreshFailed) {
-		return
+		return false
 	}
 	reading := v.readingPage
 	ctx, cancel := context.WithCancel(context.Background())
@@ -335,12 +717,14 @@ func (v *View) run(writing bool, work task) {
 	v.writing = writing
 	v.generation++
 	gen := v.generation
+	applied := false
 	v.store.SettingsWork(ctx, v.gateway.Connection, func(ctx context.Context, g *client.GatewayClient) (func(), error) {
 		apply, err := work(ctx, g)
 		return func() {
 			if gen != v.generation {
 				return
 			}
+			applied = true
 			v.busy, v.readingPage = false, false
 			v.writing = false
 			v.cancel = nil
@@ -351,6 +735,12 @@ func (v *View) run(writing bool, work task) {
 				} else if apply != nil {
 					apply()
 				}
+				if !v.busy && v.refreshAfterEdit && !v.form.open && !v.ask && !v.idleDirty {
+					v.reload()
+				}
+				// Always notify the host window after apply/reload even when
+				// v.reload() bumped v.generation, so closed modals repaint immediately.
+				v.refreshUI()
 			}
 		}, err
 	}, func(err error) {
@@ -363,7 +753,14 @@ func (v *View) run(writing bool, work task) {
 		v.cancel = nil
 		if err != nil {
 			v.notice = ""
-			if api, ok := errors.AsType[*client.APIError](err); ok && (api.Status == 401 || api.Status == 403) {
+			if v.form.exec != nil && v.form.exec.testing {
+				v.form.exec.testing = false
+				if !writing && !reading {
+					v.form.exec.testResult = nil
+					v.form.exec.testErr = v.statusError(err)
+				}
+			}
+			if api, ok := errors.AsType[*client.APIError](err); ok && (api.Status == 401 || api.Status == 403 && api.Code != "skill_registry_flagged_content") {
 				v.accessDenied(api.Status, reading)
 				v.problem = v.statusError(err)
 				v.refreshUI()
@@ -382,9 +779,10 @@ func (v *View) run(writing bool, work task) {
 				return
 			}
 			v.problem = v.statusError(err)
+			if writing && v.page == Skills && !v.form.open {
+				v.lists[Skills].ScrollTo(0, ui.Start)
+			}
 			if writing {
-				v.form.secret = ""
-				v.form.override = nil
 				if v.loadAfterWrite {
 					v.loadAfterWrite = false
 					v.reload()
@@ -412,8 +810,12 @@ func (v *View) run(writing bool, work task) {
 				v.reload()
 			}
 		}
+		if err == nil && applied {
+			return
+		}
 		v.refreshUI()
 	})
+	return true
 }
 
 func (v *View) accessDenied(status int, reading bool) {
@@ -537,6 +939,18 @@ func (v *View) Back() bool {
 		v.action = nil
 		return true
 	}
+	if v.dev.qrOpen || v.dev.pairOpen || v.dev.routeOpen {
+		if v.dev.pairBusy || v.dev.routeBusy {
+			return true
+		}
+		v.closeDeviceModals()
+		return true
+	}
+	if v.page == Devices && v.dev.selectedKind != "" {
+		v.dev.selectedKind = ""
+		v.dev.selectedID = ""
+		return true
+	}
 	if v.form.open {
 		v.closeEditor()
 		return true
@@ -577,6 +991,12 @@ func (v *View) DetailClosed() {
 		v.cancel = nil
 	} // An already submitted edit finishes on its original connection.
 	v.detail = false
+	if v.page == Devices {
+		v.cancelDeviceWork()
+	}
+	v.closeDeviceModals()
+	v.dev.selectedKind = ""
+	v.dev.selectedID = ""
 	v.resetRemote()
 }
 
@@ -591,12 +1011,19 @@ func (v *View) Render(c *ui.Context, p theme.Palette, narrow, native bool, back 
 }
 
 func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly bool, back func()) {
+	v.flushListActions()
 	v.locale = c.Locale()
 	// Returning to the list on a narrow desktop releases the detail.
 	// Widening makes it visible again without a menu click or a UIKit push.
-	if !listOnly && !narrow && !v.detail && v.active && pages[v.page].section != "" {
-		v.detail = true
-		v.loadPage()
+	if !listOnly && !narrow {
+		if len(v.history) == 0 || v.historyIdx < 0 || v.historyIdx >= len(v.history) {
+			v.history = []Page{v.page}
+			v.historyIdx = 0
+		}
+		if !v.detail && v.active && (pages[v.page].section != "" || v.page == Devices) {
+			v.detail = true
+			v.loadPage()
+		}
 	}
 	if v.refreshAfterEdit && !v.busy && !v.form.open && !v.ask && !v.idleDirty {
 		v.reload()
@@ -610,23 +1037,95 @@ func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly b
 	leave := func() {
 		c.CloseToast(feedbackToast)
 		if !v.Back() {
-			v.Close()
+			if v.OnExitOrigin != nil && v.returnOrigin != (ui.Point{}) {
+				v.OnExitOrigin(v.returnOrigin)
+			}
+			if !v.DeferClose {
+				v.Close()
+			}
 			back()
 		}
 	}
-	ui.Row(c.Key("settings-root")).Fill().Children(func() {
-		if listOnly || !narrow || !v.detail {
-			v.navigation(c, leave)
+	exitSettings := func() {
+		c.CloseToast(feedbackToast)
+		if v.page == Voice && v.idleDirty && !v.busy {
+			v.flushIdle(true)
+		}
+		if v.ModalOpen() {
+			return
+		}
+		if !v.DeferClose {
+			v.Close()
+		}
+		back()
+	}
+	stepBack := func() {
+		c.CloseToast(feedbackToast)
+		v.goBack(back)
+	}
+	stepForward := func() {
+		c.CloseToast(feedbackToast)
+		v.goForward()
+	}
+	type pageTransitionKey struct {
+		page Page
+		seq  uint64
+	}
+	wideDesktop := !listOnly && !narrow && !native
+	rootRow := ui.Row(c.Key("settings-root")).Fill()
+	targetOpen := float32(1)
+	if wideDesktop && v.sidebarCollapsed {
+		targetOpen = 0
+	}
+	sidebarOpen := float32(1)
+	if wideDesktop {
+		sidebarOpen = rootRow.AnimateTo("sidebar-open", targetOpen, navigation.SidebarSpring)
+	}
+	rootRow.Children(func() {
+		if wideDesktop {
+			if sidebarOpen > 0.002 {
+				ui.Box(c.Key("settings-nav-clip")).Width(theme.LeftWidth * sidebarOpen).FillHeight().Clip().Children(func() {
+					nav := v.navigation(c, stepBack, stepForward, exitSettings, false)
+					if sidebarOpen < 0.998 {
+						nav.Translate(-(1-sidebarOpen)*theme.LeftWidth, 0).Opacity(sidebarOpen).IgnoreInput(v.sidebarCollapsed)
+					}
+				})
+			}
+		} else if listOnly || !narrow || !v.detail {
+			v.navigation(c, stepBack, stepForward, exitSettings, true)
 		}
 		if !listOnly && (!narrow || v.detail) {
 			ui.Column(c.Key("settings-detail")).Grow(1).MinWidth(0).FillHeight().Busy(v.busy).Children(func() {
-				top := max(c.TitleBar().Bottom, t.Space(8))
-				if native && v.PresentDetail != nil {
-					ui.Box(c).FillWidth().Height(t.Space(2))
+				bar := c.TitleBar()
+				nativeBar := native && v.PresentDetail != nil
+				top := navigation.TitleBarBand(bar)
+				progressTop := top
+				if nativeBar {
+					progressTop = 0
 				} else if narrow {
-					ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(navigation.WindowInset(c), t.Space(3), t.Space(2)).Gap(t.Space(2)).DragWindow().Children(func() {
-						v.backButton(c, leave)
-						ui.Text(c, v.t(pages[v.page].label)).Bold().FontSize(t.Rem(1.15))
+					if bar.Height > 0 {
+						leftPad := navigation.TitleBarLeftPad(c, bar)
+						rightPad := max(t.Space(3), bar.Right+t.Space(2))
+						ui.Row(c).FillWidth().Height(top).AlignItems(ui.Center).
+							Padding(0, rightPad, 0, leftPad).Gap(t.Space(2)).DragWindow().Children(func() {
+							v.titleBarNavControls(c, false, stepBack, stepForward)
+							ui.Text(c, v.t(pages[v.page].label)).Bold().FontSize(t.Rem(1.05)).SingleLine().Ellipsis("…")
+						})
+					} else {
+						ui.Row(c).FillWidth().AlignItems(ui.Center).Padding(t.Space(2), t.Space(3), t.Space(2)).Gap(t.Space(2)).DragWindow().Children(func() {
+							v.backButton(c, stepBack)
+							ui.Text(c, v.t(pages[v.page].label)).Bold().FontSize(t.Rem(1.15))
+						})
+					}
+				} else if wideDesktop && sidebarOpen < 0.998 {
+					const navControlsWidth = 30 + 8 + 30 + 2 + 30
+					leftPad := navigation.TitleBarLeftPad(c, bar) + navControlsWidth + t.Space(2.5)
+					rightPad := max(t.Space(4.75), bar.Right+t.Space(2))
+					ui.Row(c).FillWidth().Height(top).AlignItems(ui.Center).
+						Padding(0, rightPad, 0, leftPad).DragWindow().Children(func() {
+						ui.Text(c, v.t(pages[v.page].label)).FontWeight(600).FontSize(t.Rem(.95)).
+							TextColor(p.TextMuted).SingleLine().Ellipsis("…").
+							Opacity(1-sidebarOpen).Translate(-8*sidebarOpen, 0)
 					})
 				} else {
 					ui.Box(c).FillWidth().Height(top).DragWindow()
@@ -636,24 +1135,75 @@ func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly b
 					gutter = t.Space(4)
 				}
 				if v.writing && !v.form.open {
-					ui.Progress(c, -1).Label(v.t("Applying")).Absolute().Top(top).Left(gutter).Right(gutter).Height(t.Space(.5)).IgnoreInput(true)
+					ui.Progress(c, -1).Label(v.t("Applying")).Absolute().Top(progressTop).Left(gutter).Right(gutter).Height(t.Space(.5)).IgnoreInput(true)
 				}
 				if v.notice != "" && !v.form.open && !v.ask {
 					c.AddToast(ui.Toast{ID: feedbackToast, Title: v.notice, Timeout: 1800 * time.Millisecond})
 					v.notice = ""
 				}
-				if v.refreshFailed && !v.form.open {
+				showRefreshWarning := v.refreshFailed && !v.form.open
+				if showRefreshWarning {
 					ui.Column(c).FillWidth().PaddingX(gutter).PaddingBottom(t.Space(2)).Children(func() { v.refreshWarning(c) })
 				}
-				if v.loaded && (v.page == Accounts || v.page == Models || v.page == Skills || v.page == MCP) {
-					v.collection(c, gutter)
-					return
+				underTopChrome := nativeBar && !showRefreshWarning
+				contentTop := t.Space(2)
+				if narrow {
+					contentTop = t.Space(1)
 				}
-				ui.Scroll(c.Key(v.page)).TrackScroll(&v.scroll[v.page]).Grow(1).MinHeight(0).FillWidth().Padding(t.Space(1), gutter, t.Space(12)).Children(func() {
-					ui.Column(c.Key(v.page)).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Disabled(v.refreshFailed).Children(func() {
-						v.pageContent(c)
+				if underTopChrome {
+					safeTop, _, _, _ := c.SafeArea()
+					contentTop = safeTop + t.Space(1)
+				}
+				renderPageBody := func() {
+					if v.loaded && (v.page == Accounts || v.page == Models || v.page == Skills || v.page == Tools) {
+						list := v.collection(c, gutter, contentTop)
+						if underTopChrome {
+							v.extendUnderTopChrome(c, list, "settings-detail-top-blur")
+						}
+						return
+					}
+					scroll := ui.Scroll(c.Key(v.page)).TrackScroll(&v.scroll[v.page]).Grow(1).MinHeight(0).FillWidth().Padding(contentTop, gutter, t.Space(12)).Children(func() {
+						ui.Column(c.Key(v.page)).FillWidth().MaxWidth(890).AlignSelf(ui.Center).Gap(t.Space(5.75)).Disabled(v.refreshFailed).Children(func() {
+							v.pageContent(c)
+						})
 					})
-				})
+					if underTopChrome {
+						v.extendUnderTopChrome(c, scroll, "settings-detail-top-blur")
+					}
+				}
+				if nativeBar {
+					ui.Column(c.Key(pageTransitionKey{v.page, v.navSeq})).Grow(1).MinHeight(0).FillWidth().Children(renderPageBody)
+				} else {
+					enterX := float32(0)
+					if v.navDir > 0 {
+						enterX = 18
+					} else if v.navDir < 0 {
+						enterX = -18
+					}
+					pageStage := ui.Box(c.Key("settings-page-stage")).Grow(1).MinHeight(0).FillWidth().Clip()
+					if v.navSeq > 0 {
+						pageStage.ChildExit(ui.Motion{X: -enterX})
+					}
+					pageStage.Children(func() {
+						pageBox := ui.Column(c.Key(pageTransitionKey{v.page, v.navSeq})).Absolute().Top(0).Left(0).Right(0).Bottom(0)
+						if v.navSeq > 0 {
+							pageBox.Transition(ui.ElementTransition{
+								Colors:    true,
+								Animation: &navigation.NavSlide,
+								Enter:     &ui.Motion{X: enterX, Opacity: 0},
+								Exit:      &ui.Motion{X: -enterX, Opacity: 0},
+							})
+						}
+						pageBox.Children(renderPageBody)
+					})
+				}
+			})
+		}
+		if wideDesktop {
+			bar := c.TitleBar()
+			ui.Row(c.Key("settings-titlebar-nav")).Absolute().Top(0).Left(navigation.TitleBarLeftPad(c, bar)).
+				Height(navigation.TitleBarBand(bar)).AlignItems(ui.Center).Children(func() {
+				v.titleBarNavControls(c, true, stepBack, stepForward)
 			})
 		}
 	})
@@ -662,6 +1212,9 @@ func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly b
 	}
 	if v.form.open {
 		v.editor(c)
+	}
+	if v.page == Devices {
+		v.renderDeviceModals(c)
 	}
 	if v.ask {
 		result := ui.AlertDialog(c.Key("settings-confirm"), &v.ask, v.askTitle, v.askMessage, v.t("Cancel"), v.askButton)
@@ -672,93 +1225,85 @@ func (v *View) render(c *ui.Context, p theme.Palette, narrow, native, listOnly b
 		} else if !v.ask {
 			v.action = nil
 		}
-	} else if !v.form.open && c.Shortcut(0, ui.KeyEscape) && !v.search.Focused(c) {
-		leave()
+	} else if !v.ModalOpen() {
+		if c.Shortcut(0, ui.KeyEscape) && !v.search.Focused(c) {
+			leave()
+		} else if !v.native && navigation.ShortcutBack.Pressed(c) {
+			stepBack()
+		} else if !v.native && navigation.ShortcutForward.Pressed(c) {
+			stepForward()
+		} else if !v.native && !v.narrow && navigation.ShortcutToggleSidebar.Pressed(c) {
+			v.sidebarCollapsed = !v.sidebarCollapsed
+		} else if !v.native && navigation.ShortcutSearch.Pressed(c) {
+			if !v.narrow && v.sidebarCollapsed {
+				v.sidebarCollapsed = false
+				v.pendingFocusSearch = true
+				c.Invalidate()
+			} else {
+				v.pendingFocusSearch = false
+				v.search.SelectAll(c)
+			}
+		}
 	}
 }
 
 func (v *View) backButton(c *ui.Context, back func()) {
-	if navigation.CircleIconButton(c.Key("back"), v.palette, "arrow-left", v.t("Back")).Clicked() {
+	btn := navigation.CircleIconButton(c.Key("back"), v.palette, "chev-l", v.t("Back"))
+	if btn.Clicked() {
+		if pt, ok := motion.BoundsCenter(btn.LayoutBounds()); ok && v.OnExitOrigin != nil {
+			v.OnExitOrigin(pt)
+		}
 		back()
 	}
 }
 
-func (v *View) navigation(c *ui.Context, back func()) {
-	p, t := v.palette, c.Theme()
-	nav := ui.Column(c.Key("settings-nav")).FillHeight().PaddingX(t.Space(4.75))
-	if v.narrow {
-		nav.FillWidth()
-	} else {
-		nav.Width(248).BorderWidth(0, 1, 0, 0).BorderColor(p.Line)
+func (v *View) titleBarNavControls(c *ui.Context, showSidebarToggle bool, back, forward func()) {
+	sidebarLabel := v.t("HideSidebar")
+	if v.sidebarCollapsed {
+		sidebarLabel = v.t("ShowSidebar")
 	}
-	nav.Children(func() {
-		top := t.Space(6)
-		if v.narrow {
-			top = t.Space(3)
-		}
-		_, height := c.Size()
-		searchTop, searchBottom := t.Space(5.5), t.Space(6)
-		if !v.narrow {
-			searchTop = max(t.Space(3), t.Space(12)-max(top, navigation.WindowInset(c)))
-		}
-		if height < t.Space(145) {
-			searchTop, searchBottom = t.Space(2.5), t.Space(2.5)
-		}
-		ui.Box(c).FillWidth().Height(max(top, navigation.WindowInset(c))).DragWindow()
-		ui.Row(c).FillWidth().AlignItems(ui.Center).Gap(t.Space(2.5)).PaddingLeft(t.Space(2.5)).Children(func() {
-			ui.Image(c, mark).Size(theme.CircleSize, theme.CircleSize)
-			ui.Text(c, "PicoBot").FontSize(t.Rem(1.5)).Bold().TextColor(p.Text)
-			ui.Spacer(c)
-			if !v.native {
-				v.backButton(c, back)
-			}
-		})
-		ui.Box(c).FillWidth().PaddingX(t.Space(.75)).Margin(searchTop, 0, searchBottom).Children(func() {
-			search := ui.SearchField(c.Key("settings-search"), &v.query).Bind(&v.search).Label(v.t("Search")).KeyShortcuts(0, ui.KeySlash).Placeholder(v.t("Search")).
-				FillWidth().Height(t.Space(10.5)).Radius(t.Space(2.5)).PaddingX(t.Space(2.75))
-			if !v.native && !v.narrow && v.query == "" && !search.Focused() {
-				ui.Text(c, "/").FontSize(t.Rem(.8)).TextColor(p.TextMuted).SingleLine().IgnoreInput(true).AccessHidden(true).
-					Absolute().Right(t.Space(3.5)).Top(t.Space(2.75)).Border(1, p.Line).Radius(t.Space(1)).Padding(1, t.Space(1.25))
-			}
-			if c.Shortcut(0, ui.KeySlash) && !search.Focused() && !v.filterInput.Focused(c) && !v.form.open && !v.ask && !v.idleHandle.Focused(c) {
-				v.search.Focus(c)
-			}
-		})
-		ui.Text(c, locales.In(c.Locale()).Settings()).FontSize(t.Rem(.82)).TextColor(p.TextMuted).PaddingLeft(t.Space(3.5)).MarginBottom(t.Space(2.5))
-		ui.Scroll(c.Key("pages")).TrackScroll(&v.navScroll).FillWidth().Grow(1).MinHeight(0).Children(func() {
-			navigation.Group(c.Key("settings-pages"), p, func(style navigation.Style) {
-				found := false
-				for i, item := range pages {
-					page := Page(i)
-					if !v.matchesPage(page) {
-						continue
-					}
-					found = true
-					selected := !v.narrow && v.page == page
-					label := v.t(item.label)
-					b := ui.ButtonBase(c.Key(page)).FillWidth().MinHeight(t.Space(11)).PaddingX(t.Space(3.5)).
-						Gap(t.Space(3.25)).Label(label).AccessSelected(selected)
-					ink := style(b, selected)
-					b.Children(func() {
-						navigation.DrawIcon(c, b, item.icon, ink).Size(t.Space(5), t.Space(5))
-						text := ui.Text(c, label).Grow(1).MinWidth(0)
-						if selected {
-							text.FontWeight(600)
-						}
-						if v.narrow {
-							icons.Draw(c, "chev-r", t.Space(4), ink)
-						}
-					})
-					if b.Clicked() {
-						c.CloseToast(feedbackToast)
-						v.show(page)
-					}
-				}
-				if !found {
-					v.hint(c, v.t("NoMatch"))
-				}
-			}).FillWidth().Gap(t.Space(.5))
-		})
+	navigation.TitleBarNav(c, v.palette, navigation.TitleBarControls{
+		ShowSidebarToggle: showSidebarToggle,
+		SidebarCollapsed:  v.sidebarCollapsed,
+		SidebarLabel:      sidebarLabel,
+		OnToggleSidebar:   func() { v.sidebarCollapsed = !v.sidebarCollapsed },
+		BackLabel:         v.t("Back"),
+		BackDisabled:      !v.canGoBack(),
+		OnBack:            back,
+		ForwardLabel:      v.t("Forward"),
+		ForwardDisabled:   !v.canGoForward(),
+		OnForward:         forward,
+	})
+}
+
+func (v *View) extendUnderTopChrome(c *ui.Context, scroll ui.Element, key string) {
+	safeTop, _, covered, _ := c.SafeArea()
+	if !v.native || safeTop <= 0 {
+		return
+	}
+	t := c.Theme()
+	scroll.MarginTop(-safeTop)
+	_, h := c.Size()
+	if covered > 120 {
+		h -= covered
+	}
+	end := min(.45, (safeTop+t.Space(2))/max(1, h))
+	scroll.MaskLinearGradient(ui.LinearGradient{
+		Angle: 180,
+		From:  ui.RGBA(0, 0, 0, .10),
+		To:    ui.RGB(0, 0, 0),
+		Start: end * .62,
+		End:   end,
+	})
+	ui.Box(c.Key(key)).Absolute().Left(0).Right(0).Top(-safeTop).Height(safeTop + t.Space(2)).
+		PassThrough().Material(glass.Blur{
+		Radius: 9,
+		Mask: &ui.LinearGradient{
+			Angle: 0,
+			From:  ui.Transparent,
+			To:    ui.RGB(0, 0, 0),
+			End:   .65,
+		},
 	})
 }
 
@@ -766,13 +1311,33 @@ func (v *View) Sync(state store.SettingsState) {
 	prev := v.gateway
 	v.gateway = state
 	changed := prev.Connection != state.Connection
+	sameGateway := prev.Connection.ID != "" && prev.Connection.ID == state.Connection.ID
+	switchedGateway := changed && !sameGateway
 	// The device info may predate the last HTTP response. Do not let an
 	// unrelated chat notification reapply an older permission grant.
 	newScopes := state.PermissionsKnown && (!prev.PermissionsKnown || prev.CanRead != state.CanRead || prev.CanManage != state.CanManage)
 	permissionsChanged := newScopes && v.permissionsKnown && (v.canRead != state.CanRead || v.canManage != state.CanManage)
-	if changed || permissionsChanged {
+	expectedDevTransition := v.dev.pairBusy || v.dev.signingOutID != "" || v.dev.reconnectingLocal
+	if permissionsChanged {
 		v.clearSession()
 		v.notice, v.problem = "", ""
+	} else if switchedGateway {
+		if expectedDevTransition {
+			v.clearNonDeviceSession()
+			v.resetDevicesData()
+		} else {
+			v.clearSession()
+			v.notice, v.problem = "", ""
+		}
+	} else if sameGateway && changed {
+		// Same Gateway reconnected or switched route: drop non-device page
+		// state bound to the old connection, but keep Devices drill-down,
+		// open modals, and in-flight device action generation intact.
+		v.recent = nil
+		v.resetRemote()
+		if v.page != Devices {
+			v.notice, v.problem = "", ""
+		}
 	}
 	if changed || newScopes {
 		v.permissionsKnown, v.canRead, v.canManage = state.PermissionsKnown, state.CanRead, state.CanManage
@@ -783,10 +1348,16 @@ func (v *View) Sync(state store.SettingsState) {
 	}
 	if changed || permissionsChanged || prev.Epoch != state.Epoch {
 		v.recent = nil
-		if v.active && (!v.narrow || v.detail) && pages[v.page].section != "" {
-			v.refreshAfterEdit = true
-			if !v.busy && !v.form.open && !v.ask && !v.idleDirty {
-				v.reload()
+		if v.active && (!v.narrow || v.detail) {
+			if v.page == Devices {
+				if state.Connection.Available() && !expectedDevTransition {
+					v.loadDevices(v.consumeProbeNextLoad())
+				}
+			} else if pages[v.page].section != "" {
+				v.refreshAfterEdit = true
+				if !v.busy && !v.form.open && !v.ask && !v.idleDirty {
+					v.reload()
+				}
 			}
 		}
 	}
@@ -822,12 +1393,14 @@ func (v *View) pageContent(c *ui.Context) {
 		v.general(c)
 	case Chat:
 		v.chat(c)
+	case Devices:
+		v.devicesPage(c)
 	case Accounts:
 		v.accounts(c)
 	case Models:
 		v.models(c)
-	case MCP:
-		v.mcp(c)
+	case Tools:
+		v.tools(c)
 	case Skills:
 		v.skills(c)
 	case Voice:
