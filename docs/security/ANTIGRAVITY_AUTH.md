@@ -633,7 +633,7 @@ case "your-provider":
 
 #### 4. Register the protocol and supported purposes
 
-Expose the supported adapters and authentication choices in the Gateway protocol catalog. Keep a fresh registry empty. The user adds models and verifies their purposes through catalog metadata or documentation.
+Expose the supported adapters and authentication choices in the Gateway protocol catalog. Keep a fresh registry empty. The Gateway discovers capabilities when a user adds models.
 
 ## Testing your implementation
 
@@ -650,7 +650,7 @@ picoclaw gateway
 - **Source Files:**
   - `pkg/providers/antigravity_provider.go` - Antigravity provider implementation
   - `pkg/auth/oauth.go` - OAuth flow implementation
-  - `pkg/auth/store.go` - Auth credential storage (`~/.picoclaw/auth.json`)
+  - `pkg/auth/account.go` - Account-scoped OAuth credential protection and refresh (stored under `provider_secrets` in `.security.yml`, alongside `config.json`)
   - `pkg/providers/factory.go` - Provider factory and protocol routing
   - `pkg/providers/types.go` - Provider interface definitions
   - `cmd/picoclaw/internal/auth/helpers.go` - Auth CLI commands
@@ -720,5 +720,5 @@ Some models might show up in the available models list but return an empty respo
 
 ### Models not appearing in list
 - Verify OAuth authentication completed successfully
-- Check auth profile storage: `~/.picoclaw/auth.json`
-- Re-run `picoclaw auth login --provider antigravity`
+- Check stored OAuth credentials under `provider_secrets` in `~/.picoclaw/.security.yml` (keyed by provider ID) or run `picoclaw auth status`
+- Re-run `picoclaw auth login --provider PROVIDER_ID`

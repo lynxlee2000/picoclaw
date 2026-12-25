@@ -52,12 +52,12 @@ If you are deploying via Coolify or Docker, follow these steps to test:
 
 1.  **Environment Variables**:
     *   `PICOCLAW_AGENTS_DEFAULTS_MODEL=gemini-flash`
-2.  **Authentication persistence**: 
-    If you've logged in locally, you can copy your credentials to the server:
+2.  **Authentication persistence**:
+    OAuth tokens are stored under `provider_secrets` in `~/.picoclaw/.security.yml` (keyed by each account's `provider_id` in `config.json`, mode `0600`). If you've configured and logged in locally, copy both `config.json` and `.security.yml` to the server (and ensure the same passphrase is available if encryption is enabled):
     ```bash
-    scp ~/.picoclaw/auth.json user@your-server:~/.picoclaw/
+    scp ~/.picoclaw/config.json ~/.picoclaw/.security.yml user@your-server:~/.picoclaw/
     ```
-    *Alternatively*, run the `auth login` command once on the server if you have terminal access.
+    *Alternatively*, create the provider account and run `picoclaw auth login --provider PROVIDER_ID` directly on the server if you have terminal access.
 
 ## 4. Troubleshooting
 

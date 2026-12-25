@@ -168,6 +168,14 @@ For a cold offline restart, repeat the test with `PICOBOT_ASR_OFFLINE=1` and ext
 
 ### Optional live model test
 
+To check native model details and send one real chat message, use an eligible default API-key model whose exact upstream ID appears in models.dev with input/output modalities and token limits. Compatible proxies are supported. Set `PICOCLAW_KEY_PASSPHRASE` and a usable SSH key for temporary credential encryption. This opt-in test reads the selected account and starts an isolated Gateway with tools and fallback models disabled. It drops cached catalog records from the isolated model, clicks the native discovery button, checks the rendered settings and verifies a random code in the final assistant message. The request may incur charges.
+
+```sh
+PICOBOT_LIVE_METADATA_CONFIG="$HOME/.picoclaw/config.json" go test -count=1 -tags goolm ./internal/ui/chat -run '^TestLiveMetadataClient$' -timeout 4m -v
+```
+
+Set `PICOBOT_SNAPSHOT_DIR` to a private directory for screenshots. The model settings screenshot includes the provider address.
+
 The ordinary suite uses scripted model replies. To test the configured default model from `app/`, run the following command. It makes billable requests. Use a current-version configuration and a Unix host with command approval support.
 
 ```sh

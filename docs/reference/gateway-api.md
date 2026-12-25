@@ -106,14 +106,16 @@ Admin rights are required for edits, probes, refreshes, impact, authorization an
 
 | Method and resource | Behavior |
 | --- | --- |
-| `GET /config`, `PATCH /config`, `PUT /config` | Read or edit settings. Use resource endpoints for the registry, credentials, capability declarations and skill enablement. |
+| `GET /config`, `PATCH /config`, `PUT /config` | Read or edit settings. Use resource endpoints for the registry, credentials, capability discovery and skill enablement. |
 | `GET /config/operations/{operation_id}` | Follow a 202 reply. Compare `target_revision`, `persisted_revision` and `applied_revision`. Wait for `applied`, `rolled_back` or `failed`. Offline launcher writes report `pending_start`. |
 | `GET /providers`, `GET /providers/{pid}`, `GET /model-protocols` | Read public account details, credential presence, protocols and secure storage availability. |
-| `POST /providers`, `PATCH /providers/{pid}` | Fields include `name`, `protocol`, `api_base`, `auth_type`. For key edits use `key_action` = `keep`, `replace` with `api_keys`, or `clear`. Creation returns `X-PicoClaw-Resource-ID`. |
+| `POST /providers/{pid}/keys/{slot}/reveal` | Authenticated admin only. Requires the current If-Match header. Returns one plaintext key at the zero-based slot with Cache-Control no-store. Never log this response. |
+| `POST /providers`, `PATCH /providers/{pid}` | Fields include `name`, `protocol`, `api_base`, `auth_type`. For key edits use `key_action` = `keep`, `replace` with `api_keys`, `update` (one entry per existing slot, blanks retain the original unless included in zero-based `remove_slots`, extra entries append), or `clear`. Admin account reads include masked `key_previews`. Creation returns `X-PicoClaw-Resource-ID`. |
 | `POST /providers/{pid}/test`, `POST /providers/{pid}/refresh`, `GET /models/catalog?provider_id=…` | Probe, merge an upstream catalog, or read its account-scoped entries. No credentials are accepted in the catalog URL. |
 | `POST /providers/{pid}/models`, `PATCH /models/by-id/{mid}` | Create a disabled model with `upstream_id` and optional `name`, or change its name, enabled state, parameters or fallback IDs. |
 | `GET /models`, `GET /models/eligible?purpose=vision` | The management list includes disabled and unavailable entries. Eligible lists contain only enabled, usable models for the requested purpose. |
-| `PUT /models/by-id/{mid}/declarations`, `POST /models/by-id/{mid}/test` | Submit the complete `declarations` map of unknown purposes to documentation references. A chat probe sends a short real request. |
+| `POST /models/by-id/{mid}/discover` | Refresh capability evidence for an existing model. Model views include `metadata`, `metadata_by_source`, `capabilities` and `capability_sources`. Limits distinguish total context, input and output. Omitted feature flags are unknown. A missing match returns 409 and an unavailable source with no fallback returns 502. |
+| `POST /models/by-id/{mid}/test` | A chat probe sends a short real request. |
 | `PATCH /models/params` | Set global sampling parameters. Send null to remove an override. |
 | `GET /models/default-chain`, `PUT /models/default-chain`, `POST /models/default` | PUT takes `default_model` and `fallback_chain` together. Send `{"default_model":"","fallback_chain":[]}` to clear. POST selects a nonempty `model_id`. |
 | `POST /models/by-id/{mid}/release` | Submit one exact `{model_id,purpose,path}` from the impact preview with `If-Match`. Releasing the chat or vision primary clears its respective chain. Releasing a tool or light route disables it. Speech returns to automatic selection. Change active session bindings in the session itself. Deletion still needs a fresh preview. |
@@ -263,9 +265,10 @@ When PicoBot hosts the local Gateway, `GET /api/gateway/status` reports `gateway
 | --- | --- | --- |
 | Auth | `POST /api/auth/setup`, `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/status` | Dashboard password lifecycle (public) |
 | Pico proxy | `GET /api/pico/info`, `POST /api/pico/token`, `POST /api/pico/setup`, `GET /pico/ws`, `GET /pico/media/{id}` | Chat proxy to the Gateway; frontend never talks to the Gateway directly |
-| Config | `GET`/`PUT`/`PATCH /api/config`, `/api/config/reset`, `/api/config/test-command-patterns` | Read and edit `config.json` |
+| Config | `GET`/`PUT`/`PATCH /api/config`, `/api/config/reset`, `/api/config/operations/{id}`, `/api/config/test-command-patterns`, `GET`/`PATCH /api/settings/config` | Read and edit `config.json`, track async config operations, and manage settings |
 | Gateway lifecycle | `/api/gateway/status`, `/logs`, `/logs/clear`, `/start`, `/stop`, `/restart` | Manage the `picoclaw gateway` subprocess and its log buffer |
-| Models | `/api/models*` (CRUD, `/default-chain`, `/catalog`, `/{index}/test`, `/test-inline`) | Model list management |
+| Providers | `/api/providers*` (CRUD, `/{pid}/test`, `/{pid}/refresh`, `/{pid}/impact`, `/{pid}/models`), `GET /api/model-protocols` | Provider account, credential, and protocol catalog management |
+| Models | `/api/models*` (`/eligible`, `/catalog`, `/default`, `/default-chain`, `/params`, `/by-id/{mid}*` for patch/delete/`/test`/`/release`/`/impact`/`/discover`) | Account-scoped model registry and default chain management |
 | Channels | `/api/channels/catalog`, `/api/channels/{name}/config` | Channel configuration catalog |
 | Sessions | `/api/sessions`, `/api/sessions/{id}`, `/api/sessions/{id}/fork`, `GET /api/sessions/search` | Chat history; `/search` returns ranked message snippets matching a text query |
 | Files | `GET /api/files/preview` | Return a text preview of a workspace file; `?path=` required; truncated at 384 KB |
@@ -273,8 +276,8 @@ When PicoBot hosts the local Gateway, `GET /api/gateway/status` reports `gateway
 | Commands | `GET /api/commands` | Slash command metadata (built-in and custom) for the chat composer slash palette |
 | Tools | `/api/tools`, `/api/tools/{name}/state`, `/api/tools/web-search-config` | Tool availability and settings |
 | Subagents | `/api/agents/subagents`, `/api/agents/subagents/active` | Agent roster, delegation permissions, sub-turn limits, and live subagent tasks |
-| MCP | `GET /api/agents/mcp` | MCP server connection status, tools, and config; reconciled against the live gateway snapshot |
-| OAuth | `/api/oauth/providers`, `/login`, `/flows/{id}`, `/flows/{id}/poll`, `/logout`, `/oauth/callback` | Provider OAuth flows |
+| MCP | `GET /api/agents/mcp`, `POST /api/agents/mcp/reconnect` | MCP server connection status, tools, reconnect, and config; reconciled against the live gateway snapshot |
+| OAuth | `/api/oauth/providers`, `/login`, `/flows/{id}`, `/flows/{id}/poll`, `/logout`, `POST /api/oauth/mcp/{action}`, `/oauth/callback` | Provider and MCP OAuth flows |
 | QR flows | `/api/weixin/flows*`, `/api/wecom/flows*` | WeChat/WeCom QR binding |
 | System | `/api/system/launcher-config`, `/api/system/autostart`, `/api/system/version`, `POST /api/update` | Launcher settings and self-update |
 

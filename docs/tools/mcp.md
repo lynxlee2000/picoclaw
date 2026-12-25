@@ -72,7 +72,7 @@ Deferred MCP tools stay out of model tool definitions until discovery promotes t
 | `exclude_tools` | array | no | Do not register the listed raw MCP tool names for this server (case-insensitive). Applied after `allow_tools`, so an exclude always wins over an allow on the same name. |
 | `url`      | string  | sse/http | Endpoint URL for `sse`/`http` transport                                                                                                                         |
 | `headers`  | object  | no       | HTTP headers for `sse`/`http` transport                                                                                                                         |
-| `oauth`    | object  | no       | Browser OAuth for remote servers; run `picoclaw mcp login <name>` before connecting. Cannot be combined with an `Authorization` header.                         |
+| `oauth`    | object  | no       | Browser OAuth for remote servers. Sign in through Web, PicoBot, or `picoclaw mcp login <name>`. Cannot be combined with an `Authorization` header.                         |
 
 ### Tool filtering
 
@@ -114,6 +114,24 @@ The CLI supports the same filters: `picoclaw mcp add github --allow-tools search
 - `oauth: {}` enables browser login with dynamic client registration. Optional
   fields are `client_id`, `issuer`, `scopes`, and `callback_port`. See
   [MCP Server CLI](../reference/mcp-cli.md#picoclaw-mcp-login-and-logout).
+
+## Sign in from Web or PicoBot
+
+As an administrator, edit an HTTP or SSE server, enable **OAuth**, and save.
+Leave the client settings blank if the provider supports dynamic registration.
+In Web, select **Sign in with OAuth** on the server card. In PicoBot, open
+**Tools → MCP** and select **Sign in** next to the server.
+
+The browser opens automatically. If the browser blocks the new tab, use the
+link in the authorization panel. Review the requested permissions before
+approving. Both clients check for completion automatically. The browser redirects to a
+loopback address on the Gateway host. If you use a different device and the
+browser cannot connect, copy the complete redirect URL from the address bar
+into the manual redirect field in the authorization panel. Treat this URL as
+sensitive. Submit it in Web or select **Check authorization** in PicoBot.
+
+The Gateway stores and refreshes the tokens. Signing out removes the saved
+credentials locally. To revoke access at the provider, use its account settings.
 
 ## Lazy start and idle shutdown
 

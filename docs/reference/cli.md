@@ -145,7 +145,8 @@ Run `picoclaw model` to list registered accounts, internal model IDs, enabled pu
 | `model keys PROVIDER_ID` | Replace the entire group with the key in `PICOCLAW_MODEL_API_KEY`. Supply it through a private environment. |
 | `model keys PROVIDER_ID --clear` | Clear the key group explicitly. |
 | `model refresh PROVIDER_ID` | Refresh one catalog. Added models start disabled. Existing IDs, switches and parameters stay in place. |
-| `model declare MODEL_ID PURPOSE DOCUMENT` | Cite documentation for an unknown capability. An explicit denial or missing adapter blocks the declaration. |
+| `model info MODEL_ID` | Print metadata by source, merged limits and features, eligibility and effective parameters as JSON. |
+| `model discover MODEL_ID` | Match the registered model against configured capability sources without enabling it. |
 | `model enable MODEL_ID` and `model disable MODEL_ID` | Change the enable switch. Release references before disabling a model. |
 | `model MODEL_ID` | Select an eligible default chat model. |
 | `model clear` | Remove the chat default and its ordered fallback list. |

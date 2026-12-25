@@ -56,11 +56,11 @@ picoclaw agent -m "Hello" --model claude-opus-4-6-thinking
 1.  **环境变量**：
     *   `PICOCLAW_AGENTS_DEFAULTS_MODEL=gemini-flash`
 2.  **身份验证持久化**：
-    如果你已在本地登录，可以将凭据复制到服务器：
+    OAuth 令牌存储在 `~/.picoclaw/.security.yml` 的 `provider_secrets` 中（按 `config.json` 中各账号的 `provider_id` 索引，文件权限 `0600`）。如果你已在本地完成配置和登录，请同时复制 `config.json` 和 `.security.yml` 到服务器（如启用了凭据加密，还需在服务器提供相同口令）：
     ```bash
-    scp ~/.picoclaw/auth.json user@your-server:~/.picoclaw/
+    scp ~/.picoclaw/config.json ~/.picoclaw/.security.yml user@your-server:~/.picoclaw/
     ```
-    *或者*，如果你有终端访问权限，可以在服务器上运行一次 `auth login` 命令。
+    *或者*，如果你有终端访问权限，可以直接在服务器上创建供应商账号并运行 `picoclaw auth login --provider PROVIDER_ID`。
 
 ## 4. 故障排除
 

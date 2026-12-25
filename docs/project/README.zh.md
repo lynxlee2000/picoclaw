@@ -55,7 +55,7 @@ _刻意保持小巧。小巧不等于简陋。小巧，已然足够。_
 |:--|:--|
 | 🪶 **超轻量**<br>近期版本仅占用 10–20 MB 内存——小到足以运行在 10 美元的开发板上。 | ⚡ **瞬间启动**<br>即使在 0.6 GHz 单核处理器上，也能在不到一秒内就绪。 |
 | 💰 **成本极低**<br>运行它的硬件成本比 Mac mini 低 98%。 | 🌍 **一个二进制文件跑遍所有平台**<br>RISC-V、ARM、MIPS、x86-64 和 LoongArch——同一个可执行文件。 |
-| 🔌 **原生支持 MCP**<br>连接任意 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器来扩展智能体。 | 🧩 **Agent Plugins 1.0.0**<br>将技能和 MCP 服务器打包为可移植、可安装的插件。 |
+| 🔌 **原生支持 MCP**<br>连接任意 [Model Context Protocol](https://modelcontextprotocol.io/) 服务器来扩展智能体。 | 🧩 **Agent Plugins 1.1.0**<br>将技能、MCP 服务器和可移植钩子打包为可安装的插件（兼容 1.0.0）。 |
 | 👁️ **视觉管线**<br>直接将图片和文件发送给多模态 LLM，自动进行 base64 编码。 | 🧠 **智能路由**<br>基于规则的模型路由将简单查询交给更便宜、更快的模型。 |
 | 💬 **19+ 聊天渠道**<br>Telegram、Discord、Slack、WhatsApp、Matrix、微信等。 | 🔗 **30+ Provider**<br>OpenAI、Anthropic、Gemini、OpenRouter、DeepSeek、本地模型等。 |
 
@@ -362,7 +362,7 @@ picoclaw skills install <skill-name>
 
 ClawHub token 是可选的，仅用于提高速率限制。GitHub token 用于搜索和私有仓库。请通过 `PICOCLAW_SKILLS_REGISTRIES_CLAWHUB_AUTH_TOKEN` 和 `PICOCLAW_SKILLS_REGISTRIES_GITHUB_AUTH_TOKEN` 传入。
 
-Skills 和 MCP 服务器也可以一起打包为可移植的 **Agent Plugins 1.0.0**。请参阅[插件指南](https://afjcjsbx.github.io/picoclaw/guides/plugins.html)和[可用的演示插件](https://github.com/afjcjsbx/picoclaw/tree/main/examples/plugins/demo-plugin/)。Mem0 发布了自己的 [Agent Plugin](https://github.com/mem0ai/mem0/tree/main/integrations/mem0-agent-plugin)；启用前请阅读[兼容性说明](https://afjcjsbx.github.io/picoclaw/guides/plugins.html#mem0)。
+Skills、MCP 服务器和可移植钩子也可以一起打包为 **Agent Plugins 1.1.0**（向下兼容 1.0.0）。请参阅[插件指南](https://afjcjsbx.github.io/picoclaw/guides/plugins.html)和[可用的演示插件](https://github.com/afjcjsbx/picoclaw/tree/main/examples/plugins/demo-plugin/)。Mem0 发布了自己的 [Agent Plugin](https://github.com/mem0ai/mem0/tree/main/integrations/mem0-agent-plugin)；启用前请阅读[兼容性说明](https://afjcjsbx.github.io/picoclaw/guides/plugins.html#mem0)。
 
 更多详情请参阅 [Skills 工具](https://afjcjsbx.github.io/picoclaw/tools/skills.html)。
 

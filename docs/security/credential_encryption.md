@@ -5,11 +5,13 @@ description: "How the Gateway protects account-scoped model credentials."
 
 The Gateway reads `provider_secrets` in `.security.yml` using the provider ID. The public registry contains account, authentication type and model metadata.
 
-## Setup
+Without a passphrase, the Gateway saves new API keys and OAuth tokens in plaintext in `.security.yml` (mode `0600`). With a passphrase, encryption failures block the write.
+
+## Optional encryption setup
 
 1. On a new installation, use `picoclaw onboard --enc` to provision the local key file and passphrase. Keep the existing key file on an installation that already uses it.
 2. Supply the passphrase to the Gateway through its credential provider or `PICOCLAW_KEY_PASSPHRASE`. Set `PICOCLAW_SSH_KEY_PATH` for a non-default key file.
-3. Create the provider account and submit its keys or complete OAuth. The Gateway rejects new credentials when encryption is unavailable. It still accepts an empty account.
+3. Create the provider account and submit its keys or complete OAuth.
 4. The Gateway operator may provision protected local [file references](security_configuration.md#models). Remote key inputs cannot supply file paths.
 
 Recreate retired model settings and key bindings using the [registry guide](../guides/model-registry.md).

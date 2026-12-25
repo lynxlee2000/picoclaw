@@ -57,7 +57,7 @@ PicoClaw 的工具配置位于 `config.json` 的 `tools` 字段中。
 
 工具层（工具结果规范化与 MCP 文本产物）和上下文清理层写入的产物基于内容寻址（`<tool>_<16 位十六进制 sha256>.txt`、`tool_result_<16 位十六进制 sha256>.txt`、`tool_args_<16 位十六进制 sha256>.json`）：相同字节再次写入会复用同一个文件并刷新其保留时间，相同内容会得到相同路径，循环检测因此能够识别。流式 exec 转存是例外：`exec_*.log` 在命令运行期间通过 `os.CreateTemp` 创建，相同输出仍会得到新路径；其 `<tmp>/picoclaw-artifacts/tool` 回退目录不含 `.artifacts` 段，因此读取这些文件也不会被识别为产物分页。
 
-预算按每个回合实际服务的模型解析，而不是只为 agent 的主模型计算一次。模型路由选择轻量模型，或 fallback 链切换到其他候选时，工具结果预算以及回合中 compaction/trim 的窗口都会跟随该模型。有两条路径有意保留 agent 配置的窗口：预检的 proactive budget check 在路由选择模型之前运行；回合结束后的 compaction 使用 agent 的窗口，因为会话的生命周期长于该回合。通过配置重载更改默认模型会重建 agent 并重新计算起始值。
+预算按每个回合实际服务的模型解析，而不是只为 agent 的主模型计算一次。模型路由选择轻量模型，或 fallback 链切换到其他候选时，工具结果预算以及回合中 compaction/trim 的窗口都会跟随该模型。回合开始时的预算预检在模型路由之前运行，因此使用 agent 配置的窗口。通过配置重载更改默认模型会重建 agent 并重新计算起始值。
 
 有效单结果预算为 `clamp(上下文窗口的 15% 换算成 rune, 4 KiB, 64 KiB)`。PicoClaw 的 token 估算器按 2.5 rune/token 计算，因此 15% 的窗口等于 `context_window * 0.375` rune：32k token 对应 12k rune，128k 对应 48k，200k 达到 64 KiB 上限。模型未声明 `context_window` 时使用历史上的 16 KiB 预算，而不信任 `max_tokens * 4` 的兜底值。另有单轮聚合目标：`clamp(上下文窗口的 30% 换算成 rune, 16 KiB, 128 KiB)`（下限不会超过窗口的一半，因此极小的窗口可能低于 4 KiB 和 16 KiB），且仅在声明了 `context_window` 时生效，因为由 `max_tokens` 推测出的窗口不应开始缩减单结果预算本会保留的内容；它只统计本轮仍保留在上下文中的工具结果，因此压缩或清理释放上下文时也会释放预算；一批工具结果超过该目标时，先缩减最大的结果，但小于 6 KiB 的结果、已转存为预览的结果以及已自行分页的 `read_file`/`search_files` 结果不会被缩减，因此聚合目标是软目标而不是硬上限。聚合目标永远不会缩减已自行分页的 `read_file` 或 `search_files` 结果；它们自己的分页上限使内容保持内联，因此读取文件或执行搜索不会产生产物。
 

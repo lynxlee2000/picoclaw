@@ -636,7 +636,7 @@ case "your-provider":
 
 #### 4. 注册协议和模型用途
 
-通过网关协议目录声明可用的认证方式与适配器。用户添加模型后，再从目录或文档确认用途。保持首次启动注册表为空。
+通过网关协议目录声明可用的认证方式与适配器。用户添加模型时，网关自动发现能力。保持首次启动注册表为空。
 
 ## 测试你的实现
 
@@ -653,7 +653,7 @@ picoclaw gateway
 - **源文件：**
   - `pkg/providers/antigravity_provider.go` - Antigravity 提供商实现
   - `pkg/auth/oauth.go` - OAuth 流程实现
-  - `pkg/auth/store.go` - 认证凭据存储（`~/.picoclaw/auth.json`）
+  - `pkg/auth/account.go` - 按账号隔离的 OAuth 凭据保护与刷新（存储在 `config.json` 同目录的 `.security.yml` 中的 `provider_secrets` 字段）
   - `pkg/providers/factory.go` - 提供商工厂和协议路由
   - `pkg/providers/types.go` - 提供商接口定义
   - `cmd/picoclaw/internal/auth/helpers.go` - 认证 CLI 命令
@@ -723,5 +723,5 @@ picoclaw gateway
 
 ### 模型未出现在列表中
 - 验证 OAuth 认证是否成功完成
-- 检查认证配置文件存储：`~/.picoclaw/auth.json`
-- 重新运行 `picoclaw auth login --provider antigravity`
+- 检查 `~/.picoclaw/.security.yml` 中 `provider_secrets`（按供应商 ID 索引）下已保存的 OAuth 凭据，或运行 `picoclaw auth status`
+- 重新运行 `picoclaw auth login --provider PROVIDER_ID`

@@ -6,11 +6,13 @@ description: "网关如何按供应商账号保存模型凭据。"
 
 网关按 `provider_id` 读取 `.security.yml` 中的 `provider_secrets`。公开的 `config.json` 只包含账号、认证方式与模型元数据。
 
-## 配置步骤
+未设置口令时，网关将新提交的 API Key 和 OAuth 令牌以明文保存到 `.security.yml`（权限 `0600`）。已设置口令时，加密失败会阻止写入。
+
+## 可选的加密配置
 
 1. 在全新环境中用 `picoclaw onboard --enc` 配置本机密钥文件和口令。已有环境须保留正在使用的密钥文件。
 2. 让运行网关的进程通过凭据提供程序或 `PICOCLAW_KEY_PASSPHRASE` 获取口令。密钥文件不在默认位置时配置 `PICOCLAW_SSH_KEY_PATH`。
-3. 在设置页创建供应商账号并提交密钥或授权。网关无法加密时会拒绝本次凭据变更。空账号可单独保存。
+3. 在设置页创建供应商账号并提交密钥或授权。
 4. 需要由网关主机管理密钥文件时，按[账号绑定说明](security_configuration.md#models)填写受保护的本地引用。远端接口不接收文件路径。
 
 旧模型配置与密钥不会导入。升级后请[重新配置账号](../guides/model-registry.zh.md)。

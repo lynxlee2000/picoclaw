@@ -115,7 +115,7 @@ skills:
 
 ### Models
 
-Use `picoclaw model` to identify an account. The Gateway stores API keys as a group of encrypted values or protected `file://` references under `provider_secrets.PROVIDER_ID.api_keys`. A file reference is resolved from the configuration directory. Remote clients can submit new key material but cannot ask the Gateway to open an arbitrary file. An OAuth grant has a separate encrypted account binding.
+Use `picoclaw model` to identify an account. The Gateway stores API keys as a group of literal keys, encrypted values or protected `file://` references under `provider_secrets.PROVIDER_ID.api_keys`. A file reference is resolved from the configuration directory. Remote clients can submit new key material but cannot ask the Gateway to open an arbitrary file. An OAuth grant has a separate account binding.
 
 Use the [registry commands](../reference/cli.md#model) or the settings UI to add, replace or clear credentials. Give `.security.yml` and key files owner-only access. Recreate old provider accounts after upgrading. Names, positions and addresses cannot recover their bindings.
 

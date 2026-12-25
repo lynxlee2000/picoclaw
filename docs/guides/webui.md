@@ -54,7 +54,7 @@ Sessions last about 31 days but are invalidated when the launcher restarts, so a
 | Page | What you can do |
 | --- | --- |
 | `/` | Chat with the agent, browse session history, pick the default model |
-| `/models` | Add, edit, delete, and set the default model (API-key, OAuth, and local/CLI models); the edit form also sets per-model sampling parameters (temperature, max tokens, context window) |
+| `/models` | Manage provider accounts, fetch or add models (API-key, OAuth, and keyless local endpoints), discover capabilities, configure global and per-model parameters, and set the default chat model, fallback chain, vision, and image generation models |
 | `/credentials` | Manage provider credentials (OpenAI, Anthropic, Google Antigravity) |
 | `/channels` | Configure any supported channel from a shared catalog; QR-based binding for WeChat and WeCom |
 | `/agent/hub`, `/agent/skills`, `/agent/tools` | Browse and import skills; view and toggle agent tools |
@@ -79,7 +79,7 @@ Assistant replies show input, output, and total token counts when the provider r
 
 The context ring next to the composer shows how much of the model context window the conversation is using. Hover it (or tap it on touch devices) to see the context window percentage and token count, the cumulative input and output tokens of the session, the cache hit rate of the last reply, and the cumulative cost.
 
-The **Gateway** runs as a subprocess managed through the launcher (`picoclaw gateway -E`, with `-d` when debug logging is on). The top bar lets you start, stop, and restart it, and shows its state. Auto-start only happens when a usable default model is configured; otherwise use **Start Gateway** after adding credentials in `/models` or `/credentials`.
+The **Gateway** runs as a subprocess managed through the launcher (`picoclaw gateway -E`, with `-d` when debug logging is on). The top bar lets you start, stop, and restart it, and shows its state. The Gateway can start even without a default model configured (entering setup mode so you can add providers and models in `/models` or `/credentials` before chatting).
 
 ## Remote Access
 
@@ -122,7 +122,7 @@ The container image includes both `picoclaw` and the launcher. See the [Docker &
 
 - **macOS blocks the launcher on first launch** — approve it in System Settings → Privacy & Security → Open Anyway; see the [repository README](https://github.com/afjcjsbx/picoclaw#readme).
 - **Dashboard keeps asking me to log in** — sessions are invalidated on launcher restart; log in at `/launcher-login`.
-- **"Start Gateway" is disabled** — no usable default model is configured. Add a provider in `/models` or credentials in `/credentials`.
+- **"Start Gateway" is disabled** — check the tooltip for the reason: the Gateway may already be hosted by PicoBot (embedded mode), or `config.json` may have a structural error such as an invalid gateway port or invalid model registry.
 - **Remote clients cannot connect** — start the launcher with `-public` (or `-host`) and check `allowed_cidrs`.
 - **Port already in use** — run with `picoclaw-launcher -port 18900` or change the port in the config page.
 

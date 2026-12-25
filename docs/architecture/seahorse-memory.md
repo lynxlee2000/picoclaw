@@ -817,7 +817,6 @@ sources. It never deletes raw messages or summary rows.
 
 | Path | Reason | Caller | Behavior |
 | --- | --- | --- | --- |
-| Post-turn | `summarize` | `pipeline_finalize.go`, `pipeline_execute.go` | `Engine.Compact`, leaf sync, condensed async only if over budget |
 | Pre-LLM threshold | `threshold` | `pipeline_compact.go` via `CompactBeforeLLM` | `Engine.Compact`, blocking; returns `ErrNothingToCompact` if no summary |
 | Proactive budget | `proactive_budget` | `pipeline_setup.go` | `Engine.Compact` before the first LLM call if the hard budget is exceeded |
 | Overflow retry | `llm_retry` | `pipeline_llm.go` | `CompactUntilUnder(exec.activePromptBudget())`, up to 20 iterations |
@@ -825,8 +824,7 @@ sources. It never deletes raw messages or summary rows.
 
 The agent passes the serving model's usable prompt budget
 (`exec.activePromptBudget()`) on the mid-turn automatic paths; the pre-turn
-proactive check and the post-turn compaction pass `usableContextTokens(agent)`
-because they run before routing or after the turn. Therefore the internal 75
+proactive check uses `usableContextTokens(agent)` before routing. Therefore the internal 75
 percent threshold is not the normal trigger: the agent's own
 `summarize_token_percent` threshold (default 75 percent of the serving model's
 usable window) decides when to call `CompactBeforeLLM`, and `Engine.Compact`
@@ -841,9 +839,8 @@ separate pre-turn proactive check uses the agent's configured window instead.
 Reading stored tokens matters because assembly may already have evicted history
 from the prompt.
 
-The post-turn call happens after the final assistant message is persisted. It is
-best effort: the return value is discarded, so errors are not logged at this
-call site and the turn continues.
+Finishing a reply or delivering a file does not trigger compaction. Message
+counts only determine which older messages qualify once compaction starts.
 
 ### `Engine.Compact`
 
@@ -917,7 +914,7 @@ Important edge cases:
 - The fresh tail is protected during normal and manual compaction. Only
   `CompactUntilUnder` bypasses it.
 - The leaf pass compacts at most one chunk per call. `CompactBeforeLLM` can
-  chain up to three calls; the post-turn path calls once. Large histories are
+  chain up to three calls. Large histories are
   compacted over several turns.
 
 ### Summarizer model and retries

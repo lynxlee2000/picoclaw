@@ -1,11 +1,12 @@
 ---
-description: "PicoClaw supports Agent Plugins 1.0.0, including skills, stdio MCP, Streamable HTTP MCP and legacy HTTP+SSE MCP. The 1.1.0 draft is not enabled."
+description: "PicoClaw supports Agent Plugins 1.1.0 (and backward-compatible 1.0.0 packages), including skills, stdio/Streamable HTTP/SSE MCP servers, portable hooks, and portable plugin icons."
 ---
 # Agent Plugin Installation and Reference
 
-PicoClaw supports **Agent Plugins 1.0.0**, including skills, stdio MCP,
-Streamable HTTP MCP and legacy HTTP+SSE MCP. The 1.1.0 draft is not enabled.
-The portable contract is the [published specification](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.0.0.md).
+PicoClaw supports **Agent Plugins 1.1.0** (as well as backward-compatible **1.0.0**
+packages), including skills, stdio MCP, Streamable HTTP MCP, legacy HTTP+SSE MCP,
+portable hooks (`hooks.json`), and portable plugin icons (`assets/icon.*`).
+The portable contract is the [published 1.1.0 specification](https://github.com/agentplugins/agent-plugins-spec/blob/main/spec/1.1.0.md).
 
 ## Quick start
 
@@ -47,7 +48,10 @@ the host never runs installation scripts or downloads dependencies implicitly.
 ```text
 my-plugin/
 ├── plugin.json
+├── assets/                          # optional portable assets
+│   └── icon.png
 ├── mcp.json                         # optional
+├── hooks.json                       # optional portable 1.1.0 hooks
 ├── skills/                          # optional
 │   └── greet/
 │       ├── SKILL.md
@@ -61,24 +65,35 @@ Minimal `plugin.json`:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "my-plugin"
 }
 ```
 
-The manifest supports `version`, `description`, `author`, `homepage`,
-`repository`, `license`, `keywords`, and `extensions`. Names use lowercase
-ASCII letters, digits, periods and hyphens, are 1–64 characters long, start
-and end with an alphanumeric character, and contain neither `--` nor `..`.
+The 1.1.0 manifest supports `displayName`, `version`, `description`, `author`,
+`homepage`, `repository`, `license`, `privacyPolicyUrl`, `termsOfServiceUrl`,
+`keywords`, and `extensions` (1.0.0 manifests remain supported with 1.0.0 rules).
+Names use lowercase ASCII letters, digits, periods and hyphens, are 1–64
+characters long, start and end with an alphanumeric character, and contain
+neither `--` nor `..`. When presenting a human-readable name, PicoClaw prefers
+non-empty `displayName` and falls back to `name`.
 
 Validation is implemented locally in Go against the versioned schema rules and
-the specification's semantic requirements. Reference schemas and their Apache
-license are included in `pkg/plugins/schemas`. Schema URLs select supported
-versions; they are never fetched at runtime. Unknown top-level manifest fields
-and a non-object `extensions` field produce warnings and are ignored. Other
-manifest schema violations reject the plugin. Unknown extension namespaces are
-ignored without inspecting their values. Metadata such as `version` is not
-subjected to additional SemVer or URL constraints absent from the specification.
+the specification's semantic requirements. Reference schemas (1.0.0 and 1.1.0)
+and their Apache license are included in `pkg/plugins/schemas`. Schema URLs
+select supported versions; they are never fetched at runtime. When `mcp.json`
+or `hooks.json` is present, its `$schema` version must match `plugin.json`
+(mismatches disable only that component with a diagnostic). Unknown top-level
+manifest fields produce warnings and are ignored. In 1.1.0 manifests, a
+non-object `extensions` field or non-object namespace value rejects the plugin;
+in 1.0.0 manifests, a non-object `extensions` field remains a non-fatal warning.
+Unknown extension namespaces are ignored without inspecting their object
+contents. Metadata such as `version` or `privacyPolicyUrl` is not subjected to
+additional SemVer or URL constraints absent from the specification.
+
+Optional portable icons under `assets/` (`assets/icon.png` recommended;
+`assets/icon.webp` and sanitized `assets/icon.svg` also recognized) are
+discovered safely within the plugin root without affecting component loading.
 
 ## Discovery, installation and activation
 
@@ -161,8 +176,8 @@ command that tells you whether it worked.
 | `skills/<name>/SKILL.md` at the root | Yes | Nothing; they load as they are |
 | Skills in another directory, or nested deeper than `skills/<name>/` | Yes, once moved | Put them directly under `skills/` of the package root. Only immediate children of `skills/` are discovered |
 | An MCP server list in another tool's format | After conversion | Write an `mcp.json` (step 5) |
-| Hooks written for another agent | No | Leave them out. PicoClaw hooks use a different schema and protocol, see [Optional PicoClaw hooks](#optional-picoclaw-hooks) |
-| Commands, sub-agent definitions, themes and other per-tool files | No | Ignored by Agent Plugins 1.0.0; they do no harm |
+| Hooks written for another agent | No | Leave them out or convert them to portable 1.1.0 `hooks.json` (or PicoClaw extension hooks; see [Portable hooks](#portable-hooks-110)) |
+| Commands, sub-agent definitions, themes and other per-tool files | No | Ignored by Agent Plugins 1.1.0; they do no harm |
 | Helper scripts and binaries next to a skill | Shipped, never run by the host | The agent can read them as text through the plugin's resource tool. Whether it can execute them depends on your `exec` and workspace settings |
 | A plugin inside a subdirectory of a larger repository | Yes | Put the manifest in that subdirectory and point `path` at it (step 7) |
 
@@ -187,8 +202,9 @@ upstream ones.
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "my-plugin",
+  "displayName": "My Plugin",
   "version": "1.0.0",
   "description": "What it provides, in one line.",
   "homepage": "https://example.org/my-plugin",
@@ -220,7 +236,7 @@ becomes `mcp.json`:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "docs": { "type": "stdio", "command": "npx", "args": ["-y", "some-mcp-server"] }
   }
@@ -392,7 +408,7 @@ Put portable MCP configuration in root `mcp.json`:
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/mcp.schema.json",
   "mcpServers": {
     "local": {
       "type": "stdio",
@@ -409,6 +425,10 @@ Put portable MCP configuration in root `mcp.json`:
   }
 }
 ```
+
+In 1.1.0 `mcp.json`, each server entry may also include an optional `extensions`
+object keyed by reverse-domain namespace (with object values). Unimplemented
+namespaces are ignored; an invalid `extensions` field skips only that server.
 
 `command` is a single executable name resolved through the platform search path,
 or a bundled executable path beginning with `./`. It is never evaluated as a
@@ -469,13 +489,73 @@ Missing, empty, invalid or escaping files disable that server with a diagnostic;
 the token itself is not logged. This host configuration leaves the portable
 Agent Plugins manifest unchanged. OAuth is not provided by this mechanism.
 
-## Optional PicoClaw hooks
+## Portable hooks (1.1.0)
 
-Hooks are a PicoClaw extension, not a portable Agent Plugins component. Enable
-them explicitly with `entries.<id>.allow_hooks: true`. A plugin may declare
-process hooks or direct MCP actions in the same `hooks.json` file. Direct MCP
-actions use the plugin's already configured MCP servers and run through
-PicoClaw's normal hook lifecycle.
+Agent Plugins 1.1.0 standardizes portable lifecycle hooks in root `hooks.json`.
+Enable hook execution for a plugin explicitly with `entries.<id>.allow_hooks: true`
+(or `picoclaw plugin add <id> --enable --allow-hooks`).
+
+```json
+{
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/hooks.schema.json",
+  "hooks": {
+    "SessionStart": [
+      { "command": "./hooks/session-context" }
+    ],
+    "UserPromptSubmit": [
+      { "command": "./hooks/check-prompt" }
+    ],
+    "PreToolUse": [
+      {
+        "command": "./hooks/check-tool",
+        "args": ["--data", "${PLUGIN_DATA}/policy"]
+      }
+    ],
+    "PostToolUse": [
+      { "command": "./hooks/review-result" }
+    ],
+    "Stop": [
+      { "command": "./hooks/check-completion" }
+    ]
+  }
+}
+```
+
+Each invocation spawns a fresh handler process with the plugin root as its
+working directory, receives `PLUGIN_ROOT` and `PLUGIN_DATA` in its environment
+(with `${PLUGIN_ROOT}` and `${PLUGIN_DATA}` expanded in `args`, never in
+`command`), reads one UTF-8 JSON event object on stdin, and writes either empty/
+whitespace stdout (no opinion) or one closed JSON object matching the event's
+output schema:
+
+- **`SessionStart`**: runs once per new root session before its first model
+  request (not on session resume or subagents). Returns `{"additional_context": "..."}`.
+- **`UserPromptSubmit`**: runs before each external user request. Returns
+  `{"additional_context": "..."}` or `{"decision": "deny", "reason": "..."}`.
+- **`PreToolUse`**: runs for root and subagent tool calls after client-side
+  rewrites and before discretionary permission or execution, including portable
+  `tool_profile` (`mcp`, `shell`, `file.read`, `file.modify`, `web.fetch`,
+  `web.search`) when applicable. Returns `{"decision": "allow"}` or
+  `{"decision": "deny", "reason": "..."}`. `deny` overrides `allow`; `allow`
+  satisfies discretionary exec prompts without overriding hardline guards,
+  policies, or other hooks.
+- **`PostToolUse`**: runs after a completed tool result with the matching
+  `tool_use_id` and portable `tool_profile` result projection. Returns
+  `{"additional_context": "..."}`.
+- **`Stop`**: runs when the root agent completes a normal response and would
+  yield control, with `continuation_active` indicating whether the current work
+  is already fulfilling a hook continuation. Returns
+  `{"decision": "continue", "reason": "..."}` (bounded to consecutive
+  continuation limits).
+
+## Optional PicoClaw extension hooks
+
+In addition to portable 1.1.0 `hooks.json`, PicoClaw supports its own hook
+extension under `com.sipeed.picoclaw/hooks.json` (or inline under
+`extensions["com.sipeed.picoclaw"]`). Enable hooks explicitly with
+`entries.<id>.allow_hooks: true`. A plugin may declare process hooks or direct
+MCP actions in the same extension file. Direct MCP actions use the plugin's
+already configured MCP servers and run through PicoClaw's normal hook lifecycle.
 
 ### MCP actions
 
@@ -683,7 +763,7 @@ using both is an error limited to the hook extension.
 
 ```json
 {
-  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "$schema": "https://agent-plugins.org/schemas/1.1.0/plugin.schema.json",
   "name": "my-plugin",
   "extensions": {
     "com.sipeed.picoclaw": {
