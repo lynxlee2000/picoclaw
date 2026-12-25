@@ -80,14 +80,20 @@ func (chat *conversation) matchesEvent(node *gatewayState, scope eventScope) boo
 }
 
 func (s *AppStore) applyControlEventLocked(node *gatewayState, event protocol.ControlEvent) bool {
-	if event.Kind == "control.config.updated" || event.Kind == "control.skills.updated" {
+	if event.Kind == "control.config.updated" || event.Kind == "control.skills.updated" ||
+		event.Kind == "control.device.paired" || event.Kind == "control.device.revoked" {
 		var change struct {
 			NeedsModel *bool `json:"needs_model"`
 		}
 		if json.Unmarshal(event.Payload, &change) == nil && change.NeedsModel != nil {
 			node.Info.NeedsModel = *change.NeedsModel
+			node.needsModelRev++
 		}
 		node.SettingsEpoch++
+		if protocol.IsFeedEvent(event.Kind) {
+			node.Feed = mergeFeed([]FeedEntry{FormatFeedEntry(node.SavedGateway, event)}, node.Feed)
+			return true
+		}
 		return node.ID == s.activeID
 	}
 	if event.Kind == protocol.AudioModelEvent {

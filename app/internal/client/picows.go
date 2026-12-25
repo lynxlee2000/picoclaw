@@ -33,9 +33,11 @@ type PreparedChatRequest struct {
 // ChatRequest controls a single message. A nil Stream requests streaming,
 // the default for interactive chat. No preference is stored on the socket.
 type ChatRequest struct {
-	Content     string
-	Attachments []protocol.Attachment
-	Stream      *bool
+	Content       string
+	Attachments   []protocol.Attachment
+	Stream        *bool
+	ModelID       string
+	ThinkingLevel string
 }
 
 type ChatStream struct {
@@ -215,7 +217,14 @@ func (s *ChatStream) PrepareChatRequest(req ChatRequest) (PreparedChatRequest, e
 	run, err := protocol.NewRunInput(
 		s.threadID,
 		id,
-		protocol.UserInput{ClientMessageID: id, Content: req.Content, Attachments: req.Attachments, Stream: req.Stream},
+		protocol.UserInput{
+			ClientMessageID: id,
+			Content:         req.Content,
+			Attachments:     req.Attachments,
+			Stream:          req.Stream,
+			ModelID:         req.ModelID,
+			ThinkingLevel:   req.ThinkingLevel,
+		},
 	)
 	if err != nil {
 		return PreparedChatRequest{}, err

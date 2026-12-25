@@ -32,12 +32,34 @@ static _Atomic(uint64_t) drawerInsets;
 }
 @end
 
+static void styleNavBar(UINavigationBar *bar) {
+    UINavigationBarAppearance *appearance = [[UINavigationBarAppearance alloc] init];
+    [appearance configureWithTransparentBackground];
+    appearance.backgroundColor = UIColor.clearColor;
+    appearance.shadowColor = UIColor.clearColor;
+    bar.standardAppearance = appearance;
+    bar.scrollEdgeAppearance = appearance;
+    bar.compactAppearance = appearance;
+    if (@available(iOS 15.0, *)) {
+        bar.compactScrollEdgeAppearance = appearance;
+    }
+    bar.translucent = YES;
+#if !__has_feature(objc_arc)
+    [appearance release];
+#endif
+}
+
 // Main queue only. Avoid walking every scene and window on each pan sample.
 static NSHashTable<UITabBarController *> *controllers;
 static void observeTabs(UITabBarController *tabs) {
     if (!controllers) controllers = [[NSHashTable alloc] initWithOptions:NSPointerFunctionsWeakMemory capacity:1];
     if ([controllers containsObject:tabs]) return;
     [controllers addObject:tabs];
+    for (UIViewController *page in tabs.viewControllers) {
+        if ([page isKindOfClass:UINavigationController.class]) {
+            styleNavBar(((UINavigationController *)page).navigationBar);
+        }
+    }
     picoInstallKeyboardGuide(tabs.view);
     PicoInsetObserver *observer = [[PicoInsetObserver alloc] initWithFrame:tabs.view.bounds];
     observer.userInteractionEnabled = NO;
@@ -53,24 +75,29 @@ uint64_t picoDrawerInsets(void) { return atomic_load(&drawerInsets); }
 
 // An accessibility label must not become a visible navigation title.
 void picoTabLabel(int index, const char *label) {
-    NSString *text = [NSString stringWithUTF8String:label];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-            if (![scene isKindOfClass:UIWindowScene.class]) continue;
-            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
-                for (UIViewController *child in window.rootViewController.childViewControllers) {
-                    if (![child isKindOfClass:UITabBarController.class]) continue;
-                    NSArray<UIViewController *> *pages = ((UITabBarController *)child).viewControllers;
-                    if (index >= 0 && index < pages.count) {
-                        observeTabs((UITabBarController *)child);
-                        pages[index].tabBarItem.accessibilityLabel = text;
-                        picoInstallStrip((UITabBarController *)child, index, text);
-                        if (index == 0) picoInstallSwipe((UITabBarController *)child);
+    @autoreleasepool {
+        NSString *text = label ? ([NSString stringWithUTF8String:label] ?: @"") : @"";
+        dispatch_async(dispatch_get_main_queue(), ^{
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if (![scene isKindOfClass:UIWindowScene.class]) continue;
+                for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                    for (UIViewController *child in window.rootViewController.childViewControllers) {
+                        if (![child isKindOfClass:UITabBarController.class]) continue;
+                        NSArray<UIViewController *> *pages = ((UITabBarController *)child).viewControllers;
+                        if (index >= 0 && index < pages.count) {
+                            observeTabs((UITabBarController *)child);
+                            if ([pages[index] isKindOfClass:UINavigationController.class]) {
+                                styleNavBar(((UINavigationController *)pages[index]).navigationBar);
+                            }
+                            pages[index].tabBarItem.accessibilityLabel = text;
+                            picoInstallStrip((UITabBarController *)child, index, text);
+                            if (index == 0) picoInstallSwipe((UITabBarController *)child);
+                        }
                     }
                 }
             }
-        }
-    });
+        });
+    }
 }
 
 void picoDrawerBars(float progress) {

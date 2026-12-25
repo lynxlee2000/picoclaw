@@ -580,3 +580,89 @@ func TestReconnectFiltersRetiredActions(t *testing.T) {
 		t.Fatal(first, second)
 	}
 }
+
+func TestRequestEnforcesResponseSizeLimit(t *testing.T) {
+	prev := maxControlResponseBytes
+	maxControlResponseBytes = 128
+	t.Cleanup(func() { maxControlResponseBytes = prev })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/small":
+			_, _ = w.Write([]byte(`{"gateway_id":"ok"}`))
+		case "/v1/large":
+			_, _ = w.Write([]byte(`{"gateway_id":"` + strings.Repeat("x", 256) + `"}`))
+		}
+	}))
+	defer srv.Close()
+
+	c := newClient(t, srv.URL)
+	var out protocol.GatewayInfo
+	if _, err := c.Request(t.Context(), http.MethodGet, "/v1/small", nil, &out, ""); err != nil || out.GatewayID != "ok" {
+		t.Fatalf("small response failed: %+v %v", out, err)
+	}
+	if _, err := c.Request(t.Context(), http.MethodGet, "/v1/large", nil, &out, ""); err == nil || !strings.Contains(err.Error(), "size limit") {
+		t.Fatalf("expected size limit error, got %v", err)
+	}
+}
+
+func TestChatModelStateCancelsSiblingsAndRecordsWarnings(t *testing.T) {
+	t.Run("core failure cancels sibling requests", func(t *testing.T) {
+		canceled := make(chan string, 8)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/providers":
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"boom"}`))
+			case "/v1/models", "/v1/models/default-chain", protocol.SecurityPolicyRoute, protocol.ChatSettingsRoute:
+				<-r.Context().Done()
+				canceled <- r.URL.Path
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+		defer cancel()
+		_, err := newClient(t, srv.URL).ChatModelState(ctx, "main")
+		if err == nil {
+			t.Fatal("expected error from core /v1/providers failure")
+		}
+		if ctx.Err() != nil {
+			t.Fatal("ChatModelState waited for parent timeout instead of canceling siblings")
+		}
+	})
+
+	t.Run("auxiliary errors recorded as warnings", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.URL.Path {
+			case "/v1/providers":
+				_, _ = w.Write([]byte(`[{"provider_id":"p1"}]`))
+			case "/v1/models":
+				_, _ = w.Write([]byte(`[{"model_id":"m1","provider_id":"p1"}]`))
+			case "/v1/models/default-chain":
+				_, _ = w.Write([]byte(`{"default_model":"m1"}`))
+			case protocol.SecurityPolicyRoute:
+				w.WriteHeader(http.StatusInternalServerError)
+				_, _ = w.Write([]byte(`{"error":"policy_unavailable"}`))
+			case protocol.ChatSettingsRoute:
+				_, _ = w.Write([]byte(`{"model_id":"m1"}`))
+			default:
+				http.NotFound(w, r)
+			}
+		}))
+		defer srv.Close()
+
+		snap, err := newClient(t, srv.URL).ChatModelState(t.Context(), "main")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(snap.Accounts) != 1 || len(snap.Models) != 1 || !snap.HasDefault || snap.HasPolicy || !snap.HasSession {
+			t.Fatalf("unexpected snapshot: %+v", snap)
+		}
+		if len(snap.Warnings) != 1 || !strings.Contains(snap.Warnings[0].Error(), protocol.SecurityPolicyRoute) {
+			t.Fatalf("expected auxiliary warning for security policy, got %v", snap.Warnings)
+		}
+	})
+}

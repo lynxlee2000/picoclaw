@@ -2,6 +2,7 @@ package store
 
 import (
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
@@ -39,10 +40,10 @@ func (s *AppStore) queueRefreshLocked(node *gatewayState, mode refreshMode) {
 	if mode == refreshFull {
 		node.approvalChanges = make(map[string]approvalChange)
 	}
-	go s.refresh(node, mode, node.sessionRevision)
+	go s.refresh(node, mode, node.sessionRevision, node.needsModelRev)
 }
 
-func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision uint64) {
+func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision, needsModelRev uint64) {
 	var sessions []protocol.SessionSummary
 	var feed []protocol.ControlEvent
 	var approvals []protocol.Approval
@@ -66,9 +67,21 @@ func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision
 		node.Sessions = sessions
 		s.matchActiveSessionLocked(node)
 	}
+	var updatedGateway *SavedGateway
 	if mode == refreshFull {
 		if infoErr == nil {
+			if node.needsModelRev != needsModelRev {
+				info.NeedsModel = node.Info.NeedsModel
+			}
 			node.Info = info
+			if len(info.Routes) > 0 {
+				merged := protocol.MergeRoutes(node.SavedGateway.Routes, info.Routes)
+				if !slices.Equal(node.SavedGateway.Routes, merged) {
+					node.SavedGateway.Routes = merged
+					copySaved := node.SavedGateway
+					updatedGateway = &copySaved
+				}
+			}
 		}
 		if feedErr == nil {
 			entries := make([]FeedEntry, 0, len(feed))
@@ -82,7 +95,7 @@ func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision
 		}
 		node.approvalChanges = nil
 	}
-	if err := errors.Join(sessionErr, feedErr, approvalErr); err != nil || node.Connected {
+	if err := errors.Join(infoErr, sessionErr, feedErr, approvalErr); err != nil || node.Connected {
 		node.Error = err
 	}
 	node.refreshing = false
@@ -91,6 +104,9 @@ func (s *AppStore) refresh(node *gatewayState, mode refreshMode, sessionRevision
 		s.queueRefreshLocked(node, next)
 	}
 	s.mu.Unlock()
+	if updatedGateway != nil {
+		_ = s.persistGatewayRoutes(updatedGateway.ID)
+	}
 	s.notify()
 }
 

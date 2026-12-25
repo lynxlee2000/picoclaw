@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/sipeed/picoclaw/app/internal/client"
@@ -79,22 +80,51 @@ func speechTransition(status string) bool {
 // exclusively by the explicit cancel action.
 func (s *AppStore) RequestSpeech(parent context.Context, ref GatewayRef, req SpeechRequest, receive func(SpeechUpdate)) context.CancelFunc {
 	ctx, cancel := context.WithCancel(parent)
+	var callerCanceled atomic.Bool
+	stop := func() {
+		callerCanceled.Store(true)
+		cancel()
+	}
+	active := func() bool {
+		return !callerCanceled.Load() && parent.Err() == nil && s.ctx.Err() == nil
+	}
+	dispatch := func(fn func()) {
+		if d := s.dispatchFn(); d != nil {
+			d(fn)
+		} else {
+			fn()
+		}
+	}
 	go func() {
+		defer cancel()
 		publish := func(update SpeechUpdate) {
-			s.dispatchResult(ctx, ref, func() { receive(update) })
+			dispatch(func() {
+				if !active() {
+					return
+				}
+				current, err := s.gateway(ref.ID)
+				if err == nil && current.connection == ref {
+					receive(update)
+				}
+			})
 		}
 		publishFinal := func(update SpeechUpdate) {
-			s.dispatchResult(ctx, ref, func() {
-				defer cancel()
-				receive(update)
+			dispatch(func() {
+				if !active() {
+					return
+				}
+				current, err := s.gateway(ref.ID)
+				if err == nil && current.connection == ref {
+					receive(update)
+					return
+				}
+				receive(SpeechUpdate{Status: update.Status, Problem: SpeechFailed})
 			})
 		}
 		g, work, release, err := s.connection(ctx, ref)
 		if err != nil {
-			if ctx.Err() == nil {
+			if !callerCanceled.Load() && parent.Err() == nil {
 				publishFinal(SpeechUpdate{Status: req.Current, Problem: speechProblem(err)})
-			} else {
-				cancel()
 			}
 			return
 		}
@@ -102,13 +132,11 @@ func (s *AppStore) RequestSpeech(parent context.Context, ref GatewayRef, req Spe
 		update := runSpeech(work, g, req, publish)
 		if work.Err() == nil {
 			publishFinal(update)
-		} else if ctx.Err() == nil {
+		} else if !callerCanceled.Load() && parent.Err() == nil {
 			publishFinal(SpeechUpdate{Status: update.Status, Problem: speechProblem(work.Err())})
-		} else {
-			cancel()
 		}
 	}()
-	return cancel
+	return stop
 }
 
 func runSpeech(ctx context.Context, g *client.GatewayClient, req SpeechRequest, progress func(SpeechUpdate)) SpeechUpdate {
@@ -200,7 +228,7 @@ func (s *AppStore) Transcribe(ctx context.Context, ref GatewayRef, recording []b
 		g, work, release, err := s.connection(ctx, ref)
 		if err != nil {
 			if ctx.Err() == nil {
-				s.dispatchResult(ctx, ref, func() { receive("", speechProblem(err)) })
+				s.dispatchUI(ctx, func() { receive("", speechProblem(err)) })
 			}
 			return
 		}
@@ -209,7 +237,7 @@ func (s *AppStore) Transcribe(ctx context.Context, ref GatewayRef, recording []b
 		if work.Err() == nil {
 			s.dispatchResult(ctx, ref, func() { receive(text, speechProblem(err)) })
 		} else if ctx.Err() == nil {
-			s.dispatchResult(ctx, ref, func() { receive("", speechProblem(work.Err())) })
+			s.dispatchUI(ctx, func() { receive("", speechProblem(work.Err())) })
 		}
 	}()
 }

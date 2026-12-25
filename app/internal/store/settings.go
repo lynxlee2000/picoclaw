@@ -12,6 +12,8 @@ import (
 // workspace. Reading it does not clone the timeline, feed or session lists.
 type SettingsState struct {
 	Connection                           GatewayRef
+	GatewayName                          string
+	Connected                            bool
 	Epoch                                uint64
 	PermissionsKnown, CanRead, CanManage bool
 	Audio                                *protocol.AudioModel
@@ -24,8 +26,9 @@ func (s *AppStore) SettingsState() SettingsState {
 	if node == nil {
 		return SettingsState{}
 	}
+	name := firstText(node.Name, node.Info.HostName, node.Info.OwnerName)
 	return SettingsState{
-		Connection: node.connection, Epoch: node.SettingsEpoch,
+		Connection: node.connection, GatewayName: name, Connected: node.Connected, Epoch: node.SettingsEpoch,
 		PermissionsKnown: node.Info.GatewayID != "", CanRead: node.Info.CanReadSettings, CanManage: node.Info.CanManageSettings,
 		Audio: node.Audio,
 	}
@@ -36,18 +39,33 @@ func (s *AppStore) SettingsState() SettingsState {
 func (s *AppStore) SettingsWork(parent context.Context, ref GatewayRef, work func(context.Context, *client.GatewayClient) (func(), error), finish func(error)) {
 	go func() {
 		g, ctx, release, err := s.connection(parent, ref)
-		var apply func()
-		if err == nil {
-			defer release()
-			ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
-			defer cancel()
-			apply, err = work(ctx, g)
+		if err != nil {
+			if finish != nil {
+				s.dispatchUI(parent, func() { finish(err) })
+			}
+			return
+		}
+		defer release()
+		workCtx, cancel := context.WithTimeout(ctx, 45*time.Second)
+		defer cancel()
+		apply, workErr := work(workCtx, g)
+		if ctx.Err() != nil && parent.Err() == nil {
+			if finish != nil {
+				s.dispatchUI(parent, func() { finish(errGatewayDisconnected) })
+			}
+			return
 		}
 		s.dispatchResult(parent, ref, func() {
 			if apply != nil {
 				apply()
 			}
-			finish(err)
+			if finish != nil {
+				finish(workErr)
+			}
+		}, func() {
+			if finish != nil {
+				finish(errGatewayDisconnected)
+			}
 		})
 	}()
 }

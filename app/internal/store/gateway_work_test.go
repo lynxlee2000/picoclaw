@@ -359,3 +359,122 @@ func TestGatewayReplacementRetainsUnsentInputWithoutKeepingSocket(t *testing.T) 
 		t.Fatal("retry never reached replacement connection")
 	}
 }
+
+func TestDisconnectedGatewayNotifiesWorkCallers(t *testing.T) {
+	s := NewAppStore(t.Context(), nil, nil)
+	defer s.Close()
+	staleRef := GatewayRef{ID: "gone", generation: 1}
+
+	// RequestSpeech on disconnected ref delivers explicit failure instead of hanging.
+	speechCh := make(chan SpeechUpdate, 1)
+	stopSpeech := s.RequestSpeech(t.Context(), staleRef, SpeechRequest{}, func(u SpeechUpdate) {
+		speechCh <- u
+	})
+	defer stopSpeech()
+	select {
+	case u := <-speechCh:
+		if u.Problem != SpeechFailed {
+			t.Fatalf("expected SpeechFailed on disconnected ref, got %+v", u)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("RequestSpeech hung on disconnected ref")
+	}
+
+	// Transcribe on disconnected ref delivers SpeechFailed instead of hanging.
+	transcribeCh := make(chan SpeechProblem, 1)
+	s.Transcribe(t.Context(), staleRef, []byte{1, 2}, "local", "sel", func(_ string, prob SpeechProblem) {
+		transcribeCh <- prob
+	})
+	select {
+	case prob := <-transcribeCh:
+		if prob != SpeechFailed {
+			t.Fatalf("expected SpeechFailed on disconnected ref, got %v", prob)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("Transcribe hung on disconnected ref")
+	}
+
+	// LoadCatalog on disconnected ref delivers error for all 3 sections instead of hanging.
+	catCh := make(chan CatalogUpdate, 3)
+	cancelCat := s.LoadCatalog(t.Context(), staleRef, func(u CatalogUpdate) {
+		catCh <- u
+	})
+	defer cancelCat()
+	for range 3 {
+		select {
+		case u := <-catCh:
+			if !errors.Is(u.Err, errGatewayDisconnected) {
+				t.Fatalf("expected errGatewayDisconnected for %s, got %v", u.Kind, u.Err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("LoadCatalog hung on disconnected ref")
+		}
+	}
+
+	// SettingsWork when gateway is replaced before queued callback runs:
+	// skips apply() so stale data never pollutes new gateway, and calls finish(errGatewayDisconnected).
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/v1/info" {
+			_ = json.NewEncoder(w).Encode(protocol.GatewayInfo{GatewayID: "gw-sw"})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer srv.Close()
+
+	queue := make(chan func(), 8)
+	s.SetDispatch(func(fn func()) {
+		select {
+		case queue <- fn:
+		case <-t.Context().Done():
+		}
+	})
+	await(t, s.ConnectRemote(srv.URL, "t1"))
+	orig := s.GatewaysSummary()[0].Connection
+	applied := false
+	finishedErr := make(chan error, 1)
+	s.SettingsWork(t.Context(), orig, func(context.Context, *client.GatewayClient) (func(), error) {
+		return func() { applied = true }, nil
+	}, func(err error) {
+		finishedErr <- err
+	})
+	var cb func()
+	select {
+	case cb = <-queue:
+	case <-time.After(3 * time.Second):
+		t.Fatal("SettingsWork callback was not dispatched")
+	}
+	await(t, s.ConnectRemote(srv.URL, "t2"))
+	cb()
+	select {
+	case err := <-finishedErr:
+		if !errors.Is(err, errGatewayDisconnected) {
+			t.Fatalf("expected errGatewayDisconnected, got %v", err)
+		}
+	default:
+		t.Fatal("finish callback did not run on gateway replacement")
+	}
+	if applied {
+		t.Fatal("stale SettingsWork apply() ran after gateway replacement")
+	}
+}
+
+func TestSetDispatchAndSetNotifyConcurrentSafe(t *testing.T) {
+	s := NewAppStore(t.Context(), nil, nil)
+	defer s.Close()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 50 {
+			s.SetDispatch(func(fn func()) { fn() })
+			s.SetNotify(func(Change) {})
+			_ = s.Dispatcher()
+			s.SetDispatch(nil)
+			s.SetNotify(nil)
+		}
+	}()
+	for range 50 {
+		s.notify()
+	}
+	<-done
+}

@@ -2,12 +2,16 @@ package client
 
 import (
 	"context"
+	"errors"
+	"io"
 	"net/http"
 	"net/url"
 	"time"
 
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
+
+const maxSkillLogoBytes = 512 << 10
 
 // Resource types mirror the control API without importing gateway packages.
 type DefaultChain struct {
@@ -68,10 +72,15 @@ type Heartbeat struct {
 }
 
 type Skill struct {
+	OriginKind   string `json:"origin_kind,omitempty"`
+	Registry     string `json:"registry_name,omitempty"`
+	Slug         string `json:"slug,omitempty"`
+	Version      string `json:"installed_version,omitempty"`
 	ID           string `json:"id"`
 	Revision     string `json:"revision"`
 	Enabled      bool   `json:"enabled"`
 	CanDelete    bool   `json:"can_delete"`
+	HasLogo      bool   `json:"has_logo,omitempty"`
 	Name         string `json:"name"`
 	Path         string `json:"path"`
 	Source       string `json:"source"`
@@ -166,6 +175,38 @@ func (c *GatewayClient) ListSkills(ctx context.Context) ([]Skill, error) {
 
 func (c *GatewayClient) GetSkill(ctx context.Context, name string) (SkillDetail, error) {
 	return request[SkillDetail](c, ctx, http.MethodGet, "/v1/skills/"+url.PathEscape(name), nil, "")
+}
+
+func (c *GatewayClient) SkillLogo(ctx context.Context, item Skill) ([]byte, error) {
+	q := url.Values{}
+	if item.ID != "" {
+		q.Set("id", item.ID)
+	}
+	if item.Source != "" {
+		q.Set("source", item.Source)
+	}
+	if item.Revision != "" {
+		q.Set("revision", item.Revision)
+	}
+	route := withQuery("/v1/skills/"+url.PathEscape(item.Name)+"/logo", q)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.endpoint(route), nil)
+	if err != nil {
+		return nil, err
+	}
+	c.authorize(req)
+	res, err := httpClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		return nil, readAPIError(res)
+	}
+	data, err := io.ReadAll(io.LimitReader(res.Body, maxSkillLogoBytes+1))
+	if err == nil && len(data) > maxSkillLogoBytes {
+		return nil, errors.New("skill logo exceeds size limit")
+	}
+	return data, err
 }
 
 func (c *GatewayClient) ListEvolutionDrafts(ctx context.Context) ([]EvolutionDraft, error) {

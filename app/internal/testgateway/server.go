@@ -27,6 +27,18 @@ import (
 
 func Start(t *testing.T, provider providers.LLMProvider, configure func(*config.Config), wrap func(http.Handler) http.Handler) (Local, *agent.AgentLoop) {
 	t.Helper()
+	return start(t, provider, configure, wrap, nil)
+}
+
+// StartWithModel supplies the same resolved credentials as the injected
+// transport for eligibility checks. The fixture on disk remains keyless.
+func StartWithModel(t *testing.T, provider providers.LLMProvider, model *config.ModelConfig, configure func(*config.Config)) (Local, *agent.AgentLoop) {
+	t.Helper()
+	return start(t, provider, configure, nil, model)
+}
+
+func start(t *testing.T, provider providers.LLMProvider, configure func(*config.Config), wrap func(http.Handler) http.Handler, model *config.ModelConfig) (Local, *agent.AgentLoop) {
+	t.Helper()
 	homeDir := t.TempDir()
 	cfg := config.DefaultConfig()
 	cfg.Agents.Defaults.Workspace = filepath.Join(homeDir, "workspace")
@@ -37,7 +49,7 @@ func Start(t *testing.T, provider providers.LLMProvider, configure func(*config.
 	id := cfg.Agents.Defaults.ModelName
 	if id != "" {
 		cfg.ModelRegistry.Providers = []config.ProviderAccount{{ID: "test-gateway", Name: "Test", Protocol: "ollama", APIBase: "http://127.0.0.1:11434/v1", AuthType: "none"}}
-		cfg.ModelRegistry.Models = []config.RegisteredModel{{ID: id, Name: id, ProviderID: "test-gateway", UpstreamID: id, Enabled: true, Gateway: config.PurposeEvidence{"chat": true, "vision": true}}}
+		cfg.ModelRegistry.Models = []config.RegisteredModel{{ID: id, Name: id, ProviderID: "test-gateway", UpstreamID: id, Enabled: true, Upstream: config.PurposeEvidence{"chat": true, "vision": true}}}
 	}
 	if configure != nil {
 		configure(cfg)
@@ -50,6 +62,17 @@ func Start(t *testing.T, provider providers.LLMProvider, configure func(*config.
 		t.Fatal(err)
 	}
 
+	if model != nil {
+		current, err := cfg.GetModelConfig(model.ModelName)
+		if err != nil || current.Account == nil || model.Account == nil || current.Account.ID != model.Account.ID || current.Model != model.Model || current.APIBase != model.APIBase || current.Provider != model.Provider || current.AuthMethod != model.AuthMethod {
+			t.Fatal("live provider does not match the test registry")
+		}
+		current.APIKeys = model.APIKeys
+		current.Account.OAuth = model.Account.OAuth
+		if reason := providers.UseProblem(current, config.PurposeChat); reason != "" {
+			t.Fatalf("live model unavailable: %s", reason)
+		}
+	}
 	msgBus := bus.NewMessageBus()
 	al := agent.NewAgentLoop(cfg, msgBus, provider)
 	t.Cleanup(al.Close)

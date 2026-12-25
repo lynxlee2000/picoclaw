@@ -12,7 +12,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -24,19 +23,97 @@ type SettingsSnapshot struct {
 	Accounts                      []protocol.AccountView
 	Models                        []protocol.ModelView
 	Protocols                     []ProtocolChoice
-	Global                        config.ModelParams
+	Global                        protocol.ModelParams
 	Default, Vision, Image        string
 	Chain                         []string
 	Generate                      bool
 	Audio                         protocol.AudioStatus
 	MCP                           MCPStatus
+	Tools                         []BuiltinTool
+	ToolSecurity                  ToolSecurityConfig
+	Exec                          ExecSettings
+	WebSearch                     WebSearchConfig
 	Skills                        []Skill
 	FindSkills, InstallSkills     bool
 }
+
+type BuiltinTool struct {
+	Name         string         `json:"name"`
+	Description  string         `json:"description"`
+	Category     string         `json:"category"`
+	ConfigKey    string         `json:"config_key"`
+	Status       string         `json:"status"`
+	ReasonCode   string         `json:"reason_code,omitempty"`
+	ReadOnly     bool           `json:"read_only,omitempty"`
+	WriteEnabled *bool          `json:"write_enabled,omitempty"`
+	Parameters   []MCPParameter `json:"parameters,omitempty"`
+}
+
+type ToolSecurityConfig struct {
+	FilterSensitiveData bool     `json:"filter_sensitive_data"`
+	FilterMinLength     int      `json:"filter_min_length"`
+	AllowReadPaths      []string `json:"allow_read_paths"`
+	AllowWritePaths     []string `json:"allow_write_paths"`
+}
+
+type ExecSettings struct {
+	Enabled                bool   `json:"enabled"`
+	EnableDenyPatterns     bool   `json:"enable_deny_patterns"`
+	DefaultDenyEnabled     *bool  `json:"default_deny_enabled,omitempty"`
+	RiskClassifierEnabled  *bool  `json:"risk_classifier_enabled,omitempty"`
+	TimeoutSeconds         int    `json:"timeout_seconds"`
+	MaxOutputChars         int    `json:"max_output_chars"`
+	RiskThreshold          string `json:"risk_threshold,omitempty"`
+	UnknownCommandPolicy   string `json:"unknown_command_policy,omitempty"`
+	ApprovalTimeoutSeconds int    `json:"approval_timeout_seconds,omitempty"`
+}
+
+func (e ExecSettings) EffectiveDefaultDeny() bool {
+	if e.DefaultDenyEnabled != nil {
+		return *e.DefaultDenyEnabled
+	}
+	return e.EnableDenyPatterns
+}
+
+func (e ExecSettings) EffectiveRiskClassifier() bool {
+	if e.RiskClassifierEnabled != nil {
+		return *e.RiskClassifierEnabled
+	}
+	return e.EnableDenyPatterns
+}
+
+type WebSearchProviderOption struct {
+	ID           string `json:"id"`
+	Label        string `json:"label"`
+	Configured   bool   `json:"configured"`
+	Current      bool   `json:"current"`
+	RequiresAuth bool   `json:"requires_auth"`
+}
+
+type WebSearchConfig struct {
+	Provider         string                                        `json:"provider"`
+	CurrentService   string                                        `json:"current_service"`
+	MultiConcurrency int                                           `json:"multi_concurrency"`
+	PreferNative     bool                                          `json:"prefer_native"`
+	Proxy            string                                        `json:"proxy,omitempty"`
+	Providers        []WebSearchProviderOption                     `json:"providers"`
+	Settings         map[string]protocol.WebSearchProviderSettings `json:"settings"`
+}
+
+type CommandAssessment struct {
+	Active     bool `json:"active"`
+	Assessment struct {
+		Unknown bool   `json:"Unknown"`
+		Reject  bool   `json:"Reject"`
+		Denied  bool   `json:"Denied"`
+		Reason  string `json:"Reason"`
+	} `json:"assessment"`
+}
 type ProtocolChoice struct {
-	ID   string `json:"id"`
-	Name string `json:"display_name"`
-	Base string `json:"default_api_base"`
+	ID            string `json:"id"`
+	Name          string `json:"display_name"`
+	Base          string `json:"default_api_base"`
+	SupportsFetch bool   `json:"supports_fetch,omitempty"`
 }
 type MCPStatus struct {
 	Enabled   bool        `json:"enabled"`
@@ -44,17 +121,19 @@ type MCPStatus struct {
 	Servers   []MCPServer `json:"servers"`
 }
 type MCPServer struct {
-	Name      string    `json:"name"`
-	Transport string    `json:"transport"`
-	Command   string    `json:"launch_command"`
-	URL       string    `json:"url"`
-	Args      []string  `json:"args"`
-	Status    string    `json:"status"`
-	Error     string    `json:"error"`
-	Enabled   bool      `json:"configured_enabled"`
-	Lazy      bool      `json:"lazy"`
-	Deferred  *bool     `json:"deferred_override"`
-	Tools     []MCPTool `json:"tools"`
+	OAuth      *protocol.MCPOAuthConfig `json:"oauth"`
+	OAuthSaved bool                     `json:"oauth_saved"`
+	Name       string                   `json:"name"`
+	Transport  string                   `json:"transport"`
+	Command    string                   `json:"launch_command"`
+	URL        string                   `json:"url"`
+	Args       []string                 `json:"args"`
+	Status     string                   `json:"status"`
+	Error      string                   `json:"error"`
+	Enabled    bool                     `json:"configured_enabled"`
+	Lazy       bool                     `json:"lazy"`
+	Deferred   *bool                    `json:"deferred_override"`
+	Tools      []MCPTool                `json:"tools"`
 }
 
 // The control API returns a redacted parameter list, not a raw MCP schema.
@@ -80,6 +159,11 @@ type OAuthFlow struct {
 	Interval  int    `json:"interval"`
 }
 type SkillMatch struct {
+	URL         string `json:"url,omitempty"`
+	Downloads   int64  `json:"downloads,omitempty"`
+	UpdatedAt   int64  `json:"updated_at,omitempty"`
+	Owner       string `json:"owner"`
+	Version     string `json:"version"`
 	Name        string `json:"display_name"`
 	Description string `json:"summary"`
 	Registry    string `json:"registry_name"`
@@ -108,6 +192,9 @@ func (c *GatewayClient) Settings(ctx context.Context, section string) (SettingsS
 		Protocols []ProtocolChoice `json:"protocols"`
 		Secure    bool             `json:"secure_storage"`
 	}
+	var toolCatalog struct {
+		Tools []BuiltinTool `json:"tools"`
+	}
 	type resource struct {
 		path string
 		out  any
@@ -122,8 +209,13 @@ func (c *GatewayClient) Settings(ctx context.Context, section string) (SettingsS
 		add("/v1/providers", &s.Accounts)
 		add("/v1/model-protocols", &info)
 	case "voice":
-		add("/v1/models/eligible?purpose="+config.PurposeASR, &s.Models)
+		add("/v1/models/eligible?purpose="+protocol.PurposeASR, &s.Models)
+		add("/v1/providers", &s.Accounts)
 		add(protocol.AudioStatusRoute, &s.Audio)
+	case "tools":
+		add("/v1/tools/catalog", &toolCatalog)
+		add("/v1/tools/web-search", &s.WebSearch)
+		add("/v1/mcp/status", &s.MCP)
 	case "mcp":
 		add("/v1/mcp/status", &s.MCP)
 	case "skills":
@@ -163,7 +255,7 @@ func (c *GatewayClient) Settings(ctx context.Context, section string) (SettingsS
 	}
 	var doc struct {
 		Registry *struct {
-			Global config.ModelParams `json:"global_params"`
+			Global protocol.ModelParams `json:"global_params"`
 		} `json:"model_registry"`
 		Agents struct {
 			Defaults struct {
@@ -175,7 +267,12 @@ func (c *GatewayClient) Settings(ctx context.Context, section string) (SettingsS
 			} `json:"defaults"`
 		} `json:"agents"`
 		Tools struct {
-			Image struct {
+			AllowReadPaths      []string     `json:"allow_read_paths"`
+			AllowWritePaths     []string     `json:"allow_write_paths"`
+			FilterSensitiveData bool         `json:"filter_sensitive_data"`
+			FilterMinLength     int          `json:"filter_min_length"`
+			Exec                ExecSettings `json:"exec"`
+			Image               struct {
 				Enabled bool   `json:"enabled"`
 				ID      string `json:"model_name"`
 			} `json:"image_generate"`
@@ -197,7 +294,21 @@ func (c *GatewayClient) Settings(ctx context.Context, section string) (SettingsS
 	s.Image, s.Generate = doc.Tools.Image.ID, doc.Tools.Image.Enabled
 	s.FindSkills, s.InstallSkills = doc.Tools.Find.Enabled, doc.Tools.Install.Enabled
 	s.MCP.Discovery = doc.Tools.MCP.Discovery.Enabled
+	s.Tools = toolCatalog.Tools
+	s.ToolSecurity = ToolSecurityConfig{
+		FilterSensitiveData: doc.Tools.FilterSensitiveData,
+		FilterMinLength:     doc.Tools.FilterMinLength,
+		AllowReadPaths:      doc.Tools.AllowReadPaths,
+		AllowWritePaths:     doc.Tools.AllowWritePaths,
+	}
+	s.Exec = doc.Tools.Exec
 	return s, nil
+}
+
+func (c *GatewayClient) TestCommandPattern(ctx context.Context, command string) (CommandAssessment, error) {
+	var out CommandAssessment
+	_, err := c.Request(ctx, http.MethodPost, "/v1/config/test-command-patterns", map[string]string{"command": command}, &out, "")
+	return out, err
 }
 
 func (c *GatewayClient) ApplySettings(ctx context.Context, method, route string, body any, etag string) error {

@@ -3,20 +3,39 @@ package store
 import (
 	"encoding/json"
 	"errors"
-	"fmt"
+	"log"
 	"os"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/egoist/mygo"
+	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 	"github.com/sipeed/picoclaw/pkg/fileutil"
 )
 
 type SavedGateway struct {
-	ID       string `json:"id"`
-	Name     string `json:"name"`
-	Endpoint string `json:"endpoint"`
+	ID       string                   `json:"id"`
+	Name     string                   `json:"name"`
+	Endpoint string                   `json:"endpoint"`
+	Routes   []protocol.EndpointRoute `json:"routes,omitempty"`
+}
+
+func (g SavedGateway) AllRoutes() []protocol.EndpointRoute {
+	routes := append([]protocol.EndpointRoute(nil), g.Routes...)
+	if clean, err := protocol.NormalizeRouteURL(g.Endpoint); err == nil {
+		hasEndpoint := false
+		for _, r := range routes {
+			if existing, err := protocol.NormalizeRouteURL(r.URL); err == nil && existing == clean {
+				hasEndpoint = true
+				break
+			}
+		}
+		if !hasEndpoint {
+			routes = append(routes, protocol.EndpointRoute{URL: clean})
+		}
+	}
+	return protocol.NormalizeRoutes(routes)
 }
 
 var ErrSecretNotFound = mygo.ErrSecretNotFound
@@ -116,7 +135,13 @@ func (r *Registry) load() ([]SavedGateway, error) {
 	}
 	var items []SavedGateway
 	if err := json.Unmarshal(data, &items); err != nil {
-		return nil, fmt.Errorf("read saved Gateways: %w", err)
+		// Preserve the corrupted file for diagnosis and fall back to an empty
+		// registry so future Save/SaveMetadata/Remove calls recover writability.
+		log.Printf("backing up corrupt gateways registry %s: %v", r.path, err)
+		corruptPath := r.path + ".corrupt"
+		_ = os.Remove(corruptPath)
+		_ = os.Rename(r.path, corruptPath)
+		return nil, nil
 	}
 	seen := make(map[string]bool, len(items))
 	return slices.DeleteFunc(items, func(item SavedGateway) bool {
@@ -145,6 +170,38 @@ func (r *Registry) Save(gateway SavedGateway, token string) error {
 		items[index] = gateway
 	}
 	return r.commit(items, gateway.ID, token)
+}
+
+// SaveMetadata persists only the gateway metadata in gateways.json without
+// reading, modifying, or deleting credentials in the secret store.
+func (r *Registry) SaveMetadata(gateway SavedGateway) error {
+	if strings.TrimSpace(gateway.ID) == "" {
+		return errors.New("Gateway ID is required")
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	items, err := r.load()
+	if err != nil {
+		return err
+	}
+	index := slices.IndexFunc(items, func(x SavedGateway) bool { return x.ID == gateway.ID })
+	if index < 0 {
+		items = append(items, gateway)
+	} else {
+		items[index] = gateway
+	}
+	return r.writeItems(items)
+}
+
+func (r *Registry) writeItems(items []SavedGateway) error {
+	if items == nil {
+		items = []SavedGateway{}
+	}
+	data, err := json.MarshalIndent(items, "", "  ")
+	if err != nil {
+		return err
+	}
+	return fileutil.WriteFileAtomic(r.path, data, 0o600)
 }
 
 func (r *Registry) Remove(id string) error {

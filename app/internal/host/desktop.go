@@ -22,15 +22,19 @@ import (
 	"github.com/sipeed/picoclaw/pkg/controlapi"
 	"github.com/sipeed/picoclaw/pkg/gateway"
 	"github.com/sipeed/picoclaw/pkg/pid"
+	"github.com/sipeed/picoclaw/pkg/providers"
 )
 
 type desktopHost struct {
-	mu                     sync.Mutex
-	instance               *gateway.Runtime
-	ctx                    context.Context
-	stop                   context.CancelFunc
-	trayIcon               []byte
-	trayReady, closeToTray bool
+	mu       sync.Mutex
+	instance *gateway.Runtime
+	ctx      context.Context
+	stop     context.CancelFunc
+	trayIcon []byte
+
+	trayMu      sync.Mutex
+	trayReady   bool
+	closeToTray bool
 }
 
 func New(icon []byte) Host {
@@ -39,6 +43,18 @@ func New(icon []byte) Host {
 }
 
 func (*desktopHost) LocalAvailable() bool { return true }
+
+func (*desktopHost) HasConfiguredLocalModel() bool {
+	configPath := os.Getenv(config.EnvConfig)
+	if configPath == "" {
+		configPath = filepath.Join(config.GetHome(), "config.json")
+	}
+	cfg, err := config.LoadConfig(configPath)
+	if err != nil {
+		return false
+	}
+	return cfg.HasRegistry() && providers.Eligible(cfg, cfg.Agents.Defaults.ModelName, config.PurposeChat)
+}
 
 func (h *desktopHost) ConnectLocal(ctx context.Context, savedLocalToken string) (*client.GatewayClient, error) {
 	h.mu.Lock()
@@ -75,6 +91,13 @@ func (h *desktopHost) ConnectLocal(ctx context.Context, savedLocalToken string) 
 		return nil, err
 	}
 
+	if prev := h.instance; prev != nil {
+		h.instance = nil
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_ = prev.Stop(stopCtx)
+		stopCancel()
+	}
+
 	instance := &gateway.Runtime{
 		Home: home, ConfigPath: configPath, AllowEmpty: true, EnablePico: true, Embedded: true,
 		SuppressBootstrapToken: true, RegisterControlPlane: controlapi.Register,
@@ -83,13 +106,8 @@ func (h *desktopHost) ConnectLocal(ctx context.Context, savedLocalToken string) 
 	// runtime stays alive until the host shuts down.
 	runCtx, cancelRun := context.WithCancel(h.ctx)
 	stopStartup := context.AfterFunc(ctx, cancelRun)
-	h.instance = instance
 	err := instance.Start(runCtx)
 	stopStartup()
-	go func() {
-		defer cancelRun()
-		_ = instance.Wait()
-	}()
 	if err != nil {
 		cancelRun()
 		if ctx.Err() == nil {
@@ -99,11 +117,37 @@ func (h *desktopHost) ConnectLocal(ctx context.Context, savedLocalToken string) 
 		}
 		return nil, err
 	}
+	rollback := func() {
+		stopCtx, stopCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stopCancel()
+		_ = instance.Stop(stopCtx)
+		cancelRun()
+	}
 	data := pid.ReadPidFileWithCheck(home)
 	if data == nil {
+		rollback()
 		return nil, errors.New("embedded Gateway did not publish its local address")
 	}
-	return attachLocal(ctx, data, savedLocalToken)
+	c, err := attachLocal(ctx, data, savedLocalToken)
+	if err != nil {
+		rollback()
+		return nil, err
+	}
+	if h.ctx.Err() != nil {
+		rollback()
+		return nil, net.ErrClosed
+	}
+	h.instance = instance
+	go func() {
+		defer cancelRun()
+		_ = instance.Wait()
+		h.mu.Lock()
+		if h.instance == instance {
+			h.instance = nil
+		}
+		h.mu.Unlock()
+	}()
+	return c, nil
 }
 
 func attachLocal(ctx context.Context, data *pid.PidFileData, savedLocalToken string) (*client.GatewayClient, error) {
@@ -167,38 +211,16 @@ func (h *desktopHost) Shutdown(ctx context.Context) error {
 	if instance == nil {
 		return nil
 	}
-	return instance.Stop(ctx)
+	err := instance.Stop(ctx)
+	h.mu.Lock()
+	if h.instance == instance {
+		h.instance = nil
+	}
+	h.mu.Unlock()
+	return err
 }
 
-func (*desktopHost) PickAttachment(ctx context.Context, win *mygo.Window) ([]string, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{Parent: win, Title: "Attach a file", Multiple: true})
-	if err != nil {
-		return nil, err
-	}
-	return paths, ctx.Err()
-}
-
-func (*desktopHost) SaveMediaCopy(data []byte, filename string) error {
-	return saveMediaCopy(data, filename)
-}
 func (*desktopHost) OpenExternal(rawURL string) error { return mygo.Shell.OpenExternal(rawURL) }
-
-func (*desktopHost) NotifyApproval(gatewayName, eventID string, win *mygo.Window) {
-	if win != nil && win.IsVisible() {
-		return
-	}
-	notice := mygo.NewNotification(mygo.NotificationOptions{
-		ID: eventID, Title: locales.ApprovalNotification(), Body: gatewayName,
-	})
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-		defer cancel()
-		_ = notice.ShowContext(ctx)
-	}()
-}
 
 func (h *desktopHost) IntegrateDesktop(win *mygo.Window, onShow, onOpenActivity func(), onFileDrop func(string), onBeforeQuit func()) {
 	show := func() {
@@ -234,7 +256,9 @@ func (h *desktopHost) IntegrateDesktop(win *mygo.Window, onShow, onOpenActivity 
 	if err != nil {
 		return
 	}
+	h.trayMu.Lock()
 	h.trayReady = true
+	h.trayMu.Unlock()
 	updateMenu := func(string) {
 		tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
 			{Label: locales.OpenApp(), Click: func(*mygo.MenuItem, *mygo.Window) { show() }},
@@ -245,7 +269,10 @@ func (h *desktopHost) IntegrateDesktop(win *mygo.Window, onShow, onOpenActivity 
 	removeListener := mygo.App.OnLocaleChanged(updateMenu)
 	mygo.App.OnWillQuit(func(*mygo.QuitEvent) { removeListener() })
 	win.OnClose(func(event *mygo.CloseEvent) {
-		if !quitting && h.closeToTray {
+		h.trayMu.Lock()
+		minimize := h.closeToTray
+		h.trayMu.Unlock()
+		if !quitting && minimize {
 			event.PreventDefault()
 			win.Hide()
 		}
@@ -258,11 +285,17 @@ func (*desktopHost) OpenAtLogin() bool                { return mygo.App.OpenAtLo
 func (*desktopHost) SetOpenAtLogin(enable bool) error { return mygo.App.SetOpenAtLogin(enable) }
 func (*desktopHost) HapticSelection()                 {}
 func (*desktopHost) HapticSuccess()                   {}
-func (*desktopHost) ShareText(string) error           { return errors.ErrUnsupported }
 func (*desktopHost) StartQRScanner(*mygo.Window, func(string)) (QRScanner, error) {
 	return nil, errors.ErrUnsupported
 }
-func (*desktopHost) RegisterPushToken(context.Context, func(string, string) error) {}
 
-func (h *desktopHost) TrayAvailable() bool    { return h.trayReady }
-func (h *desktopHost) SetCloseToTray(on bool) { h.closeToTray = on && h.trayReady }
+func (h *desktopHost) TrayAvailable() bool {
+	h.trayMu.Lock()
+	defer h.trayMu.Unlock()
+	return h.trayReady
+}
+func (h *desktopHost) SetCloseToTray(on bool) {
+	h.trayMu.Lock()
+	defer h.trayMu.Unlock()
+	h.closeToTray = on && h.trayReady
+}

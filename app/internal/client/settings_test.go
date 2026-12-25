@@ -109,3 +109,37 @@ func TestSettingsChatScopeOnlyRequestsAudio(t *testing.T) {
 		t.Fatal("chat-only device gained read access")
 	}
 }
+
+func TestSettingsToolsReadsUnifiedResources(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/v1/auth/me":
+			fmt.Fprint(w, `{"scopes":["admin"]}`)
+		case "/v1/config":
+			w.Header().Set("ETag", "rev-tools")
+			fmt.Fprint(w, `{"config":{"model_registry":{},"tools":{"filter_sensitive_data":true,"filter_min_length":10,"allow_read_paths":["/docs"],"exec":{"enabled":true,"risk_threshold":"high"}}}}`)
+		case "/v1/tools/catalog":
+			w.Header().Set("ETag", "rev-tools")
+			fmt.Fprint(w, `{"tools":[{"name":"read_file","category":"filesystem","status":"enabled","description":"Read files"}]}`)
+		case "/v1/tools/web-search":
+			w.Header().Set("ETag", "rev-tools")
+			fmt.Fprint(w, `{"provider":"sogou","current_service":"sogou","multi_concurrency":2,"providers":[{"id":"sogou","label":"Sogou","configured":true,"current":true}],"settings":{"sogou":{"enabled":true,"max_results":5}}}`)
+		case "/v1/mcp/status":
+			fmt.Fprint(w, `{"enabled":true,"servers":[{"name":"demo","transport":"http","status":"connected","configured_enabled":true}]}`)
+		default:
+			t.Errorf("unexpected route %s", r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	g := newClient(t, srv.URL)
+	snap, err := g.Settings(t.Context(), "tools")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Tools) != 1 || snap.Tools[0].Name != "read_file" || len(snap.MCP.Servers) != 1 || snap.WebSearch.Provider != "sogou" {
+		t.Fatalf("unexpected tools snapshot: %+v", snap)
+	}
+	if !snap.ToolSecurity.FilterSensitiveData || snap.ToolSecurity.FilterMinLength != 10 || snap.Exec.RiskThreshold != "high" {
+		t.Fatalf("missing security/exec projection: sec=%+v exec=%+v", snap.ToolSecurity, snap.Exec)
+	}
+}

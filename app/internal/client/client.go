@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
-	"github.com/sipeed/picoclaw/pkg/config"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
 )
 
@@ -26,7 +25,7 @@ type GatewayClient struct {
 
 type APIError struct {
 	Field      string
-	References []config.ModelReference
+	References []protocol.ModelReference
 	Status     int
 	Code       string
 	Message    string
@@ -46,8 +45,8 @@ func (e *APIError) Error() string {
 func readAPIError(res *http.Response) error {
 	var body struct {
 		protocol.APIErrorBody
-		Field      string                  `json:"field"`
-		References []config.ModelReference `json:"references"`
+		Field      string                    `json:"field"`
+		References []protocol.ModelReference `json:"references"`
 	}
 	_ = json.NewDecoder(io.LimitReader(res.Body, 64<<10)).Decode(&body)
 	return &APIError{Status: res.StatusCode, Code: body.Error, Message: body.Message, Field: body.Field, References: body.References}
@@ -90,7 +89,9 @@ func checkRedirect(req *http.Request, via []*http.Request) error {
 	return nil
 }
 
-var httpClient = &http.Client{Timeout: 20 * time.Second, CheckRedirect: checkRedirect}
+var maxControlResponseBytes int64 = 32 << 20
+
+var httpClient = &http.Client{Timeout: 60 * time.Second, CheckRedirect: checkRedirect}
 
 var mediaClient = &http.Client{Timeout: 60 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
 	if err := checkRedirect(req, via); err != nil {
@@ -112,6 +113,11 @@ func New(endpoint, token string) (*GatewayClient, error) {
 }
 
 func (c *GatewayClient) URL() string { return c.base.String() }
+
+// WithEndpoint clones the client's credentials onto another candidate route URL.
+func (c *GatewayClient) WithEndpoint(endpoint string) (*GatewayClient, error) {
+	return New(endpoint, c.token)
+}
 
 func (c *GatewayClient) endpoint(route string) string {
 	return strings.TrimRight(c.base.String(), "/") + route
@@ -155,9 +161,18 @@ func (c *GatewayClient) Request(ctx context.Context, method, route string, in, o
 		return res.Header.Get("ETag"), readAPIError(res)
 	}
 	if out != nil && res.StatusCode != http.StatusNoContent {
-		err = json.NewDecoder(res.Body).Decode(out)
+		err = decodeBoundedJSON(res.Body, out, maxControlResponseBytes)
 	}
 	return res.Header.Get("ETag"), err
+}
+
+func decodeBoundedJSON(r io.Reader, out any, limit int64) error {
+	lr := &io.LimitedReader{R: r, N: limit + 1}
+	err := json.NewDecoder(lr).Decode(out)
+	if lr.N == 0 {
+		return errors.New("Gateway response exceeds the size limit")
+	}
+	return err
 }
 
 func (c *GatewayClient) dial(ctx context.Context, route string) (*websocket.Conn, error) {

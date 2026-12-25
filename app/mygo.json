@@ -13,6 +13,7 @@
     "launchScreen": {"background": "#7056E8", "image": "resources/icon.png"},
     "infoPlist": {
       "NSLocalNetworkUsageDescription": "PicoBot connects to your personal Gateway.",
+      "NSBonjourServices": ["_picoclaw._tcp"],
       "NSMicrophoneUsageDescription": "PicoBot records your voice for dictation when you tap the microphone.",
       "NSCameraUsageDescription": "PicoBot uses the camera to pair with your Gateway.",
       "NSAppTransportSecurity": {"NSAllowsLocalNetworking": true}

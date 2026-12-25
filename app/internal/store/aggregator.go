@@ -11,6 +11,7 @@ import (
 
 	"github.com/sipeed/picoclaw/app/internal/client"
 	"github.com/sipeed/picoclaw/pkg/controlapi/protocol"
+	"github.com/sipeed/picoclaw/pkg/landiscovery"
 )
 
 const feedLimit = 200
@@ -26,28 +27,69 @@ type Result[T any] struct {
 }
 
 // Actions complete on buffered result channels. Dispatch marshals notifications
-// to the UI thread. Set Dispatch and Notify before starting the store.
+// to the UI thread. Prefer SetDispatch and SetNotify when wiring callbacks
+// concurrently with background work.
 type AppStore struct {
-	appReply   func(string, json.RawMessage)
-	appReplyCh chan appReplyItem
-	Thumbnails *ThumbnailCache
-	Dispatch   func(func())
-	Notify     func(Change)
+	appReply    func(string, json.RawMessage)
+	appReplyCh  chan appReplyItem
+	Thumbnails  *ThumbnailCache
+	Dispatch    func(func())
+	Notify      func(Change)
+	DiscoverLAN func(context.Context, time.Duration) ([]landiscovery.DiscoveredGateway, error)
 
-	ctx       context.Context
-	cancel    context.CancelFunc
-	registry  *Registry
-	host      LocalConnector
-	pool      client.MultiGatewayPool
-	gatewayMu sync.Mutex
+	cbMu           sync.RWMutex
+	ctx            context.Context
+	cancel         context.CancelFunc
+	registry       *Registry
+	host           LocalConnector
+	pool           client.MultiGatewayPool
+	gatewayMu      sync.Mutex
+	reconcileMu    sync.Mutex
+	reconciling    bool
+	lastReconcile  time.Time
+	monitorStarted bool
 
-	mu            sync.Mutex
-	nodes         []*gatewayState
-	activeID      string
-	connectionSeq uint64
-	chat          *conversation
-	details       []*detailState
-	retired       []RetiredConversation
+	mu              sync.Mutex
+	nodes           []*gatewayState
+	activeID        string
+	connectionSeq   uint64
+	localConnecting bool
+	chat            *conversation
+	details         []*detailState
+	retired         []RetiredConversation
+}
+
+// SetDispatch safely installs or clears the UI-thread dispatcher.
+func (s *AppStore) SetDispatch(fn func(func())) {
+	s.cbMu.Lock()
+	s.Dispatch = fn
+	s.cbMu.Unlock()
+}
+
+// SetNotify safely installs or clears the store change callback.
+func (s *AppStore) SetNotify(fn func(Change)) {
+	s.cbMu.Lock()
+	s.Notify = fn
+	s.cbMu.Unlock()
+}
+
+// Dispatcher returns the currently installed UI-thread dispatcher safely.
+func (s *AppStore) Dispatcher() func(func()) {
+	return s.dispatchFn()
+}
+
+func (s *AppStore) dispatchFn() func(func()) {
+	s.cbMu.RLock()
+	fn := s.Dispatch
+	s.cbMu.RUnlock()
+	return fn
+}
+
+func (s *AppStore) notifyFn() func(Change) {
+	s.cbMu.RLock()
+	fn := s.Notify
+	s.cbMu.RUnlock()
+	return fn
 }
 
 type gatewayState struct {
@@ -61,6 +103,7 @@ type gatewayState struct {
 	refreshing      bool
 	nextRefresh     refreshMode
 	sessionRevision uint64
+	needsModelRev   uint64
 	seenHello       bool
 	lastHello       *protocol.EventFrame
 	approvalChanges map[string]approvalChange
@@ -87,6 +130,7 @@ type Snapshot struct {
 	Gateways         []GatewayNode
 	ActiveGatewayID  string
 	ActiveConnection GatewayRef
+	SettingsEpoch    uint64
 	ActiveSession    protocol.SessionSummary
 	// Rows are immutable snapshots. Callers may filter their own pointer slice.
 	Messages               []*ChatMessage
@@ -139,21 +183,79 @@ func (r RetiredConversation) Matches(gateway, key, chatID string) bool {
 	return r.ChatID != "" && chatID == r.ChatID
 }
 
+// GatewaySummary is a lightweight projection of one installed Gateway for views
+// like Devices and Onboarding that do not need sessions, feed, approvals, or
+// chat timeline clones.
+type GatewaySummary struct {
+	ID              string
+	GatewayID       string
+	Name            string
+	Kind            string // "local" or "remote"
+	Endpoint        string
+	Connected       bool
+	NeedsModel      bool
+	HostName        string
+	Platform        string
+	Version         string
+	Routes          []protocol.EndpointRoute
+	ActiveRoute     protocol.RouteKind
+	ActiveGatewayID string
+	Active          bool
+	Connection      GatewayRef
+}
+
+// GatewaysSummary returns lightweight summaries of all installed Gateways
+// without cloning sessions, feed entries, approvals, or chat timeline data.
+func (s *AppStore) GatewaysSummary() []GatewaySummary {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.nodes) == 0 {
+		return nil
+	}
+	out := make([]GatewaySummary, 0, len(s.nodes))
+	for _, entry := range s.nodes {
+		kind := "remote"
+		if entry.ID == "local" {
+			kind = "local"
+		}
+		routes := protocol.NormalizeRoutes(append(entry.SavedGateway.AllRoutes(), entry.Info.Routes...))
+		out = append(out, GatewaySummary{
+			ID:              entry.ID,
+			GatewayID:       entry.Info.GatewayID,
+			Name:            entry.Name,
+			Kind:            kind,
+			Endpoint:        entry.Endpoint,
+			Connected:       entry.Connected,
+			NeedsModel:      entry.Info.NeedsModel,
+			HostName:        entry.Info.HostName,
+			Platform:        entry.Info.Platform,
+			Version:         entry.Info.Version,
+			Routes:          routes,
+			ActiveRoute:     routeKindForURL(entry.Endpoint, routes),
+			ActiveGatewayID: s.activeID,
+			Active:          entry.ID == s.activeID,
+			Connection:      entry.connection,
+		})
+	}
+	return out
+}
+
 func (s *AppStore) notify() {
 	s.mu.Lock()
 	change := Change{Retired: s.retired}
 	s.retired = nil
 	s.mu.Unlock()
-	if s.Notify == nil || s.ctx.Err() != nil {
+	notify := s.notifyFn()
+	if notify == nil || s.ctx.Err() != nil {
 		return
 	}
 	publish := func() {
 		if s.ctx.Err() == nil {
-			s.Notify(change)
+			notify(change)
 		}
 	}
-	if s.Dispatch != nil {
-		s.Dispatch(publish)
+	if dispatch := s.dispatchFn(); dispatch != nil {
+		dispatch(publish)
 	} else {
 		publish()
 	}
@@ -167,9 +269,12 @@ func (s *AppStore) Snapshot() Snapshot {
 		node := entry.GatewayNode
 		if node.ID == s.activeID {
 			out.ActiveConnection = entry.connection
+			out.SettingsEpoch = entry.SettingsEpoch
 		}
 		out.Refreshing = out.Refreshing || entry.refreshing
+		node.SavedGateway.Routes = slices.Clone(node.SavedGateway.Routes)
 		node.Info.Capabilities = slices.Clone(node.Info.Capabilities)
+		node.Info.Routes = slices.Clone(node.Info.Routes)
 		node.Sessions = slices.Clone(node.Sessions)
 		node.Approvals = slices.Clone(node.Approvals)
 		node.Feed = slices.Clone(node.Feed)
